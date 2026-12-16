@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.order.support;
 
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.address;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.autoConfirmation;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domesticQuote;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.krw;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
@@ -34,6 +35,7 @@ import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderCancelReason;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
+import com.commercefoundry.domainlayer.order.domain.model.ReturnReapplyGrace;
 import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.sql.Timestamp;
@@ -176,9 +178,11 @@ public abstract class ReturnRefundPipelineContract {
         Order order = order(OrderStatus.RETURN_REQUESTED);
         Claim approved = approve(requestReturn(order, 1, 0), order, 10_000, false, NOW);
         paymentAnswers(PaymentCancelQueryResult.succeeded());
+        Instant before = Instant.now();
 
         Claim done = pipeline.progress(approved);
 
+        Instant after = Instant.now();
         assertThat(done.status()).isEqualTo(Claim.Status.COMPLETED);
         assertThat(done.nextAttemptAt()).isNull();
         assertThat(done.approval().restock()).isFalse();
@@ -187,6 +191,9 @@ public abstract class ReturnRefundPipelineContract {
         Order settled = read(order.id());
         assertThat(settled.status()).isEqualTo(OrderStatus.DELIVERED);
         assertThat(settled.deliveredAt()).as("배송 완료 시각은 그대로").isEqualTo(order.deliveredAt());
+        // 일부 환불 정리로 배송 완료에 돌아오면 같은 커밋에서 재접수 유예 기한을 저장한다(#722) — 이 컨텍스트의 시계는 실제 시계라 반영 전후 시각으로 묶는다
+        ReturnReapplyGrace grace = autoConfirmation().reapplyGrace();
+        assertThat(settled.autoConfirmDueAt()).isBetween(grace.dueAt(order.deliveredAt(), before), grace.dueAt(order.deliveredAt(), after));
         assertThat(returnHistories(order)).singleElement().satisfies(history -> assertThat(history.get("to_status")).isEqualTo("DELIVERED"));
     }
 

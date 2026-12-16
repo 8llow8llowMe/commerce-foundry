@@ -32,7 +32,8 @@ import lombok.NoArgsConstructor;
  *
  * <p>상태는 도메인 메서드로만 바꾸고 {@code @Version} 으로 동시 수정을 막는다 — 버전이 null 이면 새 주문(persist), 아니면 merge(버전 비교 UPDATE).
  * 결제 기한이 지난 결제 대기 주문은 {@code status, payment_due_at, id} 키셋 인덱스로 조회한다. 배송 완료 뒤 기간이 지난 주문(자동 구매 확정, #18 PR-C)은
- * {@code status, delivered_at, id} 키셋 인덱스로 조회한다.
+ * {@code status, delivered_at, id} 키셋 인덱스로 조회한다. 재접수 유예 기한({@code auto_confirm_due_at}, #722)은 인덱스 없이 같은 범위에서 거른다 —
+ * 기한은 늘 {@code delivered_at + 기본 기간} 이상이라 기한이 지난 행은 그 범위 안에 있다.
  */
 @Entity
 @Table(
@@ -197,6 +198,10 @@ public class OrderEntity extends BaseEntity {
 
     @Column(name = "delivered_at", comment = "배송 완료 시각 (자동 구매 확정 기준, #18). 배송 완료 전이면 null")
     private Instant deliveredAt;
+
+    @Column(name = "auto_confirm_due_at",
+        comment = "자동 구매 확정 기한 (#722). 반품 정리로 배송 완료에 돌아올 때만 채운다. null 이면 배송 완료 시각 + 기본 기간만 본다")
+    private Instant autoConfirmDueAt;
 
     @Version
     @Column(name = "version", nullable = false, comment = "낙관적 락 버전")

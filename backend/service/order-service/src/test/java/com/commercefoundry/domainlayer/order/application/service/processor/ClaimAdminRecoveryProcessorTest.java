@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.order.application.service.processor;
 
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.address;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.autoConfirmation;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domesticQuote;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.krw;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
@@ -57,7 +58,8 @@ class ClaimAdminRecoveryProcessorTest {
     }
 
     private ClaimAdminRecoveryProcessor processor(boolean enabled) {
-        return new ClaimAdminRecoveryProcessor(mock(ClaimDecisionHistoryPort.class), claims, orders, new SnowflakeIdGenerator(1, 3), properties(enabled), clock);
+        return new ClaimAdminRecoveryProcessor(mock(ClaimDecisionHistoryPort.class), claims, orders, new SnowflakeIdGenerator(1, 3), properties(enabled), clock,
+            autoConfirmation());
     }
 
     private Order storedOrder(OrderStatus status) {

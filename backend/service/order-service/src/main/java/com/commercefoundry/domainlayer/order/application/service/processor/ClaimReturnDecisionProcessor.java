@@ -17,11 +17,13 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy;
+import com.commercefoundry.global.properties.OrderAutoConfirmationProperties;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import jakarta.persistence.LockTimeoutException;
 import jakarta.persistence.PessimisticLockException;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -60,6 +62,8 @@ public class ClaimReturnDecisionProcessor {
     private final SnowflakeIdGenerator snowflakeIdGenerator;
     private final OrderCancellationProperties properties;
     private final Clock clock;
+    /** 거절로 배송 완료에 돌아갈 때 자동 구매 확정 기한(재접수 유예, #722)의 산식 값. */
+    private final OrderAutoConfirmationProperties autoConfirmationProperties;
 
     /**
      * 반품 결정 미리보기. 결정 대기 반품이 아니면(취소 클레임 포함) 주문을 읽지 않고 {@link Blocker#NOT_DECIDABLE} 이다 — 취소 클레임은 기본 귀책도 없다(null).
@@ -170,6 +174,7 @@ public class ClaimReturnDecisionProcessor {
     /**
      * 반품 거절 (#17 B2c-2) — 결정 대기 반품을 거절(REJECTED, 끝)로 바꾸고 같은 커밋에서 주문을 정리한다({@link ReturnRefundPolicy#outcome} →
      * {@link Order#settleReturn}, 바뀌었으면 {@code ADMIN} 이력 · 사유). 열린 반품이 남으면 주문은 반품 요청에 머물고, 정산한 반품이 없으면 배송 완료로 돌아간다.
+     * 배송 완료로 돌아가면 같은 저장에서 자동 구매 확정 기한을 거절 시각 기준으로 다시 정한다(재접수 유예, #722) — 거절 결정 시각과 정리 시각은 같은 값이다.
      * 진행 중 반품 · 결제 대조는 보지 않는다 — 환불이 없다. 게이트도 없다(원격 단계가 없다).
      *
      * @return 저장된 거절 클레임(올라간 버전)
@@ -181,7 +186,8 @@ public class ClaimReturnDecisionProcessor {
         Claim claim = loadAwaitingDecision(claimId, expectedVersion);
         Decidable decidable = requireDecidable(claim, lockOrder(claim));
         Order order = decidable.order();
-        Claim rejected = claim.rejectReturn(new Claim.Decision(reason, adminId, clock.instant(), null));
+        Instant now = clock.instant();
+        Claim rejected = claim.rejectReturn(new Claim.Decision(reason, adminId, now, null));
         ReturnRefundPolicy.ReturnOutcome outcome;
         try {
             // 판정 입력 = 잠금 뒤 읽은 목록 + 이번 거절 결과 — 바꿔 넣기는 정책 오버로드가 한다(#684 PR-3)
@@ -196,7 +202,7 @@ public class ClaimReturnDecisionProcessor {
         try {
             saved = claimRepositoryPort.update(rejected);
             decisionHistory.append(saved, Kind.RETURN_REJECTION);
-            settled = order.settleReturn(outcome);
+            settled = order.settleReturn(outcome, now, autoConfirmationProperties.reapplyGrace());
             if (settled.status() != order.status()) {
                 orderRepositoryPort.saveStatusChange(settled,
                     OrderStatusHistory.changedByAdmin(snowflakeIdGenerator.generateId(), order, settled, adminId, reason));

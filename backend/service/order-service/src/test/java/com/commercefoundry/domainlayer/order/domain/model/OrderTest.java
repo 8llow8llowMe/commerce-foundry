@@ -10,6 +10,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.order.domain.model.CancellationRefundPolicy.CancellationOutcome;
 import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy.ReturnOutcome;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -205,6 +206,9 @@ class OrderTest {
 
     private static final Instant SHIPPED_AT = Instant.parse("2026-11-02T09:30:00.123456789Z");
     private static final Instant DELIVERED_AT = Instant.parse("2026-11-04T05:00:00.987654321Z");
+    /** 반품 정리 시각 — 배송 완료 하루 뒤. 재접수 유예 기한은 정리 시각 + 7일이다(#722). */
+    private static final Instant SETTLED_AT = DELIVERED_AT.plus(Duration.ofDays(1));
+    private static final ReturnReapplyGrace GRACE = new ReturnReapplyGrace(Duration.ofDays(7), Duration.ofDays(7), Duration.ofDays(37));
 
     @Test
     @DisplayName("ship — 상품 준비중이면 배송 중이 되고 출고 시각을 마이크로초로 잘라 남긴다(나머지 값 그대로). 다시 부르면 그대로다(처음 출고 시각 유지)")
@@ -602,27 +606,33 @@ class OrderTest {
     void settleReturn() {
         Order requested = returnRequested();
 
-        Order returned = requested.settleReturn(ReturnOutcome.RETURNED);
-        Order delivered = requested.settleReturn(ReturnOutcome.DELIVERED);
+        Order returned = requested.settleReturn(ReturnOutcome.RETURNED, SETTLED_AT, GRACE);
+        Order delivered = requested.settleReturn(ReturnOutcome.DELIVERED, SETTLED_AT, GRACE);
 
         assertThat(returned.status()).isEqualTo(OrderStatus.RETURNED);
         assertThat(delivered.status()).isEqualTo(OrderStatus.DELIVERED);
-        assertThat(delivered).usingRecursiveComparison().ignoringFields("status").isEqualTo(requested);
+        assertThat(delivered).usingRecursiveComparison().ignoringFields("status", "autoConfirmDueAt").isEqualTo(requested);
         assertThat(delivered.deliveredAt()).as("자동 구매 확정 기준을 덮지 않는다").isEqualTo(DELIVERED_AT);
+        assertThat(delivered.autoConfirmDueAt()).as("배송 완료 복귀만 재접수 유예 기한을 정한다(#722)").isEqualTo(GRACE.dueAt(DELIVERED_AT, SETTLED_AT));
+        assertThat(returned.autoConfirmDueAt()).as("반품 완료는 기한을 건드리지 않는다").isNull();
         assertThat(returned.shippedAt()).isEqualTo(SHIPPED_AT);
-        assertThat(requested.settleReturn(ReturnOutcome.STILL_REQUESTED)).isSameAs(requested);
-        assertThat(returned.settleReturn(ReturnOutcome.RETURNED)).isSameAs(returned);
-        assertThat(delivered.settleReturn(ReturnOutcome.DELIVERED)).isSameAs(delivered);
-        assertThatThrownBy(() -> returned.settleReturn(ReturnOutcome.DELIVERED)).isInstanceOf(OrderStatusTransitionException.class);
-        assertThatThrownBy(() -> delivered.settleReturn(ReturnOutcome.RETURNED)).isInstanceOf(OrderStatusTransitionException.class);
-        assertThatThrownBy(() -> delivered.settleReturn(ReturnOutcome.STILL_REQUESTED)).as("배송 완료에서 반품 요청으로 되돌리지 않는다")
+        assertThat(requested.settleReturn(ReturnOutcome.STILL_REQUESTED, SETTLED_AT, GRACE)).isSameAs(requested);
+        assertThat(returned.settleReturn(ReturnOutcome.RETURNED, SETTLED_AT, GRACE)).isSameAs(returned);
+        assertThat(delivered.settleReturn(ReturnOutcome.DELIVERED, SETTLED_AT.plusSeconds(1), GRACE)).isSameAs(delivered);
+        assertThatThrownBy(() -> returned.settleReturn(ReturnOutcome.DELIVERED, SETTLED_AT, GRACE)).isInstanceOf(OrderStatusTransitionException.class);
+        assertThatThrownBy(() -> delivered.settleReturn(ReturnOutcome.RETURNED, SETTLED_AT, GRACE)).isInstanceOf(OrderStatusTransitionException.class);
+        assertThatThrownBy(() -> delivered.settleReturn(ReturnOutcome.STILL_REQUESTED, SETTLED_AT, GRACE)).as("배송 완료에서 반품 요청으로 되돌리지 않는다")
             .isInstanceOf(OrderStatusTransitionException.class);
-        assertThatThrownBy(() -> withStatus(OrderStatus.PAID).settleReturn(ReturnOutcome.DELIVERED)).isInstanceOf(OrderStatusTransitionException.class);
-        assertThatThrownBy(() -> withStatus(OrderStatus.PURCHASE_CONFIRMED).settleReturn(ReturnOutcome.DELIVERED)).isInstanceOf(OrderStatusTransitionException.class);
-        assertThatThrownBy(() -> requested.settleReturn(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> withStatus(OrderStatus.PAID).settleReturn(ReturnOutcome.DELIVERED, SETTLED_AT, GRACE))
+            .isInstanceOf(OrderStatusTransitionException.class);
+        assertThatThrownBy(() -> withStatus(OrderStatus.PURCHASE_CONFIRMED).settleReturn(ReturnOutcome.DELIVERED, SETTLED_AT, GRACE))
+            .isInstanceOf(OrderStatusTransitionException.class);
+        assertThatThrownBy(() -> requested.settleReturn(null, SETTLED_AT, GRACE)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> requested.settleReturn(ReturnOutcome.DELIVERED, null, GRACE)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> requested.settleReturn(ReturnOutcome.DELIVERED, SETTLED_AT, null)).isInstanceOf(NullPointerException.class);
         Order unsaved = new Order(requested.id(), requested.memberId(), OrderStatus.RETURN_REQUESTED, requested.quote(), requested.itemIds(),
             requested.shippingAddress(), requested.stockReservationId(), requested.paymentDueAt(), SHIPPED_AT, DELIVERED_AT, null, null);
-        assertThatThrownBy(() -> unsaved.settleReturn(ReturnOutcome.DELIVERED)).isInstanceOf(OrderStatusTransitionException.class);
+        assertThatThrownBy(() -> unsaved.settleReturn(ReturnOutcome.DELIVERED, SETTLED_AT, GRACE)).isInstanceOf(OrderStatusTransitionException.class);
     }
 
     @Test
@@ -635,7 +645,8 @@ class OrderTest {
         assertThat(AdminStatusChangePolicy.decide(requested, OrderStatus.DELIVERED)).isEqualTo(AdminStatusChangePolicy.Decision.NOT_MANUAL);
         assertThat(AdminStatusChangePolicy.decide(requested, OrderStatus.RETURNED)).isEqualTo(AdminStatusChangePolicy.Decision.NOT_MANUAL);
         assertThat(AdminStatusChangePolicy.manualTargets(requested)).isEmpty();
-        assertThat(requested.autoConfirmPurchase(DELIVERED_AT.plusSeconds(1))).as("반품 요청 중에는 자동 구매 확정하지 않는다").isSameAs(requested);
+        assertThat(requested.autoConfirmPurchase(DELIVERED_AT.plusSeconds(1), DELIVERED_AT.plusSeconds(1))).as("반품 요청 중에는 자동 구매 확정하지 않는다")
+            .isSameAs(requested);
     }
 
     private static Order returnRequested() {

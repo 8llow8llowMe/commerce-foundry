@@ -15,9 +15,11 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusTransitionException;
 import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy;
+import com.commercefoundry.global.properties.OrderAutoConfirmationProperties;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.Objects;
@@ -58,6 +60,8 @@ public class OrderCancellationProcessor {
     private final OrderCancellationProperties properties;
     private final SnowflakeIdGenerator snowflakeIdGenerator;
     private final Clock clock;
+    /** 반품 일부 환불 정리로 배송 완료에 돌아갈 때 자동 구매 확정 기한(재접수 유예, #722)의 산식 값. */
+    private final OrderAutoConfirmationProperties autoConfirmationProperties;
 
     /**
      * 접수(tx1) — 주문 행을 잠그고 소유 · 상태를 본 뒤 환불 대기 클레임 · 취소 요청 상태 · 고객 이력을 한 커밋으로 남긴다. 다음 시도 시각은 {@code now + lease} 라
@@ -324,10 +328,12 @@ public class OrderCancellationProcessor {
      * <p>클레임 REFUNDED(재고로 되돌리지 않는 반품은 바로 COMPLETED) → 판정 입력(잠금 뒤 읽은 이 주문의 클레임 목록에 이 행의 갱신 결과를 바꿔 넣은 것 —
      * {@link ReturnRefundPolicy#outcome(Order, List, Claim)} 가 바꿔 넣는다) → {@link Order#settleReturn} → 바뀌었으면 {@code SERVICE} 이력
      * ({@link OrderStatusHistory#RETURN_REFUNDED})까지 한 커밋이다. 주문이 반품 요청이 아니거나 정리 판정이 불가능하면(데이터 이상 — 잠금 규칙상 도달하지 않는다)
-     * 재고를 건드리지 않고 RESTORATION_FAILED({@link #ORDER_STATUS_UNEXPECTED})로 닫는다.
+     * 재고를 건드리지 않고 RESTORATION_FAILED({@link #ORDER_STATUS_UNEXPECTED})로 닫는다. 일부 환불로 배송 완료에 돌아가면 같은 저장에서 자동 구매 확정 기한을
+     * 이 반영 시각 기준으로 다시 정한다(재접수 유예, #722).
      */
     private Claim applyReturnRefunded(Claim claim, Order order) {
-        Claim refunded = claim.markConfirmedRefund(clock.instant().plus(properties.retry().lease()));
+        Instant now = clock.instant();
+        Claim refunded = claim.markConfirmedRefund(now.plus(properties.retry().lease()));
         Claim recorded = refunded.requiresRestoration() ? refunded : refunded.complete();
         ReturnRefundPolicy.ReturnOutcome outcome = null;
         if (order.status() == OrderStatus.RETURN_REQUESTED) {
@@ -346,7 +352,7 @@ public class OrderCancellationProcessor {
             return saveFailure(refunded.failRestoration(ORDER_STATUS_UNEXPECTED));
         }
         Claim saved = claimRepositoryPort.update(recorded);
-        Order settled = order.settleReturn(outcome);
+        Order settled = order.settleReturn(outcome, now, autoConfirmationProperties.reapplyGrace());
         if (settled.status() != order.status()) {
             orderRepositoryPort.saveStatusChange(settled,
                 OrderStatusHistory.changedByService(snowflakeIdGenerator.generateId(), order, settled, OrderStatusHistory.RETURN_REFUNDED));

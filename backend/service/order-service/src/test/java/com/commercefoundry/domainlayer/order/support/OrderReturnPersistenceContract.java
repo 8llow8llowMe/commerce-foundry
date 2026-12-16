@@ -93,7 +93,7 @@ public abstract class OrderReturnPersistenceContract {
         assertThat(count("claim", order.id())).isEqualTo(2);
         assertThat(count("order_status_history", order.id())).isEqualTo(2);
         error(() -> facade.request(7, order.id(), UUID.randomUUID(), command(order, 1)), OrderErrorCode.RETURN_QUANTITY_EXCEEDED);
-        assertThat(orders.findDueForConfirmation(NOW, 1000)).extracting(row -> row.orderId()).doesNotContain(order.id());
+        assertThat(orders.findDueForConfirmation(NOW, NOW, 1000)).extracting(row -> row.orderId()).doesNotContain(order.id());
     }
 
     @Test

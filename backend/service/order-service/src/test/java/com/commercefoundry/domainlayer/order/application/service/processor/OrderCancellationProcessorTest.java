@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.order.application.service.processor;
 
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.address;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.autoConfirmation;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domesticQuote;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.krw;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
@@ -69,7 +70,7 @@ class OrderCancellationProcessorTest {
         var retry = new OrderCancellationProperties.Retry(paidCancellationOpen, Duration.ofMinutes(1), 50, MAX_ATTEMPTS, Duration.ofMinutes(1),
             Duration.ofHours(1), Duration.ofMinutes(2));
         return new OrderCancellationProcessor(orders, claims, payments, new OrderCancellationProperties(allowWhileMaking, retry), ids,
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            Clock.fixed(NOW, ZoneOffset.UTC), autoConfirmation());
     }
 
     @BeforeEach

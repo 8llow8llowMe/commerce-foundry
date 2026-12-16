@@ -27,6 +27,7 @@ import com.commercefoundry.domainlayer.order.application.service.processor.Order
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderPartialCancellationProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderReturnProcessor;
 import com.commercefoundry.global.config.OrderServiceFeaturesConfig;
+import com.commercefoundry.global.properties.OrderAutoConfirmationProperties;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
@@ -74,6 +75,12 @@ public class OrderReturnTestConfig {
     @Bean
     Clock clock() {
         return Clock.systemUTC();
+    }
+
+    /** 반품 정리의 재접수 유예 산식 값(#722) — 기본값이다. 이 컨텍스트에는 자동 구매 확정 스케줄러 빈이 없다. */
+    @Bean
+    OrderAutoConfirmationProperties orderAutoConfirmationProperties() {
+        return OrderFixtures.autoConfirmation();
     }
 
     @Bean
