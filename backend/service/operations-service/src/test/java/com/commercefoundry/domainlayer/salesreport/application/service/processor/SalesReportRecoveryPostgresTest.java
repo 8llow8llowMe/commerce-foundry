@@ -241,8 +241,21 @@ class SalesReportRecoveryPostgresTest {
             }
         );
         assertThat(readyAlertCount()).isEqualTo(previousAlerts);
+        var original = store.findForJobResult(scheduled.id(), outcome.resultJson()).orElseThrow();
+        var detail = reports.getReport(reportId);
+        var list = reports.getReports(SalesReportPeriodUnit.DAILY, 0, 20);
+        assertThat(detail.aiSummary()).isNull();
 
         assertThat(results.succeed(scheduled.id(), scheduled.workerId(), scheduled.attempt(), outcome.resultJson())).isTrue();
+
+        assertThat(jdbc.queryForObject("""
+            select count(*) from operations.job where type = ? and dedup_key = ?
+            """, Long.class, SalesReportSummaryProcessor.TYPE, SalesReportSummaryProcessor.dedupKey(scheduled.id()))).isZero();
+        assertThat(store.findForJobResult(scheduled.id(), outcome.resultJson())).contains(original);
+        assertThat(reports.getReport(reportId)).isEqualTo(detail);
+        assertThat(reports.getReports(SalesReportPeriodUnit.DAILY, 0, 20)).isEqualTo(list);
+        assertThat(jobAdmin.getJob(scheduled.id(), 7L, Set.of(AdminPermission.REPORT_READ)).salesReportId())
+            .isEqualTo(Long.toString(reportId));
 
         verify(orders).summarize(from.toString(), to.toString());
         verify(payments).summarize(from.toString(), to.toString());
