@@ -27,8 +27,11 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 운영자 AI 답변 피드백 어드민 흐름(#472) — 등록 → 개선 목록(AI 메시지 본문 벌크 조회) → 사유별 집계를 실제 저장소로 잇는다. H2 · PostgreSQL 에서 같이 본다.
@@ -50,6 +53,7 @@ abstract class CsMessageFeedbackAdminFlowPersistenceContract {
 
     @Autowired CsMessageFeedbackAdminUseCase useCase;
     @Autowired DataSource dataSource;
+    @Autowired PlatformTransactionManager transactionManager;
     private JdbcTemplate jdbc;
 
     @TestConfiguration
@@ -122,6 +126,34 @@ abstract class CsMessageFeedbackAdminFlowPersistenceContract {
                 .isInstanceOfSatisfying(ConversationException.class,
                     error -> assertThat(error.getErrorCode()).isEqualTo(ConversationErrorCode.CS_MESSAGE_FEEDBACK_TARGET_NOT_FOUND));
         }
+        assertThat(jdbc.queryForObject("select count(*) from support.support_cs_message_feedback", Long.class)).isZero();
+    }
+
+    @Test
+    void aFeedbackRowPointingAtACustomerMessageNeverExposesItsContent() {
+        // 등록 API 는 막지만 직접 적재 · 이관 행이 고객 메시지를 가리킬 수 있다 — 목록의 마지막 방어선은 실제 저장소의 작성자(AI) 조건이다
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
+        jdbc.update("""
+            insert into support.support_cs_message_feedback
+              (id, created_at, updated_at, conversation_id, masked_memo, message_id, reason, reviewer_member_id)
+            values (?, ?, ?, ?, null, ?, 'WRONG_ANSWER', ?)
+            """, 6_001L, now, now, CONVERSATION, CUSTOMER_MESSAGE, REVIEWER);
+
+        LocalDate today = LocalDate.now(SEOUL);
+        var page = useCase.readImprovements(today.minusDays(1), today.plusDays(1), 10, null);
+
+        assertThat(page.items()).singleElement().satisfies(item -> {
+            assertThat(item.messageId()).isEqualTo(String.valueOf(CUSTOMER_MESSAGE));
+            assertThat(item.messageContent()).isNull();
+        });
+    }
+
+    @Test
+    void registrationRefusesToJoinAnOuterTransaction() {
+        // 유일 위반 뒤 재판정은 롤백이 끝난 새 트랜잭션이어야 한다 — 바깥 트랜잭션에 합류하면 rollback-only 안에서 다시 읽게 된다
+        assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status ->
+            useCase.create(CONVERSATION, AI_MESSAGE, REVIEWER, CsMessageFeedbackReason.WRONG_ANSWER, null)))
+            .isInstanceOf(IllegalTransactionStateException.class);
         assertThat(jdbc.queryForObject("select count(*) from support.support_cs_message_feedback", Long.class)).isZero();
     }
 

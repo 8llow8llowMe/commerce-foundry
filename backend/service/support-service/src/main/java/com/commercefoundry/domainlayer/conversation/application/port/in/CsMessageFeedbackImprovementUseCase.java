@@ -5,8 +5,9 @@ import com.commercefoundry.domainlayer.conversation.application.model.CsMessageF
 import java.time.Instant;
 
 /**
- * 운영자 피드백 개선 목록의 support 내부 조회 계약(#472). 공개 어드민 API · 인가 · 목록 모양(D1)은 이 계약 밖이다 — 진입 어댑터가
- * 운영자 권한을 먼저 확인한다.
+ * 운영자 피드백 개선 목록의 support 내부 조회 계약(#472). 진입 어댑터가 연결돼 있지 않다 — 어드민 API 는 {@link CsMessageFeedbackAdminUseCase} 가
+ * AI 본문 벌크 조회 · 서울 날짜 검증(400 {@code SUPPORT_127}) · 불투명 커서(400 {@code SUPPORT_129})를 더해 같은 Processor 를 직접 부른다.
+ * 이 계약은 시각 경계 그대로 읽는 내부 호출자용으로 남긴다.
  */
 public interface CsMessageFeedbackImprovementUseCase {
 

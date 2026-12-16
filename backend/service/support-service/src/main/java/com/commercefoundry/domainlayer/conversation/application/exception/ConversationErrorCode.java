@@ -25,7 +25,7 @@ public enum ConversationErrorCode {
     // AI 메시지 피드백(#472) — 대상이 그 대화의 AI 메시지가 아님. 대화 없음 · 메시지 없음 · AI 가 아님 · 다른 대화를 구분하지 않는다(어드민 화면 문구라 업무 언어)
     CS_MESSAGE_FEEDBACK_TARGET_NOT_FOUND("SUPPORT_030", "피드백할 AI 답변을 이 대화에서 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     // AI 메시지 피드백(#472) — 같은 메시지 · 같은 운영자 행이 이미 있고 사유 · 메모가 다름(동시 삽입의 패자 포함). SUPPORT_013 과 달리 낙관 재시도 대상이 아니다.
-    CS_MESSAGE_FEEDBACK_CONFLICT("SUPPORT_031", "Feedback for this message already exists.", HttpStatus.CONFLICT),
+    CS_MESSAGE_FEEDBACK_CONFLICT("SUPPORT_031", "이 답변에 다른 사유나 메모로 남긴 피드백이 이미 있습니다.", HttpStatus.CONFLICT),
     ASSIGNMENT_AUTH_UNAVAILABLE("SUPPORT_503", "운영자 배정 자격을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     INVALID_REQUEST("SUPPORT_100", "Invalid request.", HttpStatus.BAD_REQUEST),
     INVALID_OWNER("SUPPORT_110", "Conversation owner must be a positive identifier.", HttpStatus.BAD_REQUEST),
