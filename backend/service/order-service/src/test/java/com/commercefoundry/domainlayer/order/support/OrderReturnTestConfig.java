@@ -20,6 +20,7 @@ import com.commercefoundry.domainlayer.order.application.service.OrderHistoryWeb
 import com.commercefoundry.domainlayer.order.application.service.OrderPartialCancellationWebFacade;
 import com.commercefoundry.domainlayer.order.application.service.OrderReturnWebFacade;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminRecoveryProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.OrderAutoConfirmationProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderClaimHistoryProcessor;
@@ -45,7 +46,8 @@ import org.springframework.context.annotation.Import;
     OrderReturnProcessor.class, OrderReturnWebFacade.class, OrderReturnWebPresenter.class, OrderHistoryProcessor.class, OrderClaimHistoryProcessor.class,
     OrderPaymentRepositoryAdapter.class, OrderPaymentMapperImpl.class, OrderCancellationProcessor.class, OrderCancellationPipelineProcessor.class,
     OrderHistoryWebFacade.class, OrderHistoryWebPresenter.class, OrderQuoteWebPresenter.class, ClaimAdminRecoveryProcessor.class,
-    ClaimDecisionHistoryAdapter.class, CancellationMetricsAdapter.class, OrderPartialCancellationProcessor.class, OrderPartialCancellationWebFacade.class, OrderPartialCancellationWebPresenter.class})
+    ClaimDecisionHistoryAdapter.class, CancellationMetricsAdapter.class, OrderPartialCancellationProcessor.class, OrderPartialCancellationWebFacade.class,
+    OrderPartialCancellationWebPresenter.class, OrderAutoConfirmationProcessor.class})
 public class OrderReturnTestConfig {
     @Bean
     SnowflakeIdGenerator snowflakeIdGenerator() {
@@ -77,7 +79,7 @@ public class OrderReturnTestConfig {
         return Clock.systemUTC();
     }
 
-    /** 반품 정리의 재접수 유예 산식 값(#722) — 기본값이다. 이 컨텍스트에는 자동 구매 확정 스케줄러 빈이 없다. */
+    /** 반품 정리의 재접수 유예 산식 값(#722) — 기본값이다. 이 컨텍스트에는 자동 구매 확정 스케줄러 빈이 없고, 건별 확정(Processor)만 경합 시험에 쓴다. */
     @Bean
     OrderAutoConfirmationProperties orderAutoConfirmationProperties() {
         return OrderFixtures.autoConfirmation();

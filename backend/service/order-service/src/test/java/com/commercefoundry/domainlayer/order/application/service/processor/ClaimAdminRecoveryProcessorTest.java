@@ -23,6 +23,7 @@ import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
+import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy;
 import com.commercefoundry.domainlayer.order.domain.model.StatusChangedBy;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -288,6 +289,52 @@ class ClaimAdminRecoveryProcessorTest {
 
         assertThat(processor(true).confirmRefund(2, 4, REASON, 9).status()).isEqualTo(Claim.Status.REFUNDED);
         verify(orders, never()).saveStatusChange(any(), any());
+    }
+
+    @ParameterizedTest(name = "배송 완료 {0}일 뒤 확정 → 기한 = 확정 시각 + {1}일")
+    @CsvSource({"10, 7", "35, 2"})
+    @DisplayName("수동 환불 확정 — 반품 일부 정리로 주문이 배송 완료로 돌아가면 자동 구매 확정 기한을 확정 시각(lease 를 더하기 전) 기준으로 같은 저장에 싣는다 (#722)")
+    void confirmRefundOfPartialReturnStoresAutoConfirmDue(long deliveredDaysAgo, long dueDaysFromNow) {
+        // 기한 = max(배송 완료 + 7일, min(확정 시각 + 유예 7일, 배송 완료 + 상한 37일)) — 10일 전 배송은 유예가 이기고, 35일 전 배송은 상한으로 잘린다.
+        // 유예 분기는 정리 시각이 그대로 드러나 확정 시각 대신 다음 시도 시각(now + lease)을 넘기면 실패한다
+        Instant deliveredAt = NOW.minus(Duration.ofDays(deliveredDaysAgo));
+        Order order = returnRequestedOrder(deliveredAt);
+        Claim failed = rejectedReturnRefund(order);
+        when(claims.findById(2L)).thenReturn(Optional.of(failed));
+        when(claims.findAllByOrderId(1L)).thenReturn(List.of(failed));
+        org.mockito.Mockito.doAnswer(invocation -> invocation.getArgument(0)).when(claims).update(any());
+
+        Claim refunded = processor(true).confirmRefund(2, 4, REASON, 9);
+
+        assertThat(refunded.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(refunded.nextAttemptAt()).isEqualTo(NOW.plus(LEASE));
+        ArgumentCaptor<Order> changed = ArgumentCaptor.forClass(Order.class);
+        ArgumentCaptor<OrderStatusHistory> history = ArgumentCaptor.forClass(OrderStatusHistory.class);
+        verify(orders).saveStatusChange(changed.capture(), history.capture());
+        assertThat(changed.getValue().status()).isEqualTo(OrderStatus.DELIVERED);
+        assertThat(changed.getValue().deliveredAt()).isEqualTo(deliveredAt);
+        assertThat(changed.getValue().autoConfirmDueAt()).isEqualTo(NOW.plus(Duration.ofDays(dueDaysFromNow)));
+        assertThat(history.getValue()).extracting(OrderStatusHistory::changedByType, OrderStatusHistory::reason)
+            .containsExactly(StatusChangedBy.ADMIN, REASON);
+    }
+
+    /** 두 항목 주문의 반품 요청 — 두 번째 항목만 반품하면 일부 반품이다. */
+    private Order returnRequestedOrder(Instant deliveredAt) {
+        Order placed = Order.place(1, 7, domesticQuote(quoteLine(101, 1_000, 1), quoteLine(102, 2_000, 1)), new AtomicLong(10)::incrementAndGet,
+            address("KR"), 99, NOW);
+        Order order = new Order(1, placed.memberId(), OrderStatus.RETURN_REQUESTED, placed.quote(), placed.itemIds(), placed.shippingAddress(),
+            placed.stockReservationId(), placed.paymentDueAt(), deliveredAt.minus(Duration.ofDays(1)), deliveredAt, NOW, 6L);
+        when(orders.findById(1L)).thenReturn(Optional.of(order));
+        when(orders.findByIdForUpdate(1L)).thenReturn(Optional.of(order));
+        return order;
+    }
+
+    /** 결제사가 거절한(PAYMENT_017) 승인 반품의 환불 — 두 번째 항목 1개, 판매자 귀책 · 재고로 되돌림. 거절은 다시 시도 기한과 무관하게 수동 확정 대상이다. */
+    private static Claim rejectedReturnRefund(Order order) {
+        ClaimItem item = new ClaimItem(3, order.itemIds().get(1), 1, ClaimItem.Reason.DEFECTIVE);
+        return new Claim(2, order.id(), UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REFUND_FAILED, krw(2_000), 77L, 5, null, "PAYMENT_017", null,
+            new Claim.ReturnApproval(ReturnRefundPolicy.Fault.SELLER, true, krw(0), 23L, NOW.minus(Duration.ofDays(1))), List.of(item),
+            NOW.minus(Duration.ofDays(2)), 4L);
     }
 
     @ParameterizedTest

@@ -30,8 +30,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * 직전 운영 형태(동결 7c5c0a6f 스냅숏 + C2b ALTER = develop 84eee730 의 스냅숏)에 반품 행을 넣고 1단계 {@code ddl/claim-cancellation.sql} →
  * 이전 앱 모양의 INSERT(attempt_count 생략) → 2단계 {@code ddl/claim-cancellation-cleanup.sql} → #17 A1 {@code ddl/claim-admin-decision.sql} →
- * #17 B1 {@code ddl/claim-return-approval.sql} → #17 B2c {@code ddl/claim-return-fault.sql} 을 적용한 뒤 엔티티 검증({@code validate})이 통과하고,
- * claim · claim_item 의 열 · 제약 · 인덱스 · 코멘트가 새 스냅숏({@code ddl/order-schema.sql})으로 만든 DB 와 같은지 본다.
+ * #17 B1 {@code ddl/claim-return-approval.sql} → #17 B2c {@code ddl/claim-return-fault.sql} → … → #722 {@code ddl/order-return-reapply-grace.sql} 을 적용한 뒤
+ * 엔티티 검증({@code validate})이 통과하고, claim · claim_item · claim_decision · orders 의 열 · 제약 · 인덱스 · 코멘트가 새 스냅숏({@code ddl/order-schema.sql})으로
+ * 만든 DB 와 같은지 본다.
  */
 @DataJpaTest
 @Testcontainers
@@ -44,6 +45,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class ClaimCancellationSchemaUpgradePostgresTest {
     private static final long LEGACY_CLAIM_ID = 11L;
     private static final long ROLLING_CLAIM_ID = 14L;
+    private static final long LEGACY_ORDER_ID = 31L;
+    private static final long ROLLING_ORDER_ID = 32L;
+    private static final String SHAPE_TABLES = "'claim', 'claim_item', 'claim_decision', 'orders'";
 
     @Container @ServiceConnection
     static final PostgreSQLContainer POSTGRES = upgradedDatabase();
@@ -88,6 +92,12 @@ class ClaimCancellationSchemaUpgradePostgresTest {
             run(source, "ddl/cart-abandonment-state.sql");
             run(source, "ddl/cart-abandonment-checkout-invalidation.sql");
             run(source, "ddl/claim-decision.sql");
+            // #722 — 칸이 생기기 전 주문은 기한 없이(null) 남는다(소급 없음)
+            insertOrderWithoutDue(jdbc, LEGACY_ORDER_ID);
+            run(source, "ddl/order-return-reapply-grace.sql");
+            // 롤링 · 롤백 중 기한 칸을 모르는 이전 앱의 주문 INSERT · UPDATE 도 그대로 받는다
+            insertOrderWithoutDue(jdbc, ROLLING_ORDER_ID);
+            jdbc.update("update orders.orders set status = 'RETURN_REQUESTED', version = version + 1, updated_at = now() where id = ?", LEGACY_ORDER_ID);
             jdbc.execute("create database fresh");
             run(new DriverManagerDataSource(database.getJdbcUrl().replace("/" + database.getDatabaseName(), "/fresh"), database.getUsername(),
                 database.getPassword()), "ddl/order-schema.sql");
@@ -96,6 +106,15 @@ class ClaimCancellationSchemaUpgradePostgresTest {
             database.stop();
             throw failure;
         }
+    }
+
+    /** #722 이전 앱 모양의 국내 배송 완료 주문 INSERT — 기한 칸({@code auto_confirm_due_at})을 모른다. */
+    private static void insertOrderWithoutDue(JdbcTemplate jdbc, long id) {
+        jdbc.update("insert into orders.orders (id, member_id, status, items_amount, items_currency, shipping_base_fee_amount, shipping_base_fee_currency, "
+            + "shipping_remote_area_surcharge_amount, shipping_remote_area_surcharge_currency, shipping_fee_amount, shipping_fee_currency, "
+            + "shipping_free_shipping_applied, shipping_policy_version, shipping_scope, total_amount, total_currency, stock_reservation_id, payment_due_at, "
+            + "shipped_at, delivered_at, version, created_at, updated_at) values (?, 7, 'DELIVERED', 10000, 'KRW', 3000, 'KRW', 0, 'KRW', 3000, 'KRW', false, 1, "
+            + "'DOMESTIC', 13000, 'KRW', ?, now(), now(), now(), 0, now(), now())", id, id + 1_000);
     }
 
     private static void run(DataSource source, String script) {
@@ -113,21 +132,21 @@ class ClaimCancellationSchemaUpgradePostgresTest {
         return jdbc.queryForList("""
             select 'column' as kind, table_name || '.' || column_name as name,
                    data_type || coalesce('(' || character_maximum_length || ')', '') || ' ' || is_nullable || ' ' || coalesce(column_default, '') as definition
-              from information_schema.columns where table_schema = 'orders' and table_name in ('claim', 'claim_item', 'claim_decision')
+              from information_schema.columns where table_schema = 'orders' and table_name in (%1$s)
             union all
             select 'constraint', rel.relname || '.' || con.conname, pg_get_constraintdef(con.oid)
               from pg_constraint con join pg_class rel on rel.oid = con.conrelid join pg_namespace ns on ns.oid = rel.relnamespace
-             where ns.nspname = 'orders' and rel.relname in ('claim', 'claim_item', 'claim_decision')
+             where ns.nspname = 'orders' and rel.relname in (%1$s)
             union all
-            select 'index', tablename || '.' || indexname, indexdef from pg_indexes where schemaname = 'orders' and tablename in ('claim', 'claim_item', 'claim_decision')
+            select 'index', tablename || '.' || indexname, indexdef from pg_indexes where schemaname = 'orders' and tablename in (%1$s)
             union all
             select 'comment', c.table_name || '.' || c.column_name, col_description(('orders.' || c.table_name)::regclass, c.ordinal_position)
-              from information_schema.columns c where c.table_schema = 'orders' and c.table_name in ('claim', 'claim_item', 'claim_decision')
+              from information_schema.columns c where c.table_schema = 'orders' and c.table_name in (%1$s)
             union all
             select 'comment', relname, obj_description(oid, 'pg_class') from pg_class
-             where relnamespace = 'orders'::regnamespace and relname in ('claim', 'claim_item', 'claim_decision')
+             where relnamespace = 'orders'::regnamespace and relname in (%1$s)
             order by 1, 2
-            """);
+            """.formatted(SHAPE_TABLES));
     }
 
     @Test
@@ -147,6 +166,18 @@ class ClaimCancellationSchemaUpgradePostgresTest {
         assertThatThrownBy(() -> jdbc.update("insert into orders.claim (id, order_id, request_key, type, status, version, created_at, updated_at) "
             + "values (15, 102, ?, 'RETURN', 'REQUESTED', 0, now(), now())", UUID.randomUUID()))
             .as("2단계 뒤에는 기본값이 없다(스냅숏과 같다)").isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void reapplyGraceMigrationKeepsOrdersWithoutDueAndAcceptsOldAppWrites() {
+        // #722 — 칸 추가 전 행 · 이전 앱 INSERT 는 기한 없이(null) 남고, 이전 앱 UPDATE 도 통과한다
+        assertThat(jdbc.queryForList("select status from orders.orders where id in (?, ?) and auto_confirm_due_at is null order by id", String.class,
+            LEGACY_ORDER_ID, ROLLING_ORDER_ID)).containsExactly("RETURN_REQUESTED", "DELIVERED");
+        // 새 앱이 채운 기한(마이크로초)은 이 칸을 모르는 이전 앱의 UPDATE 가 덮지 않는다
+        jdbc.update("update orders.orders set auto_confirm_due_at = timestamptz '2026-12-01 00:00:00.123456+00' where id = ?", ROLLING_ORDER_ID);
+        jdbc.update("update orders.orders set status = 'PURCHASE_CONFIRMED', version = version + 1, updated_at = now() where id = ?", ROLLING_ORDER_ID);
+        assertThat(jdbc.queryForObject("select auto_confirm_due_at = timestamptz '2026-12-01 00:00:00.123456+00' from orders.orders where id = ?", Boolean.class,
+            ROLLING_ORDER_ID)).isTrue();
     }
 
     @Test

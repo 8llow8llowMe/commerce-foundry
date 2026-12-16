@@ -74,7 +74,9 @@ class OrderPaymentSchemaUpgradePostgresTest {
             abandonedConfirmation.execute(source);
             var latestFixtures = new ResourceDatabasePopulator(new ClassPathResource("ddl/manual-refund-reconciliation.sql"),
                 new ClassPathResource("ddl/cart-abandonment-state.sql"),
-                new ClassPathResource("ddl/cart-abandonment-checkout-invalidation.sql"), new ClassPathResource("ddl/claim-decision.sql"));
+                new ClassPathResource("ddl/cart-abandonment-checkout-invalidation.sql"), new ClassPathResource("ddl/claim-decision.sql"),
+                // #722 — 주문의 자동 구매 확정 기한 칸. 현재 매핑 전체를 validate 하므로 마지막 운영 스크립트까지 적용한다
+                new ClassPathResource("ddl/order-return-reapply-grace.sql"));
             latestFixtures.setSqlScriptEncoding("UTF-8");
             latestFixtures.execute(source);
             return database;

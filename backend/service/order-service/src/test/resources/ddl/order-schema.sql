@@ -912,7 +912,7 @@
         '수정 시각';
 
     comment on column orders.orders.auto_confirm_due_at is
-        '자동 구매 확정 기한 (#722). 반품 정리로 배송 완료에 돌아올 때만 채운다. null 이면 배송 완료 시각 + 기본 기간만 본다';
+        '자동 구매 확정 기한 (#722). 반품 정리로 배송 완료에 돌아올 때 채운다. 배송 완료 상태에서만 쓰고 다른 상태에서는 마지막 값이 남는다. null 이면 배송 완료 시각 + 기본 기간만 본다';
 
     comment on column orders.orders.delivered_at is
         '배송 완료 시각 (자동 구매 확정 기준, #18). 배송 완료 전이면 null';

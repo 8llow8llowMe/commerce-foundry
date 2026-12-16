@@ -31,6 +31,7 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderCancelReason;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
+import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy;
 import com.commercefoundry.domainlayer.order.domain.model.StatusChangedBy;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -38,6 +39,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
@@ -45,6 +47,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 
@@ -257,6 +260,46 @@ class OrderCancellationProcessorTest {
 
         assertThat(processor(false).recordRefund(unconfirmed, CancellationStepOutcome.done()).status()).isEqualTo(Claim.Status.REFUNDED);
         verify(orders).saveStatusChange(any(), any());
+    }
+
+    @ParameterizedTest(name = "배송 완료 {0}일 뒤 반영 → 기한 = 반영 시각 + {1}일")
+    @CsvSource({"10, 7", "35, 2"})
+    @DisplayName("반품 일부 환불 반영 — 주문이 배송 완료로 돌아가며 자동 구매 확정 기한을 반영 시각(lease 를 더하기 전) 기준으로 같은 저장에 싣는다 (#722)")
+    void partialReturnRefundStoresAutoConfirmDue(long deliveredDaysAgo, long dueDaysFromNow) {
+        // 기한 = max(배송 완료 + 7일, min(반영 시각 + 유예 7일, 배송 완료 + 상한 37일)) — 10일 전 배송은 유예가 이기고, 35일 전 배송은 상한으로 잘린다.
+        // 유예 분기는 정리 시각이 그대로 드러나 반영 시각 대신 다음 시도 시각(now + lease)을 넘기면 실패한다
+        Instant deliveredAt = NOW.minus(Duration.ofDays(deliveredDaysAgo));
+        Order requested = returnRequested(deliveredAt);
+        Claim approved = approvedReturn(requested);
+        when(orders.findByIdForUpdate(requested.id())).thenReturn(Optional.of(requested));
+        when(claims.findAllByOrderId(requested.id())).thenReturn(List.of(approved));
+        org.mockito.Mockito.doAnswer(invocation -> invocation.getArgument(0)).when(claims).update(any());
+
+        Claim refunded = processor(false).recordRefund(approved, CancellationStepOutcome.done());
+
+        assertThat(refunded.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(refunded.nextAttemptAt()).isEqualTo(NOW.plus(Duration.ofMinutes(2)));
+        ArgumentCaptor<Order> saved = ArgumentCaptor.forClass(Order.class);
+        ArgumentCaptor<OrderStatusHistory> history = ArgumentCaptor.forClass(OrderStatusHistory.class);
+        verify(orders).saveStatusChange(saved.capture(), history.capture());
+        assertThat(saved.getValue().status()).isEqualTo(OrderStatus.DELIVERED);
+        assertThat(saved.getValue().deliveredAt()).isEqualTo(deliveredAt);
+        assertThat(saved.getValue().autoConfirmDueAt()).isEqualTo(NOW.plus(Duration.ofDays(dueDaysFromNow)));
+        assertThat(history.getValue().reason()).isEqualTo(OrderStatusHistory.RETURN_REFUNDED);
+    }
+
+    private static Order returnRequested(Instant deliveredAt) {
+        Order placed = order(OrderStatus.PAID);
+        return new Order(placed.id(), MEMBER, OrderStatus.RETURN_REQUESTED, placed.quote(), placed.itemIds(), placed.shippingAddress(),
+            placed.stockReservationId(), placed.paymentDueAt(), deliveredAt.minus(Duration.ofDays(1)), deliveredAt, Instant.EPOCH, 2L);
+    }
+
+    /** 두 번째 항목 1개를 담은 승인 반품(판매자 귀책, 재고로 되돌림) — 환불이 확정되면 일부 반품이라 주문은 배송 완료로 돌아간다. */
+    private static Claim approvedReturn(Order order) {
+        ClaimItem item = new ClaimItem(601L, order.itemIds().get(1), 1, ClaimItem.Reason.DEFECTIVE);
+        return new Claim(600L, order.id(), UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.APPROVED, krw(5_000), PAYMENT, 0, NOW, null, null,
+            new Claim.ReturnApproval(ReturnRefundPolicy.Fault.SELLER, true, krw(0), 23L, NOW.minus(Duration.ofHours(1))), List.of(item),
+            NOW.minus(Duration.ofDays(2)), 3L);
     }
 
     @Test

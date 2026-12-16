@@ -41,6 +41,7 @@ import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -175,7 +176,13 @@ public abstract class ReturnRefundPipelineContract {
 
     @Test
     void partialReturnWithoutRestockCompletesInRecordingAndOrderGoesBackToDelivered() {
-        Order order = order(OrderStatus.RETURN_REQUESTED);
+        // 이 컨텍스트의 시계는 실제 시계다 — 배송 완료를 지금 기준 10일 전으로 옮겨 유예 분기(정리 시각 + 7일 < 배송 완료 + 상한 37일)가 실제로 돌게 한다(#722).
+        // 고정 NOW(2026-11-13)로 두면 시간이 지날수록 상한으로만 잘려 유예 산식을 보지 못한다
+        Order placed = order(OrderStatus.RETURN_REQUESTED);
+        Instant deliveredAt = Instant.now().minus(Duration.ofDays(10)).truncatedTo(ChronoUnit.MICROS);
+        tx().executeWithoutResult(s -> jdbc.update("update orders.orders set delivered_at = ?, version = version + 1 where id = ?", Timestamp.from(deliveredAt),
+            placed.id()));
+        Order order = read(placed.id());
         Claim approved = approve(requestReturn(order, 1, 0), order, 10_000, false, NOW);
         paymentAnswers(PaymentCancelQueryResult.succeeded());
         Instant before = Instant.now();
@@ -190,10 +197,13 @@ public abstract class ReturnRefundPipelineContract {
         verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
         Order settled = read(order.id());
         assertThat(settled.status()).isEqualTo(OrderStatus.DELIVERED);
-        assertThat(settled.deliveredAt()).as("배송 완료 시각은 그대로").isEqualTo(order.deliveredAt());
-        // 일부 환불 정리로 배송 완료에 돌아오면 같은 커밋에서 재접수 유예 기한을 저장한다(#722) — 이 컨텍스트의 시계는 실제 시계라 반영 전후 시각으로 묶는다
+        assertThat(settled.deliveredAt()).as("배송 완료 시각은 그대로").isEqualTo(deliveredAt);
+        // 일부 환불 정리로 배송 완료에 돌아오면 같은 커밋에서 재접수 유예 기한을 저장한다(#722) — 실제 시계라 반영 전후 시각으로 묶는다.
+        // 유예 분기 = 정리 시각 + 7일(마이크로초) — 상한(배송 완료 + 37일)보다 앞이고 기본 기한(배송 완료 + 7일)보다 뒤다
         ReturnReapplyGrace grace = autoConfirmation().reapplyGrace();
-        assertThat(settled.autoConfirmDueAt()).isBetween(grace.dueAt(order.deliveredAt(), before), grace.dueAt(order.deliveredAt(), after));
+        assertThat(settled.autoConfirmDueAt()).isBetween(before.plus(grace.grace()).truncatedTo(ChronoUnit.MICROS), after.plus(grace.grace()))
+            .isBefore(deliveredAt.plus(grace.cap())).isAfter(deliveredAt.plus(grace.confirmationPeriod()));
+        assertThat(settled.autoConfirmDueAt()).isBetween(grace.dueAt(deliveredAt, before), grace.dueAt(deliveredAt, after));
         assertThat(returnHistories(order)).singleElement().satisfies(history -> assertThat(history.get("to_status")).isEqualTo("DELIVERED"));
     }
 
