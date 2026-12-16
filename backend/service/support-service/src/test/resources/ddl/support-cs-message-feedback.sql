@@ -1,6 +1,6 @@
 -- #472 상담 AI 메시지 운영자 피드백 — 운영 · dev 수동 적용 DDL (1회).
 -- 정본은 CsMessageFeedbackEntity 와 스냅숏 ddl/support-schema.sql 이다. 새 테이블 하나만 만들고 기존 support 테이블의 행 · 제약은 바꾸지 않는다.
--- 운영(ddl-auto=none)은 피드백 등록 · 목록 API 를 여는 배포 전에 적용한다 — 지금은 이 테이블을 읽고 쓰는 API 가 없어 테이블이 없어도 기동 · 기존 기능은 그대로다.
+-- 운영(ddl-auto=none)은 피드백 어드민 API 플래그(support.ai-feedback.enabled, 기본 false)를 켜기 전에 적용한다 — 플래그가 꺼져 있으면 이 테이블을 읽고 쓰는 경로가 없어 테이블이 없어도 기동 · 기존 기능은 그대로다.
 -- dev(ddl-auto=update)는 새 앱이 기동하면서 같은 테이블을 만든다. 앱 배포 전에 적용하고, 이미 만들어졌으면 적용하지 않는다(preflight 로 확인).
 -- 적용: psql -v ON_ERROR_STOP=1 -f support-cs-message-feedback.sql. 한 트랜잭션이다 — 실패하면 아무것도 바뀌지 않는다. 성공 뒤 재실행하지 않는다(테이블이 있어 실패한다).
 set client_encoding = 'UTF8';

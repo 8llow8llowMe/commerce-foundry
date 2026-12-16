@@ -14,6 +14,11 @@ public final class ConversationValidationMessage {
     public static final String ASSIGNEE_MEMBER_ID = "SUPPORT_121:담당 운영자 아이디는 양의 정수 문자열이어야 합니다.";
     public static final String WAIT_RANGE = "SUPPORT_122:상담원 대기 상태에서 기준 시각과 올바른 대기 시간 범위를 입력해 주세요.";
 
+    // AI 메시지 피드백 어드민 API(#472). 123 · 124 는 상담 지표가 쓴다. 127(기간) · 129(커서)는 파싱 뒤 판정이라 ConversationErrorCode 로만 낸다
+    public static final String FEEDBACK_REASON = "SUPPORT_125:피드백 사유는 WRONG_ANSWER, NO_EVIDENCE, POLICY_VIOLATION 중 하나를 골라야 합니다.";
+    public static final String FEEDBACK_MEMO = "SUPPORT_126:메모는 1000자 이하로, 개인정보를 가린 뒤 500자 이하여야 합니다.";
+    public static final String FEEDBACK_PAGE_SIZE = "SUPPORT_128:페이지 크기는 1부터 100입니다.";
+
     private ConversationValidationMessage() {
     }
 }

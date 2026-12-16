@@ -549,7 +549,7 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 결과 한 건은 피드백·대화·메시지 아이디, 사유, 저장 시 마스킹한 메모, 작성 시각이다. 작성 운영자 식별자는 싣지 않는다. 개선 목록은 답변·근거·정책 수정의 입력이며 표시자 추적은 감사 로그가 담당한다. 결과의 문자열 표현에는 메모를 넣지 않는다.
 
-시각은 UTC `0001-01-01T00:00:00Z`부터 `9999-12-31T23:59:59.999999Z`까지이고 `from < to`여야 한다. 기간 상한은 두지 않는다. 시각 범위·기간 순서·페이지 크기·커서(아이디 양수, 마이크로초 정밀도, 기간 안의 작성 시각) 위반은 저장소 조회 전에 400 `SUPPORT_100`이다. 어드민 공개 경로·권한·사유 필터·목록 모양(D1)과 등록 API는 후속 범위이며 이 조회는 아직 어떤 진입점에도 연결되지 않았다.
+시각은 UTC `0001-01-01T00:00:00Z`부터 `9999-12-31T23:59:59.999999Z`까지이고 `from < to`여야 한다. 기간 상한은 두지 않는다. 시각 범위·기간 순서·페이지 크기·커서(아이디 양수, 마이크로초 정밀도, 기간 안의 작성 시각) 위반은 저장소 조회 전에 400 `SUPPORT_100`이다. 어드민 공개 경로는 아래 [운영자 피드백 어드민 API](#운영자-피드백-어드민-api-472)의 개선 목록이며, 어드민 경로는 이 조회를 서울 날짜로 감싸고 AI 메시지 본문을 붙인다. 사유 필터는 후속 범위다.
 
 ### 운영자 피드백 사유별 집계 읽기
 
@@ -557,9 +557,27 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 결과는 입력 그대로의 `from`, `to`와 `reasons`, 전체 `feedbackCount`, 전체 `flaggedMessageCount`다. `reasons`는 `CsMessageFeedbackReason`의 모든 값을 선언 순서(`WRONG_ANSWER`, `NO_EVIDENCE`, `POLICY_VIOLATION`)로 항상 담고, 기간 안에 행이 없는 사유도 0으로 명시한다. 항목마다 `feedbackCount`는 그 사유의 피드백 행 수, 즉 운영자 표시 수다. 같은 메시지를 운영자 둘이 표시하면 2다. `flaggedMessageCount`는 그 사유로 표시된 서로 다른 메시지 수다. 전체 `feedbackCount`는 행 합계이고, 전체 `flaggedMessageCount`는 사유와 무관하게 센 서로 다른 메시지 수다. 한 메시지가 운영자별로 다른 사유를 받을 수 있어 사유별 `flaggedMessageCount`의 합보다 작을 수 있다. 메모, 운영자·대화·메시지 식별자는 싣지 않는다.
 
-지표의 "잘못된 안내"가 `WRONG_ANSWER`만인지 `NO_EVIDENCE`를 포함하는지, 공개 값이 운영자 표시 수(행)인지 메시지 수인지는 미확정이다. 행 기준이면 사유별 `feedbackCount`를 더해 얻을 수 있다. 여러 사유의 합집합 메시지 수는 이 결과로 구할 수 없으므로, 메시지 기준으로 정하면 사유 집합을 받는 집계를 후속으로 둔다.
+지표 해석(#472 PR-A 결정): "잘못된 안내"는 `WRONG_ANSWER` 행만 뜻하고 `NO_EVIDENCE`(근거 없음)는 따로 본다. 대표값은 운영자 표시 수(행)가 아니라 서로 다른 메시지 수(`flaggedMessageCount`)이고, 행 수는 `feedbackCount`로 함께 낸다. 여러 사유의 합집합 메시지 수는 이 결과로 구할 수 없다 — 필요해지면 사유 집합을 받는 집계를 후속으로 둔다.
 
-시각 범위·기간 순서 규칙과 오류는 개선 목록과 같다. UTC `0001-01-01T00:00:00Z`부터 `9999-12-31T23:59:59.999999Z`까지이고 `from < to`여야 하며 기간 상한은 없다. 위반과 빈 값은 저장소 조회 전에 400 `SUPPORT_100`이다. 저장 시각이 마이크로초라 두 경계를 마이크로초로 올림해 비교한다. 어드민 공개 경로·권한·응답 모양은 후속 범위이며 이 조회는 아직 어떤 진입점에도 연결되지 않았다.
+시각 범위·기간 순서 규칙과 오류는 개선 목록과 같다. UTC `0001-01-01T00:00:00Z`부터 `9999-12-31T23:59:59.999999Z`까지이고 `from < to`여야 하며 기간 상한은 없다. 위반과 빈 값은 저장소 조회 전에 400 `SUPPORT_100`이다. 저장 시각이 마이크로초라 두 경계를 마이크로초로 올림해 비교한다. 어드민 공개 경로는 아래 [운영자 피드백 어드민 API](#운영자-피드백-어드민-api-472)의 사유별 집계다.
+
+### 운영자 피드백 어드민 API (#472)
+
+세 경로는 `CsMessageFeedbackAdminController` 하나에 있고 **`support.ai-feedback.enabled`(환경 변수 `SUPPORT_AI_FEEDBACK_ENABLED`, 기본 `false`)가 `true`일 때만 등록된다.** 꺼져 있으면 경로 자체가 없어 운영자 토큰으로도 404다. 운영(`ddl-auto=none`)은 `support.support_cs_message_feedback` DDL(#1027, `service/support-service/src/test/resources/ddl/support-cs-message-feedback.sql`)을 먼저 적용한 뒤 켠다 — 테이블 없이 켜면 세 경로가 모두 저장소 오류다. 저장소의 첫 조건부 어드민 컨트롤러이며 `CsMessageFeedbackAdminFeatureFlagTest`가 꺼짐(404 · 빈 없음)과 켜짐(빈 · 권한 · 감사 선언)을 확인한다. 모든 응답(오류 포함)은 공통 봉투와 `Cache-Control: no-store`다.
+
+| 경로 | 권한 · 감사 | 성공 |
+| --- | --- | --- |
+| `POST /api/v1/admin/support/conversations/{conversationId}/messages/{messageId}/feedback` | `CS_MANAGE` · 감사 `CS_MESSAGE_FEEDBACK_CREATE`(대상 `conversation:<대화 id>`, 사유 · 메모 미포함) | 201 새 피드백 · 200 같은 내용의 기존 피드백 |
+| `GET /api/v1/admin/support/message-feedbacks?from=&to=&size=&cursor=` | `CS_READ` | 200 개선 목록 한 페이지 |
+| `GET /api/v1/admin/support/feedback/summary?from=&to=` | `CS_READ` | 200 사유별 집계 |
+
+**등록.** 본문은 `{"reason":"WRONG_ANSWER","memo":"선택"}`이다. 작성자는 토큰의 회원 아이디뿐이며 본문으로 받지 않는다. 판정 순서는 ① 귀속 — 메시지가 그 대화의 `AI` 메시지가 아니면 404 `SUPPORT_030`(대화 없음 · 메시지 없음 · AI 아님 · 다른 대화를 구분하지 않는다) ② 메모 정책 ③ 멱등이다. 메모는 원문 1000자(UTF-16) 이하만 받고, 메시지 저장과 같은 `PiiMasker`로 가린 뒤 앞뒤 공백을 없앤다. 결과가 비면 메모 없음(`null`), 500자를 넘거나 NUL이 있으면 400 `SUPPORT_126`이다. 같은 운영자 · 메시지의 행이 이미 있으면 사유와 **저장될(마스킹된) 메모**가 같을 때 그 행을 200 `created:false`로, 다르면 409 `SUPPORT_031`로 돌려준다. 원문이 달라도 가린 결과가 같으면 같은 피드백이다. 없으면 새로 넣고 201 `created:true`다. 동시 등록의 패자는 유일 위반으로 그 트랜잭션이 롤백된 뒤 **새 트랜잭션**에서 기존 행을 다시 읽어 같은 규칙(같으면 200, 다르면 409)으로 판정한다. 응답은 `{feedbackId, conversationId, messageId, reason:{code,name,description}, memo, createdAt, created}`이고 식별자는 문자열이다. 사유 누락 · 목록 밖 값은 400 `SUPPORT_125`, 1000자 초과 메모는 400 `SUPPORT_126`, 0 이하 대화 아이디는 400 `SUPPORT_116`, 깨진 JSON · 타입 오류는 400 `SUPPORT_100`이다. 감사는 판정이 끝난 최종 결과 한 줄(200 재생도 성공)이며, 요청 검증 400은 감사 전에 끝난다. 저장소 장애는 다른 상담 어드민 쓰기처럼 번역하지 않는다.
+
+**개선 목록.** `from`(포함) · `to`(제외)는 서울 달력 `yyyy-MM-dd`이며 기간은 1~92일이다. 두 날짜의 서울 자정이 UTC `0001-01-01T00:00:00Z`~`9999-12-31T23:59:59.999999Z` 안이어야 한다. 위반 · 형식 오류 · 누락은 400 `SUPPORT_127`이다. `size`는 1~100(기본 20), 위반 · 형식 오류는 400 `SUPPORT_128`이다. 정렬은 작성 시각 · 아이디 내림차순(위 키셋)이다. 응답은 `{items, nextCursor}`이고 항목은 `{feedbackId, conversationId, messageId, reason, memo, createdAt, messageContent}`다. `messageContent`는 그 AI 메시지의 저장 본문(저장 때 이미 마스킹)이며 페이지의 메시지 아이디로 한 번에(in 절) 읽는다. 피드백과 다른 대화의 메시지이거나 더 읽을 수 없으면 `null`이다. 작성 운영자 식별자는 내지 않는다. `nextCursor`는 `<작성 시각 epoch 마이크로초>-<아이디>`를 base64url(패딩 없음)로 감싼 불투명 문자열이며 마지막 페이지는 `null`이다. 다음 페이지는 같은 `from` · `to`와 그 값을 `cursor`로 보낸다. 해석할 수 없거나 정규형이 아니거나 기간 밖인 커서는 400 `SUPPORT_129`다. 피드백 페이지와 본문은 한 읽기 트랜잭션에서 읽는다.
+
+**사유별 집계.** 같은 날짜 규칙(400 `SUPPORT_127`)이다. 응답은 `{from, to, zone:"Asia/Seoul", reasons:[{reason, flaggedMessageCount, feedbackCount}], flaggedMessageCount, feedbackCount}`이고 `reasons`는 `WRONG_ANSWER` · `NO_EVIDENCE` · `POLICY_VIOLATION` 순서로 0도 담는다. 대표값과 "잘못된 안내" 해석은 위 사유별 집계 절과 같다.
+
+두 읽기의 저장소 조회 · 트랜잭션 실패는 상담 지표와 같은 503 `SUPPORT_504`다. 인증 실패는 401, 권한 부족(STAFF의 등록 등)은 403이다.
 
 ### AI 비용 집계 원천
 

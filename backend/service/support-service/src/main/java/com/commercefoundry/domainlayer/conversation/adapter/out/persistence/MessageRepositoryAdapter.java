@@ -8,8 +8,9 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Message
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.persistence.util.ConstraintViolations;
-import java.util.Optional;
+import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.data.domain.PageRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -39,6 +40,14 @@ public class MessageRepositoryAdapter implements MessageRepositoryPort {
     @Override
     public boolean existsByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType) {
         return repository.existsByIdAndConversationIdAndAuthorType(id, conversationId, authorType);
+    }
+
+    @Override
+    public List<Message> findByIdsAndAuthorType(Collection<Long> ids, MessageAuthorType authorType) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        return repository.findByIdInAndAuthorType(ids, authorType).stream().map(mapper::toDomain).toList();
     }
 
     @Override

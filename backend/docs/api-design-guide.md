@@ -3123,6 +3123,11 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 대화 부재는 404 SUPPORT_010, 상태 충돌이나 배정 경합의 패자는 409 SUPPORT_021, 계속되는 낙관 충돌은 409 SUPPORT_013, auth 조회 장애는 503 SUPPORT_503 이다.
 어드민 상담 큐의 지정 배정 UI 는 FE 후속 범위다.
 
+운영자 AI 답변 피드백(#472)은 `support.ai-feedback.enabled`(기본 꺼짐 — 꺼지면 경로 없음 404)일 때만 열린다. `POST /api/v1/admin/support/conversations/{id}/messages/{messageId}/feedback` `{reason, memo?}`(CS_MANAGE, 새 피드백 201 · 같은 운영자 · 사유 · 마스킹 메모 재등록 200 `created:false` · 다르면 409 SUPPORT_031 · 그 대화의 AI 답변이 아니면 404 SUPPORT_030) ·
+`GET /api/v1/admin/support/message-feedbacks?from=&to=&size=&cursor=`(CS_READ, 서울 날짜 1~92일, 불투명 `nextCursor`, 항목에 AI 답변 저장 본문 `messageContent`) ·
+`GET /api/v1/admin/support/feedback/summary?from=&to=`(CS_READ, 모든 사유 0 포함, 대표값 `flaggedMessageCount`)다. 모두 no-store 이고, 검증 코드는 사유 SUPPORT_125 · 메모 126 · 기간 127 · 크기 128 · 커서 129,
+읽기 저장소 장애는 503 SUPPORT_504 다. 계약 정본은 support-conversation-guide.md "운영자 피드백 어드민 API".
+
 상담원 대기 목록의 선택적 대기 범위(#473)는 `waitMinMinutes`(포함), `waitMaxMinutes`(제외), `waitAsOf`(예: `2026-12-03T04:00:00Z`)를 받는다. 최소를 생략하면 0분이며, 분 단위 조건 중 하나 이상과 기준 시각을 함께 보낸다. 기준 시각은 UTC 오프셋(`Z` 또는 `+00:00`), 0001~9999년, 마이크로초 정밀도까지 받는다. 범위 조건은 전체 건수와 페이지 조회에 같이 적용된다. 페이지를 이동할 때 같은 기준 시각을 사용한다. 범위·조합 검증에 실패하면 400 `SUPPORT_122`를 반환한다.
 
 상담원 메시지(#471 A3)는 `GET .../{id}/messages?cursor=&size=`(CS_READ, 고객 쪽과 같은 커서 페이지) · `POST .../{id}/messages`(CS_MANAGE, `Idempotency-Key` + `{content}`,
