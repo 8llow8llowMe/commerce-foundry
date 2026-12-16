@@ -578,6 +578,8 @@ DB 마이그레이션 도구(Flyway · Liquibase)를 쓰지 않는다. 스키마
   - 대상의 401 · `SECURITY_007` 은 요청 내용이 아니라 키 · 설정 문제다. 토큰을 다시 발급해 재시도하지 않는다(재시도로 풀리지 않는다).
 - Feign 파라미터가 `LocalDate`·`LocalDateTime` 등이면 `@DateTimeFormat(iso = ...)` 를 붙인다
   (없으면 요청 로케일 형식으로 문자열화되어 받는 쪽이 400 을 준다).
+  `Instant` 는 예외다 — 기본 `InstantFormatter` 가 ISO-8601 UTC 로 쓰므로 Feign 쪽에는 `@DateTimeFormat` 을 달지 않는다
+  (`ISO.DATE_TIME` 은 시간대가 없어 문자열화가 실패한다). 받는 컨트롤러의 `ISO.DATE_TIME` 파싱은 유지한다.
 - 타임아웃은 `spring.cloud.openfeign.client.config` 공통 설정으로 관리한다. 기본 read timeout 60초를 그대로 두지 않는다.
 - Resilience4j CircuitBreaker 는 `application.yml` 의 `configs.default` + `instances.<대상명>` 으로 관리한다.
   - 인스턴스명: 내부는 대상 서비스 논리명(`product-service`), 외부는 `toss`, `paypal`, `kakao`, `naver`, `tracker`.

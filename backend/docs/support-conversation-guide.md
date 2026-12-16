@@ -550,7 +550,7 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 | `NO_ELIGIBLE_CALLS` | 건수, `failureRate = null` | 분모가 0이다. 비율을 0으로 표시하지 않는다. |
 | `OBSERVED` | 모두 값 | 분모가 양수다. 실패가 없으면 `failureRate`는 0이다. |
 
-`failureCount`는 분자, `eligibleCallCount`는 분모이며 `failureRate`는 이관률과 같이 0~1 비율을 소수 넷째 자리로 반올림(HALF_UP)한다. `pendingCount` · `notSentCount` · `abandonedCount`는 분자·분모 밖의 별도 건수다. `provisional`은 `pendingCount > 0`이며, 정산 대기가 남아 다음 조회에서 분자·분모가 바뀔 수 있음을 뜻한다. 원장 정리 뒤에는 같은 날짜의 값이 줄어들 수 있다. support는 비용 조회와 다른 서킷(`operations-ai-failure-read`)을 써서 한쪽 엔드포인트의 장애나 배포 순서가 다른 칸을 막지 않게 한다. 조회 실패는 요청 실패가 아니며 응답은 200이다.
+`failureCount`는 분자, `eligibleCallCount`는 분모이며 `failureRate`는 이관률과 같이 0~1 비율을 소수 넷째 자리로 반올림(HALF_UP)한다. `pendingCount` · `notSentCount` · `abandonedCount`는 분자·분모 밖의 별도 건수다. `provisional`은 `pendingCount > 0`이며, 정산 대기가 남아 다음 조회에서 분자·분모가 바뀔 수 있음을 뜻한다. 원장 정리 뒤에는 같은 날짜의 값이 줄어들 수 있다. 호출 원장 보존 기간(`ai.usage.retention.days`, 기본 400일)이 지난 날짜는 모든 건수가 0인 `NO_ELIGIBLE_CALLS`로 보이며 "호출 없음"과 구분하지 않는다 — 구분이 필요해지면 별도 상태를 후속으로 둔다. support는 비용 조회와 다른 서킷(`operations-ai-failure-read`, 비용은 `operations-ai-usage-read` — 둘 다 `application.yml`에 작은 창으로 명시)을 써서 한쪽 엔드포인트의 장애나 배포 순서가 다른 칸을 막지 않게 한다. 조회 실패는 요청 실패가 아니며 응답은 200이다.
 
 잘못된 기간은 400 `SUPPORT_124`, 날짜 형식·지원하지 않는 그룹은 400 `SUPPORT_198`, 필수 파라미터 누락은 400 `SUPPORT_199`다. 인증 실패는 401, 권한 부족은 403, 저장소 조회·트랜잭션 실패는 503 `SUPPORT_504`다.
 
