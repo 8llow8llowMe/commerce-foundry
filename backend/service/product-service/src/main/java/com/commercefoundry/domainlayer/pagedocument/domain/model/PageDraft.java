@@ -6,8 +6,10 @@ import static com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocu
 import static com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException.Reason.TITLE;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.StreamReadConstraints;
@@ -22,9 +24,13 @@ public final class PageDraft {
     private static final int MAX_BYTES = 65536;
     private static final int MAX_DEPTH = 4;
     private static final int MAX_BLOCKS = 60;
-    private static final int VERSION = 1;
+    private static final int SCHEMA_V1 = 1;
+    private static final int SCHEMA_V2 = 2;
+    private static final String[] LAYOUT_FIELDS = {"type", "desktopSpan", "mobileSpan"};
     private static final Set<String> MARKS = Set.of("bold", "italic");
     private static final Pattern POSITIVE_ID = Pattern.compile("[1-9][0-9]{0,18}");
+    // MediaUploadKey 와 같은 lowercase canonical UUID. UUID.fromString 은 대문자 · 짧은 자리도 받아 원문과 다른 문자열이 같은 자산이 된다
+    private static final Pattern ASSET_ID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
     private static final JsonMapper JSON = JsonMapper.builder(JsonFactory.builder()
             .streamReadConstraints(StreamReadConstraints.builder().maxNestingDepth(16).maxNumberLength(32)
                 .maxStringLength(MAX_BYTES).build()).build())
@@ -33,18 +39,30 @@ public final class PageDraft {
         .build();
 
     private final String title;
+    private final int schemaVersion;
     private final String documentJson;
     private final Set<Long> productIds;
     private final Set<Long> lookIds;
+    private final Set<UUID> assetIds;
 
-    private PageDraft(String title, String documentJson, Set<Long> productIds, Set<Long> lookIds) {
+    private PageDraft(String title, int schemaVersion, String documentJson, BlockValidator validator) {
         this.title = title;
+        this.schemaVersion = schemaVersion;
         this.documentJson = documentJson;
-        this.productIds = Set.copyOf(productIds);
-        this.lookIds = Set.copyOf(lookIds);
+        this.productIds = Set.copyOf(validator.productIds);
+        this.lookIds = Set.copyOf(validator.lookIds);
+        this.assetIds = Set.copyOf(validator.assetIds);
     }
 
+    /** 스키마 2 쓰기가 닫힌 상태로 검증한다. */
     public static PageDraft parse(String title, String documentJson) {
+        return parse(title, documentJson, false);
+    }
+
+    /**
+     * @param schemaV2Writable 스키마 2(이미지 블록) 문서를 받는다. 닫혀 있으면 블록 구조를 보기 전에 스키마 2 문서를 미지원 스키마로 거절한다
+     */
+    public static PageDraft parse(String title, String documentJson, boolean schemaV2Writable) {
         if (title == null || title.isBlank() || !safeText(title, 100)) {
             throw new PageDocumentException(TITLE);
         }
@@ -61,13 +79,10 @@ public final class PageDraft {
             throw new PageDocumentException(DOCUMENT_STRUCTURE);
         }
         fields(root, "schemaVersion", "blocks");
-        JsonNode version = root.get("schemaVersion");
-        if (!version.isIntegralNumber() || !version.canConvertToInt() || version.intValue() != VERSION) {
-            throw new PageDocumentException(SCHEMA_VERSION);
-        }
-        var validator = new BlockValidator();
+        int schemaVersion = schemaVersion(root.get("schemaVersion"), schemaV2Writable);
+        var validator = new BlockValidator(schemaVersion);
         validator.blocks(root.get("blocks"), 1);
-        return new PageDraft(title, documentJson, validator.productIds, validator.lookIds);
+        return new PageDraft(title, schemaVersion, documentJson, validator);
     }
 
     public String title() {
@@ -75,7 +90,7 @@ public final class PageDraft {
     }
 
     public int schemaVersion() {
-        return VERSION;
+        return schemaVersion;
     }
 
     public String documentJson() {
@@ -88,6 +103,21 @@ public final class PageDraft {
 
     public Set<Long> lookIds() {
         return lookIds;
+    }
+
+    /** 이미지 블록이 참조한 페이지 이미지 자산. 스키마 1 문서와 이미지가 없는 스키마 2 문서는 비어 있다. */
+    public Set<UUID> assetIds() {
+        return assetIds;
+    }
+
+    private static int schemaVersion(JsonNode value, boolean schemaV2Writable) {
+        if (value.isIntegralNumber() && value.canConvertToInt()) {
+            int version = value.intValue();
+            if (version == SCHEMA_V1 || (version == SCHEMA_V2 && schemaV2Writable)) {
+                return version;
+            }
+        }
+        throw new PageDocumentException(SCHEMA_VERSION);
     }
 
     private static boolean safeText(String text, int maxLength) {
@@ -110,9 +140,15 @@ public final class PageDraft {
     }
 
     private static final class BlockValidator {
+        private final int schemaVersion;
         private final Set<Long> productIds = new HashSet<>();
         private final Set<Long> lookIds = new HashSet<>();
+        private final Set<UUID> assetIds = new HashSet<>();
         private int count;
+
+        private BlockValidator(int schemaVersion) {
+            this.schemaVersion = schemaVersion;
+        }
 
         private void blocks(JsonNode blocks, int depth) {
             require(blocks.isArray() && depth <= MAX_DEPTH);
@@ -127,16 +163,35 @@ public final class PageDraft {
                     case "text" -> textRuns(content(block, "runs"));
                     case "product" -> productIds.add(reference(content(block, "productId")));
                     case "look" -> lookIds.add(reference(content(block, "lookId")));
+                    case "image" -> image(block);
                     default -> throw new PageDocumentException(DOCUMENT_STRUCTURE);
                 }
             }
         }
 
+        private void image(JsonNode block) {
+            require(schemaVersion == SCHEMA_V2);
+            layout(block, "assetId", "decorative");
+            // 대체 텍스트 구조는 아직 정하지 않았다. 지금은 장식 이미지(true)만 받고 대체 텍스트는 이후 필드를 더해 연다
+            JsonNode decorative = block.get("decorative");
+            require(decorative.isBoolean() && decorative.booleanValue());
+            JsonNode assetId = block.get("assetId");
+            require(assetId.isString() && ASSET_ID.matcher(assetId.stringValue()).matches());
+            assetIds.add(UUID.fromString(assetId.stringValue()));
+        }
+
         private static JsonNode content(JsonNode block, String field) {
-            fields(block, "type", "desktopSpan", "mobileSpan", field);
+            layout(block, field);
+            return block.get(field);
+        }
+
+        /** 배치 필드(type · desktopSpan · mobileSpan)와 블록 종류별 필드만 정확히 있는지 확인한다. */
+        private static void layout(JsonNode block, String... contentFields) {
+            String[] required = Arrays.copyOf(LAYOUT_FIELDS, LAYOUT_FIELDS.length + contentFields.length);
+            System.arraycopy(contentFields, 0, required, LAYOUT_FIELDS.length, contentFields.length);
+            fields(block, required);
             span(block.get("desktopSpan"));
             span(block.get("mobileSpan"));
-            return block.get(field);
         }
 
         private static void span(JsonNode value) {

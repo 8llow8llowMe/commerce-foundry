@@ -17,7 +17,8 @@ public enum PageDocumentErrorCode {
     SCHEMA_VERSION("PAGE_DOCUMENT_105", "지원하지 않는 페이지 문서 스키마입니다.", HttpStatus.BAD_REQUEST),
     PRODUCT_REFERENCE("PAGE_DOCUMENT_106", "참조한 상품을 찾을 수 없습니다.", HttpStatus.BAD_REQUEST),
     LOOK_REFERENCE("PAGE_DOCUMENT_107", "참조한 룩을 찾을 수 없습니다.", HttpStatus.BAD_REQUEST),
-    AUTHOR("PAGE_DOCUMENT_110", "초안 작성자를 확인할 수 없습니다.", HttpStatus.BAD_REQUEST);
+    AUTHOR("PAGE_DOCUMENT_110", "초안 작성자를 확인할 수 없습니다.", HttpStatus.BAD_REQUEST),
+    ASSET_REFERENCE("PAGE_DOCUMENT_112", "참조한 페이지 이미지를 사용할 수 없습니다.", HttpStatus.BAD_REQUEST);
 
     private final String code;
     private final String message;

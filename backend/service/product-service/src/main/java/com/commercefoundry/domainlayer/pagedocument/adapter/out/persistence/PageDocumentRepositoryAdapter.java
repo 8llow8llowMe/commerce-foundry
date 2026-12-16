@@ -3,11 +3,13 @@ package com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentVersionEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PagePublicationEntity;
+import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.repository.PageDocumentAssetRepository;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.repository.PageDocumentRepository;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.repository.PageDocumentVersionRepository;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.repository.PagePublicationRepository;
 import com.commercefoundry.domainlayer.pagedocument.application.port.out.PageDocumentRepositoryPort;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.Page;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageAssetMediaType;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PagePublication;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
@@ -17,8 +19,11 @@ import com.commercefoundry.persistence.util.ConstraintViolations;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.PersistenceException;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -32,6 +37,7 @@ public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort
     private final PageDocumentRepository pages;
     private final PageDocumentVersionRepository versions;
     private final PagePublicationRepository publications;
+    private final PageDocumentAssetRepository assets;
     private final EntityManager entityManager;
 
     @Override
@@ -135,5 +141,13 @@ public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort
     @Override
     public Optional<String> findPublishedDocumentJson(PageSlug slug) {
         return versions.findPublishedDocumentJson(slug.value());
+    }
+
+    @Override
+    public Set<UUID> findImageAssetIds(long pageId, Collection<UUID> assetIds) {
+        if (assetIds.isEmpty()) {
+            return Set.of();
+        }
+        return Set.copyOf(assets.findOwnedAssetIds(pageId, PageAssetMediaType.IMAGE, assetIds));
     }
 }

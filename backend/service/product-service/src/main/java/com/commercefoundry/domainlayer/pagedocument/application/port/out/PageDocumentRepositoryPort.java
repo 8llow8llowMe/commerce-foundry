@@ -5,8 +5,11 @@ import com.commercefoundry.domainlayer.pagedocument.domain.model.PagePublication
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersion;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageVersionSummary;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 import org.springframework.data.domain.Pageable;
 
 public interface PageDocumentRepositoryPort {
@@ -37,4 +40,6 @@ public interface PageDocumentRepositoryPort {
     List<PageVersionSummary> findVersionSummaries(long pageId, int firstVersion, int lastVersion);
     Optional<String> findPublishedDocumentJson(PageSlug slug);
 
+    /** 주어진 자산 중 해당 페이지가 소유한 이미지 자산 아이디. 없는 자산과 다른 페이지 · 다른 종류의 자산은 빠진다. */
+    Set<UUID> findImageAssetIds(long pageId, Collection<UUID> assetIds);
 }
