@@ -1,11 +1,11 @@
 ---
-name: cloud-orchestrator
-description: "로컬 세션이 감독이 되어 `claude --cloud` 로 연 Claude Code 클라우드 세션(S1~S10)에 이슈를 맡기고 PR 까지 받는다. 호출하면 세션 수·맡길 이슈·자동 머지를 사용자에게 먼저 묻는다. 작업자는 /issue-start → /orchestrator → /pr 로 진행하고, 감독은 1분 PR 점검·rebase 머지와 5분 배정을 맡는다. /cloud-orchestrator [start · status · pause · resume · stop] 요청이 트리거다."
+name: cloud-supervisor
+description: "로컬 세션이 감독이 되어 `claude --cloud` 로 연 Claude Code 클라우드 세션(S1~S10)에 이슈를 맡기고 PR 까지 받는다. 호출하면 세션 수·맡길 이슈·자동 머지를 사용자에게 먼저 묻는다. 작업자는 /issue-start → /orchestrator → /pr 로 진행하고, 감독은 1분 PR 점검·rebase 머지와 5분 배정을 맡는다. /cloud-supervisor [start · status · pause · resume · stop] 요청이 트리거다."
 argument-hint: "(없음 = 물어보고 시작) | start [세션 수] [#이슈,#이슈] [자동 머지: on|off] | status | pause [assign|merge] | resume | stop | tick pr | tick assign"
 disable-model-invocation: true
 ---
 
-# Cloud Orchestrator (Claude Code)
+# Cloud Supervisor (Claude Code)
 
 ## 한눈에 보기
 
@@ -45,7 +45,7 @@ disable-model-invocation: true
 
 | 호출 | 동작 |
 |------|------|
-| `/cloud-orchestrator` · `start …` | 위 질문 → [시작 순서](references/setup.md) → 예약 두 개 |
+| `/cloud-supervisor` · `start …` | 위 질문 → [시작 순서](references/setup.md) → 예약 두 개 |
 | `status` | 조회만 한다. 슬롯별 상태, 열린 PR 과 머지 대기 사유, 다음 예약, 사용자 결정 대기 |
 | `pause [assign\|merge]` | 해당 예약만(생략하면 둘 다) 멈춘다. 배정과 PR 은 그대로 둔다 |
 | `resume` | 장부와 GitHub 를 다시 맞추고 예약을 다시 건다. 자동 머지는 다시 확인한다 |
@@ -66,7 +66,7 @@ disable-model-invocation: true
 - 코드를 직접 고치지 않는다. 조회 · 배정 · 머지 · 이슈 정리 · 장부 기록만 한다.
 - 자동 머지는 사용자가 이번 시작에서 승인한 범위에서만 한다. 명령은 `gh pr merge <N> -R 8llow8llowMe/commerce-foundry --rebase --match-head-commit <확인한 HEAD>` 만 쓰고 `--admin` 은 쓰지 않는다.
 - 운영 DDL·데이터 이관·가격 백필은 사용자 승인 없이 배정하거나 실행하지 않는다. PR 의 `DDL` 항목은 머지 보고에 따로 적는다.
-- 같은 저장소에서 Codex 감독(`.agents/skills/cloud-supervisor`)과 동시에 켜지 않는다.
+- 같은 저장소에서 Codex 감독(`$cloud-supervisor`, `.agents/skills/cloud-supervisor`)과 동시에 켜지 않는다.
 - 보고는 한국어로, 변화가 있을 때만 한다. 없으면 `변화 없음` 한 줄.
 
-**장부** — 저장소 밖 공유 워크트리 루트의 `.tmp/cloud-orchestrator/` 에 둔다([형식](references/setup.md#장부)). 세션 ID·이슈·PR·SHA 만 적고, 세션 ID·링크는 공개 이슈·PR 에 옮기지 않는다. 토큰·고객 정보·주문번호 원문은 쓰지 않는다.
+**장부** — 저장소 밖 공유 워크트리 루트의 `.tmp/cloud-supervisor/` 에 둔다([형식](references/setup.md#장부)). 세션 ID·이슈·PR·SHA 만 적고, 세션 ID·링크는 공개 이슈·PR 에 옮기지 않는다. 토큰·고객 정보·주문번호 원문은 쓰지 않는다.
