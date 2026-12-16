@@ -5,20 +5,25 @@ description: "Commerce Foundry의 백엔드·프론트엔드·풀스택 개발 �
 
 # Commerce Foundry Orchestrator
 
-## Codex · Cursor 실행 방식
+## Codex · Cursor · Antigravity 실행 방식
 
 - 역할 지침 원문은 저장소 루트 기준 `.agents/roles/<역할>.md`다. 네이티브 하위 에이전트로는
-  Cursor `.cursor/agents/`와 Codex `.codex/agents/`에 11개 역할이 모두 생성돼 있다.
-- Codex에서는 `spawn_agent`에 `agent_type`으로 `.codex/agents/`의 snake_case 이름을 지정한다
-  (예: `be_executor`, `be_db_reviewer`). 도구 목록에 이름이 없으면 현재 세션에서 인식되지 않은 것이므로 새 세션에서 확인한다.
-- 병렬은 `orchestrator`의 `병렬 실행` 절(네 패턴 · 금지 조건 · 합치기)을 따른다. 한 턴에서 `spawn_agent`를 여러 번 연달아 호출한 뒤 `wait_agent`로 결과를 모은다.
-  검토 fan-out 은 영역 리뷰어와 `reviewer`를 같은 턴에 띄운다. 쓰기 병렬은 작업자마다 별도 worktree 를 만들어 그 경로를 지시에 넣는다.
+  Cursor `.cursor/agents/`, Codex `.codex/agents/`, Antigravity `.agents/agents/`에 11개 역할이 모두 생성돼 있다.
+- **Codex**: `spawn_agent`에 `agent_type`으로 `.codex/agents/`의 snake_case 이름을 지정한다
+  (예: `be_executor`, `be_db_reviewer`). 한 턴에서 `spawn_agent`를 연달아 호출한 뒤 `wait_agent`로 모은다.
+- **Antigravity**: `invoke_subagent`에 `TypeName`으로 `.agents/agents/`의 kebab-case 이름을 지정한다
+  (예: `be-executor`, `be-db-reviewer`, `architect`, `explorer`, `git-ops`).
+  병렬 탐색·검토 fan-out은 한 턴에서 `invoke_subagent`를 여러 번 호출하거나 `run_workflow`의 `parallel`/`pipeline`으로 실행한다.
+  쓰기 병렬은 `Workspace="branch"` 또는 `"share"`(또는 별도 git worktree)로 격리한다.
+  `.agents/agents/*.md`의 `tools`로 읽기 전용·재위임 금지 권한이 강제된다.
+- 병렬은 `orchestrator`의 `병렬 실행` 절(네 패턴 · 금지 조건 · 합치기)을 따른다.
+  검토 fan-out 은 영역 리뷰어와 `reviewer`를 같은 턴에 띄운다. 쓰기 병렬은 작업자마다 격리 워크트리·워크스페이스를 사용한다.
 - 하위 에이전트를 사용할 수 있고 위임이 허용된 경우에만 역할 지침·범위·기대 출력을 전달해 위임한다.
   그 외에는 메인 세션이 동일한 역할을 순차 수행하고, 실제 수행 방식을 보고한다.
 - 읽기 전용 역할은 소스·설정·문서를 편집하지 않는다. 실행 도구의 권한 제한을 적용할 수 있으면 함께 적용한다.
   검사 명령은 빌드 산출물을 만들 수 있지만, 파괴적인 셸 명령과 외부 변경은 허용되지 않는다.
-- 쓰기 병렬의 조건(소유권 분리 · worktree 격리 · 금지 조건 없음)을 모두 만족하지 않으면 쓰기는 한 번에 한 역할만 수행한다.
-  Codex 역할은 부모 세션 sandbox 를 상속하므로 읽기 전용은 역할 본문 지시로만 제한된다(Cursor 는 생성된 `readonly`).
+- 쓰기 병렬의 조건(소유권 분리 · 격리 워크트리/워크스페이스 · 금지 조건 없음)을 모두 만족하지 않으면 쓰기는 한 번에 한 역할만 수행한다.
+  Codex 역할은 부모 세션 sandbox 를 상속하므로 읽기 전용은 역할 본문 지시로만 제한된다(Cursor 는 `readonly`, Antigravity 는 `tools` 허용 목록).
 - Codex 쓰기 병렬은 작업자 worktree 가 현재 sandbox 쓰기 범위 안일 때만 쓴다. 범위 밖이면 sandbox 를 넓히지 말고 순차로 진행한다.
 - 범위 밖 이슈 등록·커밋·푸시·PR·머지는 실행하지 않는다. FE 작업은 `fe-implementer`와 `fe-reviewer`를 선택한다.
 
@@ -35,22 +40,26 @@ description: "Commerce Foundry의 백엔드·프론트엔드·풀스택 개발 �
 ## 모델 라우팅
 
 토큰은 "누가 얼마나 읽느냐" 에서 가장 많이 든다. 메인 세션은 분류·계획·범위 결정·검증 확인·완료 판단에 쓰고,
-나머지는 작업 등급에 맞는 모델·추론 수준의 역할로 내린다. Codex 값의 정본은 `.codex/agent-models.json`이다.
+나머지는 작업 등급에 맞는 모델·추론 수준의 역할로 내린다.
+Codex 값의 정본은 `.codex/agent-models.json`, Antigravity 값의 정본은 `.agents/antigravity-models.json`이다.
 
-| 등급 | 대상 | Codex 모델 | 추론 (기본 → 최대) | 기본 역할 |
-|------|------|------------|--------------------|-----------|
-| 설계 | 서비스 경계 · 교차 모듈 · 정합성 설계 | `gpt-6.3-astra` | xhigh → max | `architect` |
-| 핵심 | 치명 버그 · 결제 · 주문 · 재고 · 인증 등 주요 비즈니스 로직의 구현 · 검토 | `gpt-6.2-sol` | high → max | `be_executor` · `fe_implementer` · `be_hexagonal_reviewer` · `be_db_reviewer` · `be_security_reviewer` · `be_payment_reviewer` · `fe_reviewer` · `reviewer` |
-| 일반 | CRUD · 매핑 · 단순 화면 등 위험 신호 없는 개발 | `gpt-6.1-terra` | medium → high | 없음 (호출별 지정이 가능한 기본 에이전트 사용) |
-| 빠름 | git · gh, 코드 탐색, 대량 반복, 빠른 응답 | `gpt-6-luna` | medium → high (`git_ops` low) | `explorer` · `git_ops` |
+| 등급 | 대상 | Codex 모델 (추론) | Antigravity 모델 (CLI/Swarm · subagent) | 기본 역할 |
+|------|------|-------------------|-----------------------------------------|-----------|
+| 설계 | 서비스 경계 · 교차 모듈 · 정합성 설계 | `gpt-6.3-astra` (xhigh → max) | `gemini-4-carbon-high` · `pro` | `architect` |
+| 핵심 | 치명 버그 · 결제 · 주문 · 재고 · 인증 등 주요 비즈니스 로직의 구현 · 검토 | `gpt-6.2-sol` (high → max) | `gemini-4-neon-high` → `gemini-4-neon-xhigh` · `pro` | `be_executor` · `fe_implementer` · `be_hexagonal_reviewer` · `be_db_reviewer` · `be_security_reviewer` · `be_payment_reviewer` · `fe_reviewer` · `reviewer` |
+| 일반 | CRUD · 매핑 · 단순 화면 등 위험 신호 없는 개발 | `gpt-6.1-terra` (medium → high) | `gemini-4-hydrogen-medium` → `gemini-4-hydrogen-high` · `flash` | 없음 (호출별 등급 재지정) |
+| 빠름 | git · gh, 코드 탐색, 대량 반복, 빠른 응답 | `gpt-6-luna` (medium → high (`git_ops` low)) | `gemini-4-hydrogen-medium` → `gemini-4-hydrogen-high` (`git-ops` `gemini-4-hydrogen-low`) · `flash` | `explorer` · `git_ops` |
 
-- 현재 Codex 실행기에서 프로젝트의 명명 역할은 로드된 역할 정의의 모델·추론을 쓴다. `agent_type="be_executor"`처럼 역할을 지정할 때는
-  `model`·`reasoning_effort`를 생략한다. 세션마다 `spawn_agent` 역할 설명에서 고정 여부를 확인한다.
-- 호출별 모델·추론 지정이 필요하고 위임 범위가 허용하면 `agent_type="default"`에 `model`·`reasoning_effort`를 넘긴다.
-  일반 등급 예시는 `spawn_agent(agent_type="default", model="gpt-6.1-terra", reasoning_effort="medium", ...)`이다.
-- 설계 기본은 `architect` 역할을 사용한다. 설계 최대 추론이 필요한 경우, 재지정을 지원하는 기본 에이전트에서
-  `model="gpt-6.3-astra"`, `reasoning_effort="max"`를 명시하고 `.agents/roles/architect.md`의 읽기 전용 역할 지침과 작업 맥락을 전달한다.
-  작업 메시지에 적용할 역할 지침, 권한·편집 범위와 검증 방법을 담는다. [Codex 호출 실측](../../../docs/ai-agents.md#codex-병렬-호출-실측)
+- **Codex**: 프로젝트의 명명 역할(`.codex/agents/*.toml`)은 로드된 역할 정의의 모델·추론을 쓴다. `agent_type="be_executor"`처럼 역할을 지정할 때는
+  `model`·`reasoning_effort`를 생략한다. 호출별 모델·추론 지정이 필요하면 `agent_type="default"`에 `model`·`reasoning_effort`를 넘긴다
+  (예: 일반 등급 `spawn_agent(agent_type="default", model="gpt-6.1-terra", reasoning_effort="medium", ...)`,
+  설계 최대 `model="gpt-6.3-astra"`, `reasoning_effort="max"` + `.agents/roles/architect.md`). [Codex 호출 실측](../../../docs/ai-agents.md#codex-병렬-호출-실측)
+- **Antigravity**: 프로젝트 커스텀 에이전트(`.agents/agents/*.md`)는 `invoke_subagent(TypeName="<역할>", ...)` 또는 `run_workflow`로 호출한다.
+  `.agents/agents/*.md`의 `model`과 `invoke_subagent`의 `Model` 인자는 티어 별칭(`inherit` · `pro` · `flash` · `flash_lite`)만 허용하므로
+  설계·핵심 역할은 `pro`, 일반 구현(`be-executor`/`fe-implementer`를 `T1` 무위험 작업에 낮출 때)·빠름 역할(`explorer`·`git-ops`)은 `flash`를 지정한다.
+  정확한 Gemini 4 모델·추론 지정(설계 `gemini-4-carbon-high`, 핵심 `gemini-4-neon-high`→`gemini-4-neon-xhigh`, 일반 `gemini-4-hydrogen-medium`→`gemini-4-hydrogen-high`, 빠름 `gemini-4-hydrogen-medium`/`gemini-4-hydrogen-low`)이 필요하면
+  `/swarm`의 `model` 인자 또는 `agy --agent <역할> --model <모델ID>`를 사용한다.
+  (`gemini-4-carbon`은 현재 `agy models` 카탈로그 기준 `low`·`medium`·`high`까지 제공되어 `high`가 최대치다.)
 - 등급 고르기: T0 은 메인 세션 직접, T1(위험 신호 없음)은 일반, T1(신호 1개)·T2 는 핵심. T3 는 구현을 핵심에 추론 한 단계 위
   (돈·동시성이 꼬였거나 원인 미상 버그는 최대), 검토는 핵심 기본에 신호가 걸린 영역 리뷰어(결제·보안·DB)만 한 단계 위.
   ARCHITECTURE 는 설계(서비스 3개 이상·공개 계약 변경·재설계는 최대). 탐색은 빠름, 결제·인증처럼 틀리면 비싼 위치 찾기는 빠름 등급에 `high`.

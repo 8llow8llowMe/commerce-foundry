@@ -5,20 +5,25 @@ description: "Commerce Foundry의 큰 백엔드 작업을 Leader·Executor·계�
 
 # Backend Multi-Agent Playbook
 
-## Codex · Cursor 실행 방식
+## Codex · Cursor · Antigravity 실행 방식
 
 - 역할 지침 원문은 저장소 루트 기준 `.agents/roles/<역할>.md`다. 네이티브 하위 에이전트로는
-  Cursor `.cursor/agents/`와 Codex `.codex/agents/`에 11개 역할이 모두 생성돼 있다.
-- Codex에서는 `spawn_agent`에 `agent_type`으로 `.codex/agents/`의 snake_case 이름을 지정한다
-  (예: `be_executor`, `be_db_reviewer`). 도구 목록에 이름이 없으면 현재 세션에서 인식되지 않은 것이므로 새 세션에서 확인한다.
-- 병렬은 `orchestrator`의 `병렬 실행` 절(네 패턴 · 금지 조건 · 합치기)을 따른다. 한 턴에서 `spawn_agent`를 여러 번 연달아 호출한 뒤 `wait_agent`로 결과를 모은다.
-  검토 fan-out 은 영역 리뷰어와 `reviewer`를 같은 턴에 띄운다. 쓰기 병렬은 작업자마다 별도 worktree 를 만들어 그 경로를 지시에 넣는다.
+  Cursor `.cursor/agents/`, Codex `.codex/agents/`, Antigravity `.agents/agents/`에 11개 역할이 모두 생성돼 있다.
+- **Codex**: `spawn_agent`에 `agent_type`으로 `.codex/agents/`의 snake_case 이름을 지정한다
+  (예: `be_executor`, `be_db_reviewer`). 한 턴에서 `spawn_agent`를 연달아 호출한 뒤 `wait_agent`로 모은다.
+- **Antigravity**: `invoke_subagent`에 `TypeName`으로 `.agents/agents/`의 kebab-case 이름을 지정한다
+  (예: `be-executor`, `be-db-reviewer`, `architect`, `explorer`, `git-ops`).
+  병렬 탐색·검토 fan-out은 한 턴에서 `invoke_subagent`를 여러 번 호출하거나 `run_workflow`의 `parallel`/`pipeline`으로 실행한다.
+  쓰기 병렬은 `Workspace="branch"` 또는 `"share"`(또는 별도 git worktree)로 격리한다.
+  `.agents/agents/*.md`의 `tools`로 읽기 전용·재위임 금지 권한이 강제된다.
+- 병렬은 `orchestrator`의 `병렬 실행` 절(네 패턴 · 금지 조건 · 합치기)을 따른다.
+  검토 fan-out 은 영역 리뷰어와 `reviewer`를 같은 턴에 띄운다. 쓰기 병렬은 작업자마다 격리 워크트리·워크스페이스를 사용한다.
 - 하위 에이전트를 사용할 수 있고 위임이 허용된 경우에만 역할 지침·범위·기대 출력을 전달해 위임한다.
   그 외에는 메인 세션이 동일한 역할을 순차 수행하고, 실제 수행 방식을 보고한다.
 - 읽기 전용 역할은 소스·설정·문서를 편집하지 않는다. 실행 도구의 권한 제한을 적용할 수 있으면 함께 적용한다.
   검사 명령은 빌드 산출물을 만들 수 있지만, 파괴적인 셸 명령과 외부 변경은 허용되지 않는다.
-- 쓰기 병렬의 조건(소유권 분리 · worktree 격리 · 금지 조건 없음)을 모두 만족하지 않으면 쓰기는 한 번에 한 역할만 수행한다.
-  Codex 역할은 부모 세션 sandbox 를 상속하므로 읽기 전용은 역할 본문 지시로만 제한된다(Cursor 는 생성된 `readonly`).
+- 쓰기 병렬의 조건(소유권 분리 · 격리 워크트리/워크스페이스 · 금지 조건 없음)을 모두 만족하지 않으면 쓰기는 한 번에 한 역할만 수행한다.
+  Codex 역할은 부모 세션 sandbox 를 상속하므로 읽기 전용은 역할 본문 지시로만 제한된다(Cursor 는 `readonly`, Antigravity 는 `tools` 허용 목록).
 - Codex 쓰기 병렬은 작업자 worktree 가 현재 sandbox 쓰기 범위 안일 때만 쓴다. 범위 밖이면 sandbox 를 넓히지 말고 순차로 진행한다.
 - 범위 밖 이슈 등록·커밋·푸시·PR·머지는 실행하지 않는다. FE 작업은 `fe-implementer`와 `fe-reviewer`를 선택한다.
 

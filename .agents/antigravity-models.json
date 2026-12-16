@@ -1,0 +1,29 @@
+{
+  "models": {
+    "design": "gemini-4-carbon",
+    "core": "gemini-4-neon",
+    "general": "gemini-4-hydrogen",
+    "fast": "gemini-4-hydrogen"
+  },
+  "reasoning_effort": {
+    "design": "high",
+    "core": "high",
+    "general": "medium",
+    "fast": "medium"
+  },
+  "max_reasoning_effort": {
+    "design": "high",
+    "core": "xhigh",
+    "general": "high",
+    "fast": "high"
+  },
+  "role_reasoning_effort": {
+    "git-ops": "low"
+  },
+  "subagent_models": {
+    "design": "pro",
+    "core": "pro",
+    "general": "flash",
+    "fast": "flash"
+  }
+}
