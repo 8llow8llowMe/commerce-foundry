@@ -346,7 +346,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `GET /api/v1/admin/support/metrics` (상담 일별 지표, #472) | `CS_READ` | 200 | 200 | 200 |
 | `POST .../{conversationId}/messages` (상담원 답장 — 담당 본인만, 그 밖 409) | `CS_MANAGE` | 200 | 200 | 403 |
 | `POST .../{conversationId}/messages/{messageId}/feedback` (AI 답변 피드백 등록, #472 — `support.ai-feedback.enabled` 일 때만) | `CS_MANAGE` | 201 · 200 | 201 · 200 | 403 |
-| `GET /api/v1/admin/support/message-feedbacks` · `GET /api/v1/admin/support/feedback/summary` (AI 답변 개선 목록 · 사유별 집계, #472 — 같은 플래그) | `CS_READ` | 200 | 200 | 200 |
+| `GET /api/v1/admin/support/message-feedbacks` · `GET /api/v1/admin/support/feedback/summary` (AI 답변 개선 목록 · 사유별 집계, #472 — 같은 플래그. 개선 목록은 피드백된 AI 답변의 저장(마스킹) 본문 포함) | `CS_READ` | 200 | 200 | 200 |
 
 - **배송비 정책 교체는 대표만(`SETTINGS_MANAGE`)** 이다 — 배송비는 고객 결제 금액을 바꾸는 상점 설정이다. 조회는 출고 업무에 필요해 `FULFILLMENT_READ` 로 연다.
 - **지식 승인 · 게시 · 보관은 대표만(`SETTINGS_MANAGE`)** 이다 — 게시본이 고객 AI 응답에 그대로 나간다. 매니저가 초안을 쓰고(`CS_MANAGE`) 대표가 승인 · 게시한다.

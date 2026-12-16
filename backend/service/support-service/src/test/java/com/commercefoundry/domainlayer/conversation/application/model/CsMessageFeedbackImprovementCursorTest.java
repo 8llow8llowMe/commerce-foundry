@@ -43,7 +43,7 @@ class CsMessageFeedbackImprovementCursorTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"1764558000000001-0", "1764558000000001--5", "01764558000000001-902", "1764558000000001-0902", "+1-5", "1-5-6", " 1-5",
-        "99999999999999999999-5", "1-99999999999999999999", "1-9223372036854775808"})
+        "99999999999999999999-5", "1-99999999999999999999", "1-9223372036854775808", "-9223372036854775808-1", "-9223372036854000001-1"})
     void rejectsOutOfRangeOrNonCanonicalPlainForms(String plain) {
         assertInvalid(base64(plain));
     }

@@ -26,13 +26,15 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 운영자 AI 답변 피드백 어드민 API(#472).
  *
  * <p><b>트랜잭션을 열지 않는다.</b> 등록은 "귀속 확인 → 메모 정책 → 사전 조회 → 삽입" 을 Processor 의 한 트랜잭션으로 시도하고, 동시 삽입의 유일 위반으로 그 트랜잭션이
  * 롤백되면 <b>그 밖의 새 트랜잭션</b>에서 기존 행을 다시 읽어 같은 규칙으로 판정해야 한다 — Facade 에 트랜잭션을 걸면 실패한 트랜잭션 안에서 재조회하게 된다
- * ({@code architecture-guide.md} §3 Facade "유니크 키 경합"). 읽기 둘은 저장소 장애를 503 {@code SUPPORT_504} 로 바꾸려고 커밋 실패까지 Facade 밖에서 받는다.
+ * ({@code architecture-guide.md} §3 Facade "유니크 키 경합") — 그래서 세 메서드 모두 {@code NEVER} 로 바깥 트랜잭션 안의 호출을 막는다. 읽기 둘은 저장소 장애를 503 {@code SUPPORT_504} 로 바꾸려고 커밋 실패까지 Facade 밖에서 받는다.
  */
 @Slf4j
 @Service
@@ -48,6 +50,7 @@ public class CsMessageFeedbackAdminFacade implements CsMessageFeedbackAdminUseCa
 
     /** 감사는 최종 결과 한 줄(재판정을 거쳐도 한 줄)이고 사유 · 메모는 싣지 않는다. 같은 내용의 재등록(200)도 성공이다. */
     @Override
+    @Transactional(propagation = Propagation.NEVER)
     public CsMessageFeedbackCreated create(long conversationId, long messageId, long reviewerMemberId, CsMessageFeedbackReason reason, String memo) {
         var command = new CsMessageFeedbackCreateCommand(conversationId, messageId, reviewerMemberId, reason, memo);
         var info = audited(() -> register(command), ok -> audit.messageFeedbackCreated(reviewerMemberId, conversationId, ok));
@@ -55,6 +58,7 @@ public class CsMessageFeedbackAdminFacade implements CsMessageFeedbackAdminUseCa
     }
 
     @Override
+    @Transactional(propagation = Propagation.NEVER)
     public CsMessageFeedbackImprovementPage readImprovements(LocalDate from, LocalDate to, int size, String cursor) {
         Window window = window(from, to);
         if (size < 1 || size > MAX_PAGE_SIZE) {
@@ -70,6 +74,7 @@ public class CsMessageFeedbackAdminFacade implements CsMessageFeedbackAdminUseCa
     }
 
     @Override
+    @Transactional(propagation = Propagation.NEVER)
     public CsMessageFeedbackReasonSummary readReasonSummary(LocalDate from, LocalDate to) {
         Window window = window(from, to);
         var summary = unavailableOnStorageFailure("reason summary", () -> feedbacks.readReasonSummary(window.from(), window.to()));

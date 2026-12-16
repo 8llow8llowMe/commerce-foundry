@@ -10,7 +10,7 @@ import java.util.regex.Pattern;
 
 /**
  * 개선 목록의 다음 페이지 위치. 직전 페이지 마지막 피드백의 저장 작성 시각(마이크로초)과 아이디다.
- * 값 검증은 조회 경계에서 하고, 잘못된 값은 400 {@code SUPPORT_100} 으로 돌려보낸다.
+ * 조회 모델 경계의 값 검증은 400 {@code SUPPORT_100} 이고, 어드민 문자열을 해석하는 {@link #decode} 는 400 {@code SUPPORT_129} 다.
  *
  * <p>어드민 API(#472)에는 불투명 문자열로 내린다 — {@code <작성 시각 epoch 마이크로초>-<아이디>} 를 base64url(패딩 없음)로 감싼 값이다.
  * 클라이언트는 해석하지 않고 그대로 되돌려 보낸다. {@link #decode} 는 {@link #encode} 가 만든 정규형만 받는다.
@@ -50,12 +50,13 @@ public record CsMessageFeedbackImprovementCursor(Instant createdAt, long id) {
             }
             Instant createdAt = Instant.ofEpochSecond(Math.floorDiv(micros, 1_000_000L), Math.floorMod(micros, 1_000_000L) * 1_000L);
             cursor = new CsMessageFeedbackImprovementCursor(createdAt, id);
+            // 앞자리 0 · 패딩 같은 다른 표기를 받지 않는다 — 같은 위치는 언제나 같은 문자열이다.
+            // 음수 끝 마이크로초는 encode 의 곱셈이 넘치므로(ArithmeticException) 이 비교도 try 안에서 400 으로 바꾼다
+            if (!cursor.encode().equals(encoded)) {
+                throw invalid();
+            }
         } catch (IllegalArgumentException | java.time.DateTimeException | ArithmeticException exception) {
             // NumberFormatException(자리 넘침)도 IllegalArgumentException 이다
-            throw invalid();
-        }
-        // 앞자리 0 · 패딩 같은 다른 표기를 받지 않는다 — 같은 위치는 언제나 같은 문자열이다
-        if (!cursor.encode().equals(encoded)) {
             throw invalid();
         }
         return cursor;
