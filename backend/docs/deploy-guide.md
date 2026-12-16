@@ -1001,9 +1001,10 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 ### 결제 후 취소 정리 불가 수습 (#695)
 
 환불은 나갔는데 주문을 정리하지 못한 결제 후 취소(클레임 `RESTORATION_FAILED` + 실패 코드 `ORDER_STATUS_UNEXPECTED`)의 **개발자 런북**이다. 어드민 수습 API(주문 정리,
-#695 PR-3)가 나오기 전까지의 임시 절차다. 규칙 정본은 [`order-flow-guide.md`](order-flow-guide.md) §1-1 "출고 보류 취소" · §5 "결제 후 취소 정리 불가".
+#695 PR-3)가 켜지기 전까지의 임시 절차이고, 켠 뒤에도 API 가 막는 건(판정 불가 · 환불 합계 불일치)의 절차다. 규칙 정본은 [`order-flow-guide.md`](order-flow-guide.md) §1-1 "출고 보류 취소" · §5 "결제 후 취소 정리 불가".
 
-- **배포** — PR-1(출고 · 진행 차단)은 order-service 만 바뀐다. DDL · 새 Vault 키 · 플래그 · delivery 배포 순서 조건이 없다(delivery 는 기존 409 `ORDER_020` 번역으로 대기 송장을 지운다).
+- **배포** — PR-1(출고 · 진행 차단)은 order-service 만 바뀌고 DDL · 새 Vault 키 · 플래그 · delivery 배포 순서 조건이 없다(delivery 는 기존 409 `ORDER_020` 번역으로 대기 송장을 지운다).
+  PR-2 이후의 주문 정리는 운영 DDL 과 플래그가 필요하다 — 아래 "주문 정리 켜기" 순서를 따른다.
 - **경보** — 지표 `commerce.order.cancellation.unsettled.total`(scope `partial` · `full`)이 0 이 아니거나 ERROR 로그 `CANCELLATION_UNSETTLED … claimId=…, orderId=…`
   가 나오면 이 절차를 시작한다. 로그에는 아이디만 있다 — 주문번호 · 고객 정보 원문을 이슈 · PR · 채팅에 옮기지 않는다(마스킹).
 - **건수 확인 (읽기 전용)** — 운영 DB 에서 조회만 한다.
@@ -1029,6 +1030,19 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
   재고 · 매출 집계만 더 갈라진다(#695 의 원인 자체가 이런 엔진 밖 변경이다). 클레임 행(`orders.claim`)도 손으로 바꾸지 않는다 — 재시도 스케줄러 · 정리 판정이 그 값을 믿는다.
 - **수습** — 결제 관리 화면에서 그 결제의 환불이 실제로 나갔는지 먼저 확인하고(클레임은 환불 기록 상태다), PR-3 의 주문 정리 API 로 정리한다. PR-3 배포 전에 출고가 급하면
   개발자가 이슈(#695)에 아이디만 적고 대표 결정을 받는다 — 데이터 보정 SQL 은 그 결정과 함께 PR 본문 · 리뷰를 거친 것만 쓴다.
+  **재고를 손으로 조정했거나 SQL 로 보정한 건은 주문 정리 API 를 쓰지 않는다** — 정리는 클레임 기준으로 재고를 한 번 더 복원한다(product 의 클레임 멱등은 수동 조정을 모른다).
+- **주문 정리 켜기 (#695 PR-2 · PR-3)** — 순서는 **운영 DDL → 새 order-service 전 인스턴스 배포 → 플래그 `order.claim.order-settlement.enabled=true`** 다(기본 `false`).
+  1. 새 order-service 기동 전에(dev · local 포함 — `ddl-auto=update` 는 enum check 를 바꾸지 않는다)
+     [claim-decision-order-settlement.sql](../service/order-service/src/test/resources/ddl/claim-decision-order-settlement.sql)을
+     `psql -v ON_ERROR_STOP=1 -f claim-decision-order-settlement.sql` 로 UTF-8 한 번 실행한다. `orders.claim_decision` 의 결정 종류 check 에 `ORDER_SETTLEMENT` 를 더한다.
+     첫 SELECT(preflight)가 보여 주는 check 이름이 `claim_decision_kind_check` 가 아니면 멈추고 스크립트의 이름을 고친다. 한 트랜잭션 · `lock_timeout 5s` 라 실패하면
+     아무것도 바뀌지 않고, 다시 적용해도 같은 check 다. `claim_decision` 을 짧게 잠그므로 한가한 시간에 적용한다.
+  2. 켜기 전 확인: `select pg_get_constraintdef(oid) from pg_constraint where conname = 'claim_decision_kind_check';` 결과에 `ORDER_SETTLEMENT` 가 있어야 한다.
+     DDL 없이 켜면 정리 실행이 저장 없이 503 `ORDER_077` 로 끝난다.
+  3. 모든 인스턴스가 새 버전이 된 뒤 플래그를 켠다. **켜서 정리 이력(`ORDER_SETTLEMENT`)이 한 줄이라도 생긴 뒤에는 PR-2 이전 order-service 로 되돌리지 않는다** —
+     옛 버전은 그 값을 읽지 못해 그 클레임의 어드민 상세가 500 이 되고, 플래그를 꺼도 풀리지 않는다. 롤백할 때도 check 는 되돌리지 않는다.
+  4. 정리한 뒤의 관측: #910 대사의 `ORDER_CLEANUP_FAILED` 관측은 다음 대사 순회에서 해소된다. 지표 `commerce.order.cancellation.unsettled.total` 은 누적 카운터라 정리해도
+     0 으로 돌아가지 않는다 — 경보는 증가량으로 본다.
 
 ### 어드민 클레임 결정 이력 (#694)
 
