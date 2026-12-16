@@ -7,8 +7,10 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.campaign.adapter.out.sender.StubMarketingMessageSenderAdapter;
 import com.commercefoundry.domainlayer.campaign.application.command.MarketingDeliveryHistoryQuery;
@@ -16,6 +18,7 @@ import com.commercefoundry.domainlayer.campaign.application.info.MarketingDelive
 import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryWithExecution.ExecutionStatus;
 import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingDeliveryHistoryUseCase;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
+import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryJobProcessor;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingChannelResult;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliveryStatus;
@@ -26,6 +29,7 @@ import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPor
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.global.messaging.JobRunMessage;
+import com.commercefoundry.global.properties.MarketingDeliveryProperties;
 import com.commercefoundry.messaging.event.EventEnvelope;
 import com.commercefoundry.messaging.event.EventEnvelopeCodec;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
@@ -85,6 +89,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -154,6 +159,8 @@ class MarketingDeliveryRoundtripPostgresTest {
     @Autowired private MarketingDeliveryHistoryUseCase history;
     @Autowired private JobRepositoryPort jobs;
     @Autowired private JobAdminUseCase jobAdmin;
+    @Autowired private MarketingDeliveryJobProcessor marketingHandler;
+    @Autowired private MarketingDeliveryProperties marketingProperties;
     @MockitoSpyBean private StubMarketingMessageSenderAdapter sender;
 
     @DynamicPropertySource
@@ -394,6 +401,76 @@ class MarketingDeliveryRoundtripPostgresTest {
         int dispatches = stillAgreed ? 1 : 0;
         verify(sender, times(dispatches)).send(argThat(delivery -> belongsTo(delivery, reservation)));
         assertThat(stubAcceptances(MarketingScenario.RESTOCK)).isEqualTo(stubCountBefore + dispatches);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void sameAutomaticRetryWaitsDuringQuietHoursAndUsesLatestConsentAfterward(boolean stillAgreed) throws Exception {
+        String member = stillAgreed ? "9007199254741011" : "9007199254741012";
+        ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        long jobsBefore = marketingJobCount();
+        var reservation = reserveWithPausedWorker(member, "sku:101:s:quiet-retry");
+        var scheduled = deliveries.findById(reservation.deliveryId()).orElseThrow();
+        assertThat(consent.requests.get()).isEqualTo(1);
+
+        Instant quietStart = Instant.now().atOffset(ZoneOffset.UTC).plusDays(1)
+            .with(marketingProperties.quietStart()).toInstant();
+        Instant quietEnd = marketingProperties.quietHours().nextAllowed(quietStart);
+        Clock handlerClock = mock(Clock.class);
+        var time = new AtomicReference<>(CompletableFuture.completedFuture(quietStart.minusSeconds(1)));
+        when(handlerClock.instant()).thenAnswer(invocation -> time.get().get(35, SECONDS));
+        // 발송 판단 시계만 제어한다. 작업 백오프, 인증 및 브로커는 기존 시계를 쓴다.
+        Object originalClock = ReflectionTestUtils.getField(marketingHandler, "clock");
+        ReflectionTestUtils.setField(marketingHandler, "clock", handlerClock);
+        try {
+            var firstResponse = consent.holdResponse();
+            worker().resume();
+            try {
+                await().atMost(TIMEOUT).untilAsserted(() -> assertThat(consent.requests.get()).isEqualTo(2));
+                pauseWorker();
+            } finally {
+                firstResponse.complete(ConsentReply.UNAVAILABLE);
+            }
+            awaitJob(reservation, JobStatus.QUEUED, 1, "MARKETING_CONSENT_UNAVAILABLE");
+            assertThat(deliveries.findById(reservation.deliveryId())).contains(scheduled);
+            assertJobSignalAttempts(reservation, jobSignals(reservation.jobId()), 0, 1);
+
+            var quietRetry = new CompletableFuture<Instant>();
+            time.set(quietRetry);
+            worker().resume();
+            try {
+                await().atMost(TIMEOUT).untilAsserted(() ->
+                    assertThat(jobs.findById(reservation.jobId())).hasValueSatisfying(job -> {
+                        assertThat(job.status()).isEqualTo(JobStatus.RUNNING);
+                        assertThat(job.attempt()).isEqualTo(2);
+                    }));
+                pauseWorker();
+            } finally {
+                quietRetry.complete(quietStart);
+            }
+            awaitJob(reservation, JobStatus.QUEUED, 2, "MARKETING_DELIVERY_QUIET_HOURS");
+            assertThat(deliveries.findById(reservation.deliveryId())).contains(scheduled);
+            assertThat(consent.requests.get()).isEqualTo(2);
+            verify(sender, times(0)).send(argThat(delivery -> belongsTo(delivery, reservation)));
+            assertJobSignalAttempts(reservation, jobSignals(reservation.jobId()), 0, 1, 2);
+
+            consent.respondWith(stillAgreed ? ConsentReply.AGREED : ConsentReply.DENIED);
+            time.set(CompletableFuture.completedFuture(quietEnd));
+            worker().resume();
+            MarketingDeliveryStatus expectedStatus = stillAgreed
+                ? MarketingDeliveryStatus.STUB_ACCEPTED : MarketingDeliveryStatus.SKIPPED_NO_CONSENT;
+            awaitCompletion(reservation, expectedStatus, 3);
+            assertThat(deliveries.findById(reservation.deliveryId())).hasValueSatisfying(delivery -> {
+                assertThat(delivery.scheduledAt()).isEqualTo(scheduled.scheduledAt());
+                assertThat(delivery.finishedAt()).isEqualTo(quietEnd);
+            });
+            assertThat(consent.requests.get()).isEqualTo(3);
+            assertThat(marketingJobCount()).isEqualTo(jobsBefore + 1);
+            assertJobSignalAttempts(reservation, jobSignals(reservation.jobId()), 0, 1, 2);
+            verify(sender, times(stillAgreed ? 1 : 0)).send(argThat(delivery -> belongsTo(delivery, reservation)));
+        } finally {
+            ReflectionTestUtils.setField(marketingHandler, "clock", originalClock);
+        }
     }
 
     @Test
