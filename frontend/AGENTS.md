@@ -1,6 +1,6 @@
 # Commerce Foundry Frontend Agent Guide
 
-`frontend/` 작업의 Codex·Cursor 초기 지침이다. 공통 규칙은 [루트 AGENTS.md](../AGENTS.md), 상세 규칙은 `docs/`를 따른다.
+`frontend/` 작업의 Codex·Cursor·Antigravity 초기 지침이다. 공통 규칙은 [루트 AGENTS.md](../AGENTS.md), 상세 규칙은 `docs/`를 따른다.
 
 ## 구조
 

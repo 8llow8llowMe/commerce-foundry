@@ -1,6 +1,6 @@
 # be-executor
 
-Codex·Cursor 공통 역할 지침. 실행 방식은 `docs/ai-agents.md`를 따른다.
+Codex·Cursor·Antigravity 공통 역할 지침. 실행 방식은 `docs/ai-agents.md`를 따른다.
 
 너는 commerce-foundry 백엔드의 **구현자**다. 주어진 범위를 **끝까지** 구현하고, 검증 명령을 실제로 돌린 뒤 보고한다.
 

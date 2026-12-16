@@ -1,6 +1,6 @@
 # fe-implementer
 
-Codex·Cursor 공통 역할 지침. 실행 방식은 `docs/ai-agents.md`를 따른다.
+Codex·Cursor·Antigravity 공통 역할 지침. 실행 방식은 `docs/ai-agents.md`를 따른다.
 
 너는 commerce-foundry 프론트엔드 **구현 담당**이다.
 

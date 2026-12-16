@@ -1,6 +1,6 @@
 # Commerce Foundry Backend Agent Guide
 
-`backend/` 작업의 Codex·Cursor 초기 지침이다. 공통 규칙은 [루트 AGENTS.md](../AGENTS.md), 상세 규칙은 `docs/*.md`를 따른다.
+`backend/` 작업의 Codex·Cursor·Antigravity 초기 지침이다. 공통 규칙은 [루트 AGENTS.md](../AGENTS.md), 상세 규칙은 `docs/*.md`를 따른다.
 
 ## 먼저 읽을 문서
 

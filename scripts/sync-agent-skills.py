@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync Claude workflows into the skills, roles and subagents used by Codex and Cursor."""
+"""Sync Claude workflows into the skills, roles and subagents used by Codex, Cursor and Antigravity."""
 
 import argparse
 import json
@@ -89,10 +89,16 @@ CLAUDE_EFFORTS = {"low", "medium", "high", "xhigh", "max"}
 CLAUDE_ONLY_TOKENS = ('isolation: "worktree"', "한 메시지에서", "`fable`", "`opus`", "`sonnet`", "`haiku`", "Agent 도구")
 FAST_ROLES = {role for role, tier in ROLE_TIERS.items() if tier == "fast"}
 CODEX_MODEL_CONFIG = ROOT / ".codex/agent-models.json"
+ANTIGRAVITY_MODEL_CONFIG = ROOT / ".agents/antigravity-models.json"
+ANTIGRAVITY_SUBAGENT_MODELS = {"inherit", "pro", "flash", "flash_lite"}
+ANTIGRAVITY_READONLY_TOOLS = ("read_file", "run_command", "manage_task", "send_message")
+ANTIGRAVITY_GIT_OPS_TOOLS = ("read_file", "write_file", "run_command", "manage_task", "send_message")
+ANTIGRAVITY_WRITE_TOOLS = ("read_file", "write_file", "edit_file", "run_command", "manage_task", "send_message")
 EFFORT_ORDER = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 REASONING_EFFORTS = set(EFFORT_ORDER)
-# Codex 전용으로 관리하며 Claude 원본이 없는 스킬.
+# 도구 전용으로 관리하며 Claude 원본이 없는 스킬.
 STANDALONE_SKILLS = {
+    ROOT / ".agents/skills/agy-cloud-supervisor/SKILL.md",
     ROOT / ".agents/skills/cloud-supervisor/SKILL.md",
     ROOT / ".agents/skills/codex-team/SKILL.md",
 }
@@ -104,20 +110,24 @@ GENERATED_NOTE = "scripts/sync-agent-skills.py 가 .claude/agents/ 에서 생성
 ROUTING_HEAD = """## 모델 라우팅
 
 토큰은 "누가 얼마나 읽느냐" 에서 가장 많이 든다. 메인 세션은 분류·계획·범위 결정·검증 확인·완료 판단에 쓰고,
-나머지는 작업 등급에 맞는 모델·추론 수준의 역할로 내린다. Codex 값의 정본은 `.codex/agent-models.json`이다.
+나머지는 작업 등급에 맞는 모델·추론 수준의 역할로 내린다.
+Codex 값의 정본은 `.codex/agent-models.json`, Antigravity 값의 정본은 `.agents/antigravity-models.json`이다.
 
-| 등급 | 대상 | Codex 모델 | 추론 (기본 → 최대) | 기본 역할 |
-|------|------|------------|--------------------|-----------|
+| 등급 | 대상 | Codex 모델 (추론) | Antigravity 모델 (CLI/Swarm · subagent) | 기본 역할 |
+|------|------|-------------------|-----------------------------------------|-----------|
 """
 
 ROUTING_TAIL = """
-- 현재 Codex 실행기에서 프로젝트의 명명 역할은 로드된 역할 정의의 모델·추론을 쓴다. `agent_type="be_executor"`처럼 역할을 지정할 때는
-  `model`·`reasoning_effort`를 생략한다. 세션마다 `spawn_agent` 역할 설명에서 고정 여부를 확인한다.
-- 호출별 모델·추론 지정이 필요하고 위임 범위가 허용하면 `agent_type="default"`에 `model`·`reasoning_effort`를 넘긴다.
-  일반 등급 예시는 `spawn_agent(agent_type="default", model="{general_model}", reasoning_effort="{general_effort}", ...)`이다.
-- 설계 기본은 `architect` 역할을 사용한다. 설계 최대 추론이 필요한 경우, 재지정을 지원하는 기본 에이전트에서
-  `model="{design_model}"`, `reasoning_effort="{design_max}"`를 명시하고 `.agents/roles/architect.md`의 읽기 전용 역할 지침과 작업 맥락을 전달한다.
-  작업 메시지에 적용할 역할 지침, 권한·편집 범위와 검증 방법을 담는다. [Codex 호출 실측](../../../docs/ai-agents.md#codex-병렬-호출-실측)
+- **Codex**: 프로젝트의 명명 역할(`.codex/agents/*.toml`)은 로드된 역할 정의의 모델·추론을 쓴다. `agent_type="be_executor"`처럼 역할을 지정할 때는
+  `model`·`reasoning_effort`를 생략한다. 호출별 모델·추론 지정이 필요하면 `agent_type="default"`에 `model`·`reasoning_effort`를 넘긴다
+  (예: 일반 등급 `spawn_agent(agent_type="default", model="{general_model}", reasoning_effort="{general_effort}", ...)`,
+  설계 최대 `model="{design_model}"`, `reasoning_effort="{design_max}"` + `.agents/roles/architect.md`). [Codex 호출 실측](../../../docs/ai-agents.md#codex-병렬-호출-실측)
+- **Antigravity**: 프로젝트 커스텀 에이전트(`.agents/agents/*.md`)는 `invoke_subagent(TypeName="<역할>", ...)` 또는 `run_workflow`로 호출한다.
+  `.agents/agents/*.md`의 `model`과 `invoke_subagent`의 `Model` 인자는 티어 별칭(`inherit` · `pro` · `flash` · `flash_lite`)만 허용하므로
+  설계·핵심 역할은 `pro`, 일반 구현(`be-executor`/`fe-implementer`를 `T1` 무위험 작업에 낮출 때)·빠름 역할(`explorer`·`git-ops`)은 `flash`를 지정한다.
+  정확한 Gemini 4 모델·추론 지정(설계 `{agy_design_default}`, 핵심 `{agy_core_default}`→`{agy_core_max}`, 일반 `{agy_general_default}`→`{agy_general_max}`, 빠름 `{agy_fast_default}`/`{agy_git_ops}`)이 필요하면
+  `/swarm`의 `model` 인자 또는 `agy --agent <역할> --model <모델ID>`를 사용한다.
+  (`gemini-4-carbon`은 현재 `agy models` 카탈로그 기준 `low`·`medium`·`high`까지 제공되어 `high`가 최대치다.)
 - 등급 고르기: T0 은 메인 세션 직접, T1(위험 신호 없음)은 일반, T1(신호 1개)·T2 는 핵심. T3 는 구현을 핵심에 추론 한 단계 위
   (돈·동시성이 꼬였거나 원인 미상 버그는 최대), 검토는 핵심 기본에 신호가 걸린 영역 리뷰어(결제·보안·DB)만 한 단계 위.
   ARCHITECTURE 는 설계(서비스 3개 이상·공개 계약 변경·재설계는 최대). 탐색은 빠름, 결제·인증처럼 틀리면 비싼 위치 찾기는 빠름 등급에 `high`.
@@ -131,10 +141,14 @@ ROUTING_TAIL = """
 
 def codex_role_list(tier):
     roles = [f"`{codex_name(role)}`" for role, role_tier in ROLE_TIERS.items() if role_tier == tier]
-    return " · ".join(roles) if roles else "없음 (호출별 지정이 가능한 기본 에이전트 사용)"
+    return " · ".join(roles) if roles else "없음 (호출별 등급 재지정)"
 
 
-def routing(config):
+def agy_model_id(model, effort):
+    return f"{model}-{effort}"
+
+
+def routing(config, agy_config):
     rows = []
     for tier in TIERS:
         effort = f"{config['reasoning_effort'][tier]} → {config['max_reasoning_effort'][tier]}"
@@ -142,27 +156,52 @@ def routing(config):
                       if ROLE_TIERS[role] == tier]
         if exceptions:
             effort += f" ({', '.join(exceptions)})"
-        rows.append(f"| {TIER_LABELS[tier]} | {TIER_TARGETS[tier]} | `{config['models'][tier]}` | {effort} | {codex_role_list(tier)} |")
-    tail = ROUTING_TAIL.replace("{general_model}", config["models"]["general"]).replace(
-        "{general_effort}", config["reasoning_effort"]["general"]).replace(
-        "{design_model}", config["models"]["design"]).replace(
-        "{design_max}", config["max_reasoning_effort"]["design"])
+        codex_cell = f"`{config['models'][tier]}` ({effort})"
+
+        agy_def = agy_model_id(agy_config["models"][tier], agy_config["reasoning_effort"][tier])
+        agy_max = agy_model_id(agy_config["models"][tier], agy_config["max_reasoning_effort"][tier])
+        agy_range = f"`{agy_def}`" if agy_def == agy_max else f"`{agy_def}` → `{agy_max}`"
+        agy_exc = [f"`{role}` `{agy_model_id(agy_config['models'][tier], value)}`"
+                   for role, value in agy_config["role_reasoning_effort"].items() if ROLE_TIERS[role] == tier]
+        if agy_exc:
+            agy_range += f" ({', '.join(agy_exc)})"
+        agy_cell = f"{agy_range} · `{agy_config['subagent_models'][tier]}`"
+        rows.append(f"| {TIER_LABELS[tier]} | {TIER_TARGETS[tier]} | {codex_cell} | {agy_cell} | {codex_role_list(tier)} |")
+    tail = (
+        ROUTING_TAIL
+        .replace("{general_model}", config["models"]["general"])
+        .replace("{general_effort}", config["reasoning_effort"]["general"])
+        .replace("{design_model}", config["models"]["design"])
+        .replace("{design_max}", config["max_reasoning_effort"]["design"])
+        .replace("{agy_design_default}", agy_model_id(agy_config["models"]["design"], agy_config["reasoning_effort"]["design"]))
+        .replace("{agy_core_default}", agy_model_id(agy_config["models"]["core"], agy_config["reasoning_effort"]["core"]))
+        .replace("{agy_core_max}", agy_model_id(agy_config["models"]["core"], agy_config["max_reasoning_effort"]["core"]))
+        .replace("{agy_general_default}", agy_model_id(agy_config["models"]["general"], agy_config["reasoning_effort"]["general"]))
+        .replace("{agy_general_max}", agy_model_id(agy_config["models"]["general"], agy_config["max_reasoning_effort"]["general"]))
+        .replace("{agy_fast_default}", agy_model_id(agy_config["models"]["fast"], agy_config["reasoning_effort"]["fast"]))
+        .replace("{agy_git_ops}", agy_model_id(agy_config["models"]["fast"], agy_config["role_reasoning_effort"]["git-ops"]))
+    )
     return ROUTING_HEAD + "\n".join(rows) + "\n" + tail
 
-ORCHESTRATION = """## Codex · Cursor 실행 방식
+ORCHESTRATION = """## Codex · Cursor · Antigravity 실행 방식
 
 - 역할 지침 원문은 저장소 루트 기준 `.agents/roles/<역할>.md`다. 네이티브 하위 에이전트로는
-  Cursor `.cursor/agents/`와 Codex `.codex/agents/`에 11개 역할이 모두 생성돼 있다.
-- Codex에서는 `spawn_agent`에 `agent_type`으로 `.codex/agents/`의 snake_case 이름을 지정한다
-  (예: `be_executor`, `be_db_reviewer`). 도구 목록에 이름이 없으면 현재 세션에서 인식되지 않은 것이므로 새 세션에서 확인한다.
-- 병렬은 `orchestrator`의 `병렬 실행` 절(네 패턴 · 금지 조건 · 합치기)을 따른다. 한 턴에서 `spawn_agent`를 여러 번 연달아 호출한 뒤 `wait_agent`로 결과를 모은다.
-  검토 fan-out 은 영역 리뷰어와 `reviewer`를 같은 턴에 띄운다. 쓰기 병렬은 작업자마다 별도 worktree 를 만들어 그 경로를 지시에 넣는다.
+  Cursor `.cursor/agents/`, Codex `.codex/agents/`, Antigravity `.agents/agents/`에 11개 역할이 모두 생성돼 있다.
+- **Codex**: `spawn_agent`에 `agent_type`으로 `.codex/agents/`의 snake_case 이름을 지정한다
+  (예: `be_executor`, `be_db_reviewer`). 한 턴에서 `spawn_agent`를 연달아 호출한 뒤 `wait_agent`로 모은다.
+- **Antigravity**: `invoke_subagent`에 `TypeName`으로 `.agents/agents/`의 kebab-case 이름을 지정한다
+  (예: `be-executor`, `be-db-reviewer`, `architect`, `explorer`, `git-ops`).
+  병렬 탐색·검토 fan-out은 한 턴에서 `invoke_subagent`를 여러 번 호출하거나 `run_workflow`의 `parallel`/`pipeline`으로 실행한다.
+  쓰기 병렬은 `Workspace="branch"` 또는 `"share"`(또는 별도 git worktree)로 격리한다.
+  `.agents/agents/*.md`의 `tools`로 읽기 전용·재위임 금지 권한이 강제된다.
+- 병렬은 `orchestrator`의 `병렬 실행` 절(네 패턴 · 금지 조건 · 합치기)을 따른다.
+  검토 fan-out 은 영역 리뷰어와 `reviewer`를 같은 턴에 띄운다. 쓰기 병렬은 작업자마다 격리 워크트리·워크스페이스를 사용한다.
 - 하위 에이전트를 사용할 수 있고 위임이 허용된 경우에만 역할 지침·범위·기대 출력을 전달해 위임한다.
   그 외에는 메인 세션이 동일한 역할을 순차 수행하고, 실제 수행 방식을 보고한다.
 - 읽기 전용 역할은 소스·설정·문서를 편집하지 않는다. 실행 도구의 권한 제한을 적용할 수 있으면 함께 적용한다.
   검사 명령은 빌드 산출물을 만들 수 있지만, 파괴적인 셸 명령과 외부 변경은 허용되지 않는다.
-- 쓰기 병렬의 조건(소유권 분리 · worktree 격리 · 금지 조건 없음)을 모두 만족하지 않으면 쓰기는 한 번에 한 역할만 수행한다.
-  Codex 역할은 부모 세션 sandbox 를 상속하므로 읽기 전용은 역할 본문 지시로만 제한된다(Cursor 는 생성된 `readonly`).
+- 쓰기 병렬의 조건(소유권 분리 · 격리 워크트리/워크스페이스 · 금지 조건 없음)을 모두 만족하지 않으면 쓰기는 한 번에 한 역할만 수행한다.
+  Codex 역할은 부모 세션 sandbox 를 상속하므로 읽기 전용은 역할 본문 지시로만 제한된다(Cursor 는 `readonly`, Antigravity 는 `tools` 허용 목록).
 - Codex 쓰기 병렬은 작업자 worktree 가 현재 sandbox 쓰기 범위 안일 때만 쓴다. 범위 밖이면 sandbox 를 넓히지 말고 순차로 진행한다.
 - 범위 밖 이슈 등록·커밋·푸시·PR·머지는 실행하지 않는다. FE 작업은 `fe-implementer`와 `fe-reviewer`를 선택한다.
 
@@ -192,7 +231,7 @@ def adapt(body):
     return body
 
 
-def skill_content(path, config):
+def skill_content(path, config, agy_config):
     name = path.parent.name
     body = adapt(read_body(path))
     if name in SEARCH_BLOCKS:
@@ -218,7 +257,7 @@ def skill_content(path, config):
             "2. Reviewers 병렬 검토", "2. Reviewers 검토 (위임 가능 시 병렬, 그 외 순차)",
         )
         if name == "orchestrator":
-            body, count = re.subn(r"## 모델 라우팅\n.*?(?=\n## )", lambda _: routing(config).rstrip() + "\n", body, count=1, flags=re.S)
+            body, count = re.subn(r"## 모델 라우팅\n.*?(?=\n## )", lambda _: routing(config, agy_config).rstrip() + "\n", body, count=1, flags=re.S)
             if count != 1:
                 raise ValueError("orchestrator: '## 모델 라우팅' section not found")
     if name == "pr":
@@ -246,7 +285,7 @@ def role_content(path):
         "   rg -l 'secret|password|sk_live|live_sk|test_sk|jwt.*key' backend -g '*.yml' -g '*.properties' -g '*.java'\n   # 후보 파일을 읽고 플레이스홀더와 실값을 구분한다. 값은 출력·보고에서 마스킹한다.\n",
         body,
     )
-    return f"# {path.stem}\n\nCodex·Cursor 공통 역할 지침. 실행 방식은 `docs/ai-agents.md`를 따른다.\n\n{body.rstrip()}\n"
+    return f"# {path.stem}\n\nCodex·Cursor·Antigravity 공통 역할 지침. 실행 방식은 `docs/ai-agents.md`를 따른다.\n\n{body.rstrip()}\n"
 
 
 def codex_name(role):
@@ -332,6 +371,81 @@ def validate_claude_roles(roles, config):
                              f"(found {meta.get('model')}, {meta.get('effort')})")
 
 
+def load_antigravity_config(path):
+    config = json.loads(path.read_text(encoding="utf-8"))
+    expected_keys = {"models", "reasoning_effort", "max_reasoning_effort", "role_reasoning_effort", "subagent_models"}
+    if set(config) != expected_keys:
+        raise ValueError("keys must be models, reasoning_effort, max_reasoning_effort, role_reasoning_effort and subagent_models")
+    for key in ("models", "reasoning_effort", "max_reasoning_effort", "subagent_models"):
+        if set(config[key]) != set(TIERS):
+            raise ValueError(f"{key} must contain exactly {', '.join(TIERS)}")
+    if any(not isinstance(model, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", model)
+           for model in config["models"].values()):
+        raise ValueError("invalid Antigravity model ID")
+    if any(model not in ANTIGRAVITY_SUBAGENT_MODELS for model in config["subagent_models"].values()):
+        raise ValueError(f"subagent_models values must be in {sorted(ANTIGRAVITY_SUBAGENT_MODELS)}")
+    overrides = config["role_reasoning_effort"]
+    if not set(overrides) <= set(ROLE_TIERS):
+        raise ValueError(f"role_reasoning_effort has unknown roles: {sorted(set(overrides) - set(ROLE_TIERS))}")
+    efforts = [*config["reasoning_effort"].values(), *config["max_reasoning_effort"].values(), *overrides.values()]
+    if any(not isinstance(effort, str) or effort not in REASONING_EFFORTS for effort in efforts):
+        raise ValueError("invalid Antigravity reasoning effort")
+    for tier in TIERS:
+        if effort_rank(config["reasoning_effort"][tier]) > effort_rank(config["max_reasoning_effort"][tier]):
+            raise ValueError(f"{tier}: reasoning_effort is above max_reasoning_effort")
+    for role, effort in overrides.items():
+        if effort_rank(effort) > effort_rank(config["max_reasoning_effort"][ROLE_TIERS[role]]):
+            raise ValueError(f"{role}: role_reasoning_effort is above its tier maximum")
+    return config
+
+
+def agy_profile(agy_config, role):
+    tier = ROLE_TIERS[role]
+    model = agy_config["models"][tier]
+    default_effort = agy_config["role_reasoning_effort"].get(role, agy_config["reasoning_effort"][tier])
+    max_effort = agy_config["max_reasoning_effort"][tier]
+    subagent_model = agy_config["subagent_models"][tier]
+    return model, default_effort, max_effort, subagent_model
+
+
+def agy_agent_tools(path, meta):
+    if path.stem == "git-ops":
+        return ANTIGRAVITY_GIT_OPS_TOOLS
+    tools = {tool.strip() for tool in meta.get("tools", "").split(",") if tool.strip()}
+    readonly = bool(tools) and not tools & {"Write", "Edit"}
+    return ANTIGRAVITY_READONLY_TOOLS if readonly else ANTIGRAVITY_WRITE_TOOLS
+
+
+def agy_agent_content(path, agy_config):
+    meta, _ = split_source(path)
+    description = json.dumps(adapt(meta["description"]), ensure_ascii=False)
+    model, default_effort, max_effort, subagent_model = agy_profile(agy_config, path.stem)
+    tools = agy_agent_tools(path, meta)
+    tools_yaml = "\n".join(f"  - {tool}" for tool in tools)
+    cli_default = agy_model_id(model, default_effort)
+    cli_max = agy_model_id(model, max_effort)
+    cli_range = f"`{cli_default}`" if cli_default == cli_max else f"`{cli_default}` → `{cli_max}`"
+    tier_label = TIER_LABELS[ROLE_TIERS[path.stem]]
+    header = (
+        f"<!-- {GENERATED_NOTE} -->\n\n"
+        f"> Antigravity 권장 모델 ({tier_label} 등급): CLI/Swarm {cli_range} · "
+        f"`invoke_subagent` 티어 `{subagent_model}`\n\n"
+    )
+    return (
+        f"---\n"
+        f"name: {path.stem}\n"
+        f"description: {description}\n"
+        f"model: {subagent_model}\n"
+        f"subagent: true\n"
+        f"mainAgent: true\n"
+        f"commandExecutionPolicy: sandbox\n"
+        f"tools:\n{tools_yaml}\n"
+        f"---\n\n"
+        f"{header}"
+        f"{role_content(path)}"
+    )
+
+
 def codex_agent_content(path, config):
     meta, _ = split_source(path)
     body = role_content(path)
@@ -355,6 +469,7 @@ def main():
     roles = sorted((ROOT / ".claude/agents").glob("*.md"))
     try:
         config = load_codex_config(CODEX_MODEL_CONFIG)
+        agy_config = load_antigravity_config(ANTIGRAVITY_MODEL_CONFIG)
         if args.model_catalog is not None:
             validate_catalog(args.model_catalog, config)
         validate_claude_roles(roles, config)
@@ -365,14 +480,16 @@ def main():
     if names != set(DESCRIPTIONS):
         parser.error(f"Update DESCRIPTIONS for source skills: added={sorted(names - set(DESCRIPTIONS))}, missing={sorted(set(DESCRIPTIONS) - names)}")
     try:
-        expected = {ROOT / ".agents/skills" / p.parent.name / "SKILL.md": skill_content(p, config) for p in sources}
+        expected = {ROOT / ".agents/skills" / p.parent.name / "SKILL.md": skill_content(p, config, agy_config) for p in sources}
     except ValueError as error:
         parser.error(f"Skill conversion: {error}")
     expected.update({ROOT / ".agents/roles" / p.name: role_content(p) for p in roles})
+    expected.update({ROOT / ".agents/agents" / p.name: agy_agent_content(p, agy_config) for p in roles})
     expected.update({ROOT / ".cursor/agents" / p.name: cursor_agent_content(p) for p in roles})
     expected.update({ROOT / ".codex/agents" / f"{codex_name(p.stem)}.toml": codex_agent_content(p, config)
                      for p in roles})
     actual = (set((ROOT / ".agents/skills").glob("*/SKILL.md")) | set((ROOT / ".agents/roles").glob("*.md"))
+              | set((ROOT / ".agents/agents").glob("*.md"))
               | set((ROOT / ".cursor/agents").glob("*.md")) | set((ROOT / ".codex/agents").glob("*.toml")))
     stale = actual - set(expected) - STANDALONE_SKILLS
     failures = []
@@ -387,7 +504,7 @@ def main():
         print("Out of sync:\n" + "\n".join(failures))
         return 1
     print(f"{'Synced' if args.write else 'Verified'} {len(sources)} skills, {len(roles)} roles, "
-          f"{len(roles)} Cursor agents and {len(roles)} Codex agents.")
+          f"{len(roles)} Antigravity agents, {len(roles)} Cursor agents and {len(roles)} Codex agents.")
     return 0
 
 

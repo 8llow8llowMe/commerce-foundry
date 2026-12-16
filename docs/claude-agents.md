@@ -50,18 +50,18 @@ Leader 는 파일이 없다. **메인 세션이 맡는다** (`/backend-multi-age
 
 ## 작업 등급과 모델 · 추론
 
-어려운 일일수록 추론을 높이고, 단순 · 반복 작업은 싼 모델로 내린다. Claude Code 와 Codex 는 **같은 등급**을 쓴다.
+어려운 일일수록 추론을 높이고, 단순 · 반복 작업은 싼 모델로 내린다. Claude Code · Codex · Antigravity 는 **같은 등급**을 쓴다.
 
-| 등급 | 대상 | Claude Code (`model`) | Codex | 추론 (Claude `effort` / Codex `reasoning_effort`) |
-|------|------|-----------------------|-------|-----------------------------------------------------|
-| 설계 | 서비스 경계 · 교차 모듈 · 정합성 설계 | Fable 5.2 (`fable`) | `gpt-6.3-astra` | `xhigh` 기본, 어려울수록 `max` |
-| 핵심 | 치명 버그 · 결제 · 주문 · 재고 · 인증 등 주요 비즈니스 로직 | Opus 5.5 (`opus`) | `gpt-6.2-sol` | `high` 기본, 꼬인 로직 · 돈 경로는 `xhigh`~`max` |
-| 일반 | CRUD 등 단순 개발 | Sonnet 5.5 (`sonnet`) | `gpt-6.1-terra` | `medium`~`high` |
-| 빠름 | git · 코드 탐색 · 대량 반복 · 빠른 응답 | Haiku 5.5 (`haiku`) | `gpt-6-luna` | `low`~`medium`, 중요한 코드 탐색은 `high` |
+| 등급 | 대상 | Claude Code (`model`) | Codex | Antigravity (CLI/Swarm · `subagent`) | 추론 (Claude `effort` / Codex `reasoning_effort` / Antigravity) |
+|------|------|-----------------------|-------|---------------------------------------|-----------------------------------------------------------------|
+| 설계 | 서비스 경계 · 교차 모듈 · 정합성 설계 | Fable 5.2 (`fable`) | `gpt-6.3-astra` | `gemini-4-carbon-high` · `pro` | `xhigh`~`max` (Antigravity Carbon은 현재 카탈로그 최대 `high`) |
+| 핵심 | 치명 버그 · 복잡한 리팩토링 · 결제 · 주문 · 재고 · 인증 등 주요 비즈니스 로직 | Opus 5.5 (`opus`) | `gpt-6.2-sol` | `gemini-4-neon-high`~`xhigh` · `pro` | `high` 기본, 꼬인 로직 · 돈 경로는 `xhigh`~`max` |
+| 일반 | DTO · CRUD 등 위험 신호 없는 일반 기능 개발 | Sonnet 5.5 (`sonnet`) | `gpt-6.1-terra` | `gemini-4-hydrogen-medium`~`high` · `flash` | `medium`~`high` |
+| 빠름 | 단순 문서 · 간단한 작업 · git · 코드 탐색 · 빠른 응답 | Haiku 5.5 (`haiku`) | `gpt-6-luna` | `gemini-4-hydrogen-low`~`high` · `flash` | `low`~`medium`, 중요한 코드 탐색은 `high` |
 
-- **역할 파일은 등급 기본값**이다 — `.claude/agents/*.md` frontmatter 의 `model` · `effort`, Codex 는 `.codex/agent-models.json`
-  (`models` · `reasoning_effort` · `max_reasoning_effort` 를 등급 키 `design` · `core` · `general` · `fast` 로, 역할 예외는 `role_reasoning_effort`).
-  역할 → 등급 매핑은 `scripts/sync-agent-skills.py` 의 `ROLE_TIERS` 하나이고, 검사 모드가 Claude frontmatter 와 Codex 생성본이 이 매핑과 맞는지 본다.
+- **역할 파일은 등급 기본값**이다 — `.claude/agents/*.md` frontmatter 의 `model` · `effort`, Codex 는 `.codex/agent-models.json`,
+  Antigravity 는 `.agents/antigravity-models.json` (`models` · `reasoning_effort` · `max_reasoning_effort` · `subagent_models` 를 등급 키 `design` · `core` · `general` · `fast` 로, 역할 예외는 `role_reasoning_effort`).
+  역할 → 등급 매핑은 `scripts/sync-agent-skills.py` 의 `ROLE_TIERS` 하나이고, 검사 모드가 Claude frontmatter 와 Codex · Antigravity 생성본이 이 매핑과 맞는지 본다.
 - **호출마다 등급을 고른다.** `/orchestrator` 가 분류(T0~T3 · 위험 신호)로 등급을 정하고 하위 에이전트 호출에 `model` · `effort` 를 넘긴다
   (표는 그 스킬의 "등급 고르기"). Claude Agent 도구의 `effort` 인자는 사용자 · CLAUDE.md · 스킬이 명시할 때만 쓰게 돼 있다 —
   `orchestrator` 의 지시가 그 명시다. Codex에서 호출별 등급을 지정하려면 실행기가 재지정을 지원하는 기본 에이전트를 사용한다.

@@ -1,25 +1,28 @@
-# Codex · Cursor 프로젝트 설정
+# Codex · Cursor · Antigravity 프로젝트 설정
 
-기존 Claude Code의 스킬 10개와 역할 11개를 Codex·Cursor에서도 사용한다.
+기존 Claude Code의 스킬 10개와 역할 11개를 Codex·Cursor·Antigravity에서도 사용한다.
 도메인·개발 규칙의 정본은 `backend/docs/`, `frontend/docs/`, Git 규칙은 [git-workflow.md](git-workflow.md)다.
 Claude의 모델명과 `tools` 메타데이터는 그대로 복사하지 않고, 동기화 스크립트가 도구별 하위 에이전트 정의로 변환한다.
 
 ## 초기화된 구성
 
 ```text
-AGENTS.md                              저장소 공통 초기 지침
-backend/AGENTS.md                      백엔드 초기 지침
-frontend/AGENTS.md                     프론트엔드 초기 지침
-.agents/skills/<name>/SKILL.md          Codex·Cursor 공통 스킬 10개
-.agents/roles/<name>.md                도구 중립 역할 지침 11개
-.cursor/agents/<name>.md                Cursor 하위 에이전트 11개 (생성본)
-.codex/agents/<name>.toml               Codex 하위 에이전트 11개 (생성본, 이름은 snake_case)
-.codex/agent-models.json               Codex 등급별 모델 ID와 기본·최대 추론 수준의 설정 원본
-.cursor/rules/commerce-foundry.mdc      Cursor의 항상 적용되는 프로젝트 진입 규칙
-scripts/sync-agent-skills.py            Claude 원본 → 공통 스킬·역할·하위 에이전트 동기화 및 검사
+AGENTS.md                                  저장소 공통 초기 지침 (Codex·Cursor·Antigravity 공통 자동 로드)
+backend/AGENTS.md                          백엔드 초기 지침
+frontend/AGENTS.md                         프론트엔드 초기 지침
+.agents/skills/<name>/SKILL.md             Codex·Cursor·Antigravity 공통 스킬 10개 + 도구별 감독 스킬
+.agents/skills/agy-cloud-supervisor/       Antigravity 전용 Cloud·원격 감독 스킬
+.agents/roles/<name>.md                    도구 중립 역할 지침 11개
+.agents/agents/<name>.md                   Antigravity 네이티브 커스텀 에이전트 11개 (생성본)
+.agents/antigravity-models.json            Antigravity 등급별 Gemini 4 모델·추론 및 subagent 티어 설정 원본
+.cursor/agents/<name>.md                   Cursor 하위 에이전트 11개 (생성본)
+.codex/agents/<name>.toml                  Codex 하위 에이전트 11개 (생성본, 이름은 snake_case)
+.codex/agent-models.json                   Codex 등급별 모델 ID와 기본·최대 추론 수준의 설정 원본
+.cursor/rules/commerce-foundry.mdc         Cursor의 항상 적용되는 프로젝트 진입 규칙
+scripts/sync-agent-skills.py               Claude 원본 → 공통 스킬·역할·하위 에이전트 동기화 및 검사
 ```
 
-Codex와 Cursor가 모두 `.agents/skills/`를 탐색하므로 두 도구가 같은 파일을 사용한다.
+Codex, Cursor, Antigravity가 모두 `AGENTS.md`와 `.agents/skills/`를 탐색하므로 세 도구가 같은 파일을 사용한다.
 `.codex/skills/`와 `.cursor/skills/`에 사본을 추가할 필요는 없다. 심볼릭 링크나 전역 설치도 필요하지 않다.
 Cursor는 Claude 호환 경로도 탐색하므로 같은 이름의 항목이 함께 보이면 `.agents/skills/` 경로의 정의를 선택한다.
 프로젝트 진입 규칙에도 이 경로를 명시했다.
@@ -29,18 +32,19 @@ Cursor는 Claude 호환 경로도 탐색하므로 같은 이름의 항목이 함
 
 ## 스킬 호출
 
-| 용도 | Codex | Cursor |
-|------|-------|--------|
-| 이슈 작성·등록 | `$issue` | `/issue` |
-| 이슈 번호로 브랜치·계획 시작 | `$issue-start` | `/issue-start` |
-| develop 대상 PR 생성 | `$pr` | `/pr` |
-| 개발 착수·역할·소유 경로·의존성 조율 | `$orchestrator` | `/orchestrator` |
-| 백엔드 새 서비스·컨텍스트 착수 | `$backend-feature-bootstrap` | `/backend-feature-bootstrap` |
-| API 계약 점검 | `$backend-api-check` | `/backend-api-check` |
-| Hexagonal 계층 점검 | `$hexagonal-guard` | `/hexagonal-guard` |
-| 결제 정합성 점검 | `$payment-guard` | `/payment-guard` |
-| 주문·재고·배송·클레임 점검 | `$order-flow-guard` | `/order-flow-guard` |
-| 큰 백엔드 작업의 역할 분담 | `$backend-multi-agent` | `/backend-multi-agent` |
+| 용도 | Codex | Cursor | Antigravity |
+|------|-------|--------|-------------|
+| 이슈 작성·등록 | `$issue` | `/issue` | `issue` 스킬 |
+| 이슈 번호로 브랜치·계획 시작 | `$issue-start` | `/issue-start` | `issue-start` 스킬 |
+| develop 대상 PR 생성 | `$pr` | `/pr` | `pr` 스킬 |
+| 개발 착수·역할·소유 경로·의존성 조율 | `$orchestrator` | `/orchestrator` | `orchestrator` 스킬 |
+| 백엔드 새 서비스·컨텍스트 착수 | `$backend-feature-bootstrap` | `/backend-feature-bootstrap` | `backend-feature-bootstrap` 스킬 |
+| API 계약 점검 | `$backend-api-check` | `/backend-api-check` | `backend-api-check` 스킬 |
+| Hexagonal 계층 점검 | `$hexagonal-guard` | `/hexagonal-guard` | `hexagonal-guard` 스킬 |
+| 결제 정합성 점검 | `$payment-guard` | `/payment-guard` | `payment-guard` 스킬 |
+| 주문·재고·배송·클레임 점검 | `$order-flow-guard` | `/order-flow-guard` | `order-flow-guard` 스킬 |
+| 큰 백엔드 작업의 역할 분담 | `$backend-multi-agent` | `/backend-multi-agent` | `backend-multi-agent` 스킬 |
+| Cloud·원격 감독 운영 | `$cloud-supervisor` | — | `agy-cloud-supervisor` 스킬 |
 
 예: Codex에서는 `$issue-start 12`, Cursor에서는 `/issue-start 12`.
 스킬 본문의 `/스킬명` 표기는 동일한 워크플로를 뜻하며 Codex에서는 `$스킬명`으로 호출한다.
@@ -67,6 +71,7 @@ Cursor는 Claude 호환 경로도 탐색하므로 같은 이름의 항목이 함
 |------|------|------|------|-----------|
 | Cursor | `.cursor/agents/*.md` | 11개 전부 | `explorer`·`git-ops` 는 `claude-haiku-5-5`, 나머지 `inherit` | Claude 원본에 `Write`·`Edit` 없는 `tools` 가 있으면 `readonly: true` |
 | Codex | `.codex/agents/*.toml` | 11개 전부 (`-` → `_`) | `.codex/agent-models.json`의 등급별 모델과 기본 추론 수준 (역할 → 등급은 `ROLE_TIERS`) | 부모 세션 sandbox 를 상속 — 읽기 전용은 역할 본문으로 제한한다 |
+| Antigravity | `.agents/agents/*.md` | 11개 전부 (kebab-case) | `.agents/antigravity-models.json`의 `subagent_models`(`pro`·`flash`)을 frontmatter에 기록, 정확한 Gemini 4 모델·추론은 CLI(`agy --agent --model`)·`/swarm`에서 지정 | frontmatter `tools` 허용 목록으로 강제 (`write_file`·`edit_file`·`invoke_subagent` 제외) + `commandExecutionPolicy: sandbox` |
 
 - Cursor 는 `.claude/agents/` 도 하위 에이전트로 읽는다. 같은 이름이면 `.cursor/agents/` 가 이기므로, 생성본이 Claude 모델명·`tools` 가
   섞인 정의를 덮어쓴다. 역할을 추가하면 `--write` 로 Cursor 정의도 같이 만든다.
@@ -138,6 +143,20 @@ python -X utf8 scripts/sync-agent-skills.py --model-catalog "$env:USERPROFILE/.c
 
 캐시는 로컬에 기록된 목록이므로 새 모델이 빠져 있으면 Codex의 모델 목록과 캐시 갱신 여부를 확인한다. CI의 동기화 검사는 캐시 없이 실행한다. 적용할 워크트리에서 생성된 역할 파일을 받은 뒤 새 Codex 세션에서 역할을 확인한다.
 
+## Antigravity 설정 · 실측 (2026-12-16)
+
+Windows의 `agy` CLI에서 `agy models`와 `agy agents`로 실제 선택 가능한 모델 ID와 커스텀 에이전트 파싱 규칙을 확인했다.
+
+- **커스텀 에이전트 위치**: `.agents/agents/<역할>.md` (11개 전부, `subagent: true`, `mainAgent: true`). `agy agents` 실행 시 11개 역할이 모두 인식된다.
+- **frontmatter `model:` 제약**: `.agents/agents/*.md`의 `model`과 `invoke_subagent`의 `Model` 인자는 티어 별칭(`inherit` · `pro` · `flash` · `flash_lite`)만 허용한다. 원시 모델 ID(`gemini-4-carbon-high` 등)를 frontmatter에 넣으면 파서가 해당 에이전트를 목록에서 제외한다.
+- **정확한 Gemini 4 모델·추론 지정**: `agy models` 실측 기준 선택 가능한 모델 ID는 `gemini-4-carbon-{low,medium,high}`, `gemini-4-neon-{low,medium,high,xhigh}`, `gemini-4-hydrogen-{low,medium,high,xhigh}`다.
+  - **설계 (`design`)**: `gemini-4-carbon-high` (`gemini-4-carbon`은 현재 카탈로그 기준 `high`가 최대치이며 `xhigh`/`max` 변형은 미제공). `invoke_subagent` 티어 `pro`.
+  - **핵심 (`core`)**: `gemini-4-neon-high` → `gemini-4-neon-xhigh` (Extra/max급). `invoke_subagent` 티어 `pro`.
+  - **일반 (`general`)**: `gemini-4-hydrogen-medium` → `gemini-4-hydrogen-high`. `invoke_subagent` 티어 `flash`.
+  - **빠름 (`fast`)**: `gemini-4-hydrogen-medium` → `gemini-4-hydrogen-high` (`git-ops`는 `gemini-4-hydrogen-low`). `invoke_subagent` 티어 `flash`.
+- 정확한 모델·추론 고정이 필요할 때는 `/swarm`의 `model` 인자 또는 `agy --agent <역할> --model <모델ID>`를 사용한다.
+- `agy-cloud-supervisor` 스킬은 Antigravity의 `agy --remote-agent`, `schedule`, `ask_question`, `/swarm`에 맞춰 별도 구성했다. Codex의 `$cloud-supervisor`와 동시에 자동 머지·배정을 켜지 않는다.
+
 ## 동기화와 검증
 
 Claude 원본은 `.claude/skills/`, `.claude/agents/`이며 기존 파일은 그대로 유지한다.
@@ -149,7 +168,7 @@ python -X utf8 scripts/sync-agent-skills.py
 git diff --check
 ```
 
-첫 명령은 `.agents/skills/`, `.agents/roles/`, `.cursor/agents/`, `.codex/agents/`를 재생성한다. 공통 스킬·역할을 바꾸려면 원본 또는 변환 스크립트를 수정한다.
+첫 명령은 `.agents/skills/`, `.agents/roles/`, `.agents/agents/`, `.cursor/agents/`, `.codex/agents/`를 재생성한다. 공통 스킬·역할을 바꾸려면 원본 또는 변환 스크립트를 수정한다.
 두 번째 명령은 파일을 쓰지 않고 동기화 여부를 검사한다. 새 스킬을 추가하면 스크립트의 `DESCRIPTIONS`에 탐색용 설명도 추가한다.
 삭제된 원본의 결과 파일이 남아 있으면 자동 삭제하지 않고 `stale`로 보고한다.
 `AGENTS.md` 3개와 Cursor 규칙은 직접 관리한다. 공통·워크스페이스 규칙을 바꾸면 대응 `CLAUDE.md`도 함께 확인한다.

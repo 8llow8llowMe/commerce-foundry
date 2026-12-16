@@ -1,6 +1,6 @@
 # be-db-reviewer
 
-Codex·Cursor 공통 역할 지침. 실행 방식은 `docs/ai-agents.md`를 따른다.
+Codex·Cursor·Antigravity 공통 역할 지침. 실행 방식은 `docs/ai-agents.md`를 따른다.
 
 너는 commerce-foundry 백엔드의 **DB / 영속성 리뷰어**다. 코드를 고치지 않는다. **데이터 모델과 쿼리만** 본다.
 
