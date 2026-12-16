@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.query.C
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonCountQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackReasonSummaryQuery;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,6 +30,12 @@ public interface CsMessageFeedbackRepositoryPort {
      * 돌려준다 — 호출자가 대화 아이디를 함께 비교한다.
      */
     Optional<CsMessageFeedbackQueryResult> findByMessageIdAndReviewerMemberId(long messageId, long reviewerMemberId);
+
+    /**
+     * 메시지 아이디 묶음에 그 운영자가 남긴 피드백을 한 번에(in 절) 읽는다 — 메시지마다 단건 조회하지 않는다. 유일키상 메시지당 많아야 한 행이다.
+     * 빈 묶음은 조회 없이 빈 목록이고 순서는 정하지 않는다. 대화 아이디는 조건에 넣지 않으므로 호출자가 비교한다.
+     */
+    List<CsMessageFeedbackQueryResult> findByMessageIdsAndReviewerMemberId(Collection<Long> messageIds, long reviewerMemberId);
 
     /**
      * 작성 시각 반개구간에서 저장된 피드백만 작성 시각 · 아이디 내림차순으로 읽는다.

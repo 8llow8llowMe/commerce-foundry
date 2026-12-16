@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.conversation.application.port.in;
 
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackAiAnswerPage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackCreated;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackImprovementPage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackReasonSummary;
@@ -20,4 +21,10 @@ public interface CsMessageFeedbackAdminUseCase {
 
     /** 서울 날짜 {@code [from, to)}(1~92일)의 사유별 집계. */
     CsMessageFeedbackReasonSummary readReasonSummary(LocalDate from, LocalDate to);
+
+    /**
+     * 대화의 AI 답변을 순번 {@code cursor} 다음부터 오름차순으로 {@code size} 건 읽고, {@code reviewerMemberId}(토큰의 회원 아이디) 본인의 피드백을 붙인다.
+     * 커서 · 크기 · 대화 없음 판정은 어드민 메시지 목록과 같다(400 {@code SUPPORT_114} · {@code SUPPORT_115}, 404 {@code SUPPORT_010}).
+     */
+    CsMessageFeedbackAiAnswerPage readAiAnswers(long conversationId, long reviewerMemberId, long cursor, int size);
 }

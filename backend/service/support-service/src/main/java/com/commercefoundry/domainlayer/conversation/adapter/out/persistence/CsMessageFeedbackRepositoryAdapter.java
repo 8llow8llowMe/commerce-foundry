@@ -15,6 +15,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedba
 import com.commercefoundry.persistence.util.ConstraintViolations;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -68,6 +69,14 @@ public class CsMessageFeedbackRepositoryAdapter implements CsMessageFeedbackRepo
     @Override
     public Optional<CsMessageFeedbackQueryResult> findByMessageIdAndReviewerMemberId(long messageId, long reviewerMemberId) {
         return repository.findByMessageIdAndReviewerMemberId(messageId, reviewerMemberId).map(CsMessageFeedbackRepositoryAdapter::toResult);
+    }
+
+    @Override
+    public List<CsMessageFeedbackQueryResult> findByMessageIdsAndReviewerMemberId(Collection<Long> messageIds, long reviewerMemberId) {
+        if (messageIds.isEmpty()) {
+            return List.of();
+        }
+        return repository.findByMessageIdInAndReviewerMemberId(messageIds, reviewerMemberId).stream().map(CsMessageFeedbackRepositoryAdapter::toResult).toList();
     }
 
     @Override

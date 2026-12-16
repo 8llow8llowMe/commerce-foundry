@@ -23,11 +23,15 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 /**
  * 운영자 AI 답변 피드백 어드민 API(#472)의 도메인 · 검증 오류를 {@code Response.fail} 봉투로 바꾼다. 성공처럼 오류도 {@code no-store} 다.
  * 날짜 파라미터의 형식 오류 · 누락은 기간 코드 {@code SUPPORT_127}, 크기 형식 오류는 {@code SUPPORT_128} 로 필드별 코드를 맞춘다.
+ * 대화의 AI 답변 목록은 어드민 메시지 목록과 같은 코드다 — 형식 오류 {@code SUPPORT_100}, 범위 오류는 Processor 의 {@code SUPPORT_114} · {@code SUPPORT_115}.
  * {@code @PreAuthorize} 거부는 security-core 의 advice 가 받는다.
  */
 @RestControllerAdvice(assignableTypes = CsMessageFeedbackAdminController.class)
 @ConditionalOnProperty(prefix = "support.ai-feedback", name = "enabled", havingValue = "true")
 public class CsMessageFeedbackAdminExceptionHandler {
+
+    /** {@link CsMessageFeedbackAdminController#aiAnswers} 의 메서드 이름 — 이름을 바꾸면 컨트롤러 시험의 형식 오류 코드가 깨진다. */
+    static final String AI_ANSWERS_HANDLER = "aiAnswers";
 
     @ExceptionHandler(ConversationException.class)
     public ResponseEntity<Response<Void>> conversation(ConversationException exception) {
@@ -60,9 +64,11 @@ public class CsMessageFeedbackAdminExceptionHandler {
         return noStore(ValidationErrorSupport.toResponse(exception, INVALID_REQUEST.getCode()));
     }
 
+    /** 대화의 AI 답변 목록의 cursor · size 형식 오류는 어드민 메시지 목록과 같은 SUPPORT_100 이다 — 기간 API 의 size 코드(SUPPORT_128)를 쓰지 않는다. */
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<Response<Void>> mismatch(MethodArgumentTypeMismatchException exception) {
-        return noStore(ValidationErrorSupport.toResponse(exception, codeOf(exception.getName())));
+        boolean aiAnswers = AI_ANSWERS_HANDLER.equals(exception.getParameter().getExecutable().getName());
+        return noStore(ValidationErrorSupport.toResponse(exception, aiAnswers ? INVALID_REQUEST.getCode() : codeOf(exception.getName())));
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)

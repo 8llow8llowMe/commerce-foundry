@@ -684,8 +684,8 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 ### 운영자 AI 답변 피드백 어드민 API (#472)
 
 - **DDL 필요 (플래그를 켜기 전, 운영)** — `service/support-service/src/test/resources/ddl/support-cs-message-feedback.sql`을 UTF-8 · `psql -v ON_ERROR_STOP=1 -f`로 실행한다(preflight `to_regclass` 가 null 이어야 한다). 새 테이블 하나만 만들고 기존 행 · 제약은 바꾸지 않는다. dev 는 `ddl-auto=update` 가 만든다.
-- **설정** — `SUPPORT_AI_FEEDBACK_ENABLED`(비밀 아님, 기본 `false`). 꺼져 있으면 세 어드민 경로가 등록되지 않아 404 다. 위 DDL 적용을 확인한 뒤 `true` 로 둔다 — 테이블 없이 켜면 등록 · 목록 · 집계가 모두 저장소 오류(읽기는 503 `SUPPORT_504`)다. Vault 비밀은 없다.
-- **FE 계약** — 어드민 경로 3개와 오류 `SUPPORT_030`(404) · `SUPPORT_031`(409) · `SUPPORT_125`~`129`(400) · `SUPPORT_504`(503). 정본은 `support-conversation-guide.md` "운영자 피드백 어드민 API". 등록 대상 AI 메시지 아이디를 주는 어드민 읽기는 후속 PR 이라, 그 전까지 FE 는 등록 화면을 열 수 없다. 메모 입력 상한은 500자다.
+- **설정** — `SUPPORT_AI_FEEDBACK_ENABLED`(비밀 아님, 기본 `false`). 꺼져 있으면 네 어드민 경로가 등록되지 않아 404 다. 위 DDL 적용을 확인한 뒤 `true` 로 둔다 — 테이블 없이 켜면 등록 · 목록 · 집계와 답변이 있는 AI 답변 목록이 모두 저장소 오류(읽기는 503 `SUPPORT_504`)다. Vault 비밀은 없다.
+- **FE 계약** — 어드민 경로 4개와 오류 `SUPPORT_030`(404) · `SUPPORT_031`(409) · `SUPPORT_125`~`129`(400) · `SUPPORT_504`(503). 등록 대상 AI 메시지 아이디는 `GET /api/v1/admin/support/conversations/{conversationId}/ai-answers?cursor=0&size=20`(CS_READ)의 `answers[].messageId` 로 얻고, 같은 응답의 `sourceCustomerMessageId` 로 고객 메시지 옆에 놓으며 `myFeedback` 으로 본인 피드백을 표시한다. 이 경로의 커서 · 크기 · 대화 없음 오류는 어드민 메시지 목록과 같은 `SUPPORT_114` · `SUPPORT_115`(400) · `SUPPORT_010`(404)이다. 정본은 `support-conversation-guide.md` "운영자 피드백 어드민 API". 메모 입력 상한은 500자다.
 - **롤백** — 플래그를 끄면 경로만 사라지고 저장된 피드백은 남는다. 테이블은 되돌리지 않는다.
 
 ### 고객 상담 실시간 연결 (#470 PR-1a · PR-1b)

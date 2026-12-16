@@ -6,6 +6,7 @@ import static com.commercefoundry.domainlayer.conversation.application.exception
 import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.request.CsMessageFeedbackAdminRequests;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackAiAnswerPage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackCreated;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackImprovementPage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.CsMessageFeedbackAdminResponses.CsMessageFeedbackReasonSummary;
@@ -41,9 +42,9 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 운영자 AI 답변 피드백 어드민 API(#472). {@code support.ai-feedback.enabled=true} 일 때만 경로가 생긴다(기본 꺼짐) —
  * 운영 DB 에 {@code support_cs_message_feedback} DDL(#1027, {@code ddl/support-cs-message-feedback.sql})을 먼저 적용한 뒤 켠다.
- * 꺼져 있으면 세 경로 모두 매핑이 없어 404 다.
+ * 꺼져 있으면 네 경로 모두 매핑이 없어 404 다.
  */
-@Tag(name = "[어드민] 상담 AI 답변 피드백", description = "AI 답변 피드백 등록 · 개선 목록 · 사유별 집계")
+@Tag(name = "[어드민] 상담 AI 답변 피드백", description = "대화의 AI 답변 목록 · AI 답변 피드백 등록 · 개선 목록 · 사유별 집계")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
@@ -69,6 +70,22 @@ public class CsMessageFeedbackAdminController {
         var created = useCase.create(conversationId, messageId, admin.memberId(), request.toReason(), request.memo());
         return ResponseEntity.status(created.created() ? HttpStatus.CREATED : HttpStatus.OK).cacheControl(CacheControl.noStore())
             .body(Response.success(created));
+    }
+
+    @Operation(summary = "대화의 AI 답변 목록",
+        description = "대화의 AI 답변을 cursor 다음 순번부터 오름차순으로 보여준다(어드민 메시지 목록은 AI 답변을 담지 않는다). 본문은 저장 때 개인정보를 가린 값이다. "
+            + "messageId 로 피드백을 등록하고 sourceCustomerMessageId 로 고객 메시지 옆에 놓는다. myFeedback 은 요청한 운영자 본인의 피드백이고 없으면 null 이다. "
+            + "커서 · 크기 규칙과 오류 코드는 어드민 메시지 목록과 같다(cursor 0~마지막 순번 SUPPORT_114, size 1~100 SUPPORT_115, 대화 없음 404 SUPPORT_010).")
+    @PreAuthorize(AdminAuthority.CS_READ)
+    @GetMapping("/conversations/{conversationId}/ai-answers")
+    public ResponseEntity<Response<CsMessageFeedbackAiAnswerPage>> aiAnswers(
+        @AuthenticationPrincipal MemberPrincipal admin,
+        @Parameter(description = "대화 아이디") @PathVariable @Positive(message = CONVERSATION_ID) long conversationId,
+        @Parameter(description = "메시지 순번 커서 — 이 순번 다음부터, 기본 0") @RequestParam(defaultValue = "0") long cursor,
+        @Parameter(description = "크기 1~100, 기본 20") @RequestParam(defaultValue = "20") int size
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(Response.success(useCase.readAiAnswers(conversationId, admin.memberId(), cursor, size)));
     }
 
     @Operation(summary = "AI 답변 개선 목록",
