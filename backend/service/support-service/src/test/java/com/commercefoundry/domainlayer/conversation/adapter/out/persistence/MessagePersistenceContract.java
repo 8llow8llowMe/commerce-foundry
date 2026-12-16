@@ -42,6 +42,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactObservationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqDecisionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
@@ -109,7 +110,8 @@ import org.springframework.transaction.support.TransactionTemplate;
     ConversationWebFacade.class, ConversationWebPresenter.class, FaqDecisionProcessor.class, ConversationFaqTurnFacade.class,
     KnowledgeRepositoryAdapter.class, KnowledgeMapperImpl.class, KnowledgeProcessor.class, KnowledgeSearchFacade.class,
     ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationAgentFirstResponseFacade.class,
-    ConversationDailyQualityObservationFacade.class, ConversationRecontactObservationFacade.class, MessagePersistenceContract.Config.class})
+    ConversationDailyQualityObservationFacade.class, ConversationRecontactObservationFacade.class, ConversationRecontactObservationProcessor.class,
+    MessagePersistenceContract.Config.class})
 abstract class MessagePersistenceContract {
     protected static final String KEY = "12345678-1234-1234-1234-123456789abc";
     protected static final String NEXT_KEY = "12345678-1234-1234-1234-123456789abd";

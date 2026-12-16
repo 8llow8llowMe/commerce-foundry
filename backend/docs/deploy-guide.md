@@ -688,6 +688,15 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - **FE 계약** — 어드민 경로 4개와 오류 `SUPPORT_030`(404) · `SUPPORT_031`(409) · `SUPPORT_125`~`129`(400) · `SUPPORT_504`(503). 등록 대상 AI 메시지 아이디는 `GET /api/v1/admin/support/conversations/{conversationId}/ai-answers?cursor=0&size=20`(CS_READ)의 `answers[].messageId` 로 얻고, 같은 응답의 `sourceCustomerMessageId` 로 고객 메시지 옆에 놓으며 `myFeedback` 으로 본인 피드백을 표시한다. 이 경로의 커서 · 크기 · 대화 없음 오류는 어드민 메시지 목록과 같은 `SUPPORT_114` · `SUPPORT_115`(400) · `SUPPORT_010`(404)이다. 정본은 `support-conversation-guide.md` "운영자 피드백 어드민 API". 메모 입력 상한은 500자다.
 - **롤백** — 플래그를 끄면 경로만 사라지고 저장된 피드백은 남는다. 테이블은 되돌리지 않는다.
 
+### 상담 재문의율 관측 (#472)
+
+- **DDL 없음 · Vault 비밀 없음.** 기존 상담 · 비회원 세션 테이블을 조회 시점에 읽는다.
+- **설정** — `SUPPORT_METRICS_RECONTACT_ENABLED`(기본 `false`) · `SUPPORT_METRICS_RECONTACT_OBSERVATION_DAYS`(기본 `7`, 1~30 — 벗어나면 기동하지 않는다). 둘 다 compose 가 넘긴다.
+- **켜는 순서** — 어드민 FE 가 일별 지표의 `recontact` · `recontactRate` 값을 받도록 반영·배포된 **뒤에** `SUPPORT_METRICS_RECONTACT_ENABLED=true` 로 둔다.
+  지금 FE 파서는 `recontactRate` 가 `null` 이 아니면 지표 응답 전체를 거절한다. 꺼져 있으면 `recontact.status=DISABLED` 이고 저장소를 읽지 않는다.
+- **비용** — 켜면 지표 조회 한 번에 관측이 끝난 날마다 짧은 읽기 트랜잭션이 하나씩(최대 31개, 순차) 열린다(`support-conversation-guide.md` "어드민 일별 지표 조회").
+- **롤백** — 설정만 끄면 된다. 저장하는 값이 없다.
+
 ### 고객 상담 실시간 연결 (#470 PR-1a · PR-1b)
 
 - **DDL 없음.** Redis 키 `support:ws-ticket:*`(60초) · 채널 `support:events:conversation` 만 쓴다.

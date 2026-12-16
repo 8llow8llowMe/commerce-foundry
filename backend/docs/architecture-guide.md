@@ -233,6 +233,9 @@ Info → Presenter → Response
 - domain 은 다른 컨텍스트 domain 을 필드로 갖지 않고 아이디로만 가리킨다 (예: `Product.categoryId`).
 - 의존은 한 방향으로만 둔다 (지금 product → category, cart → catalog, order → catalog, skucost → product, sizechart → product, settlement → payment(#219 — 정산 Facade 가 `PaymentLedgerProcessor` 로 결제 원장을 읽고 payment domain model 만 받는다), shippingaddress → member(#7 — `MemberLockProcessor` 로 회원 잠금 · 확인), withdrawal → member(#884 — `MemberWithdrawalProcessor` 만, 회원 확인 · 간편 로그인 제공자), 어드민 쓰기 컨텍스트 → adminaudit). adminaudit 는 어느 컨텍스트에도 의존하지 않는 가로 컨텍스트다(application 만 — `security-guide.md` §11-4). 역방향이 필요해지면 컨텍스트 경계를 다시 정한다.
 - 트랜잭션은 호출한 Facade 가 건다.
+- 다른 컨텍스트 조회가 자기 Processor 의 **배치 루프 사이마다 같은 스냅숏에서** 필요하면, Facade 가 그 Processor 의 메서드 참조를 `java.util.function` 함수로 넘긴다.
+  호출을 정하는 쪽은 여전히 Facade 이고, 자기 Processor 는 다른 컨텍스트 타입을 모른 채 자기 트랜잭션 안에서 그 함수만 부른다
+  (support `ConversationRecontactObservationProcessor` ← `GuestSessionProcessor::observationUntil`, #472). 한 번에 다 받을 수 있는 조회는 이렇게 하지 않고 반환값을 인자로 넘긴다.
 - 다른 컨텍스트 Processor 가 던진 도메인 예외는 같은 서비스 · 같은 코드 접두어(예: auth 의 `AUTH_`)면 번역하지 않고 그대로 올린다 —
   예: auth 배송지 Facade 가 부르는 `MemberLockProcessor` 의 `AUTH_003`(회원 없음)은 그 컨텍스트의 advice 가 봉투로 만든다 (#7).
 - 숨김 같은 조회 규칙은 그 컨텍스트가 정한다 — 다른 컨텍스트는 용도별 Processor 메서드만 부른다.

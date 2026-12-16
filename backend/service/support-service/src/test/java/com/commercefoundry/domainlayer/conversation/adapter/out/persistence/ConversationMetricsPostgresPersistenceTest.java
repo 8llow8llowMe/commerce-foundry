@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiUsage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiResponse;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Day;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Recontact;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.dto.response.ConversationMetricsInternalResponse;
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.presenter.ConversationMetricsInternalPresenter;
@@ -33,6 +34,8 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactObservationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAgentFirstResponse.AverageMicros;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage.Group;
@@ -41,6 +44,8 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiU
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationResolutionEvidence;
+import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.global.properties.SupportRecontactMetricsProperties;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -69,6 +74,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -99,7 +105,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     ConversationMetricsInternalFacade.class, ConversationMetricsInternalPresenter.class,
     ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class,
     ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
-    ConversationAiUsageProcessor.class, ConversationAiResponseProcessor.class, ConversationResolutionEvidenceFacade.class, ConversationAgentFirstResponseFacade.class})
+    ConversationAiUsageProcessor.class, ConversationAiResponseProcessor.class, ConversationResolutionEvidenceFacade.class, ConversationAgentFirstResponseFacade.class,
+    ConversationRecontactProcessor.class, ConversationRecontactObservationProcessor.class})
+@EnableConfigurationProperties(SupportRecontactMetricsProperties.class)
 class ConversationMetricsPostgresPersistenceTest {
 
     @ServiceConnection
@@ -127,6 +135,7 @@ class ConversationMetricsPostgresPersistenceTest {
     @MockitoBean ConversationAiUsagePort ledger;
     @MockitoBean ConversationAiFailurePort aiFailures;
     @MockitoBean Clock clock;
+    @MockitoBean GuestSessionProcessor guestSessions;
 
     @BeforeAll
     static void verifySharedDatabaseIsEmpty(@Autowired JdbcTemplate jdbc) {
@@ -626,14 +635,17 @@ class ConversationMetricsPostgresPersistenceTest {
 
         var unavailableCost = new AiUsage(AiUsage.Status.UNAVAILABLE, null, null);
         var unavailableResponse = new AiResponse(AiResponse.Status.UNAVAILABLE, null, null, null, null, null, null, null, null);
+        // 재문의 관측은 기본으로 꺼져 있어 저장소도 비회원 세션도 읽지 않는다.
+        var disabled = new Recontact(Recontact.Status.DISABLED, null, null, null, null);
         assertThat(report.zone()).isEqualTo("Asia/Seoul");
         assertThat(report.days()).containsExactly(
-            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null, unavailableCost, unavailableResponse),
-            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null, unavailableCost, unavailableResponse),
-            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null, unavailableCost, unavailableResponse),
+            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null, unavailableCost, unavailableResponse, disabled),
+            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null, unavailableCost, unavailableResponse, disabled),
+            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null, unavailableCost, unavailableResponse, disabled),
             new Day(missingDate, null, null, null, null, null, null, null, null, null, null, null, null,
-                new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null), unavailableResponse));
+                new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null), unavailableResponse, disabled));
         verify(aiFailures).read(emptyDate, missingDate.plusDays(1), viewedAt);
+        verifyNoInteractions(guestSessions);
     }
 
     @Test

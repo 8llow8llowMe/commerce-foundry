@@ -5,10 +5,12 @@ import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.respons
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiUsage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.CostGroup;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Day;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Recontact;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Tokens;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiResponse;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiUsage;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontact;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
@@ -22,23 +24,36 @@ public class ConversationMetricsAdminPresenter {
 
     public ConversationMetricsAdminResponse toResponse(
         LocalDate from, LocalDate to, ZoneId zone, List<ConversationDailyMetrics> snapshots, Map<LocalDate, ConversationAiUsage> aiUsage,
-        Map<LocalDate, ConversationAiResponse> aiResponse
+        Map<LocalDate, ConversationAiResponse> aiResponse, Map<LocalDate, ConversationRecontact> recontact
     ) {
         var byDate = snapshots.stream().collect(Collectors.toMap(ConversationDailyMetrics::metricDate, Function.identity()));
-        var days = from.datesUntil(to).map(date -> toDay(date, byDate.get(date), aiUsage.get(date), toAiResponse(aiResponse.get(date)))).toList();
+        var days = from.datesUntil(to).map(date -> toDay(date, byDate.get(date), aiUsage.get(date), toAiResponse(aiResponse.get(date)),
+            recontact.get(date))).toList();
         return new ConversationMetricsAdminResponse(from, to, zone.getId(), days);
     }
 
-    private Day toDay(LocalDate date, ConversationDailyMetrics snapshot, ConversationAiUsage aiUsage, AiResponse aiResponse) {
+    /** 자동 해결률은 근거 기록 경로가 없어 미산출(null)이다. 재문의율은 스냅숏과 무관하게 관측된 날만 값이 있다. */
+    private Day toDay(LocalDate date, ConversationDailyMetrics snapshot, ConversationAiUsage aiUsage, AiResponse aiResponse,
+                      ConversationRecontact recontact) {
+        var recontactRate = recontact.rate();
         if (snapshot == null) {
-            return new Day(date, null, null, null, null, null, null, null, null, null, null, null, null,
-                new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null), aiResponse);
+            return new Day(date, null, null, null, null, null, null, null, null, null, null, null, recontactRate,
+                new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null), aiResponse, toRecontact(recontact));
         }
 
         var counts = snapshot.counts();
         return new Day(date, snapshot.asOf(), counts.receivedCount(), counts.handoffRequestedCount(),
             counts.handoffRate(), counts.terminalCount(), counts.resolvedCount(), counts.closedCount(),
-            counts.unconfirmedAiClosureCandidateCount(), null, null, null, null, toAiUsage(aiUsage), aiResponse);
+            counts.unconfirmedAiClosureCandidateCount(), null, null, null, recontactRate, toAiUsage(aiUsage), aiResponse, toRecontact(recontact));
+    }
+
+    private Recontact toRecontact(ConversationRecontact recontact) {
+        var status = Recontact.Status.valueOf(recontact.status().name());
+        var counts = recontact.counts();
+        if (counts == null) {
+            return new Recontact(status, recontact.observationDays(), null, null, null);
+        }
+        return new Recontact(status, recontact.observationDays(), counts.eligibleTerminalCount(), counts.recontactedCount(), recontact.rate());
     }
 
     private AiResponse toAiResponse(ConversationAiResponse response) {

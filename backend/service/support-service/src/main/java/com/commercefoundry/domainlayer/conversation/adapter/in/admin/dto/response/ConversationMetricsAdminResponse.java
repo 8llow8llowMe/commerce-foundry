@@ -23,7 +23,7 @@ public record ConversationMetricsAdminResponse(
     List<Day> days
 ) {
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    @Schema(description = "한 날짜의 상담 지표. 집계가 없는 날은 상담 시각·건수·비율이 null")
+    @Schema(description = "한 날짜의 상담 지표. 집계가 없는 날은 상담 시각·건수·이관률이 null. aiResponse · recontact 는 집계와 무관하게 조회 시점에 읽는다")
     public record Day(
 
         @Schema(description = "서울 달력의 집계 기준일")
@@ -59,18 +59,44 @@ public record ConversationMetricsAdminResponse(
         @Schema(description = "이탈 건수. 현재 미산출", nullable = true)
         Long abandonedCount,
 
-        @Schema(description = "AI 자동 해결률. 현재 미산출", nullable = true)
+        @Schema(description = "AI 자동 해결률. 고객 해결 확인 · 정상 종료 근거의 기록 경로가 없어 미산출이며 항상 null", nullable = true)
         BigDecimal automaticResolutionRate,
 
-        @Schema(description = "재문의율. 현재 미산출", nullable = true)
+        @Schema(description = "재문의율. recontact.status 가 OBSERVED 일 때만 recontact.rate 와 같은 값이고 그 밖에는 null", nullable = true)
         BigDecimal recontactRate,
 
         @Schema(description = "같은 컷오프에서 관측한 원장 비용과 토큰")
         AiUsage aiUsage,
 
         @Schema(description = "AI 응답 실패율. 상담 스냅숏(asOf)과 무관하게 조회 시점의 원장에서 끝난 날만 읽는다")
-        AiResponse aiResponse
+        AiResponse aiResponse,
+
+        @Schema(description = "재문의 관측. 상담 스냅숏(asOf)과 무관하게 조회 시점에 관측 창이 끝난 날만 읽는다")
+        Recontact recontact
     ) {
+    }
+
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    @Schema(description = "원 대화의 첫 종료 시각(서울 날짜)에 귀속하는 재문의 관측. 저장하지 않는다")
+    public record Recontact(
+
+        @Schema(description = "DISABLED: 설정이 꺼져 관측하지 않음(나머지 칸 모두 null) · OBSERVING: 다음 자정 + observationDays일이 조회 시각보다 늦어 "
+            + "관측 창이 끝나지 않음(observationDays 만 값) · NO_ELIGIBLE_TERMINALS: 분모 0으로 rate 미산출 · OBSERVED: rate 산출")
+        Status status,
+
+        @Schema(description = "관측 창 N(일, N × 24시간). DISABLED 면 null", example = "7", nullable = true)
+        Integer observationDays,
+
+        @Schema(description = "분모. 관측 창 전체에서 같은 고객을 식별할 수 있었던 최초 종료 대화 수", nullable = true)
+        Long eligibleTerminalCount,
+
+        @Schema(description = "분자. 분모 중 종료 후 관측 창 안에 같은 고객이 새 대화를 접수한 원 대화 수", nullable = true)
+        Long recontactedCount,
+
+        @Schema(description = "0~1 비율, 소수 넷째 자리 반올림. OBSERVED 밖에서는 null", nullable = true)
+        BigDecimal rate
+    ) {
+        public enum Status { DISABLED, OBSERVING, NO_ELIGIBLE_TERMINALS, OBSERVED }
     }
 
     @JsonInclude(JsonInclude.Include.ALWAYS)
