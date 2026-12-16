@@ -66,7 +66,10 @@ public record ConversationMetricsAdminResponse(
         BigDecimal recontactRate,
 
         @Schema(description = "같은 컷오프에서 관측한 원장 비용과 토큰")
-        AiUsage aiUsage
+        AiUsage aiUsage,
+
+        @Schema(description = "AI 응답 실패율. 상담 스냅숏(asOf)과 무관하게 조회 시점의 원장에서 끝난 날만 읽는다")
+        AiResponse aiResponse
     ) {
     }
 
@@ -78,6 +81,41 @@ public record ConversationMetricsAdminResponse(
         Instant capturedAt
     ) {
         public enum Status { NOT_AGGREGATED, UNAVAILABLE, UNOBSERVED, OBSERVED }
+    }
+
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    @Schema(description = "상담 AI 호출 단위 응답 실패 관측. 원장 호출일(called_at의 서울 날짜)에 귀속하며 저장하지 않는다")
+    public record AiResponse(
+
+        @Schema(description = "DAY_OPEN: 서울 기준 아직 끝나지 않은 날이라 조회하지 않음 · UNAVAILABLE: 원장 장애 또는 응답 계약 위반 · "
+            + "NO_ELIGIBLE_CALLS: 분모 0으로 실패율 미산출 · OBSERVED: 실패율 산출. DAY_OPEN과 UNAVAILABLE은 나머지 칸이 모두 null")
+        Status status,
+
+        @Schema(description = "실패율 분자. UNUSABLE · FAILED · TIMEOUT으로 정산된 호출 수", nullable = true)
+        Long failureCount,
+
+        @Schema(description = "실패율 분모. 분자에 COMPLETED로 정산된 호출 수를 더한 값", nullable = true)
+        Long eligibleCallCount,
+
+        @Schema(description = "0~1 비율, 소수 넷째 자리 반올림. 분모가 0이거나 관측이 없으면 null", nullable = true)
+        BigDecimal failureRate,
+
+        @Schema(description = "관측 시각까지 정산되지 않은 호출 수. 분자 · 분모에서 제외", nullable = true)
+        Long pendingCount,
+
+        @Schema(description = "전송 전에 종료된 호출 수. 분자 · 분모에서 제외", nullable = true)
+        Long notSentCount,
+
+        @Schema(description = "응답 결과를 확인하지 못하고 회수된 호출 수. 분자 · 분모에서 제외", nullable = true)
+        Long abandonedCount,
+
+        @Schema(description = "정산 대기(pendingCount > 0)가 남아 이후 조회에서 값이 바뀔 수 있으면 true", nullable = true)
+        Boolean provisional,
+
+        @Schema(description = "원장 호출 · 정산의 UTC 관측 제외 경계(조회 시각)", nullable = true)
+        Instant observedAt
+    ) {
+        public enum Status { DAY_OPEN, UNAVAILABLE, NO_ELIGIBLE_CALLS, OBSERVED }
     }
 
     @JsonInclude(JsonInclude.Include.ALWAYS)

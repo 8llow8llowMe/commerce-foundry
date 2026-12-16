@@ -29,7 +29,8 @@ public class ConversationMetricsAdminController {
     private final ConversationMetricsAdminUseCase useCase;
 
     @Operation(summary = "상담 일별 지표 조회",
-        description = "서울 달력으로 최대 31일의 저장된 지표를 보여준다. 집계가 없는 날은 관측 기준 시각과 지표가 null이다.")
+        description = "서울 달력으로 최대 31일의 저장된 지표를 보여준다. 집계가 없는 날은 관측 기준 시각과 지표가 null이다. "
+            + "AI 응답 실패율(aiResponse)은 저장된 집계와 무관하게 조회 시점에 끝난 날만 원장에서 읽는다.")
     @PreAuthorize(AdminAuthority.CS_READ)
     @GetMapping
     public ResponseEntity<Response<ConversationMetricsAdminResponse>> read(

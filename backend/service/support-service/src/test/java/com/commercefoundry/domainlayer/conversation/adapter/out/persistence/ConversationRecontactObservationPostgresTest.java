@@ -14,6 +14,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.C
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationDailyMetricsUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationAiFailurePort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationAiUsagePort;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationAgentFirstResponseFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyMetricsFacade;
@@ -22,6 +23,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade.Counts;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationResolutionEvidenceFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
@@ -85,7 +87,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationRecontactObservationFacade.class,
     ConversationDailyQualityObservationFacade.class, ConversationAgentFirstResponseFacade.class, ConversationResolutionEvidenceFacade.class,
     ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
-    ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class, ConversationAiUsageProcessor.class,
+    ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class, ConversationAiUsageProcessor.class, ConversationAiResponseProcessor.class,
     GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class, GuestSessionProcessor.class})
 class ConversationRecontactObservationPostgresTest {
     @Container
@@ -117,6 +119,7 @@ class ConversationRecontactObservationPostgresTest {
     @MockitoBean SnowflakeIdGenerator ids;
     @MockitoBean Clock clock;
     @MockitoBean ConversationAiUsagePort ledger;
+    @MockitoBean ConversationAiFailurePort aiFailures;
 
     @AfterEach
     void clearFixtures() {

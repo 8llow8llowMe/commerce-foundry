@@ -9,7 +9,10 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.ConversationAiFailureClientAdapter;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.ConversationAiUsageClientAdapter;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient;
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient.Window;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient.Batch;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient.Day;
@@ -17,6 +20,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.Sup
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient.Query;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationDailyMetricsStorePort;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
@@ -32,8 +36,11 @@ import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
 import feign.FeignException;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -55,25 +62,36 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 @WebMvcTest(ConversationMetricsAdminController.class)
 @Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class,
     ConversationMetricsAdminFacade.class, ConversationDailyMetricsProcessor.class, ConversationMetricsAdminPresenter.class,
-    ConversationAiUsageProcessor.class, ConversationAiUsageClientAdapter.class, ConversationMetricsAdminControllerTest.Config.class})
+    ConversationAiUsageProcessor.class, ConversationAiUsageClientAdapter.class, ConversationAiResponseProcessor.class,
+    ConversationAiFailureClientAdapter.class, ConversationMetricsAdminControllerTest.Config.class})
 class ConversationMetricsAdminControllerTest {
     private static final String PATH = "/api/v1/admin/support/metrics";
     private static final LocalDate FROM = LocalDate.parse("2026-11-28");
     private static final LocalDate TO = LocalDate.parse("2026-12-02");
     private static final Instant EARLIER_CUTOFF = Instant.parse("2026-11-30T15:00:00.123456Z");
     private static final Instant LATER_CUTOFF = Instant.parse("2026-12-02T00:00:00Z");
+    /** 서울 2026-12-01 12:00:00.1234567 — 11-28~11-30 은 끝난 날, 12-01 부터는 열린 날이다. 나노초는 컷오프에서 절사된다. */
+    private static final Instant NOW = Instant.parse("2026-12-01T03:00:00.123456789Z");
+    private static final Instant FAILURE_AS_OF = Instant.parse("2026-12-01T03:00:00.123456Z");
+    private static final LocalDate TODAY = LocalDate.parse("2026-12-01");
 
     @Autowired MockMvcTester mvc;
     @Autowired CircuitBreakerRegistry circuits;
     @MockitoBean ConversationDailyMetricsStorePort store;
     @MockitoBean ConversationMetricsProcessor sourceMetrics;
     @MockitoBean SupportAiUsageMetricsClient ledger;
+    @MockitoBean SupportAiFailureMetricsClient failures;
 
     @TestConfiguration
     static class Config {
         @Bean
         CircuitBreakerRegistry ledgerCircuits() {
             return CircuitBreakerRegistry.ofDefaults();
+        }
+
+        @Bean
+        Clock metricsClock() {
+            return Clock.fixed(NOW, ZoneOffset.UTC);
         }
     }
 
@@ -104,9 +122,9 @@ class ConversationMetricsAdminControllerTest {
             .containsEntry("abandonedCount", null).containsEntry("automaticResolutionRate", null).containsEntry("recontactRate", null);
         body.extractingPath("$.dataBody.days[1]").asMap().containsOnlyKeys("metricDate", "asOf", "receivedCount", "handoffRequestedCount",
             "handoffRate", "terminalCount", "resolvedCount", "closedCount", "unconfirmedAiClosureCandidateCount",
-            "unconfirmedClosureCount", "abandonedCount", "automaticResolutionRate", "recontactRate", "aiUsage")
+            "unconfirmedClosureCount", "abandonedCount", "automaticResolutionRate", "recontactRate", "aiUsage", "aiResponse")
             .allSatisfy((key, value) -> {
-                if (!key.equals("metricDate") && !key.equals("aiUsage")) {
+                if (!key.equals("metricDate") && !key.equals("aiUsage") && !key.equals("aiResponse")) {
                     assertThat(value).as(key).isNull();
                 }
             });
@@ -259,6 +277,145 @@ class ConversationMetricsAdminControllerTest {
         assertError(result, HttpStatus.SERVICE_UNAVAILABLE, "SUPPORT_504");
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage")
             .isEqualTo("상담 지표를 조회할 수 없습니다. 잠시 후 다시 시도해 주세요.");
+    }
+
+    @Test
+    void readsTheAiFailureRateOfEndedDaysOnceRegardlessOfSnapshots() {
+        given(store.findByDateRange(FROM, TO)).willReturn(List.of(
+            new ConversationDailyMetrics(FROM, EARLIER_CUTOFF, new ConversationMetricsCounts(3, 2, 0, 0, 0),
+                new ConversationAiUsage.Observation(EARLIER_CUTOFF, List.of()))));
+        given(failures.read(FROM, TODAY, FAILURE_AS_OF)).willReturn(Response.success(window(FROM, TODAY, FAILURE_AS_OF, List.of(
+            new SupportAiFailureMetricsClient.Day(FROM, 3L, 1L, 0L, 0L, 2L, 1L, 0L),
+            new SupportAiFailureMetricsClient.Day(FROM.plusDays(1), 0L, 0L, 0L, 0L, 0L, 2L, 1L),
+            new SupportAiFailureMetricsClient.Day(FROM.plusDays(2), 2L, 1L, 1L, 2L, 0L, 0L, 0L)))));
+
+        var result = get(bearer(MemberRole.STAFF), FROM.toString(), TO.toString(), "DAY");
+
+        assertThat(result).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        var body = assertThat(result).bodyJson();
+        body.extractingPath("$.dataBody.days[*].aiResponse.status").asArray()
+            .containsExactly("OBSERVED", "NO_ELIGIBLE_CALLS", "OBSERVED", "DAY_OPEN");
+        body.extractingPath("$.dataBody.days[0].aiResponse").asMap().containsOnlyKeys("status", "failureCount", "eligibleCallCount",
+                "failureRate", "pendingCount", "notSentCount", "abandonedCount", "provisional", "observedAt")
+            .containsEntry("failureCount", 1).containsEntry("eligibleCallCount", 4).containsEntry("failureRate", 0.25)
+            .containsEntry("pendingCount", 2).containsEntry("notSentCount", 1).containsEntry("abandonedCount", 0)
+            .containsEntry("provisional", true).containsEntry("observedAt", FAILURE_AS_OF.toString());
+        body.extractingPath("$.dataBody.days[1]").asMap().containsEntry("asOf", null).containsEntry("receivedCount", null);
+        body.extractingPath("$.dataBody.days[1].aiResponse").asMap()
+            .containsEntry("failureCount", 0).containsEntry("eligibleCallCount", 0).containsEntry("failureRate", null)
+            .containsEntry("notSentCount", 2).containsEntry("abandonedCount", 1).containsEntry("provisional", false)
+            .containsEntry("observedAt", FAILURE_AS_OF.toString());
+        body.extractingPath("$.dataBody.days[2].aiResponse").asMap()
+            .containsEntry("failureCount", 4).containsEntry("eligibleCallCount", 6).containsEntry("failureRate", 0.6667)
+            .containsEntry("provisional", false);
+        body.extractingPath("$.dataBody.days[3].aiResponse").asMap().containsEntry("status", "DAY_OPEN")
+            .allSatisfy((key, value) -> {
+                if (!key.equals("status")) {
+                    assertThat(value).as(key).isNull();
+                }
+            });
+        body.extractingPath("$.dataBody.days[0].receivedCount").asNumber().isEqualTo(3);
+        body.extractingPath("$.dataBody.days[*].aiUsage.status").asArray()
+            .containsExactly("UNOBSERVED", "NOT_AGGREGATED", "NOT_AGGREGATED", "NOT_AGGREGATED");
+        verify(failures).read(FROM, TODAY, FAILURE_AS_OF);
+        verifyNoMoreInteractions(failures);
+        verifyNoInteractions(ledger);
+    }
+
+    @Test
+    void reportsAZeroFailureRateOnlyWhenThereWereEligibleCalls() {
+        var to = FROM.plusDays(1);
+        given(failures.read(FROM, to, FAILURE_AS_OF)).willReturn(Response.success(window(FROM, to, FAILURE_AS_OF, List.of(
+            new SupportAiFailureMetricsClient.Day(FROM, 5L, 0L, 0L, 0L, 0L, 0L, 0L)))));
+
+        var result = get(bearer(MemberRole.STAFF), FROM.toString(), to.toString(), "DAY");
+
+        assertThat(result).bodyJson().extractingPath("$.dataBody.days[0].aiResponse").asMap().containsEntry("status", "OBSERVED")
+            .containsEntry("failureCount", 0).containsEntry("eligibleCallCount", 5).containsEntry("provisional", false);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.days[0].aiResponse.failureRate").asNumber().isEqualTo(0.0);
+    }
+
+    @Test
+    void doesNotReadTheLedgerWhenNoRequestedDayHasEnded() {
+        var result = get(bearer(MemberRole.STAFF), TODAY.toString(), TODAY.plusDays(2).toString(), "DAY");
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.days[*].aiResponse.status").asArray().containsExactly("DAY_OPEN", "DAY_OPEN");
+        verifyNoInteractions(failures);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"zone", "from", "to", "cutoff", "missing-day", "unordered", "extra-day", "negative", "null-count", "overflow",
+        "envelope", "no-body", "http", "token"})
+    void marksEndedDaysUnavailableWithoutTouchingTheOtherColumns(String failure) {
+        given(store.findByDateRange(FROM, TO)).willReturn(List.of(
+            new ConversationDailyMetrics(FROM, EARLIER_CUTOFF, new ConversationMetricsCounts(3, 2, 0, 0, 0),
+                new ConversationAiUsage.Observation(EARLIER_CUTOFF, List.of()))));
+        var days = new ArrayList<>(List.of(day(FROM, 1L), day(FROM.plusDays(1), 1L), day(FROM.plusDays(2), 1L)));
+        Response<Window> response = switch (failure) {
+            case "zone" -> Response.success(new Window(FROM, TODAY, "UTC", FAILURE_AS_OF, days));
+            case "from" -> Response.success(window(FROM.minusDays(1), TODAY, FAILURE_AS_OF, days));
+            case "to" -> Response.success(window(FROM, TODAY.plusDays(1), FAILURE_AS_OF, days));
+            case "cutoff" -> Response.success(window(FROM, TODAY, NOW, days));
+            case "missing-day" -> Response.success(window(FROM, TODAY, FAILURE_AS_OF, days.subList(0, 2)));
+            case "unordered" -> Response.success(window(FROM, TODAY, FAILURE_AS_OF, List.of(days.get(1), days.get(0), days.get(2))));
+            case "extra-day" -> {
+                days.add(day(TODAY, 1L));
+                yield Response.success(window(FROM, TODAY, FAILURE_AS_OF, days));
+            }
+            case "negative" -> {
+                days.set(1, day(FROM.plusDays(1), -1L));
+                yield Response.success(window(FROM, TODAY, FAILURE_AS_OF, days));
+            }
+            case "null-count" -> {
+                days.set(1, day(FROM.plusDays(1), null));
+                yield Response.success(window(FROM, TODAY, FAILURE_AS_OF, days));
+            }
+            case "overflow" -> {
+                days.set(2, new SupportAiFailureMetricsClient.Day(FROM.plusDays(2), Long.MAX_VALUE, 1L, 0L, 0L, 0L, 0L, 0L));
+                yield Response.success(window(FROM, TODAY, FAILURE_AS_OF, days));
+            }
+            case "envelope" -> Response.fail("AI_USAGE_501", "synthetic");
+            case "no-body" -> Response.success(null);
+            case "http", "token" -> null;
+            default -> throw new AssertionError(failure);
+        };
+        if (failure.equals("http")) {
+            given(failures.read(FROM, TODAY, FAILURE_AS_OF)).willThrow(mock(FeignException.class));
+        } else if (failure.equals("token")) {
+            given(failures.read(FROM, TODAY, FAILURE_AS_OF)).willThrow(new IllegalStateException("synthetic token issuer error"));
+        } else {
+            given(failures.read(FROM, TODAY, FAILURE_AS_OF)).willReturn(response);
+        }
+
+        var failureCircuit = circuits.circuitBreaker("operations-ai-failure-read");
+        var costCircuit = circuits.circuitBreaker("operations-ai-usage-read");
+        int previousFailures = failureCircuit.getMetrics().getNumberOfFailedCalls();
+        int previousCostCalls = costCircuit.getMetrics().getNumberOfBufferedCalls();
+        var result = get(bearer(MemberRole.STAFF), FROM.toString(), TO.toString(), "DAY");
+
+        assertThat(result).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        assertThat(failureCircuit.getMetrics().getNumberOfFailedCalls()).isEqualTo(previousFailures + 1);
+        assertThat(costCircuit.getMetrics().getNumberOfBufferedCalls()).isEqualTo(previousCostCalls);
+        var body = assertThat(result).bodyJson();
+        body.extractingPath("$.dataBody.days[*].aiResponse.status").asArray()
+            .containsExactly("UNAVAILABLE", "UNAVAILABLE", "UNAVAILABLE", "DAY_OPEN");
+        body.extractingPath("$.dataBody.days[0].aiResponse").asMap().allSatisfy((key, value) -> {
+            if (!key.equals("status")) {
+                assertThat(value).as(key).isNull();
+            }
+        });
+        body.extractingPath("$.dataBody.days[0].receivedCount").asNumber().isEqualTo(3);
+        body.extractingPath("$.dataBody.days[0].handoffRate").asNumber().isEqualTo(0.6667);
+        body.extractingPath("$.dataBody.days[0].aiUsage.status").isEqualTo("UNOBSERVED");
+    }
+
+    private static SupportAiFailureMetricsClient.Day day(LocalDate date, Long completed) {
+        return new SupportAiFailureMetricsClient.Day(date, completed, 0L, 0L, 0L, 0L, 0L, 0L);
+    }
+
+    private static Window window(LocalDate from, LocalDate to, Instant asOf, List<SupportAiFailureMetricsClient.Day> days) {
+        return new Window(from, to, "Asia/Seoul", asOf, days);
     }
 
     private static void assertError(MvcTestResult result, HttpStatus status, String code) {

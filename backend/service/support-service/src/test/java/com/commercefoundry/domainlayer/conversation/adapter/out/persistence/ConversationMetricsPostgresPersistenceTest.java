@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiUsage;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiResponse;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Day;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.dto.response.ConversationMetricsInternalResponse;
@@ -26,7 +27,9 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationResolutionEvidenceFacade;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationAiFailurePort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationAiUsagePort;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
@@ -95,7 +98,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     ConversationMetricsInternalFacade.class, ConversationMetricsInternalPresenter.class,
     ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class,
     ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
-    ConversationAiUsageProcessor.class, ConversationResolutionEvidenceFacade.class, ConversationAgentFirstResponseFacade.class})
+    ConversationAiUsageProcessor.class, ConversationAiResponseProcessor.class, ConversationResolutionEvidenceFacade.class, ConversationAgentFirstResponseFacade.class})
 class ConversationMetricsPostgresPersistenceTest {
 
     @ServiceConnection
@@ -121,6 +124,7 @@ class ConversationMetricsPostgresPersistenceTest {
     @Autowired ConversationMetricsInternalFacade internalMetrics;
     @Autowired ConversationMetricsAdminFacade adminMetrics;
     @MockitoBean ConversationAiUsagePort ledger;
+    @MockitoBean ConversationAiFailurePort aiFailures;
     @MockitoBean Clock clock;
 
     @BeforeAll
@@ -608,14 +612,22 @@ class ConversationMetricsPostgresPersistenceTest {
             .isEqualTo(new ConversationDailyMetrics(decemberDate, storedCutoff, decemberCounts));
         dailyMetrics.rebuild(emptyDate, requestedCutoff);
 
+        // 서울 12-03 00:00 — 조회한 네 날짜가 모두 끝났다. AI 응답 실패 원장은 스냅숏과 무관하게 한 번 읽는다.
+        Instant viewedAt = decemberEnd.plus(1, ChronoUnit.DAYS);
+        when(clock.instant()).thenReturn(viewedAt);
+        when(aiFailures.read(emptyDate, missingDate.plusDays(1), viewedAt)).thenReturn(Optional.empty());
         var report = adminMetrics.readDaily(emptyDate, missingDate.plusDays(1));
 
+        var unavailableCost = new AiUsage(AiUsage.Status.UNAVAILABLE, null, null);
+        var unavailableResponse = new AiResponse(AiResponse.Status.UNAVAILABLE, null, null, null, null, null, null, null, null);
         assertThat(report.zone()).isEqualTo("Asia/Seoul");
         assertThat(report.days()).containsExactly(
-            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null, null)),
-            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null, null)),
-            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null, new AiUsage(AiUsage.Status.UNAVAILABLE, null, null)),
-            new Day(missingDate, null, null, null, null, null, null, null, null, null, null, null, null, new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null)));
+            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null, unavailableCost, unavailableResponse),
+            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null, unavailableCost, unavailableResponse),
+            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null, unavailableCost, unavailableResponse),
+            new Day(missingDate, null, null, null, null, null, null, null, null, null, null, null, null,
+                new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null), unavailableResponse));
+        verify(aiFailures).read(emptyDate, missingDate.plusDays(1), viewedAt);
     }
 
     @Test

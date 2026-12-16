@@ -12,13 +12,18 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetSocketAddress;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -47,7 +52,10 @@ class ConversationAiUsageMetricsHttpTest {
     private static final Instant FIRST_CUTOFF = Instant.parse("2026-11-30T15:00:00.000001Z");
     private static final LocalDate SECOND = FIRST.plusDays(1);
     private static final Instant SECOND_CUTOFF = Instant.parse("2026-12-02T15:00:00Z");
+    private static final String FAILURE_SOURCE = "/internal/v1/ai-usage/support-faq/daily-failures";
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final List<List<Cutoff>> CALLS = new CopyOnWriteArrayList<>();
+    private static final List<String> FAILURE_QUERIES = new CopyOnWriteArrayList<>();
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final HttpServer SERVER = startServer();
 
@@ -57,6 +65,8 @@ class ConversationAiUsageMetricsHttpTest {
     @DynamicPropertySource
     static void ledgerAddress(DynamicPropertyRegistry registry) {
         registry.add("spring.cloud.openfeign.client.config.supportAiUsageMetricsClient.url",
+            () -> "http://127.0.0.1:" + SERVER.getAddress().getPort());
+        registry.add("spring.cloud.openfeign.client.config.supportAiFailureMetricsClient.url",
             () -> "http://127.0.0.1:" + SERVER.getAddress().getPort());
     }
 
@@ -90,6 +100,53 @@ class ConversationAiUsageMetricsHttpTest {
         assertThat(days.get(2).path("aiUsage").path("status").asString()).isEqualTo("NOT_AGGREGATED");
     }
 
+    @Test
+    void theAdminViewReadsEndedDaysFailuresWithOneAuthenticatedIsoQuery() throws Exception {
+        FAILURE_QUERIES.clear();
+        Instant before = Instant.now();
+        LocalDate from = LocalDate.ofInstant(before, SEOUL).minusDays(3);
+        LocalDate to = LocalDate.ofInstant(before, SEOUL).plusDays(1);
+        String staff = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.STAFF).tokenValue();
+
+        var result = mvc.perform(get("/api/v1/admin/support/metrics")
+            .param("from", from.toString()).param("to", to.toString()).param("groupBy", "DAY")
+            .header("Authorization", "Bearer " + staff)).andReturn().getResponse();
+        Instant after = Instant.now();
+
+        assertThat(result.getStatus()).isEqualTo(200);
+        assertThat(FAILURE_QUERIES).hasSize(1);
+        var query = parameters(FAILURE_QUERIES.getFirst());
+        Instant asOf = Instant.parse(query.get("asOf"));
+        LocalDate today = LocalDate.ofInstant(asOf, SEOUL);
+        assertThat(asOf).isBetween(before.truncatedTo(ChronoUnit.MICROS), after);
+        assertThat(query).containsEntry("from", from.toString()).containsEntry("to", today.toString());
+        var days = JSON.readTree(result.getContentAsByteArray()).path("dataBody").path("days");
+        assertThat(days.size()).isEqualTo(4);
+        for (int index = 0; index < days.size(); index++) {
+            var aiResponse = days.get(index).path("aiResponse");
+            if (!from.plusDays(index).isBefore(today)) {
+                assertThat(aiResponse.path("status").asString()).isEqualTo("DAY_OPEN");
+                continue;
+            }
+            assertThat(aiResponse.path("status").asString()).isEqualTo("OBSERVED");
+            assertThat(aiResponse.path("failureCount").asLong()).isEqualTo(1);
+            assertThat(aiResponse.path("eligibleCallCount").asLong()).isEqualTo(4);
+            assertThat(aiResponse.path("failureRate").decimalValue()).isEqualByComparingTo("0.25");
+            assertThat(aiResponse.path("provisional").asBoolean()).isTrue();
+            assertThat(Instant.parse(aiResponse.path("observedAt").asString())).isEqualTo(asOf);
+        }
+    }
+
+    private static Map<String, String> parameters(String rawQuery) {
+        var parameters = new HashMap<String, String>();
+        for (String pair : rawQuery.split("&")) {
+            int separator = pair.indexOf('=');
+            parameters.put(URLDecoder.decode(pair.substring(0, separator), StandardCharsets.UTF_8),
+                URLDecoder.decode(pair.substring(separator + 1), StandardCharsets.UTF_8));
+        }
+        return parameters;
+    }
+
     private void insertSnapshot(LocalDate date, Instant cutoff) {
         jdbc.update("""
             insert into support.support_cs_daily_metrics
@@ -102,6 +159,7 @@ class ConversationAiUsageMetricsHttpTest {
         try {
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext(SOURCE, ConversationAiUsageMetricsHttpTest::ledger);
+            server.createContext(FAILURE_SOURCE, ConversationAiUsageMetricsHttpTest::failures);
             server.start();
             return server;
         } catch (IOException exception) {
@@ -133,6 +191,34 @@ class ConversationAiUsageMetricsHttpTest {
                    "measuredTokens":{"inputTokens":5,"outputTokens":0,"cacheCreationInputTokens":0,"cacheReadInputTokens":1},
                    "settledCostMicros":0,"measuredCostMicros":0,"estimatedSettledCostMicros":null,"pendingEstimateMicros":null}]}}
                 """.formatted(days).getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+        }
+    }
+
+    private static void failures(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            String token = exchange.getRequestHeaders().getFirst("Authorization");
+            if (token == null || !token.startsWith("Bearer ") || !"GET".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(401, -1);
+                return;
+            }
+            var decoder = InternalTokenDecoderFactory.create(TestServiceTokens.propertiesWithoutPrevious("operations-service"), Clock.systemUTC());
+            if (!"support-service".equals(decoder.decode(token.substring(7)).getClaimAsString("iss"))) {
+                exchange.sendResponseHeaders(403, -1);
+                return;
+            }
+            String rawQuery = exchange.getRequestURI().getRawQuery();
+            FAILURE_QUERIES.add(rawQuery);
+            var query = parameters(rawQuery);
+            LocalDate from = LocalDate.parse(query.get("from"));
+            LocalDate to = LocalDate.parse(query.get("to"));
+            Instant asOf = Instant.parse(query.get("asOf"));
+            var days = from.datesUntil(to).map(date -> ("{\"calledDate\":\"%s\",\"completedCount\":3,\"unusableCount\":0,\"failedCount\":0,"
+                + "\"timeoutCount\":1,\"pendingCount\":2,\"notSentCount\":0,\"abandonedCount\":0}").formatted(date)).toList();
+            byte[] response = ("{\"dataHeader\":{\"success\":true},\"dataBody\":{\"from\":\"%s\",\"to\":\"%s\",\"zone\":\"Asia/Seoul\","
+                + "\"asOf\":\"%s\",\"days\":[%s]}}").formatted(from, to, asOf, String.join(",", days)).getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, response.length);
             exchange.getResponseBody().write(response);

@@ -3,6 +3,7 @@ package com.commercefoundry.global.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAssignmentEligibilityClient;
@@ -32,7 +33,8 @@ class SupportFeignConfigRegistrationTest {
         DefaultListableBeanFactory registry = register(aiEnabled, SupportServiceFeignConfig.class, SupportAiUsageFeignConfig.class);
 
         List<String> names = List.of(registry.getBeanDefinitionNames());
-        assertThat(names).contains(SupportAssignmentEligibilityClient.class.getName(), SupportAiUsageMetricsClient.class.getName());
+        assertThat(names).contains(SupportAssignmentEligibilityClient.class.getName(), SupportAiUsageMetricsClient.class.getName(),
+            SupportAiFailureMetricsClient.class.getName());
         if (aiEnabled) {
             assertThat(names).contains(SupportAiUsageClient.class.getName());
         } else {
