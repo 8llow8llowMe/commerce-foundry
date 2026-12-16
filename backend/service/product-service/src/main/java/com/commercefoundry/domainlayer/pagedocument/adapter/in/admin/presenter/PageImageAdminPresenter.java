@@ -16,7 +16,8 @@ public class PageImageAdminPresenter {
         return new PageImageAdminResponse.Confirmed(asset.assetId().toString(), asset.format().contentType(), asset.contentLength());
     }
 
+    /** 동시 읽기 자리는 응답이 닫을 때 돌려준다. */
     public PageImageAdminResponse.Preview toResponse(PageImageInfo.Preview info) {
-        return new PageImageAdminResponse.Preview(info.contentType(), info.bytes());
+        return new PageImageAdminResponse.Preview(info.contentType(), info.bytes(), info::close);
     }
 }

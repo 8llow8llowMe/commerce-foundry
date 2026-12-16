@@ -14,8 +14,10 @@ public final class PageDocumentException extends RuntimeException {
         UPLOAD_CHANGED,
         /** 같은 업로드 키의 동시 확정이 먼저 원장에 썼다. 확정 흐름이 다시 읽어 판정하고 밖으로 내보내지 않는다 */
         ASSET_DUPLICATE,
-        /** 스토리지 비활성 · 장애 · strong ETag 없음 · 미리보기 동시 읽기 포화 */
-        IMAGE_STORAGE
+        /** 스토리지 비활성 · 장애 · strong ETag 없음 */
+        IMAGE_STORAGE,
+        /** 미리보기 동시 읽기 자리가 기다려도 나지 않았다. 스토리지 장애와 같은 503 이지만 잠깐 뒤 다시 시도하면 된다 */
+        PREVIEW_BUSY
     }
 
     private final Reason reason;
