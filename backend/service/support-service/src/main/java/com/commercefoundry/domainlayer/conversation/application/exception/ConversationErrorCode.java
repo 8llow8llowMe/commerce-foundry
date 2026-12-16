@@ -22,8 +22,9 @@ public enum ConversationErrorCode {
     // 어드민 상담원 메시지 전용 — 업무 언어
     NOT_ASSIGNEE("SUPPORT_023", "내가 맡아 상담 중인 대화에만 답할 수 있습니다.", HttpStatus.CONFLICT),
     ASSIGNEE_INELIGIBLE("SUPPORT_024", "상담을 배정할 수 있는 운영자가 아닙니다.", HttpStatus.BAD_REQUEST),
-    // AI 메시지 피드백(#472) — 같은 메시지 · 같은 운영자 행이 이미 있음(동시 삽입의 패자 포함). SUPPORT_013 과 달리 낙관 재시도 대상이 아니다.
-    // SUPPORT_030 은 피드백 대상 메시지 404 용으로 비워 둔다
+    // AI 메시지 피드백(#472) — 대상이 그 대화의 AI 메시지가 아님. 대화 없음 · 메시지 없음 · AI 가 아님 · 다른 대화를 구분하지 않는다(어드민 화면 문구라 업무 언어)
+    CS_MESSAGE_FEEDBACK_TARGET_NOT_FOUND("SUPPORT_030", "피드백할 AI 답변을 이 대화에서 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
+    // AI 메시지 피드백(#472) — 같은 메시지 · 같은 운영자 행이 이미 있고 사유 · 메모가 다름(동시 삽입의 패자 포함). SUPPORT_013 과 달리 낙관 재시도 대상이 아니다.
     CS_MESSAGE_FEEDBACK_CONFLICT("SUPPORT_031", "Feedback for this message already exists.", HttpStatus.CONFLICT),
     ASSIGNMENT_AUTH_UNAVAILABLE("SUPPORT_503", "운영자 배정 자격을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     INVALID_REQUEST("SUPPORT_100", "Invalid request.", HttpStatus.BAD_REQUEST),
@@ -32,7 +33,12 @@ public enum ConversationErrorCode {
     INVALID_MESSAGE_KEY("SUPPORT_112", "Message key must be a canonical lowercase UUID.", HttpStatus.BAD_REQUEST),
     INVALID_MESSAGE_CONTENT("SUPPORT_113", "Message content must contain 1 to 2000 UTF-16 units.", HttpStatus.BAD_REQUEST),
     INVALID_MESSAGE_CURSOR("SUPPORT_114", "Message cursor must be between zero and the observed last sequence.", HttpStatus.BAD_REQUEST),
-    INVALID_MESSAGE_PAGE_SIZE("SUPPORT_115", "Message page size must be between 1 and 100.", HttpStatus.BAD_REQUEST);
+    INVALID_MESSAGE_PAGE_SIZE("SUPPORT_115", "Message page size must be between 1 and 100.", HttpStatus.BAD_REQUEST),
+    // AI 메시지 피드백 어드민 API(#472) — 필드별 검증 코드. 125(사유) · 126(메모) · 128(크기)은 ConversationValidationMessage 와 같은 번호다
+    INVALID_FEEDBACK_MEMO("SUPPORT_126", "메모는 1000자 이하로, 개인정보를 가린 뒤 500자 이하여야 합니다.", HttpStatus.BAD_REQUEST),
+    INVALID_FEEDBACK_PERIOD("SUPPORT_127", "조회 날짜는 yyyy-MM-dd 이고, 기간은 1일부터 92일까지입니다.", HttpStatus.BAD_REQUEST),
+    INVALID_FEEDBACK_PAGE_SIZE("SUPPORT_128", "페이지 크기는 1부터 100입니다.", HttpStatus.BAD_REQUEST),
+    INVALID_FEEDBACK_CURSOR("SUPPORT_129", "다음 페이지 커서가 올바르지 않습니다. 같은 기간으로 처음부터 다시 조회해 주세요.", HttpStatus.BAD_REQUEST);
 
     private final String code;
     private final String message;

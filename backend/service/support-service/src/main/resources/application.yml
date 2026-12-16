@@ -147,6 +147,9 @@ support:
   ai:
     # 게시 지식 기반 상담 응답과 원장 연결은 기본으로 열리지 않는다.
     enabled: ${SUPPORT_AI_ENABLED:false}
+  ai-feedback:
+    # 운영자 AI 답변 피드백 어드민 API(#472) 3개를 연다. 운영 DB 에 support_cs_message_feedback DDL(#1027)을 적용한 뒤 켠다 — 꺼지면 경로가 없다(404)
+    enabled: ${SUPPORT_AI_FEEDBACK_ENABLED:false}
   stream:
     allowed-origins: ${SUPPORT_STREAM_ALLOWED_ORIGINS:}
     # 인스턴스 간 대화 이벤트 전달(Redis pub/sub 채널 support:events:conversation, #470 PR-1b). 끄면 같은 인스턴스 연결에만 전달한다.

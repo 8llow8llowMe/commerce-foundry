@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence.rep
 
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.MessageEntity;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Pageable;
@@ -23,4 +24,5 @@ public interface MessageRepository extends JpaRepository<MessageEntity, Long> {
     Optional<MessageEntity> findByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType);
     Optional<MessageEntity> findByConversationIdAndSourceCustomerMessageId(long conversationId, long sourceCustomerMessageId);
     boolean existsByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType);
+    List<MessageEntity> findByIdInAndAuthorType(Collection<Long> ids, MessageAuthorType authorType);
 }

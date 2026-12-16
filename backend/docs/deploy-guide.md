@@ -681,6 +681,13 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - order-service와 delivery-service의 상담 전용 읽기 경로 및 모든 support-service 인스턴스를 배포한 뒤 `SUPPORT_SHIPMENT_ANSWER_ENABLED`를 승인된 환경에서 적용한다. 기본값은 `false`이며 운영 AI 설정은 사용하지 않는다. 설정을 끄면 새 조회는 정지하고 저장된 배송 답변은 회원 이력에 남는다.
 - 이전 support-service로 되돌릴 때는 배송 설정을 끄고 추가 DDL은 유지한다. 이전 버전에서는 배송 답변이 회원 이력에 표시되지 않는다.
 
+### 운영자 AI 답변 피드백 어드민 API (#472)
+
+- **DDL 필요 (플래그를 켜기 전, 운영)** — `service/support-service/src/test/resources/ddl/support-cs-message-feedback.sql`을 UTF-8 · `psql -v ON_ERROR_STOP=1 -f`로 실행한다(preflight `to_regclass` 가 null 이어야 한다). 새 테이블 하나만 만들고 기존 행 · 제약은 바꾸지 않는다. dev 는 `ddl-auto=update` 가 만든다.
+- **설정** — `SUPPORT_AI_FEEDBACK_ENABLED`(비밀 아님, 기본 `false`). 꺼져 있으면 세 어드민 경로가 등록되지 않아 404 다. 위 DDL 적용을 확인한 뒤 `true` 로 둔다 — 테이블 없이 켜면 등록 · 목록 · 집계가 모두 저장소 오류(읽기는 503 `SUPPORT_504`)다. Vault 비밀은 없다.
+- **FE 계약** — 어드민 경로 3개와 오류 `SUPPORT_030`(404) · `SUPPORT_031`(409) · `SUPPORT_125`~`129`(400) · `SUPPORT_504`(503). 정본은 `support-conversation-guide.md` "운영자 피드백 어드민 API".
+- **롤백** — 플래그를 끄면 경로만 사라지고 저장된 피드백은 남는다. 테이블은 되돌리지 않는다.
+
 ### 고객 상담 실시간 연결 (#470 PR-1a · PR-1b)
 
 - **DDL 없음.** Redis 키 `support:ws-ticket:*`(60초) · 채널 `support:events:conversation` 만 쓴다.
