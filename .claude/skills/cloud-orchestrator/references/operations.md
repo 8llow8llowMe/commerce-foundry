@@ -36,7 +36,7 @@ gh pr list -R 8llow8llowMe/commerce-foundry --state open \
 
 ### 4. 실패·충돌 알림 (PR·HEAD·사유당 한 번)
 
-키 `<PR>:<HEAD>:<사유>` 가 슬롯의 `notified` 에 있으면 다시 보내지 않는다. 없으면 담당 슬롯 세션에 `SendMessage` 로 보낸다.
+키 `<PR>:<HEAD>:<사유>` 가 슬롯의 `notified` 에 있으면 다시 보내지 않는다. 없으면 담당 슬롯 세션에 [지시 보내기](setup.md#4-지시-보내기)로 보낸다.
 
 ```text
 [감독] PR #<N> (<HEAD 7자리>) <CI 실패|충돌|develop 뒤처짐> — 같은 PR 에서 고쳐 주세요.
@@ -47,7 +47,7 @@ gh pr list -R 8llow8llowMe/commerce-foundry --state open \
 ```
 
 - 실패 원인은 `gh run view <run-id> --log-failed` 에서 직접 확인한 줄만 쓴다. 추측하지 않는다.
-- 세션이 목록에 없거나(Remote Control 꺼짐·세션 종료) 전송이 실패하면 슬롯을 `BLOCKED` 로 두고, 위 알림 전문을 사용자에게 건네 그 claude.ai/code 세션에 붙여 달라고 요청한다. PR 댓글로 대신 지시하지 않는다(클라우드 세션은 GitHub 를 지켜보지 않는다). 로컬 하위 에이전트로 대신 고치게 하지 않는다.
+- 전송이 실패하면 슬롯을 `BLOCKED` 로 두고, 위 알림 전문을 사용자에게 건네 그 claude.ai/code 세션에 붙여 달라고 요청한다. PR 댓글로 대신 지시하지 않는다(클라우드 세션은 GitHub 를 지켜보지 않는다). 로컬 하위 에이전트로 대신 고치게 하지 않는다.
 
 ### 5. 머지 후 정리
 
@@ -63,8 +63,9 @@ gh pr list -R 8llow8llowMe/commerce-foundry --state open \
 
 ### 빈 슬롯 판정
 
-`IDLE` 이고, 그 슬롯의 마지막 배정 PR 이 머지·종료됐거나 작업자가 반환·차단을 보고한 경우만 빈 슬롯이다.
-`WAITING`·`RUNNING`·`PR_OPEN` 은 빈 슬롯이 아니다. `WAITING` 이 15분 넘게 착수 보고가 없으면 재발송하지 말고 `ListAgents` 로 세션 상태를 확인한 뒤 사용자에게 보고한다.
+`IDLE` 이고, 그 슬롯의 마지막 배정 PR 이 머지·종료됐거나 사용자가 그 배정을 거둔 경우만 빈 슬롯이다.
+`WAITING`·`RUNNING`·`PR_OPEN` 은 빈 슬롯이 아니다. `WAITING` 이 15분 넘도록 이슈 번호가 든 원격 브랜치(`git ls-remote --heads origin`)·PR·이슈 댓글이 없으면 재발송하지 말고, 세션 화면을 확인해 달라고 사용자에게 요청한다.
+`WAITING`·`RUNNING` 슬롯의 이슈에 배정 뒤 새로 달린 차단 댓글이 있으면 `BLOCKED` 로 바꾸고, 필요한 결정을 사용자에게 물어 답을 그 세션에 보낸다.
 
 ### 이슈 고르기
 
@@ -82,11 +83,9 @@ gh issue list -R 8llow8llowMe/commerce-foundry --state open --limit 100 \
 ### 배정 기록
 
 보내기 **전에** 장부에 `key`(`S<n>-<이슈>-<회차>`)·슬롯·이슈·`baseSha`(`git rev-parse origin/develop`)·`status: WAITING` 을 적는다. 그다음 메시지를 보낸다.
-- 기존 클라우드 세션: `SendMessage` (to = `ListAgents` 에 보이는 그 클라우드 세션 이름). Remote Control 이 꺼져 목록에 없으면 메시지 전문을 사용자에게 건네 그 세션에 붙여 달라고 요청한다.
-- 새 세션: [시작과 연결 §2](setup.md#2-슬롯-s1s10-연결) 의 ①~③ 으로 연 뒤 세션 ID·링크를 장부에 채운다.
-- 금지: Agent 도구로 새로 띄우기, 로컬 하위 에이전트(`a` + 16자리 ID)에 `SendMessage` 로 보내기. 슬롯이 로컬에서 도는 것을 발견하면 배정을 멈추고 사용자에게 보고한다.
 
-작업자의 착수 보고나 PR 생성이 확인되면 `RUNNING`·`PR_OPEN` 으로 바꾼다.
+보내는 방법은 [지시 보내기](setup.md#4-지시-보내기) 하나다. 세션이 더 필요하면 먼저 사용자에게 묻고 [세션 열기](setup.md#3-세션-열기)로 연다.
+원격 브랜치가 보이면 `RUNNING`, PR 이 보이면 `PR_OPEN` 으로 바꾼다.
 
 ## 배정 메시지
 
@@ -103,12 +102,12 @@ gh issue list -R 8llow8llowMe/commerce-foundry --state open --limit 100 \
 선행: <선행 이슈·PR 또는 없음>
 
 순서
-1. /issue-start <번호> 로 브랜치를 만들고 계획을 세운다.
-2. /orchestrator 로 작업을 분류해 구현 → 검증 → 검토한다. 결제·주문·재고를 건드리면 /payment-guard · /order-flow-guard 를 돌린다.
-3. 검증 명령을 실제로 돌리고, 결과와 함께 /pr 로 develop PR 을 올린다.
+1. /issue-start <번호> 로 브랜치를 만들고 바로 push 해 착수를 알린다(git push -u origin HEAD).
+2. /orchestrator 로 작업을 분류하고, 그 안내대로 하위 에이전트를 써서 탐색 → 구현 → 검증 → 검토한다. 결제·주문·재고를 건드리면 /payment-guard · /order-flow-guard 를 돌린다.
+3. 검증 명령을 실제로 돌리고, 커밋한 뒤 /pr "검증: <명령과 결과>" 로 develop PR 을 만든다. PR 이 만들어져야 배정이 끝난다.
    이슈를 다 끝내지 못하면 Closes 대신 Issue Number: #<번호> 로 연결한다.
    Docker 가 없어 Testcontainers 시험이 건너뛰어지면 그렇게 적고, PR CI 결과를 확인해 PR 댓글로 남긴다.
-4. 이슈를 새로 나눠야 하면 먼저 감독에게 알린다. 승인받은 경우에만 /issue 를 쓴다.
+4. 이슈를 새로 나눠야 하거나 사용자 결정이 필요하면 멈추고 이슈 댓글에 이유와 선택지를 남긴다. 승인받은 경우에만 /issue 를 쓴다.
 
 지킬 것
 - 공개 저장소: 시크릿·사업자 실정보·고객 개인정보·주문번호 원문을 코드·커밋·PR 에 쓰지 않는다.
@@ -119,7 +118,7 @@ gh issue list -R 8llow8llowMe/commerce-foundry --state open --limit 100 \
 - 내 PR 이 CONFLICTING 이 되면 develop 으로 rebase 하고 다시 검증한 뒤 force-with-lease 로 push 한다.
 - 이 메시지에 없는 로컬 파일·경로를 찾지 않는다. 필요한 규칙은 저장소의 CLAUDE.md 와 각 워크스페이스 docs/ 가 정본이다.
 
-보고 (한국어)
-- 착수 시: "배정 키 <키> 착수" 또는 차단 사유.
-- 완료 시: PR 번호·HEAD, 실행한 검증 명령과 결과, 남은 조건. 같은 내용을 PR 본문에도 남긴다.
+보고 (한국어) — 감독은 이 대화를 읽지 못하고 GitHub 만 본다.
+- 막혔을 때: 이슈 댓글로 차단 사유와 필요한 결정을 남긴다. 세션 링크는 적지 않는다.
+- 완료 시: 실행한 검증 명령과 결과, 남은 조건을 PR 본문에 남긴다.
 ```
