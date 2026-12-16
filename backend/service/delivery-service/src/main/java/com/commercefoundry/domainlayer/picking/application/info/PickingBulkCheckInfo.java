@@ -31,8 +31,8 @@ public record PickingBulkCheckInfo(long batchId, List<OrderResult> results) {
     }
 
     /**
-     * 이 주문은 검수 기록 없이 거절했다 — 같은 수량으로 다시 보내도 같다(예: {@link PickingErrorCode#ORDER_NOT_HELD} — 다른 묶음에서 작업할 주문).
-     * 요청 전체를 멈추는 거절({@link PickingErrorCode#BATCH_CLOSED} 등)은 결과가 아니라 예외로 끝난다.
+     * 이 주문은 검수 기록 없이 거절했다 — 같은 수량으로 다시 보내도 같다. 지금은 {@link PickingErrorCode#ORDER_NOT_HELD}(이 묶음이 점유하지 않는 주문 —
+     * 새 출고 묶음에서 작업한다) 하나다. 요청 전체를 멈추는 거절({@link PickingErrorCode#BATCH_CLOSED} 등)은 결과가 아니라 예외로 끝난다.
      */
     public record Rejected(long orderId, PickingErrorCode code) implements OrderResult {
 

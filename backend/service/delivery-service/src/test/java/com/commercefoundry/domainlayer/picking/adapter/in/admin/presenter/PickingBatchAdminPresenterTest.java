@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.picking.adapter.in.admin.presenter;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBatchAdminResponse;
@@ -70,5 +71,12 @@ class PickingBatchAdminPresenterTest {
             PickingBulkCheckAdminResponse.OrderResult::retryable)
             .containsExactly(tuple("NONE", true, false), tuple("DELIVERY_037", false, true), tuple("DELIVERY_044", false, false));
         assertThat(response.results().getLast().reason().description()).isEqualTo(PickingErrorCode.ORDER_NOT_HELD.getMessage());
+    }
+
+    @Test
+    void refusesRejectionCodesTheBulkContractDoesNotCarry() {
+        var info = new PickingBulkCheckInfo(8, List.of(new PickingBulkCheckInfo.Rejected(3, PickingErrorCode.BATCH_CLOSED)));
+
+        assertThatThrownBy(() -> new PickingBatchAdminPresenter().presentBulkCheck(info)).isInstanceOf(IllegalStateException.class);
     }
 }

@@ -9,12 +9,13 @@
 -- picking_order_exclusion_reason_check 하나뿐이어야 하고, open_order_id 가 이미 있으면 bigint, closed_at 이 이미 있으면 timestamp(6) with time zone
 -- 이어야 한다. 아니면 RAISE(P0001).
 -- backfill: 닫힌 묶음(closed_at 있음)과 제외 행을 뺀 대상 행 가운데 주문별 최신 묶음(picking_batch.created_at desc, 같으면 batch_id desc)의 행만
--- open_order_id = order_id 로 점유하고, 이미 점유된 주문은 건너뛴다. 기존 중복 묶음의 행 · 품목 · 검수 이력은 그대로 둔다 — 최신이 아닌 묶음의 대상 행은
--- 점유하지 않는 "밀린 행"으로 남는다(검수는 DELIVERY_044 로 막힌다).
--- 재실행: 닫기를 쓰기 시작한 뒤에도 다시 돌릴 수 있다 — 닫힌 묶음의 행은 다시 점유하지 않는다. 단 점유 묶음을 닫아 풀린 주문에 열린 밀린 묶음이 남아 있으면
--- 재실행이 그 밀린 행을 점유로 올린다(주문당 점유 1행은 그대로, 그 묶음을 닫으면 풀린다). 그 밖의 행은 바뀌지 않는다.
--- 사후 점검 ① (배포 창에서 0행 기대 — 점유 행이 없는 열린 묶음 대상 주문. 나오면 이 스크립트를 다시 돌린다. 닫기를 쓰기 시작한 뒤에는 점유 묶음을 닫아
--- 풀린 밀린 행이 여기 나온다 — 그 묶음을 닫거나 재실행으로 올린다):
+-- open_order_id = order_id 로 점유하고, 이미 점유된 주문과 대상 행이 닫힌 묶음에 하나라도 있는 주문은 건너뛴다(첫 배포에는 닫힌 묶음이 없다).
+-- 기존 중복 묶음의 행 · 품목 · 검수 이력은 그대로 둔다 — 최신이 아닌 묶음의 대상 행은 점유하지 않는 "밀린 행"으로 남는다(검수는 DELIVERY_044 로 막힌다).
+-- 재실행: 닫기를 쓰기 시작한 뒤에도 돌릴 수 있다 — 닫힌 묶음의 행도, 닫힌 묶음에 담겼던 주문의 밀린 행도 점유로 올리지 않는다(밀린 묶음은 생성 때의 옛
+-- 스냅숏이라 올리면 이중 포장 · 취소 수량을 꺼내는 길이 된다). 운영 중 재실행도 생성 · 닫기 중지 공지 뒤에 돌리고, 잠금 대기 초과(55P03) · 교착(40P01)이면
+-- 아무것도 바뀌지 않았으니 다시 돌린다.
+-- 사후 점검 ① (배포 창에서 0행 기대 — 점유 행이 없는 열린 묶음 대상 주문. 배포 창에서 나오면 이 스크립트를 다시 돌린다. 닫기를 쓰기 시작한 뒤 나오는
+-- 밀린 행은 정상이다 — 점유 묶음이 닫혀 풀린 주문이다. 그 밀린 묶음을 닫고 새 묶음(새 스냅숏)으로 다시 담는다):
 --   select po.order_id, po.batch_id from delivery.picking_order po
 --     join delivery.picking_batch b on b.id = po.batch_id
 --    where po.exclusion_reason is null and po.open_order_id is null and b.closed_at is null
@@ -80,6 +81,8 @@ UPDATE delivery.picking_order po
           FROM delivery.picking_order t
           JOIN delivery.picking_batch b ON b.id = t.batch_id
          WHERE t.exclusion_reason IS NULL AND b.closed_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM delivery.picking_order c JOIN delivery.picking_batch cb ON cb.id = c.batch_id
+                            WHERE c.order_id = t.order_id AND c.exclusion_reason IS NULL AND cb.closed_at IS NOT NULL)
          ORDER BY t.order_id, b.created_at DESC, t.batch_id DESC
        ) latest
  WHERE po.id = latest.id

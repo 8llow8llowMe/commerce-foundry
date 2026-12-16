@@ -38,7 +38,7 @@ public class PickingCheckBlockedException extends RuntimeException {
     public enum Reason {
         /** 묶음이 닫혔다 — 닫힌 묶음은 조회 · 피킹 리스트만 된다. */
         BATCH_CLOSED,
-        /** 열린 묶음의 대상 주문이지만 이 묶음이 점유하지 않는다 — 다른 묶음에서 작업한다. */
+        /** 열린 묶음의 대상 주문이지만 이 묶음이 점유하지 않는다 — 이 묶음에서는 검수하지 않고 새 묶음에서 작업한다. */
         ORDER_NOT_HELD
     }
 }

@@ -128,10 +128,10 @@ public class PickingBatchRepositoryAdapter implements PickingBatchRepositoryPort
      */
     @Override
     public PickingBatch close(PickingBatch closed) {
-        if (closed.version() == null) {
-            throw new IllegalArgumentException("읽어 온 출고 묶음을 닫는다: id=" + closed.id());
+        if (closed.version() == null || !closed.closed()) {
+            throw new IllegalArgumentException("읽어 온 출고 묶음을 닫은 뒤 저장한다: id=" + closed.id());
         }
-        Set<Long> released = pickingMapper.toReleasedOrderIds(closed);
+        Set<Long> released = closed.releasedOrderIds();
         // merge — 읽은 버전과 다르거나 행이 없으면 ObjectOptimisticLockingFailureException. 진 닫기는 여기서 멈춰 점유를 건드리지 않는다
         Long version = pickingBatchRepository.saveAndFlush(pickingMapper.toEntity(closed)).getVersion();
         pickingOrderRepository.releaseOpenOrders(closed.id(), released, closed.closedAt());

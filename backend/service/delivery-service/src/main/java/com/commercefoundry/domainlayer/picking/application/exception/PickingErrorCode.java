@@ -58,10 +58,10 @@ public enum PickingErrorCode {
         "DELIVERY_043", "닫힌 출고 묶음이라 검수할 수 없습니다. 주문을 다시 포장하려면 새 출고 묶음을 만들어 주세요.", HttpStatus.CONFLICT),
     /**
      * 열린 출고 묶음의 대상 주문이지만 이 묶음이 점유하지 않는다(이행 때 같은 주문의 최신 묶음에 밀린 레거시 행, #742) — 검수 이력을 저장하지 않았다.
-     * 그 주문은 점유한 다른 묶음에서 작업한다. 일괄 검수에서는 그 주문만 이 코드로 표시하고(다시 보내도 같다) 다음 주문을 처리한다.
+     * 점유한 묶음이 열려 있으면 그 묶음에서, 이미 닫혔으면 새 묶음에서 작업한다. 일괄 검수에서는 그 주문만 이 코드로 표시하고(다시 보내도 같다) 다음 주문을 처리한다.
      */
     ORDER_NOT_HELD(
-        "DELIVERY_044", "이 주문은 다른 출고 묶음에서 작업합니다. 이 출고 묶음에서는 검수할 수 없습니다.", HttpStatus.CONFLICT);
+        "DELIVERY_044", "이 출고 묶음에서는 이 주문을 검수할 수 없습니다. 새 출고 묶음에서 작업해 주세요.", HttpStatus.CONFLICT);
 
     private final String code;
     private final String message;

@@ -58,9 +58,12 @@ public class PickingBatchAdminPresenter {
         };
     }
 
+    /** 주문별 거절로 싣는 코드는 {@code DELIVERY_044} 하나다 — 다른 코드가 오면 Facade 와 계약이 어긋난 것이라 숨기지 않는다. */
     private CodeNameDescriptionMetadata rejectionReason(PickingErrorCode error) {
-        String name = error == PickingErrorCode.ORDER_NOT_HELD ? "다른 출고 묶음에서 작업" : "검수할 수 없음";
-        return CodeNameDescriptionMetadata.of(error.getCode(), name, error.getMessage());
+        return switch (error) {
+            case ORDER_NOT_HELD -> CodeNameDescriptionMetadata.of(error.getCode(), "이 묶음에서 검수 불가", error.getMessage());
+            default -> throw new IllegalStateException("일괄 검수 주문별 거절로 지원하지 않는 코드: " + error.getCode());
+        };
     }
 
     public byte[] pickingListCsv(PickingBatchInfo info) {

@@ -414,6 +414,39 @@ class PickingBatchRepositoryAdapterTest {
         assertThatThrownBy(() -> adapter.close(saved.withVersion(null).close(CLOSED_AT))).isInstanceOf(IllegalArgumentException.class);
     }
 
+    @Test
+    @DisplayName("점유 행과 밀린 행이 섞인 묶음을 닫으면 점유 행만 null · 닫은 시각으로 바뀌고 밀린 행은 updated_at 까지 그대로다")
+    void closeTouchesOnlyHeldRows() {
+        created(16);
+        assertThat(jdbc.update("update delivery.picking_order set open_order_id = null where batch_id = 16 and order_id = 200")).isEqualTo(1);
+        Map<Long, Instant> before = updatedAt("select order_id, updated_at from delivery.picking_order where batch_id = 16");
+        entityManager.clear();
+
+        adapter.close(adapter.findById(16).orElseThrow().close(CLOSED_AT));
+        entityManager.clear();
+
+        Map<Long, Instant> after = updatedAt("select order_id, updated_at from delivery.picking_order where batch_id = 16");
+        assertThat(after).containsEntry(100L, CLOSED_AT);
+        assertThat(after).as("밀린 행 · 제외 행").containsEntry(200L, before.get(200L)).containsEntry(300L, before.get(300L))
+            .containsEntry(400L, before.get(400L));
+        assertThat(jdbc.queryForList("select open_order_id from delivery.picking_order where batch_id = 16", Long.class)).containsOnlyNulls();
+    }
+
+    @Test
+    @DisplayName("닫지 않은 묶음을 닫기 저장에 넘기면 IllegalArgumentException 이고 DB 는 그대로다")
+    void closeRefusesAnOpenBatch() {
+        created(17);
+        PickingBatch open = adapter.findById(17).orElseThrow();
+        Long version = jdbc.queryForObject("select version from delivery.picking_batch where id = 17", Long.class);
+
+        assertThatThrownBy(() -> adapter.close(open)).isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(jdbc.queryForMap("select closed_at, version from delivery.picking_batch where id = 17"))
+            .containsEntry("closed_at", null).containsEntry("version", version);
+        assertThat(jdbc.queryForList("select open_order_id from delivery.picking_order where batch_id = 17 and exclusion_reason is null", Long.class))
+            .containsExactlyInAnyOrder(100L, 200L);
+    }
+
     private Map<Long, Instant> updatedAt(String sql) {
         Map<Long, Instant> rows = new HashMap<>();
         jdbc.query(sql, rs -> {
