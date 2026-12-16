@@ -61,6 +61,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
@@ -141,6 +142,11 @@ class ConversationMetricsPostgresPersistenceTest {
             jdbc.update("delete from support.support_cs_daily_metrics");
             SupportMessageTestPostgres.clearCommittedRows(jdbc, transactionManager);
         });
+    }
+
+    @BeforeEach
+    void setObservationClock() {
+        when(clock.instant()).thenReturn(CAPTURED_AT);
     }
 
     @AfterEach
