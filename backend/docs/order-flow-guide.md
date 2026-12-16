@@ -1230,16 +1230,19 @@ order → delivery 역방향 호출은 두지 않는다(`service-inventory.md` �
 - **자동 구매 확정** (#18 PR-C) — `OrderAutoConfirmationScheduler → OrderAutoConfirmationUseCase → OrderAutoConfirmationFacade → OrderAutoConfirmationProcessor` 순서다.
   `order.purchase-confirmation.auto` 기본값은 `enabled=true`, `period=7d`(1d~30d, 양 끝 포함), `interval=1h`(1ms 이상), `batch-size=100`(1~100),
   `max-batches-per-run=10`(1~10)이며 잘못된 설정은 기동을 막는다. test 프로파일은 `enabled=false`다. 첫 실행도 interval 뒤에 시작하고 실행 종료 뒤 같은 간격을 둔다.
-  실행 시작에 `cutoff = now - period`를 마이크로초로 잘라 고정한다. `status = DELIVERED and delivered_at <= cutoff`를 `(delivered_at, id)` 오름차순 키셋으로 읽는다.
+  실행 시작에 `now` 와 `cutoff = now - period`를 마이크로초로 잘라 고정한다.
+  `status = DELIVERED and delivered_at <= cutoff and (auto_confirm_due_at is null or auto_confirm_due_at <= now)`를 `(delivered_at, id)` 오름차순 키셋으로 읽는다(#722 — 반품 재접수 유예, 아래 §5).
   첫 배치 · 다음 배치를 분리하고 다음 배치는 같은 뜻의 하한 `delivered_at >= afterDeliveredAt`도 적어 기존 `idx_orders_status_delivered_at_id`를 재사용한다.
+  유예 기한은 `delivered_at + period` 이상으로만 정해지므로(아래 산식) 기한이 지난 행은 항상 `delivered_at <= cutoff` 범위 안에 있다 — 새 인덱스를 두지 않는다.
   배송 완료 시각이 null인 옛 주문 · 기간 전 주문 · 구매 확정 · 반품 요청/완료 등 다른 상태는 제외한다. 실패한 건도 커서를 전진시키고 다음 실행에서 처음부터 재시도한다.
   Facade는 트랜잭션 밖(`NEVER`), 조회는 읽기 전용 5초, 주문마다 `REQUIRES_NEW` 5초다. 건별 집계 재조회(기존 4문장)는 배치 조립 N+1이 아닌 전이 경계다.
-  `Order.autoConfirmPurchase(cutoff)`가 상태와 시각을 다시 확인하고 `PURCHASE_CONFIRMED`로 바꾼다. `saveStatusChange`는 헤더만 merge/flush해 `@Version`을 검사한 뒤
+  `Order.autoConfirmPurchase(now, cutoff)`가 상태와 시각(같은 조건)을 다시 확인하고 `PURCHASE_CONFIRMED`로 바꾼다. `saveStatusChange`는 헤더만 merge/flush해 `@Version`을 검사한 뒤
   `SYSTEM` · `AUTO_PURCHASE_CONFIRMATION` 이력을 같은 트랜잭션에 쓴다. 이력 실패도 상태와 함께 롤백하고 배송지 · 항목 · 금액 · 배송 완료 시각은 보존한다.
   이미 확정되었으면 저장하지 않으며 동시 확정 · 반품 경합은 하나만 커밋한다. ShedLock · 결제/재고 호출 · outbox 이벤트는 없다.
   버전 충돌은 WARN, 그 밖의 건별 실패는 ERROR(아이디 · 예외 타입 · 루트 타입 · `RedactedThrowable`, 행 값/개인정보 원문 없음) 뒤 다음 주문을 처리한다.
   **배포 전** `delivered_at` 백필은 여전히 필요하다(§1-1). 최초 배송 완료 이력의 `created_at`을 쓰고, 이력이 없는 주문은 null로 남겨 운영 확인한다.
-  자동 확정 활성화 전에 백필 결과와 보류 건수를 확인한다. 이 PR은 새 스키마 변경이 없고 기존 nullable 컬럼 · 인덱스를 사용한다.
+  자동 확정 활성화 전에 백필 결과와 보류 건수를 확인한다. #18 PR-C 는 새 스키마 변경이 없고 기존 nullable 컬럼 · 인덱스를 사용했다.
+  #722 가 `orders.auto_confirm_due_at`(timestamptz, nullable) 한 칸을 더했다 — 기존 행은 null 로 두고 소급하지 않는다(**DDL 적용 → 배포**).
 - **택배사 추적** (`ShipmentTrackingPort`) — 결정만 둔다: 추적 결과로 `IN_TRANSIT` · `DELIVERED` 를 바꾸고, 실패해도 주문 흐름을 막지 않으며, 어드민 수동 변경이 남는다.
   포트 · 어댑터는 후속 이슈다. 택배사 코드는 enum 으로 관리한다.
 - 통관 품목 internal(해외 출고) · 송장 출력용 배송지 원문 · 주문 상세의 배송 요약 합성은 후속 이슈다.
@@ -1338,10 +1341,12 @@ A1에는 호출부·관리자 상태 전이·새 enum·HTTP 응답·권한 변�
 - **주문 정리** — `ReturnRefundPolicy.outcome(order, claims)` 이 다음 상태를 정한다: 정산된 반품의 항목 수량이 모든 주문 항목에서 정산된 취소 뒤 남은 수량과 같으면
   `RETURNED`, 아니고 열린 반품이 있으면 `RETURN_REQUESTED` 유지(`STILL_REQUESTED`), 그 밖(일부만 환불 · 전부 거절)이면 `DELIVERED`. 결과 타입은 `ReturnOutcome` 셋뿐이다.
   환불 기록 · 거절 전이의 판정 입력은 오버로드 `outcome(order, stored, recorded)` 가 잠금 뒤 읽은 목록에 이번 반품의 갱신 결과를 바꿔 넣어 만든다(#684 PR-3, §1-4 "하류 수량").
-  `Order#settleReturn(ReturnOutcome)` 만 `RETURN_REQUESTED` → `RETURNED` · `DELIVERED` 를 하고 배송 완료 · 출고 시각을 보존한다 — 주문은 클레임을 읽지 않는다.
+  `Order#settleReturn(ReturnOutcome, 정리 시각, ReturnReapplyGrace)` 만 `RETURN_REQUESTED` → `RETURNED` · `DELIVERED` 를 하고 배송 완료 · 출고 시각을 보존한다 — 주문은 클레임을 읽지 않는다.
   `changeStatus(DELIVERED)` 는 여전히 거절이고 어드민 직접 전이(`AdminStatusChangePolicy`)에도 넣지 않았다 — 어드민 PATCH 로 `RETURN_REQUESTED` → `DELIVERED` 는 이제 표 안이라 `ORDER_020` 대신 `ORDER_023` 이다.
-  배송 완료로 돌아간 주문은 보존된 배송 완료 시각 기준으로 자동 구매 확정 대상이 된다 — 기간이 이미 지났으면 다음 배치에서 바로 확정된다(정리 시점은 반품 환불 기록 트랜잭션 — 아래 B2a).
-  거절 후 재접수 유예의 결정 항목과 회귀 기준은 [#722 정책 검토](return-reapply-grace.md)에 정리한다.
+  **배송 완료로 돌아가면 자동 구매 확정 기한을 다시 정한다(#722 재접수 유예)** — 같은 주문 트랜잭션에서
+  `auto_confirm_due_at = max(delivered_at + period, min(정리 시각 + 유예 N, delivered_at + 상한 M))` 를 채운다(N 기본 7일, M = period + 30일, 둘 다 설정값).
+  거절 · 일부 환불 정리 모두 해당하고(정리 시점은 반품 환불 기록 · 거절 · 운영자 수습 트랜잭션 — 아래 B2a), 반복 거절은 매번 새 정리 시각으로 다시 계산하되 상한 M 을 넘지 않는다.
+  자동 확정만 미룬다 — 고객 직접 구매 확정과 신규 반품 접수 조건은 그대로다. 산식 · 경계 · 시험은 [#722 재접수 유예](return-reapply-grace.md)가 정본이다.
 
 **환불 산식 `ReturnRefundPolicy`** — 주문 스냅숏만 쓴다(§2 "클레임의 배송비 재부과는 주문 스냅숏으로"). `R = 남은 결제액 = 결제 총액 − 정산한 반품의 정책 금액 합
 − 정산된 취소의 환불액 합`(정산 = 정산된 반품 + 정산된 취소(#684 PR-3), 반품 정책 금액 = 환불액 + 차감액 — `ReturnRefundPolicy.Settled#of(order, claims, target)`),
