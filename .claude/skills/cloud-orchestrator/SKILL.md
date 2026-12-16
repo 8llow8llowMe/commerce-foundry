@@ -21,9 +21,9 @@ disable-model-invocation: true
 
 | 하려는 일 | 명령 | 실행 위치 |
 |-----------|------|-----------|
-| 새 세션 만들기 | `claude --cloud '<첫 메시지>' -n 'CF S1' --ref develop --model claude-opus-5-5 --effort high` | **대화형 터미널 창에서만** 된다. 감독이 새 창을 띄운다 ([방법](references/setup.md#3-세션-열기)) |
+| 새 세션 만들기 | `scripts/open-slot.ps1 -Name 'CF S1' -Message '<첫 메시지>'` ([방법](references/setup.md#3-세션-열기)) | 감독의 PowerShell 도구. 안에서 `claude --cloud … -n … --ref develop --model claude-opus-5-5 --effort high` 를 **숨긴 콘솔**로 실행하고 세션 ID 를 돌려준다 |
 | 기존 세션에 지시 보내기 | `claude -p --cloud <세션 ID> < <메시지 파일>` | 감독의 Bash 도구에서 바로 된다 |
-| 세션을 직접 열어 보기 | `claude --cloud <세션 ID>` 또는 claude.ai/code | 사용자 |
+| 세션 화면 보기 | claude.ai/code 의 세션 링크 | 사용자. 감독은 작업자의 답을 읽을 수 없다 |
 
 ## 호출하면 먼저 묻는다 (필수)
 
@@ -62,6 +62,7 @@ disable-model-invocation: true
 - 하위 에이전트는 **작업자 세션 안에서** 쓴다. 그 모델·effort 는 `/orchestrator` 의 등급 표를 따르고, 고정 값은 작업자 메인 세션에만 적용한다.
 
 **감독**
+- **사용자 화면에 터미널 창을 띄우지 않는다.** 세션 열기·지시 보내기는 모두 백그라운드에서 한다.
 - 코드를 직접 고치지 않는다. 조회 · 배정 · 머지 · 이슈 정리 · 장부 기록만 한다.
 - 자동 머지는 사용자가 이번 시작에서 승인한 범위에서만 한다. 명령은 `gh pr merge <N> -R 8llow8llowMe/commerce-foundry --rebase --match-head-commit <확인한 HEAD>` 만 쓰고 `--admin` 은 쓰지 않는다.
 - 운영 DDL·데이터 이관·가격 백필은 사용자 승인 없이 배정하거나 실행하지 않는다. PR 의 `DDL` 항목은 머지 보고에 따로 적는다.
