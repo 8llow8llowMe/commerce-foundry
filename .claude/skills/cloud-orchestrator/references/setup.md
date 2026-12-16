@@ -12,30 +12,19 @@
 
 ## 3. 세션 열기
 
-`claude --cloud "<설명>"` 은 대화형 터미널이 있어야 새 세션을 만든다. 감독의 Bash·PowerShell 도구에서 직접 실행하면 실패하므로 **새 터미널 창**을 띄운다(PowerShell 도구, 저장소 루트):
+`claude --cloud "<설명>"` 은 대화형 터미널이 있어야 새 세션을 만든다. 감독 도구에서 바로 실행하면 실패하고, 창을 띄우면 사용자의 작업을 방해한다. 그래서 [`open-slot.ps1`](../scripts/open-slot.ps1) 이 **숨긴 콘솔**에서 실행하고 화면에서 세션 ID 를 읽어 온다(2026-12-16 확인). PowerShell 도구, 저장소 루트에서:
 
 ```powershell
-Start-Process powershell -WorkingDirectory (Get-Location) -ArgumentList '-NoExit', '-Command', "claude --cloud '<첫 메시지>' -n 'CF S1' --ref develop --model claude-opus-5-5 --effort high"
+powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\cloud-orchestrator\scripts\open-slot.ps1 -Name 'CF S1' -Message '너는 commerce-foundry 작업자 CF S1 이다. 곧 감독의 배정 메시지가 온다. 배정 메시지를 받기 전에는 작업하지 마라.'
 ```
 
-- 첫 메시지는 아래 한 줄만 쓴다. 작은따옴표와 줄바꿈을 넣지 않는다. 배정 전문은 세션이 열린 뒤 §4 로 보낸다.
-
-  ```text
-  너는 commerce-foundry 작업자 CF S1 이다. 아직 작업하지 말고 세션 링크, 모델 이름, git rev-parse HEAD, /issue-start · /orchestrator · /pr 스킬이 보이는지, gh auth status 결과를 한 줄씩 답하고 배정을 기다려라.
-  ```
-
-- **S1 하나를 먼저** 연다. 사용자에게 창에 나온 답과 세션 링크를 붙여 달라고 하고 아래를 확인한 뒤 나머지를 연다.
-
-  | 확인 | 맞지 않으면 |
-  |------|-------------|
-  | 모델 Opus 5.5 · effort high (창의 `/model` · `/effort` 로도 확인) | 창에서 직접 맞추게 안내하고 나머지 세션도 같은 방법으로 맞춘다 |
-  | HEAD 가 `origin/develop` 과 같다 | 배정 1단계에서 `git fetch` 후 다시 분기하게 한다 |
-  | 세 스킬이 보인다 | 배정을 멈추고 사용자에게 보고한다 |
-  | `gh` 로 이슈 조회·PR 생성이 된다 | 배정을 멈추고 클라우드 환경의 GitHub 연결을 확인하게 한다 |
-
-- 나머지는 이름만 바꿔 하나씩 연다. 세션 ID 는 창이나 claude.ai/code 목록의 링크를 사용자에게서 한 번에 받아 장부에 적는다.
-- 창이 열리지 않거나 오류가 나면 위 명령 전문을 사용자에게 건넨다. 실패한 슬롯은 실제 오류와 함께 `BLOCKED` 로 둔다.
-- **기존 세션 쓰기**: 받은 ID·링크를 장부에 적고 §4 로 바로 배정한다. 기존 세션은 만들 때의 모델을 유지할 수 있으니 창에서 모델을 확인하게 한다.
+- 마지막 줄의 `SESSION_ID=session_…` 를 장부에 적는다. 사용자에게 링크를 묻지 않는다. 메시지에 따옴표와 줄바꿈을 넣지 않는다.
+- **S1 을 먼저 열고 §4 로 배정한 뒤, 이슈 번호가 든 원격 브랜치가 올라오는지 본다.** `git ls-remote --heads origin` 을 백그라운드 대기로 최대 15분 확인한다. 브랜치가 올라오면 환경·스킬·GitHub 권한이 정상이므로 나머지를 열어 배정한다.
+- 15분 안에 브랜치도 이슈 댓글도 없으면 나머지를 열지 말고, 사용자에게 S1 화면의 오류 문구를 요청한다. `Setup script failed` 면 클라우드 환경의 설정 스크립트 문제다. 사용자가 claude.ai/code 환경 설정에서 고친 뒤 **새 세션**을 열어야 하며, 실패한 세션은 다시 쓰지 않는다.
+- 모델·effort 는 명령에 고정했지만 실제 적용 값은 감독이 확인할 수 없다. 필요하면 사용자가 세션 화면에서 본다.
+- `NO_SESSION_ID` 로 끝나면 바로 다시 열지 않는다. 세션이 이미 만들어졌을 수 있으니 claude.ai/code 목록 확인을 요청한다.
+- Windows 가 아니거나 스크립트가 실패하면 위 표의 `claude --cloud` 명령 전문을 사용자에게 건넨다.
+- **기존 세션 쓰기**: 받은 ID·링크를 장부에 적고 §4 로 바로 배정한다. 기존 세션은 만들 때의 모델을 유지할 수 있다.
 
 ## 4. 지시 보내기
 
