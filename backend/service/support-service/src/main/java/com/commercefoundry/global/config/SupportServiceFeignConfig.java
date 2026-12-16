@@ -1,5 +1,6 @@
 package com.commercefoundry.global.config;
 
+import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAssignmentEligibilityClient;
 import com.commercefoundry.security.internal.InternalTokenIssuerConfigurer;
@@ -14,7 +15,7 @@ import org.springframework.context.annotation.Import;
  * 이름이 겹쳐 기동이 실패하므로 조건부 등록은 {@link SupportAiUsageFeignConfig} 처럼 별도 최상위 클래스로 둔다.
  */
 @Configuration
-@EnableFeignClients(clients = {SupportAssignmentEligibilityClient.class, SupportAiUsageMetricsClient.class})
+@EnableFeignClients(clients = {SupportAssignmentEligibilityClient.class, SupportAiUsageMetricsClient.class, SupportAiFailureMetricsClient.class})
 @Import(InternalTokenIssuerConfigurer.class)
 public class SupportServiceFeignConfig {
 }

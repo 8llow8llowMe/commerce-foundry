@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.aiusage.application.service.processor;
 
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageErrorCode;
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageException;
+import com.commercefoundry.domainlayer.aiusage.application.info.SupportFaqDailyFailureInfo;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.SupportFaqFailureObservationPort;
 import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqDailyFailureObservation;
 import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqFailureObservation;
@@ -39,6 +40,12 @@ public class SupportFaqFailureObservationProcessor {
     public List<SupportFaqDailyFailureObservation> readDaily(LocalDate from, LocalDate to, Instant asOf) {
         window(from, to, asOf);
         return readLedger(() -> observation.readSupportFaqDailyFailures(from, to, asOf));
+    }
+
+    /** {@link #readDaily}에 관측에 쓴 예산 시간대를 붙인다 — 호출자가 날짜 문자열을 같은 달력으로 대조할 수 있게 한다. */
+    public SupportFaqDailyFailureInfo readDailyWindow(LocalDate from, LocalDate to, Instant asOf) {
+        var days = readDaily(from, to, asOf);
+        return new SupportFaqDailyFailureInfo(from, to, properties.budget().zone(), asOf, days);
     }
 
     private Window window(LocalDate from, LocalDate to, Instant asOf) {

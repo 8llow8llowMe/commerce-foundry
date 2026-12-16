@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageErrorCode;
 import com.commercefoundry.domainlayer.aiusage.application.exception.AiUsageException;
+import com.commercefoundry.domainlayer.aiusage.application.info.SupportFaqDailyFailureInfo;
 import com.commercefoundry.domainlayer.aiusage.application.port.out.SupportFaqFailureObservationPort;
 import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqDailyFailureObservation;
 import com.commercefoundry.domainlayer.aiusage.domain.model.SupportFaqFailureObservation;
@@ -76,6 +77,15 @@ class SupportFaqFailureObservationProcessorTest {
 
         assertThat(processor.readDaily(DECEMBER_1, DECEMBER_3, DECEMBER_3_START)).isEqualTo(days);
         assertThat(processor.read(DECEMBER_1, DECEMBER_3, DECEMBER_3_START)).isEqualTo(EMPTY);
+        assertThat(processor.readDailyWindow(DECEMBER_1, DECEMBER_3, DECEMBER_3_START))
+            .isEqualTo(new SupportFaqDailyFailureInfo(DECEMBER_1, DECEMBER_3, SEOUL, DECEMBER_3_START, days));
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidWindows")
+    void dailyWindowReadRejectsTheSameWindowsWithoutTouchingTheLedger(LocalDate from, LocalDate to, Instant asOf) {
+        assertInvalid(() -> processor.readDailyWindow(from, to, asOf));
+        verifyNoInteractions(port);
     }
 
     @Test
