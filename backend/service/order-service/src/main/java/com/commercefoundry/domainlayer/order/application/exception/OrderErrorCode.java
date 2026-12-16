@@ -233,6 +233,23 @@ public enum OrderErrorCode {
     /** 미처리 반품 검토 후보 조회 · 트랜잭션 실패 — 조회 불가를 0 건으로 보이지 않게 503 으로 낸다. */
     UNRESOLVED_RETURN_REVIEW_QUERY_UNAVAILABLE("ORDER_073", "반품 검토 후보를 지금은 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
         HttpStatus.SERVICE_UNAVAILABLE),
+    /**
+     * 주문 정리 (#695 PR-2) — 정리 방법을 정할 수 없다. 주문이 결제 대기 · 만료이거나, 상품 준비중 · 취소 완료인데 일부 수량만 취소됐거나, 출고 전 상태에 출고 시각이 있거나,
+     * 취소 수량이 맞지 않거나(데이터 이상), 같은 주문의 다른 취소가 아직 열려 있다. 미리보기의 {@code ORDER_NOT_SETTLEABLE} · {@code OTHER_CANCELLATION_OPEN} 과 짝이다.
+     * 개발자 런북({@code deploy-guide.md} "결제 후 취소 정리 불가 수습 (#695)")으로 정리한다.
+     */
+    CLAIM_ORDER_SETTLEMENT_NOT_DECIDABLE("ORDER_074", "이 주문은 정리 방법을 정할 수 없습니다. 같은 주문의 다른 취소가 끝났는지 확인하고, 계속되면 시스템 관리자에게 확인을 요청해 주세요.",
+        HttpStatus.CONFLICT),
+    /**
+     * 주문 정리 (#695 PR-2) — 결제 기록 · 주문 금액 · 기록된 환불 합계가 맞지 않는다(결제 기록 없음 · 결제 아이디 · 통화 · 금액 불일치). 저장하지 않는다.
+     * 미리보기의 {@code REFUND_TOTAL_MISMATCH} 와 짝이다.
+     */
+    CLAIM_ORDER_SETTLEMENT_REFUND_MISMATCH("ORDER_075", "결제 기록과 환불 합계가 맞지 않아 주문을 정리할 수 없습니다. 시스템 관리자에게 확인을 요청해 주세요.",
+        HttpStatus.CONFLICT),
+    /** 주문 정리 (#695 PR-2) — 서버가 다시 판정한 정리 방법이 화면에서 본 정리 방법({@code expectedAction})과 다르다 — 그 사이 주문 · 클레임이 바뀌었다. 미리보기를 다시 받는다. */
+    CLAIM_ORDER_SETTLEMENT_ACTION_CHANGED("ORDER_076", "정리 방법이 화면에서 본 것과 달라졌습니다. 새로고침해 정리 방법을 다시 확인해 주세요.", HttpStatus.CONFLICT),
+    /** 주문 정리 (#695 PR-2) — 기능 플래그({@code order.claim.order-settlement.enabled})가 꺼져 있다. 운영 DDL 적용 → 배포 → 플래그 켜기 순서다. */
+    CLAIM_ORDER_SETTLEMENT_UNAVAILABLE("ORDER_077", "주문 정리 기능이 아직 켜지지 않았습니다. 시스템 관리자에게 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),

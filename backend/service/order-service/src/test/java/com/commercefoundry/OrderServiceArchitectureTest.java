@@ -1,13 +1,23 @@
 package com.commercefoundry;
 
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAPackage;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
 import com.commercefoundry.common.support.HexagonalArchitectureRules;
+import com.commercefoundry.domainlayer.order.application.port.out.ManualRefundCandidatePort;
 import com.commercefoundry.domainlayer.order.application.port.out.PaymentCancelPort;
+import com.commercefoundry.domainlayer.order.application.port.out.PaymentQueryPort;
+import com.commercefoundry.domainlayer.order.application.port.out.StockReservationPort;
+import com.commercefoundry.domainlayer.order.application.port.out.StockRestorationPort;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationVoidProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimOrderSettlementProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundConfirmationPaymentProcessor;
 import com.commercefoundry.security.support.ControllerAuthorizationArchTestSupport;
 import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -55,6 +65,19 @@ class OrderServiceArchitectureTest extends ControllerAuthorizationArchTestSuppor
             .should().callMethodWhere(recordExternalRefund)
             .because("payment 외부 확인 환불 기록은 어드민 수동 환불 확정 동작 1회당 1회, 자격 확인(tx1)을 통과한 뒤에만 부른다 — 자동 재시도 · 조회 경로에 붙이지 않는다"
                 + "(payment-guide.md §8)")
+            .check(hexagonalTargetClasses());
+    }
+
+    @Test
+    @DisplayName("주문 정리 Processor 는 결제 취소 · 결제 조회 · 재고 선점 · 재고 복원 포트, 원격 client, 취소 파이프라인에 의존하지 않는다 — 새 환불 · 복원을 부르지 않는다 (#695)")
+    void orderSettlementProcessorCallsNoRemote() {
+        DescribedPredicate<JavaClass> remote = assignableTo(PaymentCancelPort.class).or(assignableTo(PaymentQueryPort.class))
+            .or(assignableTo(StockRestorationPort.class)).or(assignableTo(StockReservationPort.class)).or(assignableTo(ManualRefundCandidatePort.class))
+            .or(assignableTo(OrderCancellationPipelineProcessor.class)).or(assignableTo(OrderCancellationProcessor.class))
+            .or(resideInAPackage("..adapter.out.client.."));
+        noClasses().that().haveFullyQualifiedName(ClaimOrderSettlementProcessor.class.getName())
+            .should().dependOnClassesThat(remote)
+            .because("주문 정리는 이미 기록된 환불을 정리만 한다 — 재고 복원은 커밋 뒤 부르는 쪽이 REFUNDED 일 때만 기존 파이프라인으로 잇는다(order-flow-guide.md §5 \"주문 정리\")")
             .check(hexagonalTargetClasses());
     }
 }

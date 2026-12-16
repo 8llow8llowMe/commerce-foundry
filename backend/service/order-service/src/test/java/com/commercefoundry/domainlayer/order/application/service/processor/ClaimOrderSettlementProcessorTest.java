@@ -1,0 +1,396 @@
+package com.commercefoundry.domainlayer.order.application.service.processor;
+
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.address;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domesticQuote;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.krw;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
+import com.commercefoundry.domainlayer.order.application.exception.OrderException;
+import com.commercefoundry.domainlayer.order.application.info.ClaimOrderSettlementInfo;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimDecisionHistoryPort;
+import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositoryPort;
+import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
+import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
+import com.commercefoundry.domainlayer.order.domain.model.Claim;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimDecisionHistory.Kind;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Action;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Blocker;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Notice;
+import com.commercefoundry.domainlayer.order.domain.model.Order;
+import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
+import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
+import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
+import com.commercefoundry.domainlayer.order.domain.model.StatusChangedBy;
+import com.commercefoundry.global.properties.ClaimOrderSettlementProperties;
+import com.commercefoundry.global.properties.OrderCancellationProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import jakarta.persistence.PessimisticLockException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.OptimisticLockingFailureException;
+
+/**
+ * 정리 불가 취소의 주문 정리 DB 단계 (#695 PR-2) — 실행의 판정 순서(기능 → 잠금 전 읽기 → 주문 → 클레임 잠금 → 버전 재대조 → 판정 → 화면 정리 방법 → 스케줄러 게이트),
+ * 거절은 저장 0건, 정리 방법별 저장(클레임 · 결정 이력 1행 · 주문 이력), 미리보기의 막힌 이유. 주문은 A(항목 101) 1,000 × 1 · B(항목 102) 2,000 × 2 · 총액 8,000 이다.
+ * 금액 · 아이디는 모두 가짜다.
+ */
+class ClaimOrderSettlementProcessorTest {
+    private static final Instant NOW = Instant.parse("2026-12-16T00:00:00Z");
+    private static final Duration LEASE = Duration.ofMinutes(2);
+    private static final long ORDER_ID = 1L;
+    private static final long CLAIM_ID = 50L;
+    private static final long PAYMENT_ID = 77L;
+    private static final long ADMIN = 9L;
+    private static final long VERSION = 4L;
+    private static final String REASON = "주문 상태 확인 뒤 정리";
+    private static final List<ClaimItem> WHOLE = List.of(new ClaimItem(51, 101L, 1, ClaimItem.Reason.ORDER_MISTAKE),
+        new ClaimItem(52, 102L, 2, ClaimItem.Reason.ORDER_MISTAKE));
+    private static final List<ClaimItem> PARTIAL = List.of(new ClaimItem(53, 101L, 1, ClaimItem.Reason.ORDER_MISTAKE));
+    /** 출고 뒤 상태 — 주문에 출고 시각을 함께 둔다. */
+    private static final Set<OrderStatus> SHIPPED = EnumSet.of(OrderStatus.SHIPPING, OrderStatus.DELIVERED, OrderStatus.PURCHASE_CONFIRMED,
+        OrderStatus.RETURN_REQUESTED, OrderStatus.RETURNED);
+
+    private final OrderRepositoryPort orders = mock(OrderRepositoryPort.class);
+    private final ClaimRepositoryPort claims = mock(ClaimRepositoryPort.class);
+    private final OrderPaymentRepositoryPort payments = mock(OrderPaymentRepositoryPort.class);
+    private final ClaimDecisionHistoryPort decisions = mock(ClaimDecisionHistoryPort.class);
+
+    @BeforeEach
+    void savesWhatItIsGiven() {
+        when(claims.update(any())).thenAnswer(invocation -> {
+            Claim claim = invocation.getArgument(0);
+            return new Claim(claim.id(), claim.orderId(), claim.requestKey(), claim.type(), claim.status(), claim.expectedRefund(), claim.paymentId(),
+                claim.attemptCount(), claim.nextAttemptAt(), claim.failureCode(), claim.decision(), claim.items(), claim.requestedAt(), claim.version() + 1);
+        });
+    }
+
+    private ClaimOrderSettlementProcessor processor(boolean enabled, boolean retryEnabled) {
+        OrderCancellationProperties cancellation = new OrderCancellationProperties(false, new OrderCancellationProperties.Retry(retryEnabled,
+            Duration.ofMinutes(1), 50, 48, Duration.ofMinutes(1), Duration.ofHours(1), LEASE), true);
+        return new ClaimOrderSettlementProcessor(decisions, claims, orders, payments, new SnowflakeIdGenerator(1, 1), cancellation,
+            new ClaimOrderSettlementProperties(enabled), Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    private ClaimOrderSettlementProcessor processor() {
+        return processor(true, true);
+    }
+
+    private static Order order(OrderStatus status) {
+        boolean shipped = SHIPPED.contains(status);
+        return new Order(ORDER_ID, 7L, status, domesticQuote(quoteLine(9001, 1_000, 1), quoteLine(9002, 2_000, 2)), List.of(101L, 102L), address("KR"), 99L,
+            Instant.EPOCH, shipped ? NOW : null, null, Instant.EPOCH, 3L);
+    }
+
+    private static Claim unsettled(long refund, List<ClaimItem> items, long version) {
+        return new Claim(CLAIM_ID, ORDER_ID, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.RESTORATION_FAILED, krw(refund), PAYMENT_ID, 1, null,
+            Claim.ORDER_STATUS_UNEXPECTED, items, NOW, version);
+    }
+
+    private static OrderPayment payment() {
+        return new OrderPayment(5L, ORDER_ID, PAYMENT_ID, 7L, krw(8_000), NOW, OrderPayment.Result.PAID, 99L, UUID.randomUUID(), null, null, null);
+    }
+
+    /** 잠금 전 · 잠금 뒤 같은 클레임 · 주문을 읽고, 같은 주문의 클레임은 이 클레임 하나다. */
+    private Claim stored(OrderStatus status, long refund, List<ClaimItem> items) {
+        Claim claim = unsettled(refund, items, VERSION);
+        Order order = order(status);
+        // doReturn — 앞 단계에서 예외로 바꾼 스텁을 부르지 않고 다시 스텁한다
+        doReturn(Optional.of(claim)).when(claims).findById(CLAIM_ID);
+        doReturn(Optional.of(claim)).when(claims).findByIdForUpdate(CLAIM_ID);
+        doReturn(Optional.of(order)).when(orders).findById(ORDER_ID);
+        doReturn(Optional.of(order)).when(orders).findByIdForUpdate(ORDER_ID);
+        doReturn(List.of(claim)).when(claims).findAllByOrderId(ORDER_ID);
+        doReturn(Optional.of(payment())).when(payments).findPaidByOrderId(ORDER_ID);
+        return claim;
+    }
+
+    private static void assertCode(Runnable call, OrderErrorCode code) {
+        assertThatThrownBy(call::run).isInstanceOfSatisfying(OrderException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo(code));
+    }
+
+    private void assertNothingWritten() {
+        verify(claims, never()).update(any());
+        verify(decisions, never()).append(any(), any());
+        verify(orders, never()).saveStatusChange(any(), any());
+    }
+
+    @Test
+    @DisplayName("전 수량 취소 · 결제 완료 — 주문 → 클레임 순서로 잠그고, 클레임 REFUNDED(lease) · 결정 이력 1행 · 주문 취소 완료 + ADMIN 이력 1행(결제 완료 → 취소 완료)이다")
+    void cancelOrder() {
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+
+        Claim saved = processor().settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN);
+
+        InOrder order = inOrder(claims, orders, decisions);
+        order.verify(claims).findById(CLAIM_ID);
+        order.verify(orders).findByIdForUpdate(ORDER_ID);
+        order.verify(claims).findByIdForUpdate(CLAIM_ID);
+        order.verify(claims).update(any());
+        order.verify(decisions).append(saved, Kind.ORDER_SETTLEMENT);
+        order.verify(orders).saveStatusChange(any(), any());
+        assertThat(saved.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(saved.nextAttemptAt()).isEqualTo(NOW.plus(LEASE));
+        assertThat(saved.attemptCount()).isZero();
+        assertThat(saved.failureCode()).isNull();
+        assertThat(saved.decision()).isEqualTo(new Claim.Decision(REASON, ADMIN, NOW, Claim.ORDER_STATUS_UNEXPECTED));
+        assertThat(saved.version()).isEqualTo(VERSION + 1);
+        ArgumentCaptor<Order> settled = ArgumentCaptor.forClass(Order.class);
+        ArgumentCaptor<OrderStatusHistory> history = ArgumentCaptor.forClass(OrderStatusHistory.class);
+        verify(orders).saveStatusChange(settled.capture(), history.capture());
+        assertThat(settled.getValue().status()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(List.<Object>of(history.getValue().fromStatus(), history.getValue().toStatus(), history.getValue().changedByType(),
+            history.getValue().changedById(), history.getValue().reason()))
+            .containsExactly(OrderStatus.PAID, OrderStatus.CANCELED, StatusChangedBy.ADMIN, ADMIN, REASON);
+        verify(decisions, times(1)).append(any(), any());
+    }
+
+    @Test
+    @DisplayName("취소 요청 · 일부 수량 — 결제 완료로 돌아가고(ADMIN 이력) 클레임은 REFUNDED 다")
+    void resumeOrder() {
+        stored(OrderStatus.CANCEL_REQUESTED, 1_000, PARTIAL);
+
+        Claim saved = processor().settle(CLAIM_ID, VERSION, Action.RESUME_ORDER, REASON, ADMIN);
+
+        assertThat(saved.status()).isEqualTo(Claim.Status.REFUNDED);
+        ArgumentCaptor<OrderStatusHistory> history = ArgumentCaptor.forClass(OrderStatusHistory.class);
+        verify(orders).saveStatusChange(any(), history.capture());
+        assertThat(List.of(history.getValue().fromStatus(), history.getValue().toStatus())).containsExactly(OrderStatus.CANCEL_REQUESTED, OrderStatus.PAID);
+    }
+
+    @Test
+    @DisplayName("결제 완료 · 일부 수량 — 주문은 그대로(이력 없음)이고 클레임은 REFUNDED · 결정 이력 1행이다")
+    void keepOrder() {
+        stored(OrderStatus.PAID, 1_000, PARTIAL);
+
+        Claim saved = processor().settle(CLAIM_ID, VERSION, Action.KEEP_ORDER, REASON, ADMIN);
+
+        assertThat(saved.status()).isEqualTo(Claim.Status.REFUNDED);
+        verify(orders, never()).saveStatusChange(any(), any());
+        verify(decisions).append(saved, Kind.ORDER_SETTLEMENT);
+    }
+
+    @Test
+    @DisplayName("출고 뒤 — 클레임은 복원 없이 COMPLETED, 주문은 그대로다. 재고 복원이 이어지지 않으므로 재시도 스케줄러가 꺼져 있어도 된다")
+    void closeWithoutRestock() {
+        stored(OrderStatus.DELIVERED, 8_000, WHOLE);
+
+        Claim saved = processor(true, false).settle(CLAIM_ID, VERSION, Action.CLOSE_WITHOUT_RESTOCK, REASON, ADMIN);
+
+        assertThat(saved.status()).isEqualTo(Claim.Status.COMPLETED);
+        assertThat(saved.nextAttemptAt()).isNull();
+        assertThat(saved.failureCode()).isNull();
+        assertThat(saved.decision().previousFailureCode()).isEqualTo(Claim.ORDER_STATUS_UNEXPECTED);
+        verify(decisions, times(1)).append(saved, Kind.ORDER_SETTLEMENT);
+        verify(orders, never()).saveStatusChange(any(), any());
+    }
+
+    @Test
+    @DisplayName("기능이 꺼져 있으면 아무것도 읽지 않고 503 ORDER_077 이다")
+    void featureOff() {
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+
+        assertCode(() -> processor(false, true).settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_ORDER_SETTLEMENT_UNAVAILABLE);
+        verifyNoInteractions(claims, orders, payments, decisions);
+    }
+
+    @Test
+    @DisplayName("잠금 전 — 없음 404 · 화면 버전 다름 409 037 · 정리 불가 취소가 아님 409 041 이고, 주문을 잠그지 않는다")
+    void refusedBeforeLock() {
+        when(claims.findById(CLAIM_ID)).thenReturn(Optional.empty());
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.NOT_FOUND_CLAIM);
+
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION + 1, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
+
+        Claim restorationRejected = new Claim(CLAIM_ID, ORDER_ID, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.RESTORATION_FAILED, krw(8_000),
+            PAYMENT_ID, 1, null, "PRODUCT_028", WHOLE, NOW, VERSION);
+        when(claims.findById(CLAIM_ID)).thenReturn(Optional.of(restorationRejected));
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
+
+        verify(orders, never()).findByIdForUpdate(anyLong());
+        verify(claims, never()).findByIdForUpdate(anyLong());
+        assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("주문 · 클레임 잠금에서 지면 409 ORDER_037 이고 저장하지 않는다")
+    void lockLoss() {
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+        doThrow(new CannotAcquireLockException("nowait")).when(orders).findByIdForUpdate(ORDER_ID);
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
+        verify(claims, never()).findByIdForUpdate(anyLong());
+
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+        doThrow(new PessimisticLockException("nowait")).when(claims).findByIdForUpdate(CLAIM_ID);
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
+
+        verify(claims, never()).findAllByOrderId(anyLong());
+        assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("잠근 클레임의 버전이 화면 버전과 다르면 409 ORDER_037 이고 판정 · 저장하지 않는다")
+    void lockedVersionRecheck() {
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+        when(claims.findByIdForUpdate(CLAIM_ID)).thenReturn(Optional.of(unsettled(8_000, WHOLE, VERSION + 1)));
+
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
+        verify(claims, never()).findAllByOrderId(anyLong());
+        assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("판정 불가(상품 준비중 일부 수량) · 다른 열린 취소는 409 ORDER_074 이고 저장 0건이다")
+    void notDecidable() {
+        stored(OrderStatus.PREPARING, 1_000, PARTIAL);
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.KEEP_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_ORDER_SETTLEMENT_NOT_DECIDABLE);
+
+        Claim claim = stored(OrderStatus.PAID, 1_000, PARTIAL);
+        Claim open = new Claim(60L, ORDER_ID, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.REQUESTED, krw(7_000), PAYMENT_ID, 0, NOW, null,
+            List.of(new ClaimItem(61, 102L, 2, ClaimItem.Reason.ORDER_MISTAKE)), NOW, 1L);
+        when(claims.findAllByOrderId(ORDER_ID)).thenReturn(List.of(open, claim));
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.KEEP_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_ORDER_SETTLEMENT_NOT_DECIDABLE);
+
+        assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("환불 합계가 맞지 않으면(결제 기록 없음 · 금액 불일치) 409 ORDER_075 이고 저장 0건이다 — 출고 뒤 종결에도 같다")
+    void refundTotalMismatchWritesNothing() {
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+        when(payments.findPaidByOrderId(ORDER_ID)).thenReturn(Optional.empty());
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_ORDER_SETTLEMENT_REFUND_MISMATCH);
+
+        stored(OrderStatus.DELIVERED, 1_500, PARTIAL);
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.CLOSE_WITHOUT_RESTOCK, REASON, ADMIN),
+            OrderErrorCode.CLAIM_ORDER_SETTLEMENT_REFUND_MISMATCH);
+
+        assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("서버 판정이 화면의 정리 방법과 다르면 409 ORDER_076 이고 저장 0건이다")
+    void expectedActionMismatch() {
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+
+        for (Action other : List.of(Action.KEEP_ORDER, Action.RESUME_ORDER, Action.CLOSE_WITHOUT_RESTOCK)) {
+            assertCode(() -> processor().settle(CLAIM_ID, VERSION, other, REASON, ADMIN), OrderErrorCode.CLAIM_ORDER_SETTLEMENT_ACTION_CHANGED);
+        }
+        assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("재고 복원이 이어지는 정리인데 재시도 스케줄러가 꺼져 있으면 503 ORDER_040 이고 저장 0건이다")
+    void restoringActionRequiresRetryScheduler() {
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+
+        assertCode(() -> processor(true, false).settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_RETRY_UNAVAILABLE);
+        assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("저장의 낙관적 락에서 지면 409 ORDER_037 이다")
+    void optimisticLockLoss() {
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+        doThrow(new OptimisticLockingFailureException("stale")).when(claims).update(any());
+
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
+        verify(decisions, never()).append(any(), any());
+        verify(orders, never()).saveStatusChange(any(), any());
+    }
+
+    @Test
+    @DisplayName("주문이 없으면 판정 불가 409 ORDER_074 다")
+    void orderMissingOnSettle() {
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+        when(orders.findByIdForUpdate(ORDER_ID)).thenReturn(Optional.empty());
+
+        assertCode(() -> processor().settle(CLAIM_ID, VERSION, Action.CANCEL_ORDER, REASON, ADMIN), OrderErrorCode.CLAIM_ORDER_SETTLEMENT_NOT_DECIDABLE);
+        assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("미리보기 — 잠그지 않고 쓰지 않으며 실행과 같은 판정 · 돈 대조 · 안내를 싣는다")
+    void previewSettleable() {
+        stored(OrderStatus.CANCEL_REQUESTED, 1_000, PARTIAL);
+
+        ClaimOrderSettlementInfo info = processor().preview(CLAIM_ID);
+
+        assertThat(info.settleable()).isTrue();
+        assertThat(List.<Object>of(info.claimId(), info.orderId(), info.version(), info.action(), info.orderStatus(), info.nextOrderStatus(), info.restoresStock()))
+            .containsExactly(CLAIM_ID, ORDER_ID, VERSION, Action.RESUME_ORDER, OrderStatus.CANCEL_REQUESTED, OrderStatus.PAID, true);
+        assertThat(info.refundCheck()).isEqualTo(new ClaimOrderSettlementInfo.RefundCheck(krw(8_000), krw(1_000), krw(1_000), true));
+        assertThat(info.notices()).containsExactly(Notice.REMAINING_QUANTITY_SHIPS);
+        verify(orders, never()).findByIdForUpdate(anyLong());
+        verify(claims, never()).findByIdForUpdate(anyLong());
+        assertNothingWritten();
+    }
+
+    @Test
+    @DisplayName("미리보기 — 기능 꺼짐은 늘 먼저 보이고, 재시도 스케줄러 꺼짐은 재고 복원이 이어지는 판정에만 붙는다. 정리 방법은 참고용으로 남는다")
+    void previewConfigurationBlockers() {
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+        ClaimOrderSettlementInfo off = processor(false, true).preview(CLAIM_ID);
+        ClaimOrderSettlementInfo noScheduler = processor(true, false).preview(CLAIM_ID);
+
+        assertThat(off.blocker()).isEqualTo(Blocker.FEATURE_OFF);
+        assertThat(off.action()).isEqualTo(Action.CANCEL_ORDER);
+        assertThat(noScheduler.blocker()).isEqualTo(Blocker.AUTO_PROCESSING_OFF);
+        assertThat(noScheduler.settleable()).isFalse();
+
+        stored(OrderStatus.SHIPPING, 8_000, WHOLE);
+        assertThat(processor(true, false).preview(CLAIM_ID).blocker()).as("출고 뒤 종결은 복원이 없어 스케줄러를 보지 않는다").isNull();
+
+        stored(OrderStatus.PREPARING, 1_000, PARTIAL);
+        assertThat(processor(true, false).preview(CLAIM_ID).blocker()).as("데이터 이유가 먼저다").isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+        assertThat(processor(false, false).preview(CLAIM_ID).blocker()).as("기능 꺼짐은 늘 먼저다").isEqualTo(Blocker.FEATURE_OFF);
+    }
+
+    @Test
+    @DisplayName("미리보기 — 대상이 아니어도 정상 반환하고, 클레임이 없으면 404, 주문이 없으면 판정 불가다")
+    void previewEdgeCases() {
+        Claim requested = new Claim(CLAIM_ID, ORDER_ID, UUID.randomUUID(), Claim.Type.CANCELLATION, Claim.Status.REQUESTED, krw(8_000), PAYMENT_ID, 0, NOW,
+            null, WHOLE, NOW, VERSION);
+        stored(OrderStatus.CANCEL_REQUESTED, 8_000, WHOLE);
+        when(claims.findById(CLAIM_ID)).thenReturn(Optional.of(requested));
+        assertThat(processor().preview(CLAIM_ID).blocker()).isEqualTo(Blocker.NOT_TARGET);
+
+        stored(OrderStatus.PAID, 8_000, WHOLE);
+        when(orders.findById(ORDER_ID)).thenReturn(Optional.empty());
+        ClaimOrderSettlementInfo missingOrder = processor().preview(CLAIM_ID);
+        assertThat(missingOrder.blocker()).isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+        assertThat(missingOrder.orderStatus()).isNull();
+
+        when(claims.findById(CLAIM_ID)).thenReturn(Optional.empty());
+        assertCode(() -> processor().preview(CLAIM_ID), OrderErrorCode.NOT_FOUND_CLAIM);
+        assertNothingWritten();
+    }
+}

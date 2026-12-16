@@ -388,6 +388,64 @@ class ClaimTest {
         assertThatThrownBy(() -> failed.completeByAdmin(null)).isInstanceOf(NullPointerException.class);
     }
 
+    @Test
+    @DisplayName("주문 정리 — 정리 불가 취소는 REFUNDED(횟수 0, 다음 시각 마이크로초) 또는 COMPLETED(다음 시각 없음)로 가고, 실패 코드는 비우며 결정에 직전 실패 코드를 남긴다 (#695)")
+    void adminOrderSettlement() {
+        Claim unsettled = requested().markRefunded(NOW).retryLater(NOW, MINUTE, HOUR).failRestoration(Claim.ORDER_STATUS_UNEXPECTED);
+        Claim.Decision decision = new Claim.Decision("주문 정리", 9, NOW, Claim.ORDER_STATUS_UNEXPECTED);
+
+        Claim reopened = unsettled.settleOrderByAdmin(decision, NOW.plus(LEASE));
+        Claim closed = unsettled.closeUnsettledByAdmin(decision);
+
+        assertThat(reopened.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(reopened.attemptCount()).isZero();
+        assertThat(reopened.nextAttemptAt()).isEqualTo(Instant.parse("2026-11-06T00:02:00.123456Z"));
+        assertThat(reopened.failureCode()).isNull();
+        assertThat(reopened.decision()).isEqualTo(decision);
+        assertThat(reopened.isAwaitingAttempt()).as("재시도 스케줄러가 복원을 잇는다").isTrue();
+        assertThat(reopened.hasSameRefundRequest(unsettled)).isTrue();
+        assertThat(reopened.version()).isEqualTo(unsettled.version());
+        assertThat(closed.status()).isEqualTo(Claim.Status.COMPLETED);
+        assertThat(closed.attemptCount()).isEqualTo(unsettled.attemptCount());
+        assertThat(closed.nextAttemptAt()).isNull();
+        assertThat(closed.failureCode()).isNull();
+        assertThat(closed.decision()).isEqualTo(decision);
+        for (Claim settled : List.of(reopened, closed)) {
+            assertThat(settled.holdsFulfillment()).as("정리 뒤 출고 보류가 풀린다").isFalse();
+            assertThat(settled.isSettledCancellation()).as("환불 기록은 그대로 센다").isTrue();
+            assertThat(settled.isUnsettledCancellation()).isFalse();
+        }
+    }
+
+    @Test
+    @DisplayName("주문 정리는 정리 불가 취소가 아닌 클레임(다른 복원 실패 · 환불 실패 · 대기 · 끝 · 반품) · 저장 전 · 실패 코드가 다른 결정 · 결정 없음을 거부한다")
+    void adminOrderSettlementRejections() {
+        Claim unsettled = requested().markRefunded(NOW).failRestoration(Claim.ORDER_STATUS_UNEXPECTED);
+        Claim.Decision decision = new Claim.Decision("주문 정리", 9, NOW, Claim.ORDER_STATUS_UNEXPECTED);
+        Claim returned = new Claim(2, 1, UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null,
+            List.of(new ClaimItem(3, 11, 1, ClaimItem.Reason.DEFECTIVE)), NOW, 0L);
+        Claim unsaved = new Claim(unsettled.id(), unsettled.orderId(), unsettled.requestKey(), unsettled.type(), unsettled.status(),
+            unsettled.expectedRefund(), unsettled.paymentId(), 0, null, Claim.ORDER_STATUS_UNEXPECTED, unsettled.items(), null, null);
+        List<Claim> notTargets = List.of(requested(), requested().markRefunded(NOW), requested().markRefunded(NOW).complete(),
+            requested().failRefund(Claim.REFUND_UNCONFIRMED), requested().markRefunded(NOW).failRestoration("PRODUCT_028"),
+            requested().markRefunded(NOW).failRestoration(Claim.RESTORATION_UNCONFIRMED), returned, unsaved);
+
+        for (Claim claim : notTargets) {
+            Claim.Decision sameCode = new Claim.Decision("주문 정리", 9, NOW, claim.failureCode() == null ? "PRODUCT_028" : claim.failureCode());
+            assertThatThrownBy(() -> claim.settleOrderByAdmin(sameCode, NOW)).as(claim.status() + "/" + claim.failureCode())
+                .isInstanceOf(IllegalStateException.class);
+            assertThatThrownBy(() -> claim.closeUnsettledByAdmin(sameCode)).as(claim.status() + "/" + claim.failureCode())
+                .isInstanceOf(IllegalStateException.class);
+        }
+        Claim.Decision otherCode = new Claim.Decision("주문 정리", 9, NOW, "PRODUCT_028");
+        assertThatThrownBy(() -> unsettled.settleOrderByAdmin(otherCode, NOW)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> unsettled.closeUnsettledByAdmin(otherCode)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> unsettled.settleOrderByAdmin(null, NOW)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> unsettled.settleOrderByAdmin(decision, null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> unsettled.closeUnsettledByAdmin(null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> unsettled.settleOrderByAdmin(decision, NOW).closeUnsettledByAdmin(decision)).as("이미 정리").isInstanceOf(IllegalStateException.class);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"PAYMENT_016", "PAYMENT_017", "PAYMENT_019", "PAYMENT_001"})
     @DisplayName("취소 거절 — 결제사가 거절했거나 막힌(016) 저장된 REFUND_FAILED 취소만 REJECTED(다음 시각 · 실패 코드 없음)로 가고, 결제 · 환불액 · 횟수는 두며 결정에 직전 실패 코드를 남긴다 (#17 A4)")

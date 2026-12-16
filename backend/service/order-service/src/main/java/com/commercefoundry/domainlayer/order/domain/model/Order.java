@@ -133,7 +133,8 @@ public record Order(
      * 결제 전 취소(결제 대기 → 취소 완료)는 이 메서드로 하지 않는다 — 재고 해제 이벤트가 따라가야 해 {@link #cancelBeforePayment()} 를 쓴다(#16).
      * 출고(배송 중) · 배송 완료도 이 메서드로 하지 않는다 — 시각을 함께 남겨야 해 {@link #ship(Instant)} · {@link #deliver(Instant)} 를 쓴다(#18).
      * 반품 요청 → 배송 완료 복귀도 마찬가지로 {@link #settleReturn(ReturnRefundPolicy.ReturnOutcome, Instant, ReturnReapplyGrace)} 만 한다(#17 B1).
-     * 취소 요청 → 결제 완료 복귀(부분 취소 정리)도 {@link #settleCancellation(CancellationRefundPolicy.CancellationOutcome)} 만 한다(#684).
+     * 취소 요청 → 결제 완료 복귀(부분 취소 정리)도 {@link #settleCancellation(CancellationRefundPolicy.CancellationOutcome)} 만 한다(#684) — 정리 불가 취소의
+     * 운영자 주문 정리는 {@link #settleUnsettledCancellation(CancellationRefundPolicy.CancellationOutcome)} 이다(#695).
      * 취소 요청 → 제작 중 · 상품 준비중 복귀(취소 거절)는 {@link #rejectCancellation(OrderStatus)} 만 한다(#17 A4) — 결제 완료 복귀도 그 메서드가 함께 쓴다.
      *
      * @throws OrderStatusTransitionException 표 밖 전이 · 저장 전 주문 · 결제 전 취소 · 출고 · 배송 완료 · 취소 요청에서 결제 완료 · 제작 중 · 상품 준비중
@@ -366,6 +367,58 @@ public record Order(
             throw new OrderStatusTransitionException(status, restoreTo);
         }
         return transitionTo(restoreTo);
+    }
+
+    /**
+     * 정리 불가 취소의 운영자 주문 정리 (#695 PR-2, {@code order-flow-guide.md} §5 "주문 정리") — 환불은 기록됐는데 주문이 취소 요청 · 취소 완료로 정리되지 못한
+     * 출고 전 주문을 {@link CancellationRefundPolicy#outcome} 이 클레임 전부로 다시 판정한 결과에 맞춘다. 전이 표({@link OrderStatus})는 바꾸지 않고 표의 전이를
+     * 이어 붙인다 — 결제 완료 · 제작 중 · 상품 준비중의 취소 완료는 {@code 그 상태 → 취소 요청 → 취소 완료} 를 한 값으로 만든다. 이력은 부르는 쪽이 한 줄(직전 상태 → 결과)로 남긴다.
+     *
+     * <ul>
+     *   <li>결제 완료 · 제작 중 · 상품 준비중 · 취소 요청 + 전 수량 취소 → 취소 완료</li>
+     *   <li>취소 요청 + 일부 수량 취소 → 결제 완료(남은 수량 출고)</li>
+     *   <li>결제 완료 · 제작 중 + 일부 수량 취소, 취소 완료 + 전 수량 취소 → 그대로(바꾸지 않은 이 값)</li>
+     * </ul>
+     *
+     * <p>그 밖은 모두 전이 예외다 — 상품 준비중의 일부 수량(출고 묶음이 수량을 스냅숏했다), 열린 취소가 남음, 결제 대기 · 만료 · 출고 뒤 상태, 출고 시각이 있는
+     * 출고 전 상태, 저장 전 주문. 판정은 {@link ClaimOrderSettlementPolicy#plan} 이 먼저 하고, 이 메서드는 같은 규칙을 한 번 더 지킨다.
+     *
+     * @throws OrderStatusTransitionException 위 조합 밖
+     */
+    public Order settleUnsettledCancellation(CancellationRefundPolicy.CancellationOutcome outcome) {
+        Objects.requireNonNull(outcome, "outcome");
+        OrderStatus next = outcome.getOrderStatus();
+        if (isNew() || shippedAt != null || outcome == CancellationRefundPolicy.CancellationOutcome.STILL_REQUESTED) {
+            throw new OrderStatusTransitionException(status, next);
+        }
+        if (outcome == CancellationRefundPolicy.CancellationOutcome.CANCELED) {
+            if (status == OrderStatus.CANCELED) {
+                return this;
+            }
+            if (PAID_BEFORE_SHIPMENT.contains(status)) {
+                return transitionTo(OrderStatus.CANCEL_REQUESTED).transitionTo(OrderStatus.CANCELED);
+            }
+            if (status == OrderStatus.CANCEL_REQUESTED) {
+                return transitionTo(OrderStatus.CANCELED);
+            }
+            throw new OrderStatusTransitionException(status, next);
+        }
+        // 일부 수량 취소 — 취소 요청은 결제 완료로 돌아가고, 결제 완료 · 제작 중은 남은 수량으로 그대로 진행한다
+        if (status == OrderStatus.CANCEL_REQUESTED) {
+            return transitionTo(OrderStatus.PAID);
+        }
+        if (status == OrderStatus.PAID || status == OrderStatus.MAKING) {
+            return this;
+        }
+        throw new OrderStatusTransitionException(status, next);
+    }
+
+    /**
+     * 출고됐거나 그 뒤 상태인가 — 배송 중 · 배송 완료 · 구매 확정 · 반품 요청 · 반품 완료 (#695 PR-2). 전이 표에서 배송 중으로부터 닿는 상태와 같다 —
+     * {@code OrderTest} 가 표로 계산해 맞춘다. 출고 시각({@code shippedAt})은 따로 본다 — 출고 전 상태에 시각만 남은 행은 데이터 이상이다.
+     */
+    public boolean isShippedOrLater() {
+        return SHIPPED_OR_LATER.contains(status);
     }
 
     /** 결제 뒤 출고 전 상태인가 — 고객 결제 후 취소의 출발 상태이자 취소 거절의 복귀 상태다. 클레임 수습 정책이 같은 집합으로 이력을 판정한다(#17 A4). */
