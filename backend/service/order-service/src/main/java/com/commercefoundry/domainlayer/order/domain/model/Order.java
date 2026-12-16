@@ -30,6 +30,7 @@ import java.util.stream.Stream;
  *     {@code coding-conventions.md} §9-1 의 규칙과 어긋나지 않는다
  * @param version 낙관적 락 버전. 저장 전이면 null
  * @param autoConfirmDueAt 자동 구매 확정 기한 (#722) — 반품 정리로 배송 완료에 돌아올 때만 {@link #settleReturn} 이 {@link ReturnReapplyGrace} 로 채운다.
+ *     <b>배송 완료(DELIVERED)일 때만 뜻이 있다</b> — 자동 구매 확정만 읽고, 다른 상태로 옮겨도 지우지 않아 마지막 값이 남는다(다시 반품 요청 → 정리면 새로 계산한다).
  *     null 이면 기본 기한(배송 완료 시각 + 기본 기간)만 본다. 배송 완료 때 채우지 않고, 칸이 생기기 전의 행도 null 이다(소급 없음).
  *     기본 기한을 앞당기지 않고 늦추기만 한다({@link #autoConfirmPurchase}). 고객 직접 구매 확정 · 신규 반품 접수는 이 값을 보지 않는다
  */
@@ -76,7 +77,10 @@ public record Order(
         }
     }
 
-    /** 자동 구매 확정 기한이 없는 주문 — {@code autoConfirmDueAt} 칸(#722) 전의 생성자 호환이다. */
+    /**
+     * 자동 구매 확정 기한이 없는 주문 — {@code autoConfirmDueAt} 칸(#722) 전의 생성자 호환이다. <b>시험 픽스처 · 신규 주문 조립의 호환용</b>이다.
+     * 저장된 주문의 전이 · 복사에 쓰지 않는다 — 기한이 null 로 바뀌어 저장 때 덮인다(기한이 사라진다). 도메인 안의 전이는 정식 생성자로 기한을 이어 받는다.
+     */
     public Order(
         long id, long memberId, OrderStatus status, OrderQuote quote, List<Long> itemIds, ShippingAddress shippingAddress,
         long stockReservationId, Instant paymentDueAt, Instant shippedAt, Instant deliveredAt, Instant createdAt, Long version
@@ -101,7 +105,7 @@ public record Order(
         Objects.requireNonNull(paymentDueAt, "paymentDueAt");
         List<Long> itemIds = Stream.generate(itemIdGenerator::getAsLong).limit(quote.lines().size()).toList();
         return new Order(id, memberId, OrderStatus.PENDING_PAYMENT, quote, itemIds, shippingAddress, stockReservationId,
-            paymentDueAt.truncatedTo(ChronoUnit.MICROS), null, null, null, null);
+            paymentDueAt.truncatedTo(ChronoUnit.MICROS), null, null, null, null, null);
     }
 
     /**

@@ -11,6 +11,7 @@ import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCod
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.service.OrderReturnWebFacade;
+import com.commercefoundry.domainlayer.order.application.service.processor.OrderAutoConfirmationProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderHistoryProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
@@ -26,6 +27,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -43,6 +45,7 @@ public abstract class OrderReturnPersistenceContract {
     @Autowired protected OrderRepositoryPort orders;
     @Autowired protected OrderReturnWebFacade facade;
     @Autowired protected OrderHistoryProcessor historyProcessor;
+    @Autowired protected OrderAutoConfirmationProcessor autoConfirmation;
     @Autowired protected JdbcTemplate jdbc;
     @Autowired protected PlatformTransactionManager transactionManager;
     @Autowired protected EntityManager entityManager;
@@ -94,6 +97,24 @@ public abstract class OrderReturnPersistenceContract {
         assertThat(count("order_status_history", order.id())).isEqualTo(2);
         error(() -> facade.request(7, order.id(), UUID.randomUUID(), command(order, 1)), OrderErrorCode.RETURN_QUANTITY_EXCEEDED);
         assertThat(orders.findDueForConfirmation(NOW, NOW, 1000)).extracting(row -> row.orderId()).doesNotContain(order.id());
+    }
+
+    @Test
+    @DisplayName("재접수 유예 기한이 지나 자동 구매 확정이 먼저 커밋되면 고객 재접수는 잠금 뒤 최신 상태를 읽어 ORDER_STATUS_TRANSITION_INVALID 이고 클레임 · 이력을 남기지 않는다 (#722)")
+    void reapplyAfterAutoConfirmationCommitIsRejectedWithoutClaim() {
+        Order order = create(OrderStatus.DELIVERED, 2);
+        // 앞선 반품 거절이 남긴 유예 기한(배송 완료 + 10일) — 고객 화면은 그 전에 배송 완료를 보고 재접수를 누른다
+        Instant due = NOW.plus(Duration.ofDays(10));
+        tx().executeWithoutResult(s -> jdbc.update("update orders.orders set auto_confirm_due_at = ?, version = version + 1 where id = ?", Timestamp.from(due),
+            order.id()));
+        assertThat(autoConfirmation.confirm(order.id(), due, due.minus(Duration.ofDays(7)))).isTrue();
+
+        error(() -> facade.request(7, order.id(), UUID.randomUUID(), command(order, 1)), OrderErrorCode.ORDER_STATUS_TRANSITION_INVALID);
+
+        assertThat(read(order.id()).status()).isEqualTo(OrderStatus.PURCHASE_CONFIRMED);
+        assertThat(count("claim", order.id())).isZero();
+        assertThat(jdbc.queryForList("select to_status from orders.order_status_history where order_id = ? order by id", String.class, order.id()))
+            .containsExactly("PENDING_PAYMENT", "PURCHASE_CONFIRMED");
     }
 
     @Test

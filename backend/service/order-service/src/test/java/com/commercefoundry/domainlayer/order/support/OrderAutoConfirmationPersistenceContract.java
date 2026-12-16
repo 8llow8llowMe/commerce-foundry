@@ -202,7 +202,8 @@ public abstract class OrderAutoConfirmationPersistenceContract {
     }
 
     @Test
-    @DisplayName("유예 기한이 지나 자동 확정이 먼저 커밋되면 그 전에 읽은 고객 재접수 저장은 버전 충돌로 실패하고 확정 · 이력이 남는다 (#722)")
+    @DisplayName("포트 수준 @Version 방어 — 유예 기한이 지나 자동 확정이 먼저 커밋되면 그 전에 읽은 주문 값으로 만든 반품 요청 저장은 버전 충돌로 실패하고 확정 · 이력이 남는다"
+        + " (#722). 고객 재접수 경로는 잠금 뒤 최신 상태를 읽어 전이 거절이다 — OrderReturnPersistenceContract")
     void confirmationCommitFencesStaleReapply() {
         long id = create(NOW, OrderStatus.DELIVERED, RUN_AT);
         Order readByReturn = read(id);
