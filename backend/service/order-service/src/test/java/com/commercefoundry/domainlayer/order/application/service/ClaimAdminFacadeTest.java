@@ -18,24 +18,30 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimAdminResponse;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimOrderSettlementPreviewResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.presenter.ClaimAdminPresenter;
+import com.commercefoundry.domainlayer.order.application.command.ClaimOrderSettlementCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimReturnApprovalCommand;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
 import com.commercefoundry.domainlayer.order.application.exception.OrderException;
 import com.commercefoundry.domainlayer.order.application.info.ClaimAdminDetailInfo;
+import com.commercefoundry.domainlayer.order.application.info.ClaimOrderSettlementPreviewInfo;
 import com.commercefoundry.domainlayer.order.application.info.ClaimRefundConfirmationInfo;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminAuditProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminRecoveryProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationRejectionProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationVoidProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimOrderSettlementProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundConfirmationPaymentProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimReturnDecisionProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Action;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
+import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import java.util.List;
@@ -67,8 +73,9 @@ class ClaimAdminFacadeTest {
     private final ClaimCancellationRejectionProcessor cancellationRejection = mock(ClaimCancellationRejectionProcessor.class);
     private final ClaimCancellationVoidProcessor cancellationVoid = mock(ClaimCancellationVoidProcessor.class);
     private final ClaimRefundConfirmationPaymentProcessor refundConfirmationPayment = mock(ClaimRefundConfirmationPaymentProcessor.class);
+    private final ClaimOrderSettlementProcessor orderSettlement = mock(ClaimOrderSettlementProcessor.class);
     private final ClaimAdminFacade facade = new ClaimAdminFacade(processor, recovery, cancellation, pipeline, presenter, audit, returnDecision,
-        cancellationRejection, cancellationVoid, refundConfirmationPayment);
+        cancellationRejection, cancellationVoid, refundConfirmationPayment, orderSettlement);
 
     private final Claim held = mock(Claim.class);
     private final ClaimAdminDetailInfo detail = mock(ClaimAdminDetailInfo.class);
@@ -562,5 +569,119 @@ class ClaimAdminFacadeTest {
         verify(audit, never()).cancellationRejected(ADMIN, 2, true);
         verify(processor, never()).getDetail(2);
         noRestorationOrRefund();
+    }
+
+    // ---- 주문 정리 (#695 PR-3) ----
+
+    private static final ClaimOrderSettlementCommand SETTLEMENT = new ClaimOrderSettlementCommand(2, 4, OrderStatus.PAID, Action.CANCEL_ORDER, REASON);
+
+    private void settles(Claim.Status status) {
+        when(held.status()).thenReturn(status);
+        when(orderSettlement.settle(2, 4, OrderStatus.PAID, Action.CANCEL_ORDER, REASON, ADMIN)).thenReturn(held);
+        detailReady();
+    }
+
+    @Test
+    @DisplayName("주문 정리 미리보기 — 잠그지 않는 판정을 그대로 옮기고 성공 감사를 남긴다. 원격 · 저장을 부르지 않는다 (#695 PR-3)")
+    void previewOrderSettlementIsAudited() {
+        ClaimOrderSettlementPreviewInfo preview = mock(ClaimOrderSettlementPreviewInfo.class);
+        ClaimOrderSettlementPreviewResponse previewResponse = mock(ClaimOrderSettlementPreviewResponse.class);
+        when(orderSettlement.preview(2)).thenReturn(preview);
+        when(presenter.toOrderSettlementPreviewResponse(preview)).thenReturn(previewResponse);
+
+        assertThat(facade.previewOrderSettlement(2, ADMIN)).isSameAs(previewResponse);
+
+        verify(audit).orderSettlementViewed(ADMIN, 2, true);
+        verify(orderSettlement, never()).settle(anyLong(), anyLong(), any(), any(), any(), anyLong());
+        verifyNoInteractions(pipeline, cancellation, refundConfirmationPayment, cancellationVoid);
+    }
+
+    @Test
+    @DisplayName("주문 정리 미리보기 — 없는 클레임(404)이면 실패 감사 뒤 그대로 던진다 (#695 PR-3)")
+    void previewOrderSettlementFailureIsAudited() {
+        OrderException missing = new OrderException(OrderErrorCode.NOT_FOUND_CLAIM);
+        when(orderSettlement.preview(2)).thenThrow(missing);
+
+        assertThatThrownBy(() -> facade.previewOrderSettlement(2, ADMIN)).isSameAs(missing);
+
+        verify(audit).orderSettlementViewed(ADMIN, 2, false);
+        verify(audit, never()).orderSettlementViewed(ADMIN, 2, true);
+        verify(presenter, never()).toOrderSettlementPreviewResponse(any());
+    }
+
+    @Test
+    @DisplayName("주문 정리 — 정리(tx) → 성공 감사 → REFUNDED 면 재고 복원(파이프라인) 1회 → 다시 읽은 상세 순이다. 결제 취소 · payment 기록을 부르지 않는다 (#695 PR-3)")
+    void settleOrderRestoresStockWhenRefunded() {
+        settles(Claim.Status.REFUNDED);
+
+        assertThat(facade.settleOrder(SETTLEMENT, ADMIN)).isSameAs(response);
+
+        InOrder order = inOrder(orderSettlement, audit, pipeline, processor, presenter);
+        order.verify(orderSettlement).settle(2, 4, OrderStatus.PAID, Action.CANCEL_ORDER, REASON, ADMIN);
+        order.verify(audit).orderSettled(ADMIN, 2, true);
+        order.verify(pipeline).progress(held);
+        order.verify(processor).getDetail(2);
+        order.verify(presenter).toResponse(detail);
+        verify(pipeline, times(1)).progress(any());
+        verify(audit, never()).orderSettled(ADMIN, 2, false);
+        verifyNoInteractions(refundConfirmationPayment, cancellationVoid, recovery);
+        verify(cancellation, never()).recordAttemptFailure(any());
+    }
+
+    @Test
+    @DisplayName("주문 정리 — 출고 뒤 종결(COMPLETED)은 재고 복원을 부르지 않는다 — 출고된 주문의 재고를 되돌리지 않는다 (#695 PR-3)")
+    void settleOrderNeverRestoresWhenCompleted() {
+        settles(Claim.Status.COMPLETED);
+
+        assertThat(facade.settleOrder(SETTLEMENT, ADMIN)).isSameAs(response);
+
+        verify(audit).orderSettled(ADMIN, 2, true);
+        verify(pipeline, never()).progress(any());
+        verify(processor).getDetail(2);
+    }
+
+    @Test
+    @DisplayName("주문 정리 — 정리가 거절되면(409 · 503 · 404) 재고 복원 · 상세 읽기 없이 실패 감사 뒤 그대로 던진다 (#695 PR-3)")
+    void settleOrderFailureIsAuditedAndRethrown() {
+        for (OrderErrorCode code : List.of(OrderErrorCode.CLAIM_ORDER_SETTLEMENT_ACTION_CHANGED, OrderErrorCode.CLAIM_ORDER_SETTLEMENT_UNAVAILABLE,
+            OrderErrorCode.NOT_FOUND_CLAIM)) {
+            OrderException refused = new OrderException(code);
+            doThrow(refused).when(orderSettlement).settle(2, 4, OrderStatus.PAID, Action.CANCEL_ORDER, REASON, ADMIN);
+
+            assertThatThrownBy(() -> facade.settleOrder(SETTLEMENT, ADMIN)).isSameAs(refused);
+        }
+
+        verify(audit, times(3)).orderSettled(ADMIN, 2, false);
+        verify(audit, never()).orderSettled(ADMIN, 2, true);
+        verify(pipeline, never()).progress(any());
+        verify(processor, never()).getDetail(2);
+    }
+
+    @Test
+    @DisplayName("주문 정리 — 커밋 뒤 재고 복원이 끊기면 미확정 한 번으로 세고 현재 상세 200 이다(클레임은 REFUNDED + lease, 스케줄러가 잇는다) (#695 PR-3)")
+    void settleOrderInterruptedRestorationIsCounted() {
+        settles(Claim.Status.REFUNDED);
+        when(pipeline.progress(held)).thenThrow(new CannotCreateTransactionException("db down"));
+
+        assertThat(facade.settleOrder(SETTLEMENT, ADMIN)).isSameAs(response);
+
+        verify(cancellation).recordAttemptFailure(held);
+        verify(audit).orderSettled(ADMIN, 2, true);
+        verify(audit, never()).orderSettled(ADMIN, 2, false);
+    }
+
+    @Test
+    @DisplayName("주문 정리 — 커밋 뒤 단계의 기록 미확정(503 ORDER_036)만 그대로 전달한다. 정리는 이미 커밋돼 성공 감사는 남아 있다 (#695 PR-3)")
+    void settleOrderPropagatesOnlyUnrecordedRefund() {
+        settles(Claim.Status.REFUNDED);
+        OrderException unrecorded = new OrderException(OrderErrorCode.CANCELLATION_REFUND_RECORDING_UNAVAILABLE);
+        when(pipeline.progress(held)).thenThrow(unrecorded);
+
+        assertThatThrownBy(() -> facade.settleOrder(SETTLEMENT, ADMIN)).isSameAs(unrecorded);
+
+        verify(audit).orderSettled(ADMIN, 2, true);
+        verify(audit, never()).orderSettled(ADMIN, 2, false);
+        verify(cancellation, never()).recordAttemptFailure(any());
+        verify(processor, never()).getDetail(2);
     }
 }

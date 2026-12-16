@@ -2,6 +2,8 @@ package com.commercefoundry.domainlayer.order.application.port.in;
 
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimAdminResponse;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimOrderSettlementPreviewResponse;
+import com.commercefoundry.domainlayer.order.application.command.ClaimOrderSettlementCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimReturnApprovalCommand;
 import com.commercefoundry.domainlayer.order.application.model.ClaimAdminFilter;
@@ -33,4 +35,13 @@ public interface ClaimAdminUseCase {
      * 결제사가 종결 거절한 결제 후 취소를, payment 가 무환불을 확정한 뒤에만 거절하고 주문을 취소 요청 전 상태로 되돌린다 — 재고 복원 · 환불 없음 (#17 A4).
      */
     ClaimAdminResponse rejectCancellation(long claimId, long expectedVersion, String reason, long adminId);
+
+    /** 정리 불가 취소의 주문 정리 미리보기 — 잠그지 않고 아무것도 바꾸지 않는다. 대상이 아니어도 막힌 이유와 함께 답한다 (#695 PR-3). */
+    ClaimOrderSettlementPreviewResponse previewOrderSettlement(long claimId, long adminId);
+
+    /**
+     * 정리 불가 취소를 운영자 사유로 정리하고(주문 · 클레임 · 결정 이력 한 커밋) 재고 복원이 이어지는 정리(클레임 REFUNDED)면 커밋 뒤 복원을 잇는다 — 새 환불은 부르지 않는다
+     * (#695 PR-3).
+     */
+    ClaimAdminResponse settleOrder(ClaimOrderSettlementCommand command, long adminId);
 }

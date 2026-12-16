@@ -4,10 +4,12 @@ import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimDecisionRequest;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimOrderSettlementRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimRefundConfirmationRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimRetryRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimReturnApprovalRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimAdminResponse;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimOrderSettlementPreviewResponse;
 import com.commercefoundry.domainlayer.order.application.exception.OrderValidationMessage;
 import com.commercefoundry.domainlayer.order.application.model.ClaimAdminFilter;
 import com.commercefoundry.domainlayer.order.application.port.in.ClaimAdminUseCase;
@@ -25,6 +27,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -36,7 +39,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "[어드민] 클레임", description = "반품 · 결제 후 취소 클레임 목록 · 상세 조회, 반품 승인 · 거절, 다시 시도 · 수동 환불 확정 · 복원 생략 종결 · 결제 후 취소 거절")
+@Tag(name = "[어드민] 클레임", description = "반품 · 결제 후 취소 클레임 목록 · 상세 조회, 반품 승인 · 거절, 다시 시도 · 수동 환불 확정 · 복원 생략 종결 · 결제 후 취소 거절 · "
+    + "주문 정리")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
@@ -183,5 +187,41 @@ public class ClaimAdminController {
         @RequestBody @Valid ClaimDecisionRequest request
     ) {
         return ResponseEntity.ok(Response.success(useCase.rejectCancellation(claimId, request.expectedVersion(), request.reason(), admin.memberId())));
+    }
+
+    @Operation(summary = "결제 후 취소 주문 정리 미리보기", description = "환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소(처리 상황 ORDER_STATUS_MISMATCH)를 "
+        + "어떻게 정리할지 보여 준다. 잠그지 않고 아무것도 바꾸지 않으며 결제사를 부르지 않는다. 대상이 아니어도 막힌 이유(blocker)와 함께 200 이다. "
+        + "실행 요청에는 version · orderStatus.code · action.code 를 그대로 보낸다. 돈 대조(refundCheck)를 보이므로 대표 관리자만(SETTLEMENT_READ). "
+        + "막힌 이유 우선순위는 기능 꺼짐(FEATURE_OFF) → 데이터 이유(NOT_TARGET · ORDER_NOT_SETTLEABLE · OTHER_CANCELLATION_OPEN · REFUND_TOTAL_MISMATCH) → "
+        + "자동 처리 꺼짐(AUTO_PROCESSING_OFF, 재고를 되돌리는 정리만)이다. 없는 접수 404(ORDER_032), 양수가 아닌 아이디 400(ORDER_166).")
+    @PreAuthorize(AdminAuthority.SETTLEMENT_READ)
+    @AdminAudited(action = "CLAIM_ORDER_SETTLEMENT_VIEW")
+    @GetMapping("/{claimId}/order-settlement")
+    public ResponseEntity<Response<ClaimOrderSettlementPreviewResponse>> previewOrderSettlement(
+        @AuthenticationPrincipal MemberPrincipal admin,
+        @Parameter(description = "클레임 아이디") @PathVariable @Positive(message = OrderValidationMessage.CLAIM_ID_POSITIVE) long claimId
+    ) {
+        // 화면 버전 · 주문 상태를 실행 요청에 그대로 돌려보내는 값이라 중간 캐시에 남기지 않는다
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(useCase.previewOrderSettlement(claimId, admin.memberId())));
+    }
+
+    @Operation(summary = "결제 후 취소 주문 정리", description = "미리보기에서 본 정리 방법으로 주문 · 클레임을 정리하고 현재 상세를 준다. 결제사에 환불을 요청하지 않는다 — 환불은 "
+        + "이미 기록돼 있다. 결제 관리 화면에서 환불을 확인한 뒤에만 누른다. 재고를 손으로 조정 · 보정한 건에는 쓰지 않는다(이 취소의 수량을 재고로 한 번 더 되돌린다). "
+        + "대표 관리자만(SETTLEMENT_MANAGE). 본문 {expectedVersion, expectedOrderStatus, expectedAction, reason} — 앞의 셋은 미리보기의 version · orderStatus.code · "
+        + "action.code 그대로다. CANCEL_ORDER(취소 완료) · RESUME_ORDER(결제 완료로 복귀) · KEEP_ORDER(그대로)는 같은 처리에서 재고 복원을 이어 status 가 COMPLETED · "
+        + "RESTORATION_FAILED · REFUNDED(복원 미확인, 자동 처리 중) 중 하나이고, CLOSE_WITHOUT_RESTOCK(출고된 주문)은 재고 복원 없이 COMPLETED 다. "
+        + "버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) 409(ORDER_037), 정리 대상이 아님 409(ORDER_041), 정리 방법을 정할 수 없음 · 다른 취소 진행 중 409(ORDER_074), "
+        + "환불 합계 불일치 409(ORDER_075), 정리 방법 · 주문 상태가 미리보기와 다름 409(ORDER_076 — 미리보기를 다시 본다), 자동 처리 꺼짐 503(ORDER_040), "
+        + "주문 정리 꺼짐 503(ORDER_077), 없는 접수 404(ORDER_032), 본문 검증 400(expectedVersion ORDER_169 · expectedOrderStatus ORDER_176 · "
+        + "expectedAction ORDER_177 · 사유 ORDER_170 · 148 · 151), 양수가 아닌 아이디 400(ORDER_166).")
+    @PreAuthorize(AdminAuthority.SETTLEMENT_MANAGE)
+    @AdminAudited(action = "CLAIM_ORDER_SETTLE")
+    @PostMapping("/{claimId}/order-settlement")
+    public ResponseEntity<Response<ClaimAdminResponse>> settleOrder(
+        @AuthenticationPrincipal MemberPrincipal admin,
+        @Parameter(description = "클레임 아이디") @PathVariable @Positive(message = OrderValidationMessage.CLAIM_ID_POSITIVE) long claimId,
+        @RequestBody @Valid ClaimOrderSettlementRequest request
+    ) {
+        return ResponseEntity.ok(Response.success(useCase.settleOrder(request.toCommand(claimId), admin.memberId())));
     }
 }

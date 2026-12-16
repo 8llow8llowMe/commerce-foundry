@@ -80,7 +80,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
 // 수동 환불 확정은 이어지는 복원을 스케줄러가 따라갈 수 있어야 열린다. 스케줄러가 시험 중에 돌지 않게 주기를 길게 둔다
-@TestPropertySource(properties = {"order.cancellation.retry.enabled=true", "order.cancellation.retry.interval=1h"})
+// 주문 정리(#695 PR-3)는 기능 플래그가 켜져야 실행된다 — 다른 두 웹 통합 시험도 컨텍스트를 같이 쓰도록 같은 값을 둔다
+@TestPropertySource(properties = {"order.cancellation.retry.enabled=true", "order.cancellation.retry.interval=1h", "order.claim.order-settlement.enabled=true"})
 class ClaimAdminDecisionWebIntegrationTest {
 
     private static final String REASON = "결제 관리 화면에서 취소 완료 확인";
@@ -808,5 +809,91 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(version(order.id())).isEqualTo(before);
         assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
         verify(paymentCancelPort, never()).confirmNoRefund(anyLong(), anyLong(), anyLong(), any());
+    }
+
+    // ---- 주문 정리 (#695 PR-3) ----
+
+    private MvcTestResult previewSettlement(long claimId, MemberRole role) {
+        return mvc.get().uri("/api/v1/admin/claims/{claimId}/order-settlement", claimId).header(HttpHeaders.AUTHORIZATION, bearer(1, role)).exchange();
+    }
+
+    private MvcTestResult settleOrder(long claimId, long expectedVersion, String expectedOrderStatus, String expectedAction, MemberRole role) {
+        return mvc.post().uri("/api/v1/admin/claims/{claimId}/order-settlement", claimId).header(HttpHeaders.AUTHORIZATION, bearer(1, role))
+            .contentType(MediaType.APPLICATION_JSON).content("{\"expectedVersion\":" + expectedVersion + ",\"expectedOrderStatus\":\"" + expectedOrderStatus
+                + "\",\"expectedAction\":\"" + expectedAction + "\",\"reason\":\"" + REASON + "\"}").exchange();
+    }
+
+    @Test
+    @DisplayName("주문 정리 — 환불 뒤 주문이 결제 완료로 바뀌어 멈춘 취소를 미리보기 값 그대로 보내면 결제사를 다시 부르지 않고 주문 취소 완료(ADMIN 이력 · 사유) → "
+        + "재고 복원까지 이어 COMPLETED 이고, 같은 화면의 재전송은 409 ORDER_037 이다 (#695 PR-3)")
+    void orderSettlementCancelsOrderAndRestoresStock() {
+        Order order = paidOrder();
+        // 환불이 나가는 사이 엔진 밖 변경(운영 SQL)으로 주문이 결제 완료가 됐다 — 환불 기록이 주문을 정리하지 못하고 RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED) 로 닫는다
+        doAnswer(invocation -> {
+            jdbc.update("update orders.orders set status = 'PAID', version = version + 1 where id = ?", order.id());
+            return PaymentCancelQueryResult.succeeded();
+        }).when(paymentCancelPort).cancel(anyLong(), anyLong(), any());
+        customerCancel(order.id());
+        assertThat(claim(order.id())).containsEntry("status", "RESTORATION_FAILED").containsEntry("failure_code", "ORDER_STATUS_UNEXPECTED");
+        assertThat(orderStatus(order.id())).isEqualTo("PAID");
+        long claimId = claimId(order.id());
+        long seen = version(order.id());
+        Logger auditLogger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        ListAppender<ILoggingEvent> audit = new ListAppender<>();
+        audit.start();
+        auditLogger.addAppender(audit);
+        try {
+            // MANAGER 는 다시 시도 · 반품 결정은 되지만 주문 정리는 미리보기 · 실행 모두 403 이다
+            assertThat(previewSettlement(claimId, MemberRole.MANAGER)).hasStatus(403);
+            assertThat(settleOrder(claimId, seen, "PAID", "CANCEL_ORDER", MemberRole.MANAGER)).hasStatus(403);
+
+            MvcTestResult preview = previewSettlement(claimId, MemberRole.OWNER);
+            assertThat(preview).hasStatus(200);
+            assertThat(preview.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.claimId").isEqualTo(String.valueOf(claimId));
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.version").isEqualTo((int) seen);
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.settleable").isEqualTo(true);
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.blocker").isNull();
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.action.code").isEqualTo("CANCEL_ORDER");
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.orderStatus.code").isEqualTo("PAID");
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.nextOrderStatus.code").isEqualTo("CANCELED");
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.restoresStock").isEqualTo(true);
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.matched").isEqualTo(true);
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.paid.amount").isEqualTo((int) order.quote().totalAmount().amount());
+            assertThat(version(order.id())).as("미리보기는 아무것도 바꾸지 않는다").isEqualTo(seen);
+
+            MvcTestResult settled = settleOrder(claimId, seen, "PAID", "CANCEL_ORDER", MemberRole.OWNER);
+
+            assertThat(settled).hasStatus(200);
+            assertThat(settled).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("COMPLETED");
+            assertThat(settled).bodyJson().extractingPath("$.dataBody.recovery.situation.code").isEqualTo("NO_ACTION");
+            assertThat(settled).bodyJson().extractingPath("$.dataBody.recovery.lastDecision.reason").isEqualTo(REASON);
+            assertThat(settled).bodyJson().extractingPath("$.dataBody.decisionHistory[0].kind").isEqualTo("ORDER_SETTLEMENT");
+            assertThat(settled).bodyJson().extractingPath("$.dataBody.decisionHistory.length()").isEqualTo(1);
+            assertThat(orderStatus(order.id())).isEqualTo("CANCELED");
+            assertThat(jdbc.queryForMap("select from_status, changed_by_type, reason from orders.order_status_history where order_id = ? and to_status = 'CANCELED'",
+                order.id())).containsEntry("from_status", "PAID").containsEntry("changed_by_type", "ADMIN").containsEntry("reason", REASON);
+            assertThat(claim(order.id())).containsEntry("decision_failure_code", "ORDER_STATUS_UNEXPECTED").containsEntry("failure_code", null);
+            // 새 환불은 없다 — 결제 취소는 처음 고객 취소의 한 번뿐이고 payment 기록도 부르지 않는다. 재고는 커밋 뒤 한 번 되돌린다
+            verify(paymentCancelPort, times(1)).cancel(anyLong(), anyLong(), any());
+            neverRecordsExternalRefund();
+            verify(stockRestorationPort, times(1)).restoreCancellation(eq(claimId), anyLong(), any());
+
+            MvcTestResult replay = settleOrder(claimId, seen, "PAID", "CANCEL_ORDER", MemberRole.OWNER);
+            assertThat(replay).hasStatus(409);
+            assertThat(replay).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_037");
+            verify(stockRestorationPort, times(1)).restoreCancellation(anyLong(), anyLong(), any());
+
+            String viewPrefix = "action=CLAIM_ORDER_SETTLEMENT_VIEW actorMemberId=1 target=claim:" + claimId + " result=";
+            String settlePrefix = "action=CLAIM_ORDER_SETTLE actorMemberId=1 target=claim:" + claimId + " result=";
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage).filteredOn(message -> message.startsWith(viewPrefix))
+                .containsExactly(viewPrefix + "SUCCESS");
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage).filteredOn(message -> message.startsWith(settlePrefix))
+                .containsExactly(settlePrefix + "SUCCESS", settlePrefix + "FAILURE");
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage).noneMatch(message -> message.contains(REASON));
+        } finally {
+            auditLogger.detachAppender(audit);
+            audit.stop();
+        }
     }
 }

@@ -60,7 +60,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
 // 결제 후 취소 · 다시 시도는 재시도가 켜져야 열린다. 스케줄러가 시험 중에 돌지 않게 주기를 길게 둔다
-@TestPropertySource(properties = {"order.cancellation.retry.enabled=true", "order.cancellation.retry.interval=1h"})
+// 주문 정리(#695 PR-3)는 ClaimAdminDecisionWebIntegrationTest 가 실행한다 — 세 웹 통합 시험이 컨텍스트를 같이 쓰도록 같은 값을 둔다
+@TestPropertySource(properties = {"order.cancellation.retry.enabled=true", "order.cancellation.retry.interval=1h", "order.claim.order-settlement.enabled=true"})
 class ClaimAdminRetryWebIntegrationTest {
 
     @Autowired MockMvcTester mvc;
