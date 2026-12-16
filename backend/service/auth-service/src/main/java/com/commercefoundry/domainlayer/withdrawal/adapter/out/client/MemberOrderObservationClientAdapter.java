@@ -20,7 +20,6 @@ public class MemberOrderObservationClientAdapter implements MemberOrderObservati
 
     @Override
     public MemberOrderObservationQueryResult observe(long memberId) {
-        return memberOrderObservationInternalResponseSupport.toObservationResult(
-            memberOrderObservationInternalResponseSupport.call(() -> memberOrderObservationClient.getOrderObservation(memberId)));
+        return memberOrderObservationInternalResponseSupport.observe(() -> memberOrderObservationClient.getOrderObservation(memberId));
     }
 }

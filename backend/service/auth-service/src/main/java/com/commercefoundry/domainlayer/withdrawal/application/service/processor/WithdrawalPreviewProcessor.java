@@ -43,6 +43,7 @@ public class WithdrawalPreviewProcessor {
 
     /**
      * 막는 사유별 건수. 0 건인 사유는 빼고 {@link WithdrawalBlocker} 선언 순서로 낸다. 주문은 주문 수, 클레임은 클레임 수다 — 같은 주문의 클레임이 따로 세어진다.
+     * 어댑터가 모든 건수의 합이 {@code long} 안인 관측만 넘기므로 {@code addExact} 는 넘치지 않는다(넘치는 응답은 계약 위반 · {@code AUTH_065}).
      */
     List<WithdrawalPreviewInfo.Blocker> blockersOf(MemberOrderObservationQueryResult observation) {
         boolean blockDeliveredOrders = withdrawalProperties.blockDeliveredOrders();

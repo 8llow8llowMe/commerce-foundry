@@ -26,6 +26,7 @@ import com.commercefoundry.domainlayer.withdrawal.application.port.out.query.Mem
 import com.commercefoundry.domainlayer.withdrawal.application.port.out.query.MemberOrderObservationQueryResult.OrderStatusCount;
 import com.commercefoundry.domainlayer.withdrawal.application.service.processor.WithdrawalPreviewProcessor;
 import com.commercefoundry.domainlayer.withdrawal.domain.model.ObservedOrderStatus;
+import com.commercefoundry.domainlayer.withdrawal.domain.model.WithdrawalBlocker;
 import com.commercefoundry.global.properties.WithdrawalProperties;
 import com.commercefoundry.security.principal.MemberRole;
 import java.lang.reflect.Method;
@@ -84,8 +85,8 @@ class WithdrawalWebFacadeTest {
 
         assertThat(response).isEqualTo(WithdrawalPreviewResponse.builder()
             .withdrawable(false)
-            .blockers(List.of(WithdrawalBlockerItem.builder().code("ORDER_IN_PROGRESS").count(1).build(),
-                WithdrawalBlockerItem.builder().code("REFUND_UNRESOLVED").count(1).build()))
+            .blockers(List.of(WithdrawalBlockerItem.builder().reason(WithdrawalBlocker.ORDER_IN_PROGRESS.toMetadata()).count(1).build(),
+                WithdrawalBlockerItem.builder().reason(WithdrawalBlocker.REFUND_UNRESOLVED.toMetadata()).count(1).build()))
             .socialProviders(List.of("kakao"))
             .build());
     }

@@ -273,6 +273,31 @@ class MemberOrderObservationClientAdapterTest {
             assertThat(output.getAll()).contains("order-service observation violates contract.").doesNotContain(MARKER);
         }
 
+        @Test
+        @DisplayName("200 계약 위반은 서킷 실패로 센다 — 읽지 못한 본문과 같다. 4xx 만 세지 않는다")
+        void contractViolationCountsAsCircuitFailure() {
+            List<String> missingDelivered = completeOrderItems().stream().filter(item -> !item.contains("\"DELIVERED\"")).collect(Collectors.toList());
+            stub(200, success(observation(missingDelivered, "[]")));
+            assertUnavailable();
+            stub(200, failure("ORDER_071"));
+            assertUnavailable();
+
+            assertThat(circuitBreaker().getMetrics().getNumberOfFailedCalls()).isEqualTo(2);
+            assertThat(circuitBreaker().getMetrics().getNumberOfSuccessfulCalls()).isZero();
+        }
+
+        @Test
+        @DisplayName("건수 합이 long 을 넘으면 판정 합산이 500 으로 깨지기 전에 계약 위반 · AUTH_065 다")
+        void countTotalOverflow(CapturedOutput output) {
+            List<String> orders = completeOrderItems();
+            orders.set(0, orderItem("\"PENDING_PAYMENT\"", String.valueOf(Long.MAX_VALUE)));
+            stub(200, success(observation(orders, "[]")));
+
+            assertUnavailable();
+            assertThat(output.getAll()).contains("order-service observation violates contract. reason=count total overflows");
+            assertThat(circuitBreaker().getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
+        }
+
         @ParameterizedTest(name = "{0}")
         @ValueSource(strings = {
             "nullOrderList", "nullClaimList", "nullOrderItem", "nullClaimItem", "blankOrderStatus", "nullOrderStatus", "blankClaimType",
