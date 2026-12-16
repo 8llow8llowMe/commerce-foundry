@@ -22,12 +22,13 @@ description: "Antigravity 전용 Cloud·원격 감독 스킬이다. 현재 Antig
 | 하려는 일 | 명령 / 도구 |
 |-----------|-------------|
 | 사용 가능 모델 확인 | `agy models` |
-| 원격 에이전트 새 세션 배정 | `agy --remote-agent [--project <프로젝트>] -p --model gemini-4-neon-high --output-format json < <메시지 파일>` |
-| 기존 원격 대화에 후속 지시 | `agy --remote-agent -r <대화 ID> -p --model gemini-4-neon-high --output-format json < <메시지 파일>` |
-| 저장된 대화 목록 확인 | `agy conversations list` |
+| 원격 에이전트 새 슬롯 자동 배정 (창 없음) | `python -X utf8 .agents/skills/agy-cloud-supervisor/scripts/dispatch-remote-slot.py --project "<원격 프로젝트>" --model gemini-4-neon-high --message-file <메시지 파일>` |
+| 사용자가 원격 세션 직접 열어 확인 | Antigravity App/Web Remote 목록 또는 `agy --remote-agent --project <projectId> -r <conversationId>` |
 | 예약 등록 / 확인·중지 | `schedule(CronExpression=..., Prompt=...)` / `manage_task(Action="list"\|"kill", ...)` |
 
-모두 백그라운드에서 실행하고 **사용자 화면에 터미널 창을 띄우지 않는다.** 실행 전에 설치된 `agy --help`와 `agy models`로 옵션·모델을 확인한다. 자세한 절차는 [시작 순서](references/setup.md)에 있다.
+모두 백그라운드(`CREATE_NO_WINDOW`)에서 실행하고 **사용자 화면에 터미널 창을 띄우지 않는다.**
+(`agy --remote-agent`는 `--print`(`-p`)를 지원하지 않으므로, [dispatch-remote-slot.py](scripts/dispatch-remote-slot.py)가 `-i` + `--log-file`로 구글 클라우드 `ACE uVM` 기동과 `conversationId` 발급을 확인한 뒤 로컬 CLI를 정리한다.)
+자세한 절차는 [시작 순서](references/setup.md)에 있다.
 
 ## 호출하면 먼저 묻는다 (필수)
 
@@ -61,7 +62,8 @@ description: "Antigravity 전용 Cloud·원격 감독 스킬이다. 현재 Antig
 ## 지킬 것 (필수)
 
 **작업자**
-- 원격 에이전트 모드에서는 로컬 `invoke_subagent`로 원격 슬롯을 몰래 대체하지 않는다. 원격 프로젝트가 없거나 인증·연결이 실패하면 실제 오류와 대안(`/swarm` 격리 병렬 또는 원격 프로젝트 설정)을 사용자에게 보고하고 선택을 받는다.
+- 원격 에이전트 모드에서는 로컬 `invoke_subagent`나 로컬 `/swarm`으로 원격 슬롯을 몰래 대체하지 않는다. 원격 프로젝트 미연결·GitHub OAuth 미연동·인증 실패가 발생하면 실제 오류와 조치 방법을 사용자에게 보고하고 선택을 받는다.
+- 대상 원격 프로젝트(`--project`)에 `8llow8llowMe/commerce-foundry` 저장소가 연결되어 있어야 한다.
 - 작업자 세션 안에서는 `orchestrator`의 작업 등급 표(`.agents/antigravity-models.json`)대로 `.agents/agents/` 하위 에이전트를 쓴다.
 - `/swarm` 모드는 사용자가 명시적으로 선택한 경우에만 사용한다.
 

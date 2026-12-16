@@ -39,7 +39,8 @@ gh pr list -R 8llow8llowMe/commerce-foundry --state open --json number,title,hea
 키 `<PR>:<HEAD>:<사유>`가 슬롯의 `notified`에 있으면 다시 보내지 않는다. 없으면 담당 슬롯에 [지시 보내기](setup.md#3-슬롯-실행--지시-보내기)로 보낸다.
 
 ```text
-[감독] PR #<N> (<HEAD 7자리>) <CI 실패|충돌|develop 뒤처짐> — 같은 PR 에서 고쳐 주세요.
+[감독] PR #<N> (<HEAD 7자리>) <CI 실패|충돌|develop 뒤처짐> — 기존 브랜치 `<branch>`를 체크아웃해 같은 PR에서 고쳐 주세요.
+- 저장소: 8llow8llowMe/commerce-foundry · 브랜치: `<branch>`
 - 실패 체크: <이름> · 로그: <gh run 링크>
 - 원인 요약: <로그에서 확인한 첫 실패 1~3줄>
 - 기준: origin/develop <SHA>. 충돌이면 develop 으로 rebase 후 force-with-lease push.
