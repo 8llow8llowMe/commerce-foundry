@@ -30,14 +30,15 @@ public class OrderAutoConfirmationFacade implements OrderAutoConfirmationUseCase
     @Override
     @Transactional(propagation = Propagation.NEVER)
     public void confirmDeliveredOrders() {
-        // 조회와 도메인 판정은 실행 시작에 고정한 DB 마이크로초 기준을 함께 쓴다.
-        Instant cutoff = clock.instant().minus(properties.period()).truncatedTo(ChronoUnit.MICROS);
+        // 조회와 도메인 판정은 실행 시작에 고정한 DB 마이크로초 기준을 함께 쓴다 — 기본 기한(cutoff)과 재접수 유예 기한(now, #722) 모두
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
+        Instant cutoff = now.minus(properties.period()).truncatedTo(ChronoUnit.MICROS);
         int confirmed = 0;
         OrderConfirmationCandidate cursor = null;
         for (int batch = 0; batch < properties.maxBatchesPerRun(); batch++) {
-            List<OrderConfirmationCandidate> candidates = processor.findDue(cutoff, cursor, properties.batchSize());
+            List<OrderConfirmationCandidate> candidates = processor.findDue(now, cutoff, cursor, properties.batchSize());
             for (OrderConfirmationCandidate candidate : candidates) {
-                confirmed += confirmOne(candidate.orderId(), cutoff) ? 1 : 0;
+                confirmed += confirmOne(candidate.orderId(), now, cutoff) ? 1 : 0;
             }
             if (candidates.size() < properties.batchSize()) {
                 break;
@@ -50,9 +51,9 @@ public class OrderAutoConfirmationFacade implements OrderAutoConfirmationUseCase
     }
 
     /** 실패한 건만 롤백하고 다음 건으로 간다. 로그는 원문 메시지 없이 타입 · 스택만 남긴다. */
-    private boolean confirmOne(long orderId, Instant cutoff) {
+    private boolean confirmOne(long orderId, Instant now, Instant cutoff) {
         try {
-            return processor.confirm(orderId, cutoff);
+            return processor.confirm(orderId, now, cutoff);
         } catch (OptimisticLockingFailureException exception) {
             log.warn("order auto-confirm conflicted. orderId={}, error={}", orderId, exception.getClass().getSimpleName());
             return false;

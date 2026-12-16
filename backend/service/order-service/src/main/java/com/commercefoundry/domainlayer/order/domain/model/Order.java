@@ -29,10 +29,13 @@ import java.util.stream.Stream;
  *     이 값을 싣지 않는다. 감사({@code BaseEntity})가 채우고 {@code updatable = false} 라 merge 가 덮지 않으므로, 쓰기 쪽에서 들고 다니지 않는다는
  *     {@code coding-conventions.md} §9-1 의 규칙과 어긋나지 않는다
  * @param version 낙관적 락 버전. 저장 전이면 null
+ * @param autoConfirmDueAt 자동 구매 확정 기한 (#722) — 반품 정리로 배송 완료에 돌아올 때만 {@link #settleReturn} 이 {@link ReturnReapplyGrace} 로 채운다.
+ *     null 이면 기본 기한(배송 완료 시각 + 기본 기간)만 본다. 배송 완료 때 채우지 않고, 칸이 생기기 전의 행도 null 이다(소급 없음).
+ *     기본 기한을 앞당기지 않고 늦추기만 한다({@link #autoConfirmPurchase}). 고객 직접 구매 확정 · 신규 반품 접수는 이 값을 보지 않는다
  */
 public record Order(
     long id, long memberId, OrderStatus status, OrderQuote quote, List<Long> itemIds, ShippingAddress shippingAddress,
-    long stockReservationId, Instant paymentDueAt, Instant shippedAt, Instant deliveredAt, Instant createdAt, Long version
+    long stockReservationId, Instant paymentDueAt, Instant shippedAt, Instant deliveredAt, Instant createdAt, Long version, Instant autoConfirmDueAt
 ) {
 
     /**
@@ -71,6 +74,14 @@ public record Order(
         if (!quote.countryCode().equals(shippingAddress.countryCode())) {
             throw new IllegalArgumentException("주문서의 배송 국가와 배송지 국가가 다릅니다");
         }
+    }
+
+    /** 자동 구매 확정 기한이 없는 주문 — {@code autoConfirmDueAt} 칸(#722) 전의 생성자 호환이다. */
+    public Order(
+        long id, long memberId, OrderStatus status, OrderQuote quote, List<Long> itemIds, ShippingAddress shippingAddress,
+        long stockReservationId, Instant paymentDueAt, Instant shippedAt, Instant deliveredAt, Instant createdAt, Long version
+    ) {
+        this(id, memberId, status, quote, itemIds, shippingAddress, stockReservationId, paymentDueAt, shippedAt, deliveredAt, createdAt, version, null);
     }
 
     /**
@@ -117,7 +128,7 @@ public record Order(
      *
      * 결제 전 취소(결제 대기 → 취소 완료)는 이 메서드로 하지 않는다 — 재고 해제 이벤트가 따라가야 해 {@link #cancelBeforePayment()} 를 쓴다(#16).
      * 출고(배송 중) · 배송 완료도 이 메서드로 하지 않는다 — 시각을 함께 남겨야 해 {@link #ship(Instant)} · {@link #deliver(Instant)} 를 쓴다(#18).
-     * 반품 요청 → 배송 완료 복귀도 마찬가지로 {@link #settleReturn(ReturnRefundPolicy.ReturnOutcome)} 만 한다(#17 B1).
+     * 반품 요청 → 배송 완료 복귀도 마찬가지로 {@link #settleReturn(ReturnRefundPolicy.ReturnOutcome, Instant, ReturnReapplyGrace)} 만 한다(#17 B1).
      * 취소 요청 → 결제 완료 복귀(부분 취소 정리)도 {@link #settleCancellation(CancellationRefundPolicy.CancellationOutcome)} 만 한다(#684).
      * 취소 요청 → 제작 중 · 상품 준비중 복귀(취소 거절)는 {@link #rejectCancellation(OrderStatus)} 만 한다(#17 A4) — 결제 완료 복귀도 그 메서드가 함께 쓴다.
      *
@@ -169,10 +180,29 @@ public record Order(
         return transitionTo(OrderStatus.DELIVERED, shippedAt, deliveredAt.truncatedTo(ChronoUnit.MICROS));
     }
 
-    /** 배송 완료 기간이 지난 주문만 자동 구매 확정한다. 반품 등 다른 상태 · 시각이 없는 주문은 그대로 둔다. */
-    public Order autoConfirmPurchase(Instant cutoff) {
+    /**
+     * 자동 구매 확정 (#18 PR-C, #722) — 배송 완료이고 두 기한이 모두 지났을 때만 구매 확정으로 바꾼다. 반품 등 다른 상태 · 배송 완료 시각이 없는 주문은 그대로 둔다.
+     *
+     * <ul>
+     *   <li>기본 기한 — {@code deliveredAt <= cutoff}({@code cutoff = now − 기본 기간})</li>
+     *   <li>재접수 유예 기한 — {@code autoConfirmDueAt} 이 null 이거나 {@code autoConfirmDueAt <= now}. 정각이면 확정한다(기본 기한과 같은 방향)</li>
+     * </ul>
+     *
+     * <p>유예 기한은 기본 기한을 앞당기지 못하고 늦추기만 한다 — 기본 기간 설정을 뒤에 늘려도 저장된 기한이 그보다 먼저 확정하지 않는다.
+     * 배치 후보 조회({@code OrderRepositoryPort#findDueForConfirmation})와 같은 조건이다.
+     *
+     * @param now 배치 실행 시작 시각 (마이크로초로 자른 값)
+     * @param cutoff {@code now − 기본 기간}
+     * @throws IllegalArgumentException {@code cutoff} 가 {@code now} 보다 뒤일 때
+     */
+    public Order autoConfirmPurchase(Instant now, Instant cutoff) {
+        Objects.requireNonNull(now, "now");
         Objects.requireNonNull(cutoff, "cutoff");
-        if (isNew() || status != OrderStatus.DELIVERED || deliveredAt == null || deliveredAt.isAfter(cutoff)) {
+        if (cutoff.isAfter(now)) {
+            throw new IllegalArgumentException("자동 구매 확정 기준 시각이 현재보다 뒤입니다");
+        }
+        if (isNew() || status != OrderStatus.DELIVERED || deliveredAt == null || deliveredAt.isAfter(cutoff)
+            || (autoConfirmDueAt != null && autoConfirmDueAt.isAfter(now))) {
             return this;
         }
         return transitionTo(OrderStatus.PURCHASE_CONFIRMED);
@@ -183,12 +213,20 @@ public record Order(
      * 일부만 환불 · 전부 거절)로 가고, 배송 완료 시각 · 출고 시각은 그대로 둔다. 이미 그 상태면(반품 요청 유지 포함) 바꾸지 않은 이 값을 돌려준다.
      * 목표는 정책 결과 {@link ReturnRefundPolicy.ReturnOutcome} 으로만 받는다 — 주문은 클레임을 읽지 않는다.
      *
+     * <p>배송 완료로 실제로 돌아갈 때만 자동 구매 확정 기한({@code autoConfirmDueAt})을 {@link ReturnReapplyGrace#dueAt} 로 다시 정한다(#722) — 반복 거절이면
+     * 매번 이 정리 시각으로 다시 계산하고, 배송 완료 기준 상한이 끝없는 연장을 막는다. 배송 완료 시각이 없는 옛 행이면 기한도 null 이다.
+     * 반품 완료로 가거나 바뀌지 않으면 기한을 건드리지 않는다.
+     *
      * <p>배송 완료로 돌아가는 전이는 이 메서드만 한다 — {@link #changeStatus} 는 여전히 배송 완료를 거절하고, 어드민 직접 전이({@link AdminStatusChangePolicy})에도 없다.
      *
+     * @param settledAt 정리 시각 — 이 정리를 기록하는 트랜잭션의 현재 시각
+     * @param grace 재접수 유예 설정
      * @throws OrderStatusTransitionException 반품 요청이 아닌 상태에서의 전이 · 저장 전 주문
      */
-    public Order settleReturn(ReturnRefundPolicy.ReturnOutcome outcome) {
+    public Order settleReturn(ReturnRefundPolicy.ReturnOutcome outcome, Instant settledAt, ReturnReapplyGrace grace) {
         Objects.requireNonNull(outcome, "outcome");
+        Objects.requireNonNull(settledAt, "settledAt");
+        Objects.requireNonNull(grace, "grace");
         OrderStatus next = outcome.getOrderStatus();
         if (status == next) {
             return this;
@@ -196,7 +234,11 @@ public record Order(
         if (isNew() || status != OrderStatus.RETURN_REQUESTED) {
             throw new OrderStatusTransitionException(status, next);
         }
-        return transitionTo(next);
+        if (next != OrderStatus.DELIVERED) {
+            return transitionTo(next);
+        }
+        Instant nextDueAt = deliveredAt == null ? null : grace.dueAt(deliveredAt, settledAt);
+        return transitionTo(next, shippedAt, deliveredAt, nextDueAt);
     }
 
     /** 맞춤 제작 항목이 하나라도 있는가 — 제작 중(MAKING) 단계는 이런 주문만 거친다 ({@code order-flow-guide.md} §1). */
@@ -236,7 +278,8 @@ public record Order(
         if (isNew() || !isAwaitingPaymentApproval() || !status.canTransitionTo(OrderStatus.PAID)) {
             throw new OrderStatusTransitionException(status, OrderStatus.PAID);
         }
-        return new Order(id, memberId, OrderStatus.PAID, quote, itemIds, shippingAddress, reservationId, paymentDueAt, shippedAt, deliveredAt, createdAt, version);
+        return new Order(id, memberId, OrderStatus.PAID, quote, itemIds, shippingAddress, reservationId, paymentDueAt, shippedAt, deliveredAt, createdAt, version,
+            autoConfirmDueAt);
     }
 
     /** 결제 승인을 반영할 수 있는 상태인가 — 결제 대기 · 만료 (#308). {@link #markPaid} 와 재고 확정 · 재선점이 같은 판정을 쓴다. */
@@ -350,10 +393,15 @@ public record Order(
     }
 
     private Order transitionTo(OrderStatus next, Instant nextShippedAt, Instant nextDeliveredAt) {
+        return transitionTo(next, nextShippedAt, nextDeliveredAt, autoConfirmDueAt);
+    }
+
+    private Order transitionTo(OrderStatus next, Instant nextShippedAt, Instant nextDeliveredAt, Instant nextAutoConfirmDueAt) {
         if (!status.canTransitionTo(next)) {
             throw new OrderStatusTransitionException(status, next);
         }
-        return new Order(id, memberId, next, quote, itemIds, shippingAddress, stockReservationId, paymentDueAt, nextShippedAt, nextDeliveredAt, createdAt, version);
+        return new Order(id, memberId, next, quote, itemIds, shippingAddress, stockReservationId, paymentDueAt, nextShippedAt, nextDeliveredAt, createdAt, version,
+            nextAutoConfirmDueAt);
     }
 
     @Override

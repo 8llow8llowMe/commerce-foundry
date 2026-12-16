@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.order.application.service.processor;
 
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.address;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.autoConfirmation;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domesticQuote;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.krw;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
@@ -49,6 +50,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.CannotAcquireLockException;
@@ -80,7 +82,7 @@ class ClaimReturnDecisionProcessorTest {
 
     private ClaimReturnDecisionProcessor processor(boolean retryEnabled) {
         return new ClaimReturnDecisionProcessor(mock(ClaimDecisionHistoryPort.class), orders, claims, payments, new SnowflakeIdGenerator(1, 1), properties(retryEnabled),
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            Clock.fixed(NOW, ZoneOffset.UTC), autoConfirmation());
     }
 
     private final ClaimReturnDecisionProcessor processor = processor(true);
@@ -539,6 +541,27 @@ class ClaimReturnDecisionProcessorTest {
         assertThat(history.getValue().changedById()).isEqualTo(ADMIN);
         assertThat(history.getValue().reason()).isEqualTo(REASON);
         verifyNoInteractions(payments);
+    }
+
+    @ParameterizedTest(name = "배송 완료 {0}일 전 → 기한 거절 + {1}일")
+    @CsvSource({"20, 7", "33, 4"})
+    @DisplayName("거절로 배송 완료에 돌아가면 같은 저장에서 자동 구매 확정 기한을 거절 시각 기준으로 정한다 (#722) — max(D + 7일, min(거절 + 7일, D + 37일))")
+    void rejectionStoresAutoConfirmDueWithSettledOrder(long deliveredDaysAgo, long dueDaysAfterRejection) {
+        Order base = order(OrderStatus.RETURN_REQUESTED);
+        Instant deliveredAt = NOW.minus(Duration.ofDays(deliveredDaysAgo));
+        Order order = new Order(ORDER_ID, base.memberId(), base.status(), base.quote(), base.itemIds(), base.shippingAddress(), base.stockReservationId(),
+            base.paymentDueAt(), deliveredAt, deliveredAt, base.createdAt(), base.version());
+        Claim target = returnClaim(200, order, ClaimItem.Reason.CHANGE_OF_MIND);
+        stored(order, List.of(target), null);
+
+        Claim rejected = processor.reject(200, 0, REASON, ADMIN);
+
+        ArgumentCaptor<Order> settled = ArgumentCaptor.forClass(Order.class);
+        verify(orders).saveStatusChange(settled.capture(), any());
+        assertThat(settled.getValue().status()).isEqualTo(OrderStatus.DELIVERED);
+        assertThat(settled.getValue().deliveredAt()).isEqualTo(deliveredAt);
+        assertThat(settled.getValue().autoConfirmDueAt()).as("거절 결정 시각과 정리 시각은 같다")
+            .isEqualTo(rejected.decision().decidedAt().plus(Duration.ofDays(dueDaysAfterRejection)));
     }
 
     @Test

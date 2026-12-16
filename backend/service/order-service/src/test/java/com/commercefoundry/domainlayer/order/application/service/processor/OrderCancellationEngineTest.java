@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.order.application.service.processor;
 
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.address;
+import static com.commercefoundry.domainlayer.order.support.OrderFixtures.autoConfirmation;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domesticQuote;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.krw;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
@@ -160,9 +161,9 @@ class OrderCancellationEngineTest {
                 throw new AssertionError("취소 클레임은 반품 복원을 부르지 않는다");
             }
         };
-        processor = new OrderCancellationProcessor(orders, claims, payments, properties, ids, clock);
+        processor = new OrderCancellationProcessor(orders, claims, payments, properties, ids, clock, autoConfirmation());
         pipeline = new OrderCancellationPipelineProcessor(processor, paymentCancelPort, stockRestorationPort, partial -> events.add("unsettled " + partial));
-        recovery = new ClaimAdminRecoveryProcessor(mock(ClaimDecisionHistoryPort.class), claims, orders, ids, properties, clock);
+        recovery = new ClaimAdminRecoveryProcessor(mock(ClaimDecisionHistoryPort.class), claims, orders, ids, properties, clock, autoConfirmation());
     }
 
     // ---- 접수(tx1) — 남은 수량 전부 · due(before) · 결제 대조 ----

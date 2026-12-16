@@ -174,15 +174,15 @@ public class OrderRepositoryAdapter implements OrderRepositoryPort {
         return orderRepository.sumQuantityByProduct(memberId, OrderStatus.PENDING_PAYMENT, productIds);
     }
 
-    /** 배송 완료 시각의 키셋 첫 배치. null 시각은 비교식에서 제외된다. */
+    /** 배송 완료 시각의 키셋 첫 배치. null 배송 완료 시각은 비교식에서 제외되고, null 유예 기한은 기본 기한만 본다(#722). */
     @Override
-    public List<OrderConfirmationCandidateQueryResult> findDueForConfirmation(Instant cutoff, int limit) {
-        return orderRepository.findConfirmationDue(OrderStatus.DELIVERED, cutoff, Limit.of(limit));
+    public List<OrderConfirmationCandidateQueryResult> findDueForConfirmation(Instant now, Instant cutoff, int limit) {
+        return orderRepository.findConfirmationDue(OrderStatus.DELIVERED, now, cutoff, Limit.of(limit));
     }
 
     @Override
-    public List<OrderConfirmationCandidateQueryResult> findDueForConfirmationAfter(Instant cutoff, Instant afterDeliveredAt, long afterOrderId, int limit) {
-        return orderRepository.findConfirmationDueAfter(OrderStatus.DELIVERED, cutoff, afterDeliveredAt, afterOrderId, Limit.of(limit));
+    public List<OrderConfirmationCandidateQueryResult> findDueForConfirmationAfter(Instant now, Instant cutoff, Instant afterDeliveredAt, long afterOrderId, int limit) {
+        return orderRepository.findConfirmationDueAfter(OrderStatus.DELIVERED, now, cutoff, afterDeliveredAt, afterOrderId, Limit.of(limit));
     }
 
     @Override

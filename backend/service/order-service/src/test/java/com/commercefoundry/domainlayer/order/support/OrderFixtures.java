@@ -8,9 +8,11 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderQuote;
 import com.commercefoundry.domainlayer.order.domain.model.OrderQuoteLine;
 import com.commercefoundry.domainlayer.order.domain.model.ShippingAddress;
 import com.commercefoundry.domainlayer.order.domain.model.ShippingFeeQuote;
+import com.commercefoundry.global.properties.OrderAutoConfirmationProperties;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.shared.commerce.ShippingScope;
+import java.time.Duration;
 import java.util.List;
 
 /** 주문 테스트 값 — 모두 가짜다(실제 상품 · 사람 · 주소가 아니다). 상품 아이디는 SKU + 7000, 이름은 "상품{SKU}" · "옵션{SKU}" 이다. */
@@ -27,6 +29,11 @@ public final class OrderFixtures {
 
     public static Money krw(long amount) {
         return Money.of(amount, CurrencyCode.KRW);
+    }
+
+    /** 자동 구매 확정 기본 설정 — 기간 7일 · 재접수 유예 7일 · 상한 폭 30일(상한 37일, #722). 스케줄러는 켜짐 표시만이고 시험 컨텍스트에는 스케줄러 빈이 없다. */
+    public static OrderAutoConfirmationProperties autoConfirmation() {
+        return new OrderAutoConfirmationProperties(true, Duration.ofDays(7), Duration.ofHours(1), 100, 10, Duration.ofDays(7), Duration.ofDays(30));
     }
 
     /** 구매 가능 · 제한 없음 · 일반 상품 · 무게 500g · HS 코드 있음. */

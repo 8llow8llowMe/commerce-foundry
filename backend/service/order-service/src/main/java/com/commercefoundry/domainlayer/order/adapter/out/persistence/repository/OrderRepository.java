@@ -89,22 +89,29 @@ public interface OrderRepository extends JpaRepository<OrderEntity, Long> {
         """)
     List<OrderExpiryCandidateQueryResult> findDueAfter(OrderStatus status, Instant now, Instant afterDueAt, Long afterId, Limit limit);
 
-    /** 자동 구매 확정 조회는 (deliveredAt, id) 키셋과 기존 인덱스를 사용한다. */
+    /**
+     * 자동 구매 확정 조회는 (deliveredAt, id) 키셋과 기존 인덱스를 사용한다. 재접수 유예 기한(#722)은 같은 범위 안에서 거른다 — 기한은 늘
+     * {@code deliveredAt + 기본 기간} 이상이라 {@code autoConfirmDueAt <= :now} 인 행은 {@code deliveredAt <= :cutoff} 범위 밖에 있지 않다.
+     */
     @Query("""
         select new com.commercefoundry.domainlayer.order.application.port.out.query.OrderConfirmationCandidateQueryResult(o.id, o.deliveredAt)
           from OrderEntity o
          where o.status = :status and o.deliveredAt <= :cutoff
+           and (o.autoConfirmDueAt is null or o.autoConfirmDueAt <= :now)
          order by o.deliveredAt, o.id
         """)
-    List<OrderConfirmationCandidateQueryResult> findConfirmationDue(OrderStatus status, Instant cutoff, Limit limit);
+    List<OrderConfirmationCandidateQueryResult> findConfirmationDue(OrderStatus status, Instant now, Instant cutoff, Limit limit);
 
-    /** 자동 구매 확정 조회는 (deliveredAt, id) 키셋과 기존 인덱스를 사용한다. */
+    /** {@link #findConfirmationDue} 의 다음 배치 — 같은 조건에 키셋 하한을 더한다. */
     @Query("""
         select new com.commercefoundry.domainlayer.order.application.port.out.query.OrderConfirmationCandidateQueryResult(o.id, o.deliveredAt)
           from OrderEntity o
          where o.status = :status and o.deliveredAt <= :cutoff and o.deliveredAt >= :afterDeliveredAt
            and (o.deliveredAt > :afterDeliveredAt or (o.deliveredAt = :afterDeliveredAt and o.id > :afterId))
+           and (o.autoConfirmDueAt is null or o.autoConfirmDueAt <= :now)
          order by o.deliveredAt, o.id
         """)
-    List<OrderConfirmationCandidateQueryResult> findConfirmationDueAfter(OrderStatus status, Instant cutoff, Instant afterDeliveredAt, Long afterId, Limit limit);
+    List<OrderConfirmationCandidateQueryResult> findConfirmationDueAfter(
+        OrderStatus status, Instant now, Instant cutoff, Instant afterDeliveredAt, Long afterId, Limit limit
+    );
 }

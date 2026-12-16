@@ -89,11 +89,15 @@ public interface OrderRepositoryPort {
      */
     void saveExpiry(Order expired, OrderStatusHistory history);
 
-    /** 자동 구매 확정 조회는 (deliveredAt, id) 키셋과 기존 인덱스를 사용한다. */
-    List<OrderConfirmationCandidateQueryResult> findDueForConfirmation(Instant cutoff, int limit);
+    /**
+     * 자동 구매 확정 후보 첫 배치 — 배송 완료이고 {@code deliveredAt <= cutoff} 이며 재접수 유예 기한(#722)이 없거나 {@code <= now} 인 주문을
+     * {@code (deliveredAt, orderId)} 오름차순으로 {@code limit} 건까지 읽는다. {@code Order#autoConfirmPurchase(now, cutoff)} 와 같은 조건이다.
+     * 조회는 (deliveredAt, id) 키셋과 기존 인덱스를 사용한다.
+     */
+    List<OrderConfirmationCandidateQueryResult> findDueForConfirmation(Instant now, Instant cutoff, int limit);
 
-    /** 자동 구매 확정 조회는 (deliveredAt, id) 키셋과 기존 인덱스를 사용한다. */
-    List<OrderConfirmationCandidateQueryResult> findDueForConfirmationAfter(Instant cutoff, Instant afterDeliveredAt, long afterOrderId, int limit);
+    /** {@link #findDueForConfirmation} 의 다음 배치 — 앞 배치 마지막 건 {@code (afterDeliveredAt, afterOrderId)} 다음부터 같은 조건으로 읽는다(keyset). */
+    List<OrderConfirmationCandidateQueryResult> findDueForConfirmationAfter(Instant now, Instant cutoff, Instant afterDeliveredAt, long afterOrderId, int limit);
 
     /**
      * 회원의 주문 내역 한 조각 (#16) — 최신순(주문 아이디 내림차순, {@code idx_orders_member_id_id}). 전체 건수를 세지 않는다.

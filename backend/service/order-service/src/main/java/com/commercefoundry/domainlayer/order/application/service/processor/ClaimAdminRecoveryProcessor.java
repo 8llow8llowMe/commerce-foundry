@@ -13,6 +13,7 @@ import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusTransitionException;
 import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy;
+import com.commercefoundry.global.properties.OrderAutoConfirmationProperties;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import jakarta.persistence.LockTimeoutException;
@@ -51,6 +52,8 @@ public class ClaimAdminRecoveryProcessor {
     private final SnowflakeIdGenerator snowflakeIdGenerator;
     private final OrderCancellationProperties properties;
     private final Clock clock;
+    /** 반품 수동 환불 확정으로 배송 완료에 돌아갈 때 자동 구매 확정 기한(재접수 유예, #722)의 산식 값. */
+    private final OrderAutoConfirmationProperties autoConfirmationProperties;
 
     /**
      * 수동 환불 확정 (#17 A3, 반품 B2b, 부분 취소 #684 PR-2) — 대표 관리자가 PG · 결제 기록에서 환불을 확인한 환불 실패를 REFUNDED(재고 복원 대기)로 바꾸고,
@@ -101,7 +104,7 @@ public class ClaimAdminRecoveryProcessor {
         Instant now = clock.instant();
         requireRefundConfirmation(claim, order, now);
         Claim recorded = confirmation(claim, reason, adminId, now);
-        Order settled = settleOrRefuse(claim, order, recorded);
+        Order settled = settleOrRefuse(claim, order, recorded, now);
         Claim saved;
         try {
             saved = claimRepositoryPort.update(recorded);
@@ -153,7 +156,7 @@ public class ClaimAdminRecoveryProcessor {
             log.warn("refund confirmation refused, claim has no payment or refund amount. claimId={}", claim.id());
             throw new OrderException(OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
         }
-        settleOrRefuse(claim, order, confirmation(claim, reason, adminId, now));
+        settleOrRefuse(claim, order, confirmation(claim, reason, adminId, now), now);
         return claim;
     }
 
@@ -163,10 +166,14 @@ public class ClaimAdminRecoveryProcessor {
         return refunded.requiresRestoration() ? refunded : refunded.complete();
     }
 
-    /** 같은 주문의 클레임을 읽어 확정과 함께 할 주문 정리를 판정한다. 판정이 불가능하면(데이터 이상) 저장하지 않고 409 다 — tx1 드라이런과 tx2 가 같은 판정을 쓴다. */
-    private Order settleOrRefuse(Claim claim, Order order, Claim recorded) {
+    /**
+     * 같은 주문의 클레임을 읽어 확정과 함께 할 주문 정리를 판정한다. 판정이 불가능하면(데이터 이상) 저장하지 않고 409 다 — tx1 드라이런과 tx2 가 같은 판정을 쓴다.
+     *
+     * @param now 확정 시각 — 반품이 배송 완료로 돌아가면 자동 구매 확정 기한(재접수 유예, #722)의 정리 시각이다
+     */
+    private Order settleOrRefuse(Claim claim, Order order, Claim recorded, Instant now) {
         try {
-            return settle(order, claimRepositoryPort.findAllByOrderId(order.id()), recorded);
+            return settle(order, claimRepositoryPort.findAllByOrderId(order.id()), recorded, now);
         } catch (IllegalStateException | IllegalArgumentException | OrderStatusTransitionException invalid) {
             log.warn("refund confirmation refused, order claims cannot be settled. claimId={}, orderId={}, type={}, error={}", claim.id(), order.id(),
                 claim.type(), invalid.getClass().getSimpleName());
@@ -180,9 +187,9 @@ public class ClaimAdminRecoveryProcessor {
      *
      * @throws IllegalStateException · IllegalArgumentException 정책의 데이터 이상 · {@link OrderStatusTransitionException} 정리 전이 불가
      */
-    private static Order settle(Order order, List<Claim> stored, Claim recorded) {
+    private Order settle(Order order, List<Claim> stored, Claim recorded, Instant now) {
         if (recorded.type() == Claim.Type.RETURN) {
-            return order.settleReturn(ReturnRefundPolicy.outcome(order, stored, recorded));
+            return order.settleReturn(ReturnRefundPolicy.outcome(order, stored, recorded), now, autoConfirmationProperties.reapplyGrace());
         }
         return order.settleCancellation(CancellationRefundPolicy.outcome(order, stored, recorded));
     }

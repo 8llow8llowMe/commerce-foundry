@@ -253,6 +253,10 @@ order:
       interval: 1h
       batch-size: 100
       max-batches-per-run: 10
+      # 반품 정리(거절 · 일부 환불)로 배송 완료에 돌아온 주문의 자동 확정 기한(#722, OrderAutoConfirmationProperties) —
+      # max(배송 완료 + period, min(정리 시각 + return-reapply-grace, 배송 완료 + period + return-reapply-cap-extension)). 각각 1d~90d
+      return-reapply-grace: 7d
+      return-reapply-cap-extension: 30d
   # 결제 후 고객 취소 (OrderCancellationProperties, #16 PR-2). 제작 중(MAKING) 주문은 allow-while-making 일 때만 고객 취소를 연다.
   # 재시도: 미확정 환불 · 재고 복원을 같은 클레임 아이디로 다시 보낸다. 간격은 1분부터 두 배씩, 상한 1시간. 환불이 max-attempts 를 넘으면 REFUND_FAILED.
   # max-backoff × max-attempts 가 14일(payment 취소 키 유효 기간)을 넘으면 기동하지 않는다. 스케줄러는 #16 PR-2a-2 에서 붙는다
