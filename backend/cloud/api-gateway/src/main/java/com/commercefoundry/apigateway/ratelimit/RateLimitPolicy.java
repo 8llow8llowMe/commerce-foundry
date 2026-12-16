@@ -16,9 +16,11 @@ import org.springframework.web.util.pattern.PathPatternParser;
 
 /**
  * 회원 · 클라이언트 IP 단위로 요청 수를 세는 쓰기 API ({@code security-guide.md} §7-3). 요청 하나는 <b>선언 순서상 처음 맞는 정책 하나</b>에만 걸린다 —
- * 병합이 일반 장바구니 쓰기보다, 주문서 미리보기가 일반 주문 쓰기보다 앞이라 각자의 한도만 쓴다. 정책마다 버킷이 따로다.
+ * 병합이 일반 장바구니 쓰기보다, 주문서 미리보기가 일반 주문 쓰기보다, 페이지 이미지 업로드가 페이지 초안 쓰기보다 앞이라 각자의 한도만 쓴다.
+ * 정책마다 버킷이 따로다.
  *
- * <p>조회(GET)는 세지 않는다. 어드민 쓰기는 페이지 초안 생성·편집만 센다. 로그인 · 회원가입 시도 제한은 auth-service 가 맡는다(#66).
+ * <p>조회(GET)는 세지 않는다. 어드민 쓰기는 페이지 초안 생성·편집·게시·복원과 페이지 이미지 업로드 발급·확정만 센다(둘은 버킷이 따로다).
+ * 로그인 · 회원가입 시도 제한은 auth-service 가 맡는다(#66).
  *
  * <p>{@link #mandatory()} 정책(상담 · 방문 분석)은 보호 없이 하류로 보내지 않는다 — 설정 부재 · IP 해석 꺼짐 · 주체 불명 · 저장소 장애면 503 이다. 그 밖의 정책은 fail-open 이다.
  */
@@ -38,6 +40,10 @@ public enum RateLimitPolicy {
     ORDER_QUOTE("order-quote", "/api/v1/orders/quotes", Set.of(HttpMethod.POST), false, GatewayRateLimitProperties::orderQuote),
     ORDER_WRITE("order-write", "/api/v1/orders/**", WriteMethods.ALL, false, GatewayRateLimitProperties::orderWrite),
     PAYMENT_WRITE("payment-write", "/api/v1/payments/**", WriteMethods.ALL, false, GatewayRateLimitProperties::paymentWrite),
+    // 페이지 이미지 한 장은 발급 + 확정 = 쓰기 2회다 — 초안 버킷(분당 12회 · 순간 5회)을 같이 쓰면 연달아 세 장만 올려도 429 이고
+    // 초안 저장 · 게시까지 막힌다. 그래서 초안 쓰기보다 앞에 따로 둔다 (#75)
+    ADMIN_PAGE_IMAGE_UPLOAD("admin-page-image-upload", AdminPageDraftRoutes::matchesImageUpload, false,
+        GatewayRateLimitProperties::adminPageImageUpload),
     ADMIN_PAGE_DRAFT_WRITE("admin-page-draft-write", AdminPageDraftRoutes::matchesWrite, false, GatewayRateLimitProperties::adminPageDraftWrite);
 
     private static final PathPattern PAYMENT_WEBHOOKS = PathPatternParser.defaultInstance.parse("/api/v1/payments/webhooks/**");

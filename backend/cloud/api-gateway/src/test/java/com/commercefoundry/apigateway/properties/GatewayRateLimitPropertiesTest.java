@@ -53,6 +53,7 @@ class GatewayRateLimitPropertiesTest {
         assertThat(properties.supportWrite()).isEqualTo(new Limit(20, 5));
         assertThat(properties.supportGuestSession()).isEqualTo(new Limit(6, 3));
         assertThat(properties.adminPageDraftWrite()).isEqualTo(new Limit(12, 5));
+        assertThat(properties.adminPageImageUpload()).isEqualTo(new Limit(60, 20));
     }
 
     @Test
@@ -81,6 +82,24 @@ class GatewayRateLimitPropertiesTest {
             .run(context -> {
                 assertThat(context).hasNotFailed();
                 assertThat(context.getBean(GatewayRateLimitProperties.class).adminPageDraftWrite()).isEqualTo(new Limit(20, 8));
+            });
+    }
+
+    @Test
+    @DisplayName("페이지 이미지 업로드 한도는 초안 쓰기와 따로 바인딩하고, 적지 않으면 분당 60회 · 순간 20회다 (#75)")
+    void bindsAdminPageImageUploadSeparately() {
+        ApplicationContextRunner runner = new ApplicationContextRunner().withUserConfiguration(RateLimitConfig.class);
+        runner.run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(GatewayRateLimitProperties.class).adminPageImageUpload()).isEqualTo(new Limit(60, 20));
+        });
+        runner.withPropertyValues(
+                "gateway.rate-limit.admin-page-image-upload.requests-per-minute=120", "gateway.rate-limit.admin-page-image-upload.burst=30")
+            .run(context -> {
+                assertThat(context).hasNotFailed();
+                GatewayRateLimitProperties properties = context.getBean(GatewayRateLimitProperties.class);
+                assertThat(properties.adminPageImageUpload()).isEqualTo(new Limit(120, 30));
+                assertThat(properties.adminPageDraftWrite()).isEqualTo(new Limit(12, 5));
             });
     }
 

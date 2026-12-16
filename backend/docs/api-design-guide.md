@@ -30,7 +30,7 @@
 | 서비스 | 고객 | 어드민 |
 |--------|------|--------|
 | auth-service | `/api/v1/auth/**`, `/api/v1/members/**` | `/api/v1/admin/members/**`, `/api/v1/admin/audit-logs/**`, `/api/v1/admin/admins/**`, `/api/v1/admin/me/**` |
-| product-service | `/api/v1/categories/**`, `/api/v1/products/**`, `/api/v1/displays/**`, `/api/v1/looks/**`, `/api/v1/pages/{slug}` | `/api/v1/admin/categories/**`, `/api/v1/admin/products/**`, `/api/v1/admin/stocks/**`, `/api/v1/admin/displays/**`, `/api/v1/admin/size-chart-templates/**`, `/api/v1/admin/size-chart-drafts/**`, `/api/v1/admin/looks/**`, `/api/v1/admin/skus/**`, `/api/v1/admin/product-drafts/**`, `/api/v1/admin/pages`, `/api/v1/admin/pages/{pageId}`, `/api/v1/admin/pages/{pageId}/versions`, `/api/v1/admin/pages/{pageId}/versions/{version}`, `/api/v1/admin/pages/{pageId}/publication`, `/api/v1/admin/pages/{pageId}/publications`, `/api/v1/admin/pages/{pageId}/publications/{version}/restoration` |
+| product-service | `/api/v1/categories/**`, `/api/v1/products/**`, `/api/v1/displays/**`, `/api/v1/looks/**`, `/api/v1/pages/{slug}` | `/api/v1/admin/categories/**`, `/api/v1/admin/products/**`, `/api/v1/admin/stocks/**`, `/api/v1/admin/displays/**`, `/api/v1/admin/size-chart-templates/**`, `/api/v1/admin/size-chart-drafts/**`, `/api/v1/admin/looks/**`, `/api/v1/admin/skus/**`, `/api/v1/admin/product-drafts/**`, `/api/v1/admin/pages`, `/api/v1/admin/pages/{pageId}`, `/api/v1/admin/pages/{pageId}/versions`, `/api/v1/admin/pages/{pageId}/versions/{version}`, `/api/v1/admin/pages/{pageId}/publication`, `/api/v1/admin/pages/{pageId}/publications`, `/api/v1/admin/pages/{pageId}/publications/{version}/restoration`, `/api/v1/admin/pages/{pageId}/image-uploads`(#75, POST), `/api/v1/admin/pages/{pageId}/image-uploads/{uploadKey}/confirm`(#75, POST), `/api/v1/admin/pages/{pageId}/assets/{assetId}`(#75, GET) |
 | order-service | `/api/v1/carts/**`, `/api/v1/orders/**` | `/api/v1/admin/orders/**`, `/api/v1/admin/claims/**` |
 | payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**`, `/api/v1/admin/settlements/**` |
 | delivery-service | `/api/v1/deliveries/**`, `/api/v1/shipping-fees/**` | `/api/v1/admin/deliveries/**`, `/api/v1/admin/shipping-policies/**` |
@@ -44,6 +44,8 @@ operations-service의 기존 스토어 라우트를 사용한다. 계약은 [스
 `GET /api/v1/admin/pages/{pageId}/versions`, `GET /api/v1/admin/pages/{pageId}/versions/{version}`,
 `POST /api/v1/admin/pages/{pageId}/publication`, `GET /api/v1/admin/pages/{pageId}/publications`,
 `POST /api/v1/admin/pages/{pageId}/publications/{version}/restoration`이다.
+페이지 이미지는 `POST /api/v1/admin/pages/{pageId}/image-uploads`(발급), `POST /api/v1/admin/pages/{pageId}/image-uploads/{uploadKey}/confirm`(확정),
+`GET /api/v1/admin/pages/{pageId}/assets/{assetId}`(비공개 미리보기)만 연다(#75). 발급·확정은 초안 쓰기와 다른 `admin-page-image-upload` 버킷으로 센다(`security-guide.md` §7-3).
 응답과 권한은 [페이지 문서 계약 (#74)](page-document-guide.md)을 따른다.
 
 방문 수집(상품 조회 · 페이지 조회 · 체류 시간 · 유입 경로)과 어드민 집계(상품 순위 · 방문 요약 · 유입 경로 · UTM) 소비 계약은 [방문 분석](visit-analytics.md)을 따른다 (#226 · #227).

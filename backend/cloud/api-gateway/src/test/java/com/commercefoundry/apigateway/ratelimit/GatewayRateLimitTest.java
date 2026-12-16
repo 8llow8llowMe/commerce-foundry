@@ -64,6 +64,9 @@ class GatewayRateLimitTest {
     private static final String PAGE_PUBLICATION = ADMIN_PAGE + "/publication";
     private static final String PAGE_PUBLICATIONS = ADMIN_PAGE + "/publications";
     private static final String PAGE_RESTORATION = PAGE_PUBLICATIONS + "/2/restoration";
+    private static final String PAGE_IMAGE_UPLOADS = ADMIN_PAGE + "/image-uploads";
+    private static final String PAGE_IMAGE_UPLOAD_CONFIRM = PAGE_IMAGE_UPLOADS + "/0b6f2c1e-5d1a-4c7e-9f3a-2b8d4e6f1a3c.webp/confirm";
+    private static final String PAGE_ASSET = ADMIN_PAGE + "/assets/7c9e6679-7425-40de-944b-e07fc1f90ae7";
     private static final Queue<String> UPSTREAM_PATHS = new ConcurrentLinkedQueue<>();
     private static final HttpServer UPSTREAM = startUpstream();
 
@@ -304,9 +307,10 @@ class GatewayRateLimitTest {
     @CsvSource({
         "POST, " + ADMIN_PAGES, "GET, " + ADMIN_PAGE, "PUT, " + ADMIN_PAGE,
         "GET, " + PAGE_VERSIONS, "GET, " + PAGE_VERSION, "GET, " + PAGE_PUBLICATIONS,
-        "POST, " + PAGE_PUBLICATION, "POST, " + PAGE_RESTORATION
+        "POST, " + PAGE_PUBLICATION, "POST, " + PAGE_RESTORATION,
+        "POST, " + PAGE_IMAGE_UPLOADS, "POST, " + PAGE_IMAGE_UPLOAD_CONFIRM, "GET, " + PAGE_ASSET
     })
-    @DisplayName("페이지 초안·이력·게시·복원은 익명과 고객 토큰을 하류 전송·계수 전에 거절한다")
+    @DisplayName("페이지 초안·이력·게시·복원·이미지 업로드·미리보기는 익명과 고객 토큰을 하류 전송·계수 전에 거절한다")
     void adminPageDraftsRejectAnonymousAndCustomer(String method, String path) {
         adminPageRequest(HttpMethod.valueOf(method), path, null, "{}")
             .expectStatus().isUnauthorized()
@@ -379,6 +383,75 @@ class GatewayRateLimitTest {
     }
 
     @Test
+    @DisplayName("관리자의 이미지 업로드 발급·확정은 운영자별 admin-page-image-upload 버킷으로 세고 초안 쓰기 버킷을 쓰지 않는다 (#75)")
+    void adminPageImageUploadUsesSeparateOperatorBucket() {
+        String admin = operatorToken(MemberRole.ADMIN);
+        adminPageRequest(HttpMethod.POST, PAGE_IMAGE_UPLOADS, admin, "{}").expectStatus().isOk();
+        adminPageRequest(HttpMethod.POST, PAGE_IMAGE_UPLOAD_CONFIRM, admin, "{}").expectStatus().isOk();
+        long otherOperatorId = TestTokens.MEMBER_ID + 1;
+        String otherOperator = TestTokens.issuer(Instant.now()).issueAccessToken(otherOperatorId, MemberRole.OWNER).tokenValue();
+        adminPageRequest(HttpMethod.POST, PAGE_IMAGE_UPLOADS, otherOperator, "{}").expectStatus().isOk();
+        adminPageRequest(HttpMethod.PUT, ADMIN_PAGE, admin, "{}").expectStatus().isOk();
+
+        assertThat(UPSTREAM_PATHS).containsExactly(PAGE_IMAGE_UPLOADS, PAGE_IMAGE_UPLOAD_CONFIRM, PAGE_IMAGE_UPLOADS, ADMIN_PAGE);
+        String bucket = "ADMIN_PAGE_IMAGE_UPLOAD:member:" + TestTokens.MEMBER_ID;
+        assertThat(rateLimiter.calls).containsExactly(
+            bucket, bucket, "ADMIN_PAGE_IMAGE_UPLOAD:member:" + otherOperatorId, "ADMIN_PAGE_DRAFT_WRITE:member:" + TestTokens.MEMBER_ID);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"POST, " + PAGE_IMAGE_UPLOADS, "POST, " + PAGE_IMAGE_UPLOAD_CONFIRM})
+    @DisplayName("이미지 업로드 한도 초과는 429 + GATEWAY_006 + Retry-After 이고 하류에 닿지 않으며, 초안 저장은 계속 하류로 간다 (#75)")
+    void adminPageImageUploadLimitDoesNotStarveDraftWrites(String method, String path) {
+        rateLimiter.deniedPolicy = RateLimitPolicy.ADMIN_PAGE_IMAGE_UPLOAD;
+        String admin = operatorToken(MemberRole.ADMIN);
+
+        adminPageRequest(HttpMethod.valueOf(method), path, admin, "{}")
+            .expectStatus().isEqualTo(429)
+            .expectHeader().valueEquals(HttpHeaders.RETRY_AFTER, "1")
+            .expectBody().jsonPath("$.dataHeader.resultCode").isEqualTo("GATEWAY_006");
+        adminPageRequest(HttpMethod.PUT, ADMIN_PAGE, admin, "{}").expectStatus().isOk();
+        adminPageRequest(HttpMethod.POST, PAGE_PUBLICATION, admin, "{}").expectStatus().isOk();
+
+        assertThat(UPSTREAM_PATHS).as("업로드는 끊기고 초안 저장 · 게시만 하류에 닿는다").containsExactly(ADMIN_PAGE, PAGE_PUBLICATION);
+    }
+
+    @Test
+    @DisplayName("초안 쓰기 한도가 다 차도 이미지 업로드 발급·확정은 하류로 간다 — 업로드가 초안 쓰기 버킷을 쓰지 않는다 (#75)")
+    void adminPageDraftWriteLimitDoesNotBlockImageUpload() {
+        rateLimiter.deniedPolicy = RateLimitPolicy.ADMIN_PAGE_DRAFT_WRITE;
+        String admin = operatorToken(MemberRole.ADMIN);
+
+        adminPageRequest(HttpMethod.POST, PAGE_IMAGE_UPLOADS, admin, "{}").expectStatus().isOk();
+        adminPageRequest(HttpMethod.POST, PAGE_IMAGE_UPLOAD_CONFIRM, admin, "{}").expectStatus().isOk();
+        adminPageRequest(HttpMethod.PUT, ADMIN_PAGE, admin, "{}").expectStatus().isEqualTo(429);
+
+        assertThat(UPSTREAM_PATHS).containsExactly(PAGE_IMAGE_UPLOADS, PAGE_IMAGE_UPLOAD_CONFIRM);
+    }
+
+    @Test
+    @DisplayName("이미지 미리보기 GET은 하류로 가고 어떤 버킷에서도 세지 않는다 (#75)")
+    void adminPageAssetPreviewIsNotCounted() {
+        rateLimiter.deny = true;
+
+        adminPageRequest(HttpMethod.GET, PAGE_ASSET, operatorToken(MemberRole.ADMIN), "{}").expectStatus().isOk();
+
+        assertThat(UPSTREAM_PATHS).containsExactly(PAGE_ASSET);
+        assertThat(rateLimiter.calls).isEmpty();
+    }
+
+    @Test
+    @DisplayName("이미지 업로드는 제한 저장소 장애 시 초안 쓰기와 같은 fail-open 을 따른다 (#75)")
+    void adminPageImageUploadLimiterFailureFailsOpen() {
+        rateLimiter.fail = true;
+
+        adminPageRequest(HttpMethod.POST, PAGE_IMAGE_UPLOAD_CONFIRM, operatorToken(MemberRole.ADMIN), "{}").expectStatus().isOk();
+
+        assertThat(UPSTREAM_PATHS).containsExactly(PAGE_IMAGE_UPLOAD_CONFIRM);
+        assertThat(rateLimiter.calls).containsExactly("ADMIN_PAGE_IMAGE_UPLOAD:member:" + TestTokens.MEMBER_ID);
+    }
+
+    @Test
     @DisplayName("익명 페이지 게시본 GET은 원래 경로로 하류에 전달되고 어드민 쓰기로 계수하지 않는다")
     void anonymousPublicPageReadRoutesToUpstream() {
         webTestClient.get().uri(PUBLIC_PAGE).exchange().expectStatus().isOk();
@@ -412,7 +485,10 @@ class GatewayRateLimitTest {
         "PUT, " + ADMIN_PAGE + "/", "GET, " + PAGE_PUBLICATION, "PUT, " + PAGE_PUBLICATION,
         "PUT, " + ADMIN_PAGE + "/restoration", "POST, " + PAGE_PUBLICATIONS, "GET, " + PAGE_RESTORATION,
         "POST, " + PAGE_VERSIONS, "PUT, " + PAGE_VERSION, "DELETE, " + PAGE_VERSION,
-        "GET, " + PAGE_VERSION + "/restoration"
+        "GET, " + PAGE_VERSION + "/restoration",
+        "GET, " + PAGE_IMAGE_UPLOADS, "PUT, " + PAGE_IMAGE_UPLOADS, "DELETE, " + PAGE_IMAGE_UPLOADS,
+        "GET, " + PAGE_IMAGE_UPLOAD_CONFIRM, "PUT, " + PAGE_IMAGE_UPLOAD_CONFIRM, "POST, " + PAGE_IMAGE_UPLOADS + "/",
+        "POST, " + PAGE_ASSET, "PUT, " + PAGE_ASSET, "DELETE, " + PAGE_ASSET, "GET, " + PAGE_ASSET + "/"
     })
     @DisplayName("명시된 메서드와 경로만 열린다")
     void otherPageDraftOperationsDoNotRoute(String method, String path) {

@@ -57,6 +57,9 @@ class GatewayRouteCoverageTest {
     private static final String ROUTE_TABLE_HEADING = "### 1-2. 서비스별 경로 소유";
     private static final Pattern BACKTICK_CODE = Pattern.compile("`([^`]+)`");
 
+    private static final String UPLOAD_KEY = "0b6f2c1e-5d1a-4c7e-9f3a-2b8d4e6f1a3c.webp";
+    private static final String ASSET_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+
     /** 경로 소유 표의 접두어마다 샘플 경로 하나 (고객 → 어드민 순). */
     private static final List<Sample> OWNED_SAMPLES = List.of(
         new Sample("/api/v1/auth/login", "auth-service"),
@@ -94,6 +97,10 @@ class GatewayRouteCoverageTest {
         new Sample(HttpMethod.POST, "/api/v1/admin/pages/1/publication", "product-service"),
         new Sample("/api/v1/admin/pages/1/publications", "product-service"),
         new Sample(HttpMethod.POST, "/api/v1/admin/pages/1/publications/2/restoration", "product-service"),
+        // 페이지 이미지 업로드 발급 · 확정(POST)과 비공개 미리보기(GET)만 연다 (#75)
+        new Sample(HttpMethod.POST, "/api/v1/admin/pages/1/image-uploads", "product-service"),
+        new Sample(HttpMethod.POST, "/api/v1/admin/pages/1/image-uploads/" + UPLOAD_KEY + "/confirm", "product-service"),
+        new Sample(HttpMethod.GET, "/api/v1/admin/pages/1/assets/" + ASSET_ID, "product-service"),
         new Sample("/api/v1/carts/items", "order-service"),
         new Sample("/api/v1/orders/quotes", "order-service"),
         new Sample("/api/v1/admin/orders/1/status", "order-service"),
@@ -226,6 +233,31 @@ class GatewayRouteCoverageTest {
         assertThat(matchingRouteIds(HttpMethod.POST, questions + "/1/result-download")).isEmpty();
         assertThat(matchingRouteIds("/api/v1/admin/assistant/findings")).isEmpty();
         assertThat(matchingRouteIds(HttpMethod.POST, "/api/v1/admin/assistant/findings")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("페이지 이미지 업로드 발급 · 확정은 POST, 미리보기는 GET 만 product-service 로 가고, 나머지 메서드 · 끝 슬래시 · 하위 경로는 라우트가 없다 (#75)")
+    void routesOnlyThePageImageUploadAndPreviewMethods() {
+        String uploads = "/api/v1/admin/pages/1/image-uploads";
+        String confirm = uploads + "/" + UPLOAD_KEY + "/confirm";
+        String asset = "/api/v1/admin/pages/1/assets/" + ASSET_ID;
+        assertThat(matchingRouteIds(HttpMethod.POST, uploads)).containsExactly("product-service");
+        assertThat(matchingRouteIds(HttpMethod.POST, confirm)).containsExactly("product-service");
+        assertThat(matchingRouteIds(HttpMethod.GET, asset)).containsExactly("product-service");
+
+        for (HttpMethod other : List.of(HttpMethod.GET, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE)) {
+            assertThat(matchingRouteIds(other, uploads)).as("%s %s", other, uploads).isEmpty();
+            assertThat(matchingRouteIds(other, confirm)).as("%s %s", other, confirm).isEmpty();
+        }
+        for (HttpMethod other : List.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE)) {
+            assertThat(matchingRouteIds(other, asset)).as("%s %s", other, asset).isEmpty();
+        }
+        assertThat(matchingRouteIds(HttpMethod.POST, uploads + "/")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, uploads + "/" + UPLOAD_KEY)).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, confirm + "/")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.GET, asset + "/")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.GET, "/api/v1/admin/pages/1/assets")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.GET, asset + "/download")).isEmpty();
     }
 
     /**
