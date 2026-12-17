@@ -11,12 +11,15 @@ import {
   ALL_HELD_ELSEWHERE_NOTICE,
   BATCH_CLOSED_NOTICE,
   BULK_CLOSED_NOTICE,
+  BULK_RETRY_CLOSED_NOTICE,
   CLOSE_CONFLICT_NOTICE,
   CLOSE_UNKNOWN_NOTICE,
   CREATE_RACE_NOTICE,
   HOLDINGS_FAILED,
   HOLDINGS_RETRY,
+  HOLDINGS_SESSION_EXPIRED,
   NO_OPEN_HOLDING,
+  NOT_HOLDING_NOTICE,
 } from '@/lib/picking/workbench';
 import { PickingBatchPanel } from './PickingBatchPanel';
 import { PickingWorkbench } from './PickingWorkbench';
@@ -53,6 +56,8 @@ function route(options: {
   bulk?: () => BulkCheckResponse;
   held?: Record<string, string | null>;
   holdingsFail?: boolean;
+  /** 담긴 묶음 조회 실패의 오류 — 없으면 503 */
+  holdingsError?: ApiError;
 }) {
   apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
     if (path === BATCH_PATH && !init?.method) return options.detail();
@@ -69,7 +74,8 @@ function route(options: {
       return options.bulk();
     }
     if (path.startsWith(HOLDINGS_PREFIX)) {
-      if (options.holdingsFail) throw new ApiError('unavailable', 503, null, null);
+      if (options.holdingsFail)
+        throw options.holdingsError ?? new ApiError('unavailable', 503, null, null);
       const orderIds = path.slice(HOLDINGS_PREFIX.length).split(',');
       return {
         holdings: orderIds.map((orderId) => ({
@@ -247,6 +253,10 @@ describe('출고 묶음 닫기', () => {
     expect(host.textContent).toContain('피킹 목록');
     expect(host.textContent).toContain('주문별 포장 검수');
     expect(detailReads()).toBe(1);
+    // 묶음이 열린 채라 초점을 다시 켜진 닫기 버튼으로 되돌린다
+    const closeButton = button('출고 묶음 닫기')!;
+    expect(closeButton.disabled).toBe(false);
+    expect(document.activeElement).toBe(closeButton);
   });
 
   it('미검수 · 실패 주문이 남아 있으면 확인 대화상자에 경고 한 줄을 보이고 설명으로 읽히게 한다', async () => {
@@ -366,6 +376,168 @@ describe('일괄 검수', () => {
     expect(calls(HOLDINGS_PREFIX)).toHaveLength(3);
     expect(host.querySelector('a[href="/picking/12"]')).not.toBeNull();
   });
+
+  /** 주문 1 충돌(다시 보내기 대상)로 끝나는 일괄 검수 — 다시 보내기 전 상세(세 번째 읽기)를 `third` 로 바꾼다 */
+  const conflictThen = (third: () => PickingBatch, retry?: () => BulkCheckResponse) => {
+    let reads = 0;
+    let bulks = 0;
+    route({
+      detail: () => (++reads >= 3 ? third() : pickingBatch()),
+      bulk: () => {
+        bulks += 1;
+        if (bulks > 1 && retry) return retry();
+        return {
+          batchId: '9',
+          results: [
+            {
+              orderId: '1',
+              successful: false,
+              retryable: true,
+              reason: { code: 'DELIVERY_037', name: '다시 시도', description: '' },
+            },
+          ],
+        };
+      },
+    });
+  };
+
+  it('다시 보내기 전에 읽은 상세가 그사이 닫혔으면 보내지 않고 닫힌 묶음으로 보인다', async () => {
+    conflictThen(() => closedBatch());
+    await render(true);
+    await typeFirstCount('2');
+    await click(button('수량 넣은 주문 모두 검수')!);
+    await click(button('저장이 겹친 1건만 다시 보내기')!);
+    expect(calls(BULK_CHECK_PATH)).toHaveLength(1);
+    expect(detailReads()).toBe(3);
+    expect(host.textContent).toContain(BULK_RETRY_CLOSED_NOTICE);
+    expect(host.textContent).toContain('닫힌 출고 묶음');
+    expect(button('저장이 겹친 1건만 다시 보내기')).toBeUndefined();
+  });
+
+  it('다시 보내기 전에 읽은 상세에서 밀린 주문은 빼고, 남는 게 없으면 보내지 않고 담긴 묶음을 읽는다', async () => {
+    const base = pickingBatch();
+    conflictThen(() => ({
+      ...base,
+      orders: base.orders.map((order) =>
+        order.orderId === '1' ? { ...order, holding: false } : order,
+      ),
+    }));
+    await render(true);
+    await typeFirstCount('2');
+    await click(button('수량 넣은 주문 모두 검수')!);
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(0);
+    await click(button('저장이 겹친 1건만 다시 보내기')!);
+    expect(calls(BULK_CHECK_PATH)).toHaveLength(1);
+    // 미룬 담긴 묶음 읽기는 보내지 않았으니 여기서 한 번
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(1);
+    expect(host.textContent).toContain('이 묶음에서는 검수할 수 없습니다');
+  });
+
+  it('다시 보내기가 400 으로 거절돼 상세를 다시 읽지 않으면 미룬 담긴 묶음 읽기를 한 번 한다', async () => {
+    const withExcluded = () =>
+      pickingBatch({
+        exclusions: [
+          {
+            orderId: '5',
+            reason: { code: 'IN_ANOTHER_BATCH', name: '다른 출고 묶음에 있음', description: '' },
+          },
+        ],
+      });
+    let reads = 0;
+    let bulks = 0;
+    route({
+      detail: () => {
+        reads += 1;
+        return withExcluded();
+      },
+      bulk: () => {
+        bulks += 1;
+        if (bulks > 1)
+          throw new ApiError('validation', 400, 'DELIVERY_152', '검수 수량이 잘못됐습니다');
+        return {
+          batchId: '9',
+          results: [
+            {
+              orderId: '1',
+              successful: false,
+              retryable: true,
+              reason: { code: 'DELIVERY_037', name: '다시 시도', description: '' },
+            },
+          ],
+        };
+      },
+      held: { '5': '12' },
+    });
+    await render(true);
+    await typeFirstCount('2');
+    await click(button('수량 넣은 주문 모두 검수')!);
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(2);
+    await click(button('저장이 겹친 1건만 다시 보내기')!);
+    expect(calls(BULK_CHECK_PATH)).toHaveLength(2);
+    expect(reads).toBe(3);
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(3);
+  });
+});
+
+describe('밀린 주문(holding=false)', () => {
+  it('단건 검수 409 044 면 안내와 함께 상세를 다시 읽고, 입력해 둔 수량이 있어도 일괄 검수에서 뺀다', async () => {
+    const base = pickingBatch();
+    const third = {
+      orderId: '4',
+      status: 'PREPARING',
+      countryCode: 'KR',
+      holding: true,
+      checked: false,
+      quantities: [{ skuId: '11', quantity: 1 }],
+    };
+    let displaced = false;
+    route({
+      detail: () => ({
+        ...base,
+        orders: [...base.orders, third].map((order) =>
+          displaced && order.orderId === '1' ? { ...order, holding: false } : order,
+        ),
+      }),
+      check: () => {
+        displaced = true;
+        throw new ApiError('conflict', 409, 'DELIVERY_044', '점유 아님');
+      },
+      bulk: () => ({
+        batchId: '9',
+        results: [
+          {
+            orderId: '4',
+            successful: true,
+            retryable: false,
+            reason: { code: 'NONE', name: '성공', description: '' },
+          },
+        ],
+      }),
+      held: { '1': '12' },
+    });
+    await render(true);
+    // 주문 1 · 주문 4 둘 다 수량을 넣는다
+    const inputs = [...host.querySelectorAll<HTMLInputElement>('input')];
+    expect(inputs).toHaveLength(2);
+    for (const input of inputs)
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, '1');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+
+    await click(button('이 주문 검수')!);
+    expect(calls(ORDER_CHECK_PATH)).toHaveLength(1);
+    expect(host.textContent).toContain(NOT_HOLDING_NOTICE);
+    expect(detailReads()).toBe(2);
+    expect(host.textContent).toContain('이 묶음에서는 검수할 수 없습니다');
+    expect(host.querySelector('a[href="/picking/12"]')).not.toBeNull();
+
+    await click(button('수량 넣은 주문 모두 검수')!);
+    const [[, init]] = calls(BULK_CHECK_PATH) as [
+      [string, { json: { items: { orderId: string }[] } }],
+    ];
+    expect(init.json.items.map((item) => item.orderId)).toEqual(['4']);
+  });
 });
 
 describe('닫힌 묶음 · 점유 표시', () => {
@@ -430,6 +602,27 @@ describe('닫힌 묶음 · 점유 표시', () => {
     expect(host.textContent).toContain('다른 출고 묶음에 있음');
     expect(host.textContent).toContain(HOLDINGS_FAILED);
     expect(host.querySelector('a[href^="/picking/"]')).toBeNull();
+  });
+
+  it('담긴 묶음 조회가 401 이면 로그인 화면으로 보내지 않고 다시 로그인한 뒤 "다시 확인" 하라고 안내한다', async () => {
+    route({
+      detail: () =>
+        pickingBatch({
+          exclusions: [
+            {
+              orderId: '5',
+              reason: { code: 'IN_ANOTHER_BATCH', name: '다른 출고 묶음에 있음', description: '' },
+            },
+          ],
+        }),
+      holdingsFail: true,
+      holdingsError: new ApiError('unauthorized', 401, null, null),
+    });
+    await render(true);
+    expect(host.textContent).toContain(HOLDINGS_SESSION_EXPIRED);
+    expect(host.textContent).toContain('로그인이 만료되어');
+    expect(button(HOLDINGS_RETRY)).toBeDefined();
+    expect(host.textContent).toContain('주문별 포장 검수');
   });
 
   it('담긴 묶음 조회 실패 뒤 "다시 확인" 은 담긴 묶음만 한 번 다시 읽고(여러 행을 눌러도) 읽는 동안 확인 중으로 보인다', async () => {

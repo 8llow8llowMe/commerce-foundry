@@ -14,14 +14,14 @@ import {
   type PickingBatch,
   type PickingHoldings,
 } from '@/lib/picking/types';
-import { createFailure } from '@/lib/picking/workbench';
+import { createFailure, holdingsSessionExpired } from '@/lib/picking/workbench';
 import { HeldBatchLink, type HeldBatch } from './HeldBatchLink';
 
 /** 409 `DELIVERY_041` 뒤 담긴 묶음 조회 — 읽는 중 · 주문별 담긴 열린 묶음 · 조회 실패 */
 type HeldOrders =
   | { kind: 'loading' }
   | { kind: 'ok'; rows: { orderId: string; held: HeldBatch }[] }
-  | { kind: 'failed' };
+  | { kind: 'failed'; expired: boolean };
 
 type Outcome = { key: string; error: string; held: HeldOrders | null };
 
@@ -163,7 +163,7 @@ async function heldOrdersOf(orderIds: readonly string[]): Promise<HeldOrders> {
         held: { kind: 'ok', batchId: holding.batchId },
       })),
     };
-  } catch {
-    return { kind: 'failed' };
+  } catch (cause) {
+    return { kind: 'failed', expired: holdingsSessionExpired(cause) };
   }
 }

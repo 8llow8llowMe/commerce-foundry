@@ -16,6 +16,7 @@ import {
   closeFailure,
   CREATE_RACE_NOTICE,
   holdingsByOrder,
+  holdingsSessionExpired,
   holdingTargetsOf,
   isClosed,
   isDisplaced,
@@ -184,6 +185,26 @@ describe('닫힘 · 점유(#742)', () => {
         ],
       }),
     ).toEqual({ '2': '7', '3': null });
+  });
+
+  it('같은 주문이 또 오면 처음 항목이 이긴다 — 처음이 null 이어도 덮어쓰지 않는다', () => {
+    expect(
+      holdingsByOrder({
+        holdings: [
+          { orderId: '3', batchId: null },
+          { orderId: '3', batchId: '8' },
+          { orderId: '2', batchId: '7' },
+          { orderId: '2', batchId: '9' },
+        ],
+      }),
+    ).toEqual({ '2': '7', '3': null });
+  });
+
+  it('담긴 묶음 조회 실패가 401 이면 세션 만료로 가른다', () => {
+    expect(holdingsSessionExpired(new ApiError('unauthorized', 401, null, null))).toBe(true);
+    expect(holdingsSessionExpired(new ApiError('forbidden', 403, null, null))).toBe(false);
+    expect(holdingsSessionExpired(new ApiError('unavailable', 503, null, null))).toBe(false);
+    expect(holdingsSessionExpired(new Error('network'))).toBe(false);
   });
 
   it('경로 — 담긴 묶음은 쉼표로 잇고, 닫기는 묶음 아래 closure', () => {

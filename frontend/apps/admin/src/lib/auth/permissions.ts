@@ -94,7 +94,8 @@ export function canManageInventory(role: OperatorRole | null): boolean | null {
  */
 export function canManageFulfillment(role: OperatorRole | null): boolean | null {
   if (role === null) return null;
-  return role !== 'STAFF';
+  // 허용 목록 — 역할이 늘어도 기본으로 버튼이 보이지 않게
+  return role === 'ADMIN' || role === 'OWNER' || role === 'MANAGER';
 }
 
 /**
