@@ -290,6 +290,14 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
 이관 사유 `handoffReason` 은 진입 경로 3종(`CUSTOMER_REQUEST` · `AI_DECISION` · `AI_FAILURE`)으로 고정한다. 고객 · 비회원은 CUSTOMER_REQUEST,
 시스템은 AI_* 만 쓴다. AI 세부 사유는 #222-D 범위다. 사유와 요청 시각은 둘 다 있거나 둘 다 없다(도메인 + `ck_support_conversation_handoff`). 취소하면 둘 다 비운다.
 
+FAQ 판정 AI 호출이 예외로 끝나면(타임아웃 · 공급자 오류 · 거절 · 응답 형식 오류 · 입력 · 마스킹 실패 · 사용량 원장 장애 등) SYSTEM · `AI_FAILURE` 로
+WAITING_AGENT 에 넣는다(#471). 새 트랜잭션에서 대화를 다시 잠그고, 이 턴이 아직 현재일 때만 이관한다 — AI_ACTIVE 이고 이 고객 메시지가 마지막이며 버전이 같다.
+상담원이 이미 받았거나 새 메시지가 왔으면 아무것도 바꾸지 않는다. 운영자 사용 한도 초과(`AiException` `BUDGET_EXCEEDED`)는 한도가 풀릴 때까지
+모든 FAQ 턴이 상담원 큐로 몰리지 않도록 이관하지 않고 고정 안내를 준다. 비회원 대화는 `store.support.guest-handoff=true` 일 때만 이관하고 아니면 고정 안내다.
+판정이 '답하지 않음'을 정상 반환한 경우와 저장 단계의 DB 예외는 AI 장애가 아니므로 고정 안내다. 이관 자체가 실패하면 롤백하고 고정 안내를 준다.
+이관한 턴의 응답에는 `faqAnswer` · `faqNotice` 가 없고 상태 변화는 WebSocket 상태 프레임으로 전한다(AI_DECISION 이관과 같은 모양).
+`support.faq-answer.decision-failure-handoff=false`(`SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED`)면 모든 실패에 고정 안내만 준다. 기본은 켜짐이다.
+
 ### 전이 기록
 
 `support_conversation_event` 는 추가만 한다. 전이 저장과 같은 트랜잭션에 쓰므로 기록 INSERT 가 실패하면 전이도 롤백된다.

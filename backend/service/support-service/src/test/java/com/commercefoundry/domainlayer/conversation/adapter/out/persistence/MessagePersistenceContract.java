@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -49,6 +50,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAct
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationChannel;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
@@ -72,6 +74,7 @@ import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeRevision;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeStatus;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeType;
 import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
+import com.commercefoundry.global.properties.SupportFaqAnswerProperties;
 import com.commercefoundry.global.properties.SupportStoreProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import jakarta.persistence.EntityManager;
@@ -143,6 +146,7 @@ abstract class MessagePersistenceContract {
         @Bean SnowflakeIdGenerator messageIds() { return new SnowflakeIdGenerator(1, 1); }
         @Bean Clock messageClock() { return mock(Clock.class); }
         @Bean SupportStoreProperties messageStore() { return new SupportStoreProperties(false); }
+        @Bean SupportFaqAnswerProperties messageFaqAnswer() { return new SupportFaqAnswerProperties(true); }
     }
 
     @BeforeEach
@@ -506,6 +510,7 @@ abstract class MessagePersistenceContract {
         verifyNoMoreInteractions(model);
     }
 
+    /** 운영자가 정한 사용 한도 초과는 AI 장애 이관 대상이 아니다 — 고정 안내만 주고 같은 키 재생은 다시 예약하지 않는다. */
     @Test
     void budgetFailureUsesAFixedNoticeAndSameKeyCannotReserveAgain() {
         long id = conversations.createForMember(11, ConversationLocale.KO).id();
@@ -522,6 +527,80 @@ abstract class MessagePersistenceContract {
         assertThat(repeated.faqNotice()).isNull();
         verify(model).permitsAnswer(id, Long.parseLong(initial.id()), "소재는 무엇인가요?");
         verifyNoMoreInteractions(model);
+        assertThat(messageRepository.count()).isEqualTo(1);
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(handoffEvents);
+    }
+
+    /** 판정 AI 장애(#471)는 같은 턴이 여전히 최신이면 SYSTEM · AI_FAILURE 이관과 상태 프레임 한 번으로 끝난다. 같은 키 재생은 다시 판정하지 않는다. */
+    @Test
+    void decisionFailureHandsOffOnceAndSameKeyCannotDecideAgain() {
+        long id = conversations.createForMember(11, ConversationLocale.KO).id();
+        publishFaq(KnowledgeLocale.KO, "소재는 무엇인가요?", "면 소재입니다.");
+        when(model.permitsAnswer(eq(id), anyLong(), eq("소재는 무엇인가요?")))
+            .thenThrow(new AiException(AiException.Reason.UNAVAILABLE, "synthetic-error-marker"));
+
+        var initial = web.appendWithFaq(id, 11L, null, KEY, "소재는 무엇인가요?", true);
+        assertThat(initial.faqAnswer()).isNull();
+        assertThat(initial.faqNotice()).isNull();
+        var repeated = web.appendWithFaq(id, 11L, null, KEY, "소재는 무엇인가요?", true);
+        assertThat(repeated.id()).isEqualTo(initial.id());
+        assertThat(repeated.faqAnswer()).isNull();
+        assertThat(repeated.faqNotice()).isNull();
+        verify(model).permitsAnswer(id, Long.parseLong(initial.id()), "소재는 무엇인가요?");
+        verifyNoMoreInteractions(model);
+        assertThat(messageRepository.count()).isEqualTo(1);
+        var conversation = repository.findById(id).orElseThrow();
+        assertThat(conversation.getStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+        assertThat(conversation.getHandoffReason()).isEqualTo(HandoffReason.AI_FAILURE);
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(id)).singleElement().satisfies(event -> {
+            assertThat(event.getActorType()).isEqualTo(ConversationActorType.SYSTEM);
+            assertThat(event.getReason()).isEqualTo(HandoffReason.AI_FAILURE);
+            assertThat(event.getToStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
+        });
+        verify(handoffEvents).handoffRequested(anyLong(), any());
+        verify(streams).publishAfterCommit(ConversationStreamEvent.statusChanged(id, ConversationStatus.WAITING_AGENT, 1));
+    }
+
+    /** 비회원 이관이 꺼진 쇼핑몰이면 판정 장애에도 비회원 대화는 이관하지 않고 고정 안내만 받는다. */
+    @Test
+    void guestDecisionFailureKeepsTheFixedNoticeWhenGuestHandoffIsDisabled() {
+        var guest = guests.issue();
+        long id = conversations.createForGuest(guest.token(), ConversationLocale.KO).id();
+        publishFaq(KnowledgeLocale.KO, "소재는 무엇인가요?", "면 소재입니다.");
+        when(model.permitsAnswer(eq(id), anyLong(), eq("소재는 무엇인가요?")))
+            .thenThrow(new AiException(AiException.Reason.UNAVAILABLE, "synthetic-error-marker"));
+
+        var result = web.appendWithFaq(id, null, guest.token(), KEY, "소재는 무엇인가요?", true);
+
+        assertThat(result.faqAnswer()).isNull();
+        assertThat(result.faqNotice()).contains("상담 안내").doesNotContain("synthetic-error-marker");
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(handoffEvents);
+    }
+
+    /** 판정 중 상담원이 받았으면 판정 장애 이관 펜스를 넘지 못한다 — 상태 · 이벤트 · 안내 모두 그대로다. */
+    @Test
+    void decisionFailureAfterAgentAcceptanceChangesNothing() {
+        long id = conversations.createForMember(11, ConversationLocale.KO).id();
+        publishFaq(KnowledgeLocale.KO, "소재는 무엇인가요?", "면 소재입니다.");
+        when(model.permitsAnswer(eq(id), anyLong(), eq("소재는 무엇인가요?"))).thenAnswer(call -> {
+            requestHandoff(id, 11);
+            tx.executeWithoutResult(status -> accept(id));
+            throw new AiException(AiException.Reason.UNAVAILABLE, "synthetic-error-marker");
+        });
+
+        var result = web.appendWithFaq(id, 11L, null, KEY, "소재는 무엇인가요?", true);
+
+        assertThat(result.faqAnswer()).isNull();
+        assertThat(result.faqNotice()).isNull();
+        var conversation = repository.findById(id).orElseThrow();
+        assertThat(conversation.getStatus()).isEqualTo(ConversationStatus.HUMAN_ACTIVE);
+        assertThat(conversation.getHandoffReason()).isEqualTo(HandoffReason.CUSTOMER_REQUEST);
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(id)).noneMatch(event -> event.getReason() == HandoffReason.AI_FAILURE);
+        verifyNoInteractions(handoffEvents);
         assertThat(messageRepository.count()).isEqualTo(1);
     }
 

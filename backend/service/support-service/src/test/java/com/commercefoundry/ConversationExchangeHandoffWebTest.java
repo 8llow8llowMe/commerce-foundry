@@ -14,6 +14,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.commercefoundry.ai.client.AiException;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationHandoffRequestedMessage;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient;
@@ -31,6 +32,7 @@ import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeType;
 import com.commercefoundry.global.messaging.OutboxRepository;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
@@ -158,7 +160,7 @@ class ConversationExchangeHandoffWebTest {
             .andExpect(jsonPath("$.dataBody.events[0].kind.code").value("HANDOFF_REQUESTED"))
             .andExpect(jsonPath("$.dataBody.events[0].actorType.code").value("SYSTEM"))
             .andExpect(jsonPath("$.dataBody.events[0].reason.code").value("AI_DECISION"));
-        assertSingleSystemHandoffNotice(conversationId, question);
+        assertSingleSystemHandoffNotice(conversationId, "AI_DECISION", question);
     }
 
     /** 비회원 상담원 연결이 켜진 쇼핑몰에서도 환불 승인 요청은 자동 답변 없이 대기열과 운영자 알림 대상에 한 번만 오른다. */
@@ -201,17 +203,60 @@ class ConversationExchangeHandoffWebTest {
             .andExpect(jsonPath("$.dataBody.events[0].kind.code").value("HANDOFF_REQUESTED"))
             .andExpect(jsonPath("$.dataBody.events[0].actorType.code").value("SYSTEM"))
             .andExpect(jsonPath("$.dataBody.events[0].reason.code").value("AI_DECISION"));
-        assertSingleSystemHandoffNotice(conversationId, question, guest.token());
+        assertSingleSystemHandoffNotice(conversationId, "AI_DECISION", question, guest.token());
+    }
+
+    /** FAQ 판정 AI 장애(#471): 회원과(비회원 이관이 켜진 쇼핑몰의) 비회원 모두 안내 문구 없이 SYSTEM · AI_FAILURE 로 대기열에 한 번 오른다. */
+    @ParameterizedTest
+    @CsvSource({
+        "true, KO, 6, 린넨 원단은 세탁하면 줄어드나요?",
+        "false, EN, 0, Does brushed cotton shrink after washing?"
+    })
+    void faqDecisionFailureEntersTheWaitingQueueAsAiFailure(boolean member, ConversationLocale locale, long memberOffset, String question)
+        throws Exception {
+        publishExactFaq(locale, question);
+        when(faqDecision.permitsAnswer(anyLong(), anyLong(), anyString()))
+            .thenThrow(new AiException(AiException.Reason.UNAVAILABLE, "synthetic-private-upstream-detail"));
+        long memberId = TestTokens.MEMBER_ID + memberOffset;
+        var guest = member ? null : guests.issue();
+        long conversationId = member ? conversations.createForMember(memberId, locale).id() : conversations.createForGuest(guest.token(), locale).id();
+        String key = UUID.randomUUID().toString();
+
+        var sent = member ? send(conversationId, bearer(memberId, MemberRole.CUSTOMER), key, question)
+            : sendAsGuest(conversationId, guest.token(), key, question);
+        String body = sent.andExpect(jsonPath("$.dataBody.authorType").value("CUSTOMER"))
+            .andExpect(jsonPath("$.dataBody.seq").value(1))
+            .andExpect(jsonPath("$.dataBody.faqAnswer").doesNotHaveJsonPath())
+            .andExpect(jsonPath("$.dataBody.faqNotice").doesNotHaveJsonPath())
+            .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body).doesNotContain("synthetic-private-upstream-detail", "UNAVAILABLE");
+        verify(faqDecision).permitsAnswer(anyLong(), anyLong(), anyString());
+        verifyNoMoreInteractions(faqDecision);
+
+        mvc.perform(get(ADMIN + "/{id}", conversationId).header("Authorization", bearer(MANAGER_ID, MemberRole.MANAGER)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.conversation.status.code").value("WAITING_AGENT"))
+            .andExpect(jsonPath("$.dataBody.conversation.customerType.code").value(member ? "CUSTOMER" : "GUEST"))
+            .andExpect(jsonPath("$.dataBody.conversation.handoffReason.code").value("AI_FAILURE"))
+            .andExpect(jsonPath("$.dataBody.events").value(hasSize(1)))
+            .andExpect(jsonPath("$.dataBody.events[0].kind.code").value("HANDOFF_REQUESTED"))
+            .andExpect(jsonPath("$.dataBody.events[0].actorType.code").value("SYSTEM"))
+            .andExpect(jsonPath("$.dataBody.events[0].reason.code").value("AI_FAILURE"));
+        if (member) {
+            assertSingleSystemHandoffNotice(conversationId, "AI_FAILURE", question);
+        } else {
+            assertSingleSystemHandoffNotice(conversationId, "AI_FAILURE", question, guest.token());
+        }
     }
 
     /** 운영자 알림(CS_HANDOFF)의 원천인 이관 이벤트는 한 건이고, 고객 문구 · 비회원 토큰을 싣지 않는다. */
-    private void assertSingleSystemHandoffNotice(long conversationId, String... excluded) {
+    private void assertSingleSystemHandoffNotice(long conversationId, String reason, String... excluded) {
         var rows = outbox.findAll().stream().filter(row -> row.getAggregateId().equals(Long.toString(conversationId))).toList();
         assertThat(rows).singleElement().satisfies(row -> {
             assertThat(row.getEventType()).isEqualTo(ConversationHandoffRequestedMessage.EVENT_TYPE);
             var payload = JSON.readTree(row.getPayload()).path("payload");
             assertThat(payload.path("conversationId").asString()).isEqualTo(Long.toString(conversationId));
-            assertThat(payload.path("reason").asString()).isEqualTo("AI_DECISION");
+            assertThat(payload.path("reason").asString()).isEqualTo(reason);
             assertThat(payload.path("requestedBy").asString()).isEqualTo("SYSTEM");
             assertThat(row.getPayload()).doesNotContain(excluded);
         });

@@ -1,6 +1,7 @@
 package com.commercefoundry.global.config;
 
 import com.commercefoundry.common.config.SwaggerPropertiesConfig;
+import com.commercefoundry.global.properties.SupportFaqAnswerProperties;
 import com.commercefoundry.global.properties.SupportRecontactMetricsProperties;
 import com.commercefoundry.global.properties.SupportStoreProperties;
 import com.commercefoundry.messaging.config.MessagingPropertiesConfig;
@@ -12,7 +13,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 
 @Configuration
-@EnableConfigurationProperties({SupportStoreProperties.class, SupportRecontactMetricsProperties.class})
+@EnableConfigurationProperties({SupportStoreProperties.class, SupportRecontactMetricsProperties.class, SupportFaqAnswerProperties.class})
 @Import({
     InternalTokenPropertiesConfig.class,
     JwtVerificationPropertiesConfig.class,

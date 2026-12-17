@@ -48,7 +48,12 @@ public class ConversationHandoffProcessor {
         return request(lockForGuest(id, guest), ConversationActorType.GUEST);
     }
 
-    /** 호출자가 잠근 회원 대화에서 자동 답변을 마칠 수 없을 때의 시스템 이관. */
+    /** 자동 답변 장애 이관을 받을 수 있는 대화인지. 비회원은 비회원 이관이 켜진 쇼핑몰만 — {@link #requestForInquiry} 와 같은 기준이다. */
+    public boolean acceptsAutomationFailure(Conversation conversation) {
+        return conversation.guestSessionId() == null || store.guestHandoff();
+    }
+
+    /** 호출자가 잠근 대화에서 자동 답변을 마칠 수 없을 때의 시스템 이관. 비회원 대화면 호출자가 {@link #acceptsAutomationFailure} 를 먼저 확인한다. */
     public ConversationInfo requestForAutomationFailure(Conversation conversation) {
         return apply(conversation, current -> current.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_FAILURE, clock.instant()));
     }
