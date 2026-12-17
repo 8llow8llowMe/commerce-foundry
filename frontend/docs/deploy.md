@@ -70,6 +70,7 @@ standalone 의 `node_modules` 에는 `sharp`(이미지 최적화) 네이티브 �
 | `ADMIN_ORIGIN` | storefront | O | `:-` | 메인 전시 미리보기(#71)를 iframe 으로 여는 어드민 origin. proxy · 미리보기 화면이 읽어 빌드 · 실행에 같은 값. 비면 운영에서는 미리보기를 닫는다(`frame-ancestors 'none'`) |
 | `STOREFRONT_ORIGIN` | admin | - | `:-` | 미리보기가 여는 스토어프론트 origin(요청 시점에 읽어 빌드에는 쓰지 않는다). 비면 운영에서는 미리보기 버튼이 없다 |
 | `ADMIN_LEGAL_DRAFT_GENERATION_ENABLED` | admin | - | `:-false` | `true`에서만 대표 권한에 법률 문서 AI 초안 화면을 표시한다(#572). 운영 생성에는 백엔드의 `OPERATIONS_LEGAL_DRAFT_GENERATION_ENABLED`와 `AI_ENABLED`도 필요하다. 각 서비스 재시작으로 반영하며 수동 작성·게시는 기존대로 동작한다 |
+| `ADMIN_PAGE_IMAGE_BLOCK_ENABLED` | admin | - | `:-false` | 정확히 `true`일 때만 페이지 편집기(`/displays/pages/{pageId}`)에 이미지 블록 추가 · 교체 · 장식 여부 · 국문 · 영문 대체 텍스트 편집을 보인다(#75 FE-2). 꺼져 있어도 스키마 2 문서 열기 · 이미지 미리보기는 동작하고 이미지는 읽기 전용 정보로 보인다. 저장 · 게시는 product-service 스키마 2 쓰기 게이트(`PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED`)가 따로 정하므로 게이트를 연 환경에서만 켠다 — 게이트가 닫힌 채 켜면 업로드는 되지만 저장이 400 `PAGE_DOCUMENT_105`다. 끌 때는 재시작만 하면 되고 저장된 이미지 블록은 그대로 읽힌다 |
 | `VISIT_ANALYTICS_ENABLED` | storefront | - | `:-false` | 방문 분석 수집(#227) — 동의 배너 · 푸터 "방문 분석 설정" · 상품 조회 전송 · BFF 수집 경로. **정확히 `true` 일 때만 켜고 그 밖은 꺼짐**(기본 꺼짐). 서버가 요청 시점에 쓰는 런타임 키라 다시 빌드하지 않고 재시작으로 켜고 끈다. BE `visit-analytics.enabled` 와 짝이며, 켜기 전에 개인정보처리방침의 방문 분석 항목과 운영 동의 · 보존 정책을 확인한다(`architecture.md` §12) |
 | `GATEWAY_URL` | 둘 다 | O | **`:?` 필수** | `http://commerce-api-gateway-<env>:8000` (같은 네트워크의 게이트웨이 컨테이너 이름, §3) |
 | `CLIENT_IP_HEADER` | 둘 다 | - | `:-` | 앞단 구성에 맞춘다(§8). 비면 앱 기본값 `x-real-ip` |

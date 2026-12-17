@@ -23,6 +23,8 @@ x-admin-environment: &admin_environment
   STOREFRONT_ORIGIN: ${STOREFRONT_ORIGIN:-}
   # 법률 문서 AI 초안 UI(#572) — 운영 서비스의 생성 허용과 별도인 표시 플래그
   ADMIN_LEGAL_DRAFT_GENERATION_ENABLED: ${ADMIN_LEGAL_DRAFT_GENERATION_ENABLED:-false}
+  # 페이지 편집기 이미지 블록 편집 UI(#75 FE-2) — BE 스키마 2 쓰기 게이트와 같이 켠다
+  ADMIN_PAGE_IMAGE_BLOCK_ENABLED: ${ADMIN_PAGE_IMAGE_BLOCK_ENABLED:-false}
 
 x-logging: &default_logging
   driver: json-file
