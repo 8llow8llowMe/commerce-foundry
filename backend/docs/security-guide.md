@@ -769,6 +769,7 @@ security-core 의 아래 클래스는 서블릿 의존이 없다. 게이트웨�
   페이지 이미지 업로드 발급·확정(#75)은 운영자 ID의 `admin-page-image-upload` 버킷으로 따로 센다 — 이미지 한 장이 발급 + 확정 쓰기 2회라
   초안 버킷(분당 12회 · 순간 5회)을 같이 쓰면 연달아 세 장만 올려도 429 가 나고 초안 저장 · 게시까지 막힌다. 한도는 `gateway.rate-limit.admin-page-image-upload`로 조정한다.
   이미지 미리보기 `GET /api/v1/admin/pages/{pageId}/assets/{assetId}`는 조회라 세지 않는다 — 동시 미리보기 상한은 product-service 가 정한다.
+  게시 이미지의 익명 조회 `GET /api/v1/pages/{slug}/assets/{assetId}`(#75)도 세지 않는다 — 동시 읽기 · 메모리 상한(바이트 가중 80 MiB, 대기자 64)은 product-service 가 정하고, 정책 밖 전역 익명 폭주는 #135 결정대로 LB 몫이다(§7-4).
 - **비로그인 IP 계수는 `gateway.client-ip.enabled` 로 켜고, 기본은 꺼짐이다.** 끄면 토큰 없는 요청은 세지 않는다(IP 해석 · 해시도 하지 않는다 — #89 이전과 같다).
   - **꺼 둔 이유는 BFF 송신 주소를 신뢰 프록시로 등록하기 전에는 공용 버킷이 생기기 때문이다.** 브라우저는 게이트웨이를 직접 부르지 않고 Next BFF 를 거친다.
     BFF 는 앞단이 정한 클라이언트 IP 한 값을 게이트웨이행 `X-Forwarded-For` 로 덮어쓴다(#134, `frontend/packages/api-client/src/server/proxy.ts`).

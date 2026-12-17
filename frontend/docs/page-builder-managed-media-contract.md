@@ -9,6 +9,9 @@
 > 익명 이미지 응답은 `Cache-Control: public, max-age=300`이고 CDN 퍼지 연동은 만들지 않는다(회수 목표 5분).
 > 서버 계약은 [페이지 문서 가이드의 스키마 2](../../backend/docs/page-document-guide.md#문서-스키마-2-75)와
 > [이미지 업로드·미리보기 API](../../backend/docs/page-document-guide.md#관리자-이미지-업로드와-미리보기-api)를 따른다.
+> 익명 공개 경로는 `GET /api/v1/pages/{slug}/assets/{assetId}`이며 현재 게시본이 참조하는 이미지만 바이트로 준다. 성공은 `Cache-Control: public, max-age=300`·`nosniff`·`sandbox`,
+> 오류(400 `PAGE_DOCUMENT_101`, 404 `003`, 503 `030`, 포화만 `Retry-After: 1`)는 `Accept: image/*`에도 `no-store` JSON 봉투다. 이미지 요청에는 Bearer 토큰을 싣지 않는다
+> ([익명 게시 이미지 조회](../../backend/docs/page-document-guide.md#익명-게시-이미지-조회)).
 > 쓰기 게이트는 운영 DDL 적용 뒤 운영자가 연다. 어드민·스토어프론트의 스키마 2 읽기와 편집 화면은 후속이다.
 
 ## 확인한 현재 계약
