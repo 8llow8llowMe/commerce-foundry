@@ -45,6 +45,13 @@ LOG_LINES = {
 AFTER_VAULT = ["login", "read", "revoke"]
 AFTER_START = AFTER_VAULT + ["rsync", "config", "up", "health"]
 LOCAL_TOOLS = ("bash", "chmod", "find", "install", "mkdir", "rm", "sed", "sort", "tail", "tr", "wc")
+GATEWAY_APPS = (
+    "AUTH-SERVICE", "PRODUCT-SERVICE", "ORDER-SERVICE", "PAYMENT-SERVICE", "DELIVERY-SERVICE",
+    "OPERATIONS-SERVICE", "SUPPORT-SERVICE",
+)
+GATEWAY_ENDPOINT = "https://gateway.invalid/api/v1/admin/notifications/unread-count"
+GATEWAY_BEARER = "synthetic-admin-bearer"
+GATEWAY_HEADER = f"Authorization: Bearer {GATEWAY_BEARER}"
 
 
 def deploy_shell():
@@ -76,6 +83,22 @@ def record(root, event):
 def curl_stub(args, root, case):
     endpoint = args[-1]
     assert all(value not in arg for arg in args for value in (ROLE, APPROLE_SECRET, TOKEN))
+    if endpoint == GATEWAY_ENDPOINT:
+        assert case in ("registry_gateway_up", "registry_gateway_unroutable")
+        assert args == ["--request", "GET", "--header", "@-", "--write-out", "\n%{http_code}", GATEWAY_ENDPOINT]
+        assert sys.stdin.read() == GATEWAY_HEADER + "\n"
+        record(root, "gateway_unread_count")
+        if case == "registry_gateway_unroutable":
+            print(json.dumps({"dataHeader": {"success": False, "resultCode": "GATEWAY_002"}}))
+            print(503)
+        else:
+            print(json.dumps({
+                "dataHeader": {"success": True, "resultCode": None, "resultMessage": None, "fieldErrors": None},
+                "dataBody": {"count": 0},
+            }))
+            print(200)
+        return 0
+
     if endpoint == "https://vault.invalid/v1/auth/approle/login":
         assert args[args.index("--request") + 1] == "POST"
         record(root, "login")
@@ -121,8 +144,7 @@ def docker_stub(args, root, case):
             down_app = None
             names = [app]
             if case.startswith("registry_gateway_"):
-                names = ["AUTH-SERVICE", "PRODUCT-SERVICE", "ORDER-SERVICE", "PAYMENT-SERVICE", "DELIVERY-SERVICE",
-                         "OPERATIONS-SERVICE", "SUPPORT-SERVICE"]
+                names = list(GATEWAY_APPS)
                 if case == "registry_gateway_missing":
                     names.remove("SUPPORT-SERVICE")
                 elif case == "registry_gateway_multiple_failures":
@@ -203,7 +225,7 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
     def setUpClass(cls):
         cls.shell = deploy_shell()
 
-    def run_case(self, case, status):
+    def run_case(self, case, status, expected_gateway_response=None):
         with TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             home = root / "home"
@@ -268,12 +290,25 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
             )
             output = run.stdout + run.stderr
             hidden_values = [ROLE, APPROLE_SECRET, TOKEN, *LOG_LINES.values(), str(VALUES["COMMERCE_DOCKER_NETWORK"]),
-                             VALUES["EUREKA_PASSWORD"], registry_header()]
-            self.assertFalse(any(value in output for value in hidden_values), "Synthetic Vault value appeared in shell output")
+                             VALUES["EUREKA_PASSWORD"], registry_header(), GATEWAY_BEARER]
+            self.assertFalse(any(value in output for value in hidden_values), "Synthetic secret appeared in shell output")
             self.assertFalse(runtime.exists(), "Runtime env persisted after the shell exited")
             self.assertFalse(secrets_dir.exists(), "Vault work directory persisted after the shell exited")
             self.assertEqual(run.returncode, status, f"Unexpected deploy shell exit in {case}")
-            return output, (root / "calls").read_text(encoding="utf-8").splitlines()
+            calls = root / "calls"
+            if expected_gateway_response is not None:
+                self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), AFTER_START + ["registry", "ps"])
+                probe = subprocess.run(
+                    [str(bin_dir / "curl"), "--request", "GET", "--header", "@-",
+                     "--write-out", "\n%{http_code}", GATEWAY_ENDPOINT],
+                    input=GATEWAY_HEADER + "\n", cwd=root, env=env, capture_output=True,
+                    encoding="utf-8", timeout=5, check=False,
+                )
+                self.assertEqual(probe.returncode, 0, "Synthetic Gateway request did not complete")
+                self.assertFalse(GATEWAY_BEARER in probe.stdout + probe.stderr, "Synthetic bearer appeared in probe output")
+                body, http_status = probe.stdout.strip().rsplit("\n", 1)
+                self.assertEqual((int(http_status), json.loads(body)), expected_gateway_response)
+            return output, calls.read_text(encoding="utf-8").splitlines()
 
     def test_success_keeps_runtime_private_without_printing_logs(self):
         output, calls = self.run_case("success", 0)
@@ -299,6 +334,22 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
         output, calls = self.run_case("registry_gateway_up", 0)
         self.assertIn("SUPPORT-SERVICE UP", output)
         self.assertEqual(calls.count("registry"), 1)
+
+    def test_dev_gateway_deploy_exit_does_not_distinguish_representative_route_results(self):
+        for case, http_status, body in (
+            ("registry_gateway_up", 200, {
+                "dataHeader": {"success": True, "resultCode": None, "resultMessage": None, "fieldErrors": None},
+                "dataBody": {"count": 0},
+            }),
+            ("registry_gateway_unroutable", 503, {"dataHeader": {"success": False, "resultCode": "GATEWAY_002"}}),
+        ):
+            with self.subTest(http_status=http_status):
+                output, calls = self.run_case(case, 0, expected_gateway_response=(http_status, body))
+                self.assertEqual(calls, AFTER_START + ["registry", "ps", "gateway_unread_count"])
+                self.assertCountEqual(
+                    [line for line in output.splitlines() if line.startswith("개발 Eureka 등록 확인 — ")],
+                    [f"개발 Eureka 등록 확인 — {app} UP" for app in GATEWAY_APPS],
+                )
 
     def test_dev_gateway_rejects_a_missing_required_service(self):
         output, calls = self.run_case("registry_gateway_missing", 1)

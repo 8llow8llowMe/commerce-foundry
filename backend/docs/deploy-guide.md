@@ -282,9 +282,6 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
 조회해 auth·product·order·payment·delivery·operations·support 각각에 UP 인스턴스가 있는지 확인합니다.
 등록 전파를 기다리는 재시도에는 상한이 있고, 인증 오류는 즉시 실패합니다. 배포 로그에는 대상 서비스와 실패 상태만 기록합니다.
 
-운영 API의 성공도 확인해야 할 때는 개발 어드민으로 로그인한 뒤 대표 조회를 실행합니다.
-쇼핑몰 설정이 없는 개발 환경의 STORE_PROFILE_001 같은 도메인 404는 인스턴스 누락의 503과 구분합니다.
-
 **헬스 체크** — compose `healthcheck` 가 컨테이너 안에서 `curl -fsS http://localhost:<컨테이너 포트>/actuator/health` 를 부른다.
 
 - 9개 모듈 모두 actuator 가 있고(`backend/build.gradle` 이 실행 모듈마다 넣는다) `management.endpoints.web.exposure.include: health` 다.
@@ -313,6 +310,80 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
 - 이미 떠 있는 게이트웨이 · 서비스는 Eureka 를 다시 띄워도 멈추지 않는다 — 등록 강제는 기동 때만이고, 이후에는 다시 시도해 재등록한다.
 - 처음 띄울 때와 Eureka 를 다시 띄운 뒤에만 순서가 의미 있다. 서비스 하나만 다시 배포할 때는 그 모듈만 올린다.
 - 다시 배포한 직후 게이트웨이가 Eureka 의 옛 인스턴스(옛 IP)를 잠시 볼 수 있다(lease 만료 기본 90초). 그동안 그 서비스로 가는 요청 일부가 실패할 수 있다.
+
+### 개발 Gateway 배포 확인 기록 (#1243)
+
+Jenkins는 위 Eureka 등록을 자동으로 확인합니다. 개발 배포 준비 판정에는 같은 배포의 등록 결과와 `operations-service` 대표 조회 결과가 모두 필요합니다.
+
+1. 개발 `commerce-foundry-api-gateway` 실행에서 `dev 환경 배포` 단계가 수행됐는지 확인하고 환경, UTC 시각, 실행 링크, 배포 SHA를 기록합니다.
+   `auth-service`, `product-service`, `order-service`, `payment-service`, `delivery-service`, `operations-service`, `support-service`가 각각 `UP`인지 확인합니다.
+2. 같은 개발 환경의 Gateway에 승인된 개발 어드민 인증으로 `GET /api/v1/admin/notifications/unread-count`를 실행합니다.
+   HTTP 200이며 유효한 성공 봉투의 `dataBody.count`가 0 이상의 64비트 부호 있는 정수일 때 통과입니다.
+   인증 실패 401, 권한 실패 403, HTTP 503, 잘못된 200 봉투는 실패로 기록합니다. `GATEWAY_002`이면 Eureka 결과와 함께 원인을 판단합니다.
+   `GET /api/v1/admin/store/profile`에서 쇼핑몰 설정이 없어 `STORE_PROFILE_001`(404)이 돌아오면 해당 경로의 라우팅 근거로만 기록합니다.
+3. 결과를 통과·실패·차단으로 남깁니다. 실패 시 서비스명, HTTP 상태, 확인된 고정 오류 코드 또는 원인을 기록합니다.
+   개발 Gateway 접근 또는 승인된 인증이 없으면 차단으로 남깁니다. 인증 헤더, 토큰, 응답 본문, 고객 데이터는 기록에서 제외합니다.
+   개발 환경 검증은 [#1564](https://github.com/8llow8llowMe/commerce-foundry/issues/1564), Jenkins 성공 조건과 대표 조회의 연동은 [#1243](https://github.com/8llow8llowMe/commerce-foundry/issues/1243)에서 추적합니다.
+
+`DEV_GATEWAY_URL`에 승인된 개발 Gateway의 HTTPS 주소를 설정합니다.
+`DEV_ADMIN_HEADER_FILE`은 개발 어드민의 `Authorization` 헤더 한 줄을 담은 접근 제한 파일(권한 `0600`)입니다.
+다음 Bash 예시는 `curl`과 Python 3으로 조회하고 고정 판정과 HTTP 상태만 출력합니다.
+
+```bash
+(
+  set +x
+  python3 - "${DEV_GATEWAY_URL}" "${DEV_ADMIN_HEADER_FILE}" <<'PYTHON'
+import json
+import subprocess
+import sys
+
+endpoint = sys.argv[1].rstrip("/") + "/api/v1/admin/notifications/unread-count"
+try:
+    with open(sys.argv[2], "rb") as header_file:
+        response = subprocess.run(
+            ["curl", "-q", "--silent", "--proto", "=https", "--max-time", "10", "--max-filesize", "65536",
+             "--header", "@-", "--write-out", r"\n%{http_code}", endpoint],
+            stdin=header_file, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True,
+        )
+except (OSError, subprocess.CalledProcessError):
+    print("operations-service TRANSPORT_FAILED")
+    sys.exit(1)
+
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON key")
+    return fields
+
+def reject_constant(_):
+    raise ValueError("Nonstandard JSON constant")
+
+body, _, status = response.stdout.rpartition(b"\n")
+status = status.decode("ascii")
+diagnostic = {"401": "AUTHENTICATION_FAILED", "403": "AUTHORIZATION_FAILED"}.get(status, "UNEXPECTED_RESPONSE")
+if status in ("200", "503"):
+    try:
+        envelope = json.loads(body.decode("utf-8"), object_pairs_hook=unique_fields, parse_constant=reject_constant)
+    except (ValueError, RecursionError):
+        envelope = {}
+    header = envelope.get("dataHeader") if isinstance(envelope, dict) else None
+    if status == "200":
+        data = envelope.get("dataBody") if isinstance(envelope, dict) else None
+        count = data.get("count") if isinstance(data, dict) else None
+        diagnostic = "INVALID_SUCCESS_ENVELOPE"
+        if (isinstance(header, dict) and header.get("success") is True
+            and all(key in header and header[key] is None for key in ("resultCode", "resultMessage", "fieldErrors"))
+            and type(count) is int and 0 <= count <= 2**63 - 1):
+            diagnostic = "ROUTE_REACHED"
+    elif isinstance(header, dict) and header.get("success") is False and header.get("resultCode") == "GATEWAY_002":
+        print("operations-service ROUTING_FAILED HTTP_503 GATEWAY_002")
+        sys.exit(1)
+print(f"operations-service {diagnostic} HTTP_{status}")
+sys.exit(0 if diagnostic == "ROUTE_REACHED" else 1)
+PYTHON
+)
+```
 
 ## 6. 네트워크 · 외부 노출
 
