@@ -31,8 +31,6 @@ public record ClaimOrderSettlementPreviewInfo(
     long claimId, long orderId, long version, Action action, Blocker blocker, OrderStatus orderStatus, OrderStatus nextOrderStatus,
     boolean restoresStock, RefundCheck refundCheck, List<Notice> notices
 ) {
-    private static final RefundCheck NOT_CHECKED = new RefundCheck(null, null, null, false);
-
     public ClaimOrderSettlementPreviewInfo {
         Objects.requireNonNull(refundCheck, "refundCheck");
         notices = List.copyOf(notices);
@@ -47,7 +45,7 @@ public record ClaimOrderSettlementPreviewInfo(
     /** 주문이 없는 클레임(데이터 이상) — 판정하지 못했다. 막힘 이유는 부르는 쪽이 정한다. */
     public static ClaimOrderSettlementPreviewInfo orderMissing(Claim claim, Blocker blocker) {
         return new ClaimOrderSettlementPreviewInfo(claim.id(), claim.orderId(), Objects.requireNonNull(claim.version(), "version"), null,
-            Objects.requireNonNull(blocker, "blocker"), null, null, false, NOT_CHECKED, List.of());
+            Objects.requireNonNull(blocker, "blocker"), null, null, false, RefundCheck.notChecked(), List.of());
     }
 
     /** 지금 정리할 수 있는가 — 막힌 이유가 없다. */

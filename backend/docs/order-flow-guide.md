@@ -1798,8 +1798,8 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
 - **(취소) 이미 출고된 주문은 재고를 복원하지 않는다** — 취소 정리에만 적용한다(반품은 승인 기록 `restock` 을 따른다 — 아래 PR-4). 배송 중 이후 상태, 그리고 상태와 무관하게 출고 시각(`shippedAt`)이나 배송 완료 시각(`deliveredAt`)이 있는 주문(배송 완료 시각만 남은
   옛 주문 포함)은 같은 커밋에서 `COMPLETED` 로 닫는다. `REFUNDED` 로 두면 재시도 스케줄러가 주문 상태를 보지 않고 복원한다. 정책과 `Order#settleUnsettledCancellation` 이
   같은 근거를 쓴다.
-- **정리 불가 취소가 둘 이상이면 하나씩** — 대상 밖의 다른 정리 불가 취소가 있으면 안내 `OTHER_UNSETTLED_CANCELLATION` 을 붙이고 대상만 정리한다. 출고 보류는 남은 건까지
-  정리해야 풀린다. 돈 대조는 정산된 취소 전부를 보므로 두 번째 건도 같은 규칙으로 차례로 정리된다(`ClaimOrderSettlementH2Test` 순차 정리 시험).
+- **정리 불가 취소가 둘 이상이면 하나씩** — 대상 밖의 다른 정리 불가 취소가 있으면 안내 `OTHER_UNSETTLED_CANCELLATION` 을 붙이고 대상만 정리한다(대상이 반품이어도 같다 —
+  PR-4, 정리 불가 반품이 남아 있으면 `OTHER_UNSETTLED_RETURN`). 출고 보류는 남은 건까지 정리해야 풀린다. 돈 대조는 정산된 취소 전부를 보므로 두 번째 건도 같은 규칙으로 차례로 정리된다(`ClaimOrderSettlementH2Test` 순차 정리 시험).
 - **돈 대조(원격 없음, 저장 값만, `ClaimOrderSettlementPolicy.RefundCheck`)** — 결제 완료 기록(`findPaidByOrderId`)이 있고 정산된 취소 전부의 결제 아이디가 그 기록과 같다 ·
   통화가 모두 같다 · 결제 총액 P = 주문서 총액 Q · 정산된 취소(대상 포함)의 환불 예정액 합 S = Q − D(D = `CancellationRefundPolicy.due(주문서, 정산된 취소 뒤 남은 수량)`).
   정상 취소 정리와 같은 규칙이다(정산 환불 합 + 남은 수량 금액 = 결제 총액). 하나라도 어긋나거나 넘침 · 모르는 항목이면 저장 없이 409 `ORDER_075` 다. 모든 정리 방법에 적용한다.
@@ -1812,7 +1812,7 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
   기능 꺼짐(`FEATURE_OFF`) → 데이터 판정(정리 대상 아님 · 도메인 막힘, 주문이 없으면 `NOT_TARGET` → `ORDER_NOT_SETTLEABLE`) → 판정이 통과하고 재고를 복원하는 정리에서만
   스케줄러 꺼짐(`AUTO_PROCESSING_OFF`). 응답의 주문 상태(`orderStatus`)는 실행 요청의 `expectedOrderStatus` 로 그대로 돌려보낸다.
   `FEATURE_OFF` · `AUTO_PROCESSING_OFF` 는 도메인 정책이 아니라 application 의 미리보기 막힘 이유다. 안내(`notices`)는 출고 뒤 회수 안내 · 남은 수량 출고 안내 ·
-  다른 정리 불가 취소 안내다(반품 안내 넷은 아래 PR-4).
+  다른 정리 불가 취소 · 반품 안내다(반품 안내는 아래 PR-4). 안내는 표시 전용이다 — 실행 요청에 싣지 않고 409 `ORDER_076` 재대조에도 들지 않는다.
 - **기록** — 클레임 마지막 결정 칸 · 누적 결정 이력 1행(새 종류 `ORDER_SETTLEMENT`, 직전 실패 코드 `ORDER_STATUS_UNEXPECTED`) · 주문이 바뀌면 `ADMIN` 이력 1행(직전 상태 → 결과, 사유).
 - **기능 플래그** — `order.claim.order-settlement.enabled` 기본 `false`. 꺼져 있으면 실행은 503 `ORDER_077`, 미리보기는 막힘 이유로 보인다.
   결정 이력의 새 종류는 check 제약을 바꾸는 운영 DDL(`ddl/claim-decision-order-settlement.sql`)이 먼저 적용돼야 저장되므로, **DDL 적용 → 배포 → 플래그 켜기** 순서다.
@@ -1852,7 +1852,7 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
 | 반품 요청 | 열린 반품 있음(`STILL_REQUESTED`) | `KEEP_ORDER` + 안내 `OTHER_RETURN_OPEN` | 그대로 |
 | 배송 완료 | 전 수량 환불 | `COMPLETE_RETURN` — 표의 두 전이(배송 완료 → 반품 요청 → 반품 완료)를 이어 붙인다, `ADMIN` 이력은 한 줄(배송 완료 → 반품 완료) | 반품 완료(배송 완료 · 기한 칸 보존) |
 | 배송 완료 | 열린 반품 없이 일부 | `KEEP_ORDER` | 그대로 |
-| 배송 완료 | 열린 반품 있음 | 불가(409 `ORDER_074`) — 다른 반품이 주문을 반품 요청으로 되돌려야 한다 | — |
+| 배송 완료 | 열린 반품 있음 | 불가(409 `ORDER_074`) — 아래 "배송 완료 + 열린 반품" | — |
 | 구매 확정 | 전 수량 환불 | `KEEP_ORDER` + 안내 `PURCHASE_CONFIRMED_KEPT` — 확정을 되돌리지 않는다 | 그대로 |
 | 구매 확정 | 열린 반품 없이 일부 | `KEEP_ORDER` | 그대로 |
 | 반품 완료 | 전 수량 환불 | `KEEP_ORDER` | 그대로 |
@@ -1863,23 +1863,37 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
   반품에 적용하지 않는다). `restock=true` → `settleOrderByAdmin`(`REFUNDED` + lease, 커밋 뒤 Facade 가 기존 `progress` 로 `restoreReturn`), `restock=false` →
   `closeUnsettledByAdmin`(같은 커밋에서 `COMPLETED`, 안내 `RETURN_NOT_RESTOCKED`). 재시도 스케줄러 꺼짐 503 `ORDER_040` 은 `restock=true` 에서만이다.
   `restoresStock` 은 정리 방법이 아니라 판정(Plan)의 값이다(취소: `CLOSE_WITHOUT_RESTOCK` 이 아닌 방법, 반품: `restock`).
+- **배송 완료 + 열린 반품(설계 D4)** — 그 반품의 상태로 갈린다. 승인 전(`REQUESTED`)이면 승인 · 거절도 주문 `RETURN_REQUESTED` 를 요구해
+  (`ClaimReturnDecisionProcessor`) 409 `ORDER_042` 로 막히므로 어드민으로 풀 길이 없다 — 개발자 런북 대상이다(`deploy-guide.md` 반품 절).
+  승인됨(`APPROVED`) · 환불 실패(`REFUND_FAILED`)면 재시도(스케줄러 · 어드민 다시 시도)가 환불을 기록하고, 주문이 반품 요청이 아니라 같은 fail-closed
+  (`RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)`)로 닫힌다 — 그 뒤에는 열린 반품이 없어 두 반품을 하나씩 정리한다.
 - **돈 대조(`RefundCheck.of` 일반화)** — P 결제 총액 · Q 주문서 총액 · Sc 정산된 취소 환불 합 · Sr 정산된 반품 환불 합 · D 정산된 반품 차감 합(승인 기록 `deduction_amount`).
   취소 규칙(같은 결제 아이디 · 통화, P = Q, Sc = Q − due(정산된 취소 뒤 남은 수량)) 그대로에 더해 **Sc + Sr + D ≤ P**, 정산된 반품이 취소 뒤 남은 수량을 모두 덮으면
   **Sc + Sr + D = P** 다. 반품 정책은 마지막 반품이 남은 금액 전부를 받으므로(`ReturnRefundPolicy`) 정상 흐름에서 항상 성립한다 — `ReturnRefundPolicyTest` 가
   고객 귀책 · 판매자 귀책 · 혼합 · 부분 취소 뒤 · 차감 포함 전량 반품에서 고정한다. 어긋나면 409 `ORDER_075`. 정산된 반품이 없는 주문은 결과가 취소 규칙과 완전히 같다.
   미리보기 `refundCheck` 에 `returnDeduction`(D, 정산된 반품이 없으면 null)이 더해지고 `settledRefund` = Sc + Sr, `expectedSettledRefund` 는 반품이 없으면 기존 값,
   전량 반품이면 Q − D(대조가 맞으면 P − D), 일부 반품이면 null(상한만 본다)이다.
-- **안내 넷** — `RETURN_NOT_RESTOCKED`(재고 미복원 반품) · `OTHER_RETURN_OPEN`(다른 반품 진행 중) · `PURCHASE_CONFIRMED_KEPT`(구매 확정 주문 상태 유지) ·
-  `OTHER_UNSETTLED_RETURN`(정리할 반품 더 있음 — 하나씩 정리한다). 새 막힘 이유 · 새 오류 코드는 없다(`ORDER_074` 문구에 "반품"만 더했다).
+  **취소를 정리할 때도 같은 주문에 정산된 반품이 있으면 Sc + Sr + D 를 대조한다** — 취소 환불만 보던 PR-3 보다 엄격해진 것은 의도다(반품 환불이 넘친 주문을 취소 정리로
+  덮지 않는다, `ClaimOrderSettlementPolicyTest#cancellationWithSettledReturnChecksWholeSum`).
+- **안내 다섯(표시 전용)** — `MANUAL_RESTOCK_CHECK`(수동 재고 조정 확인 — `restock=true` 반품에 붙는다. 이 클레임 수량을 어드민 재고 조정 등으로 이미 재고에 넣었다면
+  정리가 한 번 더 되돌리므로 정리 전에 확인한다) · `RETURN_NOT_RESTOCKED`(재고 미복원 반품, `restock=false`) · `OTHER_RETURN_OPEN`(다른 반품 진행 중) ·
+  `PURCHASE_CONFIRMED_KEPT`(구매 확정 주문 상태 유지) · `OTHER_UNSETTLED_RETURN`(정리할 반품 더 있음 — 하나씩 정리한다). "정리할 클레임 더 있음" 안내는 대상 유형과
+  무관하다 — 반품을 정리할 때 정리 불가 취소가 남아 있으면 `OTHER_UNSETTLED_CANCELLATION`, 취소를 정리할 때 정리 불가 반품이 남아 있으면 `OTHER_UNSETTLED_RETURN` 이다.
+  안내는 실행 요청에 싣지 않고 409 `ORDER_076` 재대조(주문 상태 · 정리 방법)에 들지 않는다. 새 막힘 이유 · 새 오류 코드는 없다(`ORDER_074` 문구에 "반품"만 더했다).
 - **기록 · 플래그 · DDL** — 결정 이력 종류 `ORDER_SETTLEMENT` 와 플래그 `order.claim.order-settlement.enabled` 를 그대로 쓴다. 새 DDL 은 없다 — 반품 `REFUNDED` 는
   lease(`next_attempt_at`)를 두고 승인 칸은 그대로라 `ck_claim_return_next_attempt` · `ck_claim_return_approval` · `ck_claim_admin_decision` 을 통과한다.
   **플래그가 이미 켜진 환경은 이 배포로 반품 정리가 열린다**(`deploy-guide.md` "주문 정리 켜기").
 - **남은 것** — 정리 불가 지표(`unsettled.total`) · #910 대사 분류는 취소만 센다. 구매 확정 주문을 그대로 둔 전 수량 반품의 후속(정산 · 적립 등)은 정하지 않았다.
-- 시험 (PR-4) — `ReturnRefundPolicyTest`(전량 반품 합 = 결제 총액), `ClaimOrderSettlementPolicyTest`(반품 표 · 재고 · 안내 · 돈 대조 · 반품 없는 대조 모양 불변),
+  자동 구매 확정(`Order#autoConfirmPurchase` · 후보 질의)은 정리 불가 반품을 보지 않아, 배송 완료에 남은 주문이 정리 전에 구매 확정될 수 있다(그러면 구매 확정 줄로
+  정리된다) — 막는 것은 후속 범위다.
+- 시험 (PR-4) — `ReturnRefundPolicyTest`(전량 반품 합 = 결제 총액), `ClaimOrderSettlementPolicyTest`(반품 표 · 재고 · 안내 · 유형을 넘는 "더 있음" 안내 · 돈 대조 ·
+  정산된 반품이 있는 취소 정리의 Sc + Sr + D 대조 · 반품 없는 대조 모양 불변),
   `OrderTest`(`settleUnsettledReturn` 상태 × 판정 전부, 반품 요청 줄 = `settleReturn`), `ClaimTest`(반품 정리 전이 · 출고 보류 아님),
-  `ClaimOrderSettlementProcessorTest`(반품 완료 · 배송 완료 복귀 · 구매 확정 유지 · 040 은 `restock=true` 만 · 거절), `ClaimAdminControllerTest`(반품 미리보기 모양 · 새 정리 방법 · 177),
+  `ClaimOrderSettlementProcessorTest`(반품 완료 · 배송 완료 복귀 · 구매 확정 유지 · 반품 요청 + 다른 반품 진행 중 유지 · 040 은 `restock=true` 만 · 거절),
+  `ClaimAdminFacadeTest`(`restock=false` 반품 정리 뒤 복원 미호출), `ClaimAdminControllerTest`(반품 미리보기 모양 · 새 정리 방법 · 177),
   `ClaimOrderSettlementContract`(H2 · PostgreSQL: 실제 파이프라인으로 만든 정리 불가 반품 → 반품 완료 `REFUNDED` + lease, 배송 완료 복귀가 `auto_confirm_due_at` 저장,
-  구매 확정 유지, 배송 완료 + 열린 반품 074), `ClaimAdminDecisionWebIntegrationTest`(반품 승인 → 정리 불가 → 미리보기 → 반품 완료 → `restoreReturn` 1회 왕복).
+  구매 확정 유지, 배송 완료 + 열린 반품 074, 반품 클레임의 주문 잠금 경합 037), `ClaimAdminDecisionWebIntegrationTest`(반품 승인 → 정리 불가 → 미리보기(안내
+  `MANUAL_RESTOCK_CHECK`) → 반품 완료 → `restoreReturn` 1회 왕복).
 
 ## 6. 어드민 운영 화면이 보는 것
 

@@ -1919,17 +1919,18 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   막는다(`deploy-guide.md` 게이트 ⑧).
 - **주문 정리 (#695 PR-3 · 반품 PR-4, `order-settlement`)** — 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소 · 승인된 반품(`recovery.situation`
   `ORDER_STATUS_MISMATCH`, 클레임 `RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)`)을 대표가 사유와 함께 정리한다. **결제사에 환불을 다시 요청하지 않는다** — 결제 관리 화면에서 환불을 확인한 뒤에만 누른다.
-  규칙 정본은 `order-flow-guide.md` §5 "주문 정리" 다. 재고를 손으로 조정 · SQL 보정한 건에는 쓰지 않는다(이 취소의 수량을 재고로 한 번 더 되돌린다).
+  규칙 정본은 `order-flow-guide.md` §5 "주문 정리" 다. 재고를 손으로 조정 · SQL 보정한 건에는 쓰지 않는다(재고를 되돌리는 정리는 이 취소 · 반품의 수량을 재고로 한 번 더 되돌린다).
   **FE 는 미리보기의 `version` · `orderStatus.code` · `action.code` 를 그대로 `expectedVersion` · `expectedOrderStatus` · `expectedAction` 으로 보낸다** — 서버가 주문 →
   클레임을 잠근 뒤 같은 판정을 다시 해 버전이 다르면 409 `ORDER_037`, 잠근 주문 상태나 판정한 정리 방법이 다르면 409 `ORDER_076`(미리보기를 다시 본다)이다.
   미리보기 `blocker` 는 실행 오류와 짝이다 — `FEATURE_OFF` 503 `ORDER_077` · `NOT_TARGET` 409 `ORDER_041` · `ORDER_NOT_SETTLEABLE` · `OTHER_CANCELLATION_OPEN` 409 `ORDER_074` ·
   `REFUND_TOTAL_MISMATCH` 409 `ORDER_075` · `AUTO_PROCESSING_OFF` 503 `ORDER_040`. 막힌 이유의 우선순위는 기능 꺼짐 → 데이터 이유 → 자동 처리 꺼짐(재고를 되돌리는 정리에서만)이고,
   설정 이유로만 막혔으면 `action` · `nextOrderStatus` · `notices` 를 참고용으로 그대로 싣는다(데이터 이유면 `action` null). `settleable` 은 `blocker` 가 null 일 때만 true 다.
-  정리 방법(`action`, metadata)은 `CANCEL_ORDER`(취소 완료) · `RESUME_ORDER`(취소 요청 → 결제 완료) · `KEEP_ORDER`(그대로) — 셋은 이 취소의 수량을 재고로 되돌린다 —
+  정리 방법(`action`, metadata)은 `CANCEL_ORDER`(취소 완료) · `RESUME_ORDER`(취소 요청 → 결제 완료) · `KEEP_ORDER`(그대로) — 취소에서는 셋 다 이 취소의 수량을 재고로 되돌린다 —
   과 `CLOSE_WITHOUT_RESTOCK`(출고된 주문, 재고 복원 없이 `COMPLETED`)이다. 반품(PR-4)은 `COMPLETE_RETURN`(반품 완료) · `RESUME_DELIVERED`(반품 요청 → 배송 완료) ·
   `KEEP_ORDER`(그대로)이고 재고 복원 여부는 방법이 아니라 반품 승인 기록(`restock`)을 따른다 — 화면은 `restoresStock` 으로 보인다(취소 · 반품 모두 이 값이 정본).
-  `notices` 는 `RETRIEVE_SHIPPED_GOODS` · `REMAINING_QUANTITY_SHIPS` · `OTHER_UNSETTLED_CANCELLATION`(취소)과 `RETURN_NOT_RESTOCKED` · `OTHER_RETURN_OPEN` ·
-  `PURCHASE_CONFIRMED_KEPT` · `OTHER_UNSETTLED_RETURN`(반품)이다. 새 `blocker` 값은 없다.
+  `notices` 는 `RETRIEVE_SHIPPED_GOODS` · `REMAINING_QUANTITY_SHIPS`(취소), `MANUAL_RESTOCK_CHECK`(재고로 되돌리는 반품 — 손으로 이미 재고에 넣은 수량이 없는지 확인) ·
+  `RETURN_NOT_RESTOCKED` · `OTHER_RETURN_OPEN` · `PURCHASE_CONFIRMED_KEPT`(반품)와 `OTHER_UNSETTLED_CANCELLATION` · `OTHER_UNSETTLED_RETURN`(같은 주문에 정리할 취소 · 반품이
+  더 있음 — 대상 유형과 무관하게 붙는다)이다. 안내는 표시 전용이다 — 실행 요청에 보내지 않고 409 `ORDER_076` 재대조에도 들지 않는다. 새 `blocker` 값은 없다.
   `refundCheck` 는 저장된 값만 본 돈 대조(결제 총액 `paid`, 기록된 환불 합 `settledRefund` = 정산된 취소 + 반품 환불, 정산된 반품 차감액 합 `returnDeduction`(정산된 반품이 없으면 null),
   기대 환불 합 `expectedSettledRefund`, 넷 다 `MoneyItem` · 계산할 수 없으면 null)이다. `expectedSettledRefund` 는 반품이 없으면 주문서 총액 − 남은 수량 금액, 남은 수량이 모두
   반품됐으면 주문서 총액 − `returnDeduction`, 일부만 반품됐으면 null(서버는 `settledRefund` + `returnDeduction` ≤ `paid` 만 본다)이다. `blocker` 가 `REFUND_TOTAL_MISMATCH` 면 `matched` 는 false 지만 반대는 성립하지 않는다 — 다른 이유로 먼저 막혔거나 계산할 수 없어도

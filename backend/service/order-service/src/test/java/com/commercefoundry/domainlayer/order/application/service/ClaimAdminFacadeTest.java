@@ -641,6 +641,23 @@ class ClaimAdminFacadeTest {
     }
 
     @Test
+    @DisplayName("주문 정리 — 재고로 되돌리지 않는 반품(restock=false, 같은 커밋에서 COMPLETED)은 재고 복원을 부르지 않는다 (#695 PR-4)")
+    void settleReturnWithoutRestockNeverRestores() {
+        ClaimOrderSettlementCommand returnSettlement = new ClaimOrderSettlementCommand(2, 4, OrderStatus.DELIVERED, Action.COMPLETE_RETURN, REASON);
+        when(held.status()).thenReturn(Claim.Status.COMPLETED);
+        when(held.type()).thenReturn(Claim.Type.RETURN);
+        when(orderSettlement.settle(2, 4, OrderStatus.DELIVERED, Action.COMPLETE_RETURN, REASON, ADMIN)).thenReturn(held);
+        detailReady();
+
+        assertThat(facade.settleOrder(returnSettlement, ADMIN)).isSameAs(response);
+
+        verify(audit).orderSettled(ADMIN, 2, true);
+        verify(pipeline, never()).progress(any());
+        verify(processor).getDetail(2);
+        verifyNoInteractions(refundConfirmationPayment, cancellationVoid, recovery);
+    }
+
+    @Test
     @DisplayName("주문 정리 — 정리가 거절되면(409 · 503 · 404) 재고 복원 · 상세 읽기 없이 실패 감사 뒤 그대로 던진다 (#695 PR-3)")
     void settleOrderFailureIsAuditedAndRethrown() {
         for (OrderErrorCode code : List.of(OrderErrorCode.CLAIM_ORDER_SETTLEMENT_ACTION_CHANGED, OrderErrorCode.CLAIM_ORDER_SETTLEMENT_UNAVAILABLE,

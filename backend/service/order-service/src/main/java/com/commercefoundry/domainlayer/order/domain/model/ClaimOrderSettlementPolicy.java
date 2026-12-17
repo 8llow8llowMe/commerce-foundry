@@ -8,6 +8,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 
@@ -39,9 +40,10 @@ import lombok.RequiredArgsConstructor;
  * {@link Action#COMPLETE_RETURN}, 배송 완료로 돌아감 {@link Action#RESUME_DELIVERED}, 그대로 {@link Action#KEEP_ORDER}. 재고는 승인 기록의 재고로 되돌림
  * ({@link Claim#requiresRestoration()})을 그대로 따른다 — 검수 뒤 돌아온 물건에 대한 결정이라 취소의 "출고된 주문은 복원 금지"와 근거가 다르다. 반품은 출고 보류와 무관하다.
  *
- * <p>정리 방법이 정해져도 돈 대조({@link RefundCheck})가 어긋나면 {@link Blocker#REFUND_TOTAL_MISMATCH} 다 — 모든 정리 방법에 적용한다. 같은 주문에 다른 정리 불가 취소가
- * 남아 있으면 {@link Notice#OTHER_UNSETTLED_CANCELLATION} 을 붙인다 — 이 정리는 이 취소만 다루고, 남은 취소가 정리될 때까지 출고 보류도 남는다. 반품이면
- * {@link Notice#OTHER_UNSETTLED_RETURN} 이다.
+ * <p>정리 방법이 정해져도 돈 대조({@link RefundCheck})가 어긋나면 {@link Blocker#REFUND_TOTAL_MISMATCH} 다 — 모든 정리 방법에 적용한다. 같은 주문에 이 클레임 말고
+ * 정리 불가 취소가 남아 있으면 {@link Notice#OTHER_UNSETTLED_CANCELLATION}, 정리 불가 반품이 남아 있으면 {@link Notice#OTHER_UNSETTLED_RETURN} 을 대상 유형과 무관하게
+ * 붙인다 — 이 정리는 이 클레임만 다루고, 남은 취소가 정리될 때까지 출고 보류도 남는다. 재고로 되돌리는 반품에는 {@link Notice#MANUAL_RESTOCK_CHECK} 를 붙인다.
+ * 안내는 표시 전용이다 — 실행의 재대조(409 {@code ORDER_076})는 주문 상태와 정리 방법만 본다.
  */
 public final class ClaimOrderSettlementPolicy {
 
@@ -86,10 +88,11 @@ public final class ClaimOrderSettlementPolicy {
         if (outcome == CancellationRefundPolicy.CancellationOutcome.STILL_REQUESTED) {
             return Plan.blocked(Blocker.OTHER_CANCELLATION_OPEN, refundCheck);
         }
-        boolean otherUnsettled = claims.stream().anyMatch(each -> each.id() != claim.id() && each.isUnsettledCancellation());
-        Notice other = otherUnsettled ? Notice.OTHER_UNSETTLED_CANCELLATION : null;
+        Notice other = otherUnsettled(claim, claims, Claim::isUnsettledCancellation) ? Notice.OTHER_UNSETTLED_CANCELLATION : null;
+        Notice otherReturn = otherUnsettled(claim, claims, Claim::isUnsettledReturn) ? Notice.OTHER_UNSETTLED_RETURN : null;
         if (order.isShippedOrLater()) {
-            return planned(Action.CLOSE_WITHOUT_RESTOCK, null, null, order.status(), false, refundCheck, notices(Notice.RETRIEVE_SHIPPED_GOODS, other));
+            return planned(Action.CLOSE_WITHOUT_RESTOCK, null, null, order.status(), false, refundCheck,
+                notices(Notice.RETRIEVE_SHIPPED_GOODS, other, otherReturn));
         }
         if (order.hasShipmentEvidence()) {
             return Plan.blocked(Blocker.ORDER_NOT_SETTLEABLE, refundCheck);
@@ -105,7 +108,7 @@ public final class ClaimOrderSettlementPolicy {
             return Plan.blocked(Blocker.ORDER_NOT_SETTLEABLE, refundCheck);
         }
         Notice remaining = outcome == CancellationRefundPolicy.CancellationOutcome.PARTIALLY_CANCELED ? Notice.REMAINING_QUANTITY_SHIPS : null;
-        return planned(action, outcome, null, next, true, refundCheck, notices(remaining, other));
+        return planned(action, outcome, null, next, true, refundCheck, notices(remaining, other, otherReturn));
     }
 
     /** 반품 정리 (#695 PR-4) — 다음 상태는 {@link Order#unsettledReturnStatus} 의 표, 재고는 승인 기록의 재고로 되돌림이다. */
@@ -128,12 +131,18 @@ public final class ClaimOrderSettlementPolicy {
             return Plan.blocked(Blocker.ORDER_NOT_SETTLEABLE, refundCheck);
         }
         boolean restock = claim.requiresRestoration();
-        boolean otherUnsettled = claims.stream().anyMatch(each -> each.id() != claim.id() && each.isUnsettledReturn());
         return planned(action, null, outcome, next, restock, refundCheck, notices(
-            restock ? null : Notice.RETURN_NOT_RESTOCKED,
+            // 재고로 되돌리는 반품은 손으로 이미 넣은 수량이 없는지 확인하게 한다 — 복원 단계는 이 클레임 수량을 그대로 더한다(이중 복원 방지)
+            restock ? Notice.MANUAL_RESTOCK_CHECK : Notice.RETURN_NOT_RESTOCKED,
             order.status() == OrderStatus.PURCHASE_CONFIRMED && outcome == ReturnRefundPolicy.ReturnOutcome.RETURNED ? Notice.PURCHASE_CONFIRMED_KEPT : null,
             outcome == ReturnRefundPolicy.ReturnOutcome.STILL_REQUESTED ? Notice.OTHER_RETURN_OPEN : null,
-            otherUnsettled ? Notice.OTHER_UNSETTLED_RETURN : null));
+            otherUnsettled(claim, claims, Claim::isUnsettledReturn) ? Notice.OTHER_UNSETTLED_RETURN : null,
+            otherUnsettled(claim, claims, Claim::isUnsettledCancellation) ? Notice.OTHER_UNSETTLED_CANCELLATION : null));
+    }
+
+    /** 같은 주문에 이 클레임 말고 {@code kind} 에 맞는 정리 불가 클레임이 남아 있는가 — 유형과 무관하게 "정리할 클레임 더 있음" 안내를 정한다. */
+    private static boolean otherUnsettled(Claim claim, List<Claim> claims, Predicate<Claim> kind) {
+        return claims.stream().anyMatch(each -> each.id() != claim.id() && kind.test(each));
     }
 
     private static Plan planned(
@@ -282,9 +291,9 @@ public final class ClaimOrderSettlementPolicy {
      */
     public record RefundCheck(Money paid, Money settledRefund, Money returnDeduction, Money expectedSettledRefund, boolean matched) {
 
-        /** 반품 없는 대조 — 반품 정리 전(#695 PR-2) 모양과 같다. 차감액은 null 이다. */
-        public RefundCheck(Money paid, Money settledRefund, Money expectedSettledRefund, boolean matched) {
-            this(paid, settledRefund, null, expectedSettledRefund, matched);
+        /** 대조하지 못함 — 주문이 없는 클레임(데이터 이상)처럼 판정 입력이 없을 때 쓴다. 모든 칸이 null 이고 어긋남이다. */
+        public static RefundCheck notChecked() {
+            return new RefundCheck(null, null, null, null, false);
         }
 
         static RefundCheck of(Claim claim, Order order, List<Claim> claims, OrderPayment paid) {
@@ -324,7 +333,8 @@ public final class ClaimOrderSettlementPolicy {
             boolean matched = samePayment && sameCurrency && paid.totalAmount().amount() == quote.totalAmount().amount()
                 && canceled != null && expectedCanceled != null && canceled.longValue() == expectedCanceled.longValue();
             if (!hasReturn) {
-                return new RefundCheck(paid == null ? null : paid.totalAmount(), money(canceled, currency), money(expectedCanceled, currency), matched);
+                // 반품 없는 대조 — 반품 정리 전(#695 PR-2) 모양과 같고 차감액은 null 이다
+                return new RefundCheck(paid == null ? null : paid.totalAmount(), money(canceled, currency), null, money(expectedCanceled, currency), matched);
             }
             Boolean fullyReturned = remaining == null ? null : fullyReturned(order, remaining, returnedQuantities);
             Long refunded = canceled == null || returned == null ? null : addOrNull(canceled, returned);
@@ -404,7 +414,7 @@ public final class ClaimOrderSettlementPolicy {
         RESUME_ORDER("결제 완료로 복귀", "주문을 결제 완료로 되돌려 남은 수량을 출고하고, 이 취소의 수량만 재고로 되돌립니다."),
         KEEP_ORDER("주문 상태 유지", "주문 상태는 그대로 두고 이 취소 · 반품만 정리합니다. 재고를 되돌리는지는 재고 복원 여부를 따릅니다."),
         CLOSE_WITHOUT_RESTOCK("재고 복원 없이 종결", "이미 출고된 주문이라 주문 상태와 재고는 그대로 두고 이 취소를 종결합니다."),
-        COMPLETE_RETURN("반품 완료", "모든 수량의 반품 환불이 기록돼 주문을 반품 완료로 바꿉니다. 재고를 되돌리는지는 재고 복원 여부를 따릅니다."),
+        COMPLETE_RETURN("반품 완료", "취소 뒤 남은 모든 수량의 반품 환불이 기록돼 주문을 반품 완료로 바꿉니다. 재고를 되돌리는지는 재고 복원 여부를 따릅니다."),
         RESUME_DELIVERED("배송 완료로 복귀", "남은 반품이 없어 주문을 배송 완료로 되돌립니다. 자동 구매 확정 기한은 정상 반품 정리와 같이 다시 정합니다.");
 
         private final String displayName;
@@ -428,17 +438,20 @@ public final class ClaimOrderSettlementPolicy {
         private final String description;
     }
 
-    /** 운영자 안내 — 이름(코드)이 API 값이다. */
+    /** 운영자 안내 — 이름(코드)이 API 값이다. 표시 전용이라 실행 요청이 보내지 않고 재대조(409 {@code ORDER_076})에도 들지 않는다. */
     @Getter
     @RequiredArgsConstructor
     public enum Notice implements CodeNameDescribable {
         RETRIEVE_SHIPPED_GOODS("출고 상품 회수 확인", "이미 출고된 주문이라 재고를 되돌리지 않습니다. 환불된 수량의 상품 회수와 재고 조정은 따로 확인해 주세요."),
         REMAINING_QUANTITY_SHIPS("남은 수량 출고", "정리 뒤 취소되지 않은 수량은 그대로 출고를 이어 갑니다."),
-        OTHER_UNSETTLED_CANCELLATION("정리할 취소 더 있음", "같은 주문에 정리할 취소가 더 있습니다. 이 정리는 이 취소의 수량만 재고로 되돌리고, 남은 취소를 정리해야 출고 보류가 풀립니다."),
+        OTHER_UNSETTLED_CANCELLATION("정리할 취소 더 있음",
+            "같은 주문에 정리할 취소가 더 있습니다. 이 정리는 이 취소 · 반품만 다루니 남은 취소도 이어서 정리해 주세요. 남은 취소를 정리해야 출고 보류가 풀립니다."),
         RETURN_NOT_RESTOCKED("재고 미복원 반품", "반품 승인 때 재고로 되돌리지 않기로 해 재고는 그대로 두고 이 반품을 종결합니다."),
         OTHER_RETURN_OPEN("다른 반품 진행 중", "같은 주문에 아직 끝나지 않은 반품이 있어 주문은 반품 요청에 머뭅니다. 그 반품이 끝나면 주문이 정리됩니다."),
         PURCHASE_CONFIRMED_KEPT("구매 확정 주문 상태 유지", "모든 수량이 환불됐지만 주문이 이미 구매 확정이라 상태를 바꾸지 않습니다. 구매 확정에 따른 후속 처리는 따로 확인해 주세요."),
-        OTHER_UNSETTLED_RETURN("정리할 반품 더 있음", "같은 주문에 정리할 반품이 더 있습니다. 이 정리는 이 반품만 다루니 남은 반품도 이어서 정리해 주세요.");
+        OTHER_UNSETTLED_RETURN("정리할 반품 더 있음", "같은 주문에 정리할 반품이 더 있습니다. 이 정리는 이 취소 · 반품만 다루니 남은 반품도 이어서 정리해 주세요."),
+        MANUAL_RESTOCK_CHECK("수동 재고 조정 확인",
+            "정리 뒤 이 반품의 수량을 재고로 되돌립니다. 이 수량을 어드민 재고 조정 등으로 이미 재고에 넣었다면 이중 복원이 되니 정리 전에 확인해 주세요.");
 
         private final String displayName;
         private final String description;

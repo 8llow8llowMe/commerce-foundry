@@ -410,7 +410,7 @@ class ClaimOrderSettlementProcessorTest {
         assertThat(info.settleable()).isTrue();
         assertThat(List.<Object>of(info.claimId(), info.orderId(), info.version(), info.action(), info.orderStatus(), info.nextOrderStatus(), info.restoresStock()))
             .containsExactly(CLAIM_ID, ORDER_ID, VERSION, Action.RESUME_ORDER, OrderStatus.CANCEL_REQUESTED, OrderStatus.PAID, true);
-        assertThat(info.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(1_000), krw(1_000), true));
+        assertThat(info.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(1_000), null, krw(1_000), true));
         assertThat(info.notices()).containsExactly(Notice.REMAINING_QUANTITY_SHIPS);
         verify(orders, never()).findByIdForUpdate(anyLong());
         verify(claims, never()).findByIdForUpdate(anyLong());
@@ -456,7 +456,7 @@ class ClaimOrderSettlementProcessorTest {
         assertThat(missingOrder.blocker()).isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
         assertThat(missingOrder.orderStatus()).isNull();
         assertThat(missingOrder.action()).isNull();
-        assertThat(missingOrder.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(null, null, null, false));
+        assertThat(missingOrder.refundCheck()).isEqualTo(ClaimOrderSettlementPolicy.RefundCheck.notChecked());
 
         when(claims.findById(CLAIM_ID)).thenReturn(Optional.empty());
         assertCode(() -> processor().preview(CLAIM_ID), OrderErrorCode.NOT_FOUND_CLAIM);
@@ -517,6 +517,27 @@ class ClaimOrderSettlementProcessorTest {
         assertThat(saved.status()).isEqualTo(Claim.Status.REFUNDED);
         verify(orders, never()).saveStatusChange(any(), any());
         verify(decisions).append(saved, Kind.ORDER_SETTLEMENT);
+    }
+
+    @Test
+    @DisplayName("반품 · 반품 요청 + 같은 주문의 다른 반품 진행 중 — 주문은 그대로(이력 없음)이고 클레임은 승인 기록대로 REFUNDED 다. 안내는 실행 대조에 들지 않는다")
+    void keepReturnRequestedWithOtherOpenReturn() {
+        Claim open = new Claim(60L, ORDER_ID, UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null,
+            List.of(new ClaimItem(61, 102L, 1, ClaimItem.Reason.CHANGE_OF_MIND)), NOW, 1L);
+        storedReturn(OrderStatus.RETURN_REQUESTED, 1_000, 0, true, RETURN_PARTIAL, open);
+
+        ClaimOrderSettlementPreviewInfo preview = processor().preview(CLAIM_ID);
+        assertThat(List.<Object>of(preview.action(), preview.nextOrderStatus(), preview.restoresStock()))
+            .containsExactly(Action.KEEP_ORDER, OrderStatus.RETURN_REQUESTED, true);
+        assertThat(preview.notices()).containsExactly(Notice.MANUAL_RESTOCK_CHECK, Notice.OTHER_RETURN_OPEN);
+
+        Claim saved = processor().settle(CLAIM_ID, VERSION, OrderStatus.RETURN_REQUESTED, Action.KEEP_ORDER, REASON, ADMIN);
+
+        assertThat(saved.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(saved.nextAttemptAt()).isEqualTo(NOW.plus(LEASE));
+        assertThat(saved.decision()).isEqualTo(new Claim.Decision(REASON, ADMIN, NOW, Claim.ORDER_STATUS_UNEXPECTED));
+        verify(orders, never()).saveStatusChange(any(), any());
+        verify(decisions, times(1)).append(saved, Kind.ORDER_SETTLEMENT);
     }
 
     @Test
