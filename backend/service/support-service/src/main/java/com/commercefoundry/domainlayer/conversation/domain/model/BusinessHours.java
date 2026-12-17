@@ -86,6 +86,35 @@ public final class BusinessHours {
         return open ? Optional.of(current) : Optional.empty();
     }
 
+    /**
+     * 지금 이어지는 영업시간이 시작된 시각 — {@link #closesAt} 의 반대 방향이다. 맞닿거나 겹치는 구간은 이어서 본다(전날 시작한 자정 넘김 구간 포함).
+     * 영업시간 밖이거나 {@value #SEARCH_DAYS}일 넘게 이어져 그 안에서 시작을 찾지 못하면 빈 값이다.
+     */
+    public Optional<Instant> openedAt(Instant at) {
+        if (!isOpen(at)) {
+            return Optional.empty();
+        }
+        Instant limit = at.minus(Duration.ofDays(SEARCH_DAYS));
+        List<Segment> segments = segments(localDate(limit).minusDays(1), localDate(at));
+        Instant current = at;
+        while (true) {
+            Instant moment = current;
+            // 지금 구간(start ≤ moment < end)과 moment 에 끝나는 앞 구간(end == moment)을 함께 본다 — 맞닿으면 이어진 영업시간이다
+            Instant earliest = segments.stream()
+                .filter(segment -> !segment.start().isAfter(moment) && !segment.end().isBefore(moment))
+                .map(Segment::start)
+                .min(Comparator.naturalOrder())
+                .orElse(moment);
+            if (!earliest.isBefore(moment)) {
+                return Optional.of(moment);
+            }
+            if (earliest.isBefore(limit)) {
+                return Optional.empty();
+            }
+            current = earliest;
+        }
+    }
+
     /** 가장 이른 영업 시작 시각. 지금 영업시간 안이면 {@code at} 그대로, {@value #SEARCH_DAYS}일 안에 열리지 않으면 빈 값이다. */
     public Optional<Instant> nextOpenAt(Instant at) {
         if (isOpen(at)) {

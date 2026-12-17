@@ -38,7 +38,10 @@ public enum ConversationErrorCode {
     INVALID_FEEDBACK_MEMO("SUPPORT_126", "메모는 1000자 이하로, 개인정보를 가린 뒤 500자 이하여야 합니다.", HttpStatus.BAD_REQUEST),
     INVALID_FEEDBACK_PERIOD("SUPPORT_127", "조회 날짜는 yyyy-MM-dd 이고, 기간은 1일부터 92일까지입니다.", HttpStatus.BAD_REQUEST),
     INVALID_FEEDBACK_PAGE_SIZE("SUPPORT_128", "페이지 크기는 1부터 100입니다.", HttpStatus.BAD_REQUEST),
-    INVALID_FEEDBACK_CURSOR("SUPPORT_129", "다음 페이지 커서가 올바르지 않습니다. 같은 기간으로 처음부터 다시 조회해 주세요.", HttpStatus.BAD_REQUEST);
+    INVALID_FEEDBACK_CURSOR("SUPPORT_129", "다음 페이지 커서가 올바르지 않습니다. 같은 기간으로 처음부터 다시 조회해 주세요.", HttpStatus.BAD_REQUEST),
+    // 장기 미수락 관측 internal API(#471) — 파라미터 누락 · 형식 오류의 필드 코드. 범위 오류는 ConversationValidationMessage 의 같은 번호다
+    INVALID_HANDOFF_OBSERVATION_MIN_WAIT("SUPPORT_130", "최소 대기 시간(분)은 1부터 1440입니다.", HttpStatus.BAD_REQUEST),
+    INVALID_HANDOFF_OBSERVATION_SIZE("SUPPORT_131", "조회 크기는 1부터 100입니다.", HttpStatus.BAD_REQUEST);
 
     private final String code;
     private final String message;

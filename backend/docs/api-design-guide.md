@@ -225,6 +225,14 @@ ID projection + limit 한 번이며 count/잠금/개인정보 로딩이 없다. 
 현재 활성 운영자에게 `REPORT_READ`가 있으면 true다. 미존재, 비활성, 권한 없음은 false다.
 다른 서비스는 403이며 서비스 토큰이 없거나 유효하지 않으면 401이다. 조회 장애는 성공 봉투로 바꾸지 않는다.
 
+### 1-4c. 장기 미수락 상담 관측 (support-service, #471)
+
+`GET /internal/v1/support/handoff-observations?minWaitMinutes=&size=`는 읽기 전용이며 `SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`).
+`minWaitMinutes`는 필수 1~1440, `size`는 기본 50 · 1~100이다. 범위 · 누락 · 형식 오류는 필드별 400 `SUPPORT_130`(minWaitMinutes) · `SUPPORT_131`(size)이다.
+다른 서비스 토큰은 403 `SECURITY_005`, 무토큰 · 사용자 access 토큰 · 다른 대상의 서비스 토큰은 401 `SECURITY_007`이다.
+성공은 공통 봉투의 `{observedAt, businessHours{code,name,description}, items:[{conversationId(문자열), handoffRequestedAt, waitingSince}], hasMore}`다.
+대기 시작점 · 영업시간 밖 처리 · 정렬 규칙은 [상담 가이드](support-conversation-guide.md#장기-미수락-관측-internal-api-471)가 정본이다. 재알림 판정 · 알림 생성은 operations(PR-2b) 몫이다.
+
 ### 1-5. 서비스 outbox 원천 관측 (payment-service · order-service, #477)
 
 `GET /internal/v1/outbox-observations/ready`는 payment-service와 order-service가 각각 자기 outbox를 조회하는 읽기 전용 internal API다. 인자는 없으며 `SERVICE_operations-service`만 허용한다(`@Hidden`). [원천 관측 계약](outbox-observation-guide.md)을 따른다.
