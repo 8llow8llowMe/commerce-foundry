@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -215,6 +216,41 @@ class ConversationFaqTurnFacadeTest {
         when(handoffs.requestForAutomationFailure(current)).thenThrow(new ConversationException(ConversationErrorCode.LOCK_UNAVAILABLE));
 
         assertThat(facade(true).answer(CONVERSATION, MEMBER, null, WRITE)).isEqualTo(new FaqTurnResult(null, KO_NOTICE));
+        verify(streams, never()).publishAfterCommit(any());
+    }
+
+    /** 재전송 · 비회원 조회와 NOWAIT 잠금이 잠깐 겹쳐도 이관을 놓치지 않는다 — 판정은 다시 부르지 않는다. */
+    @Test
+    void briefLockContentionIsRetriedAndTheTurnIsHandedOff() {
+        Conversation current = member(ConversationStatus.AI_ACTIVE, 2, VERSION);
+        stubPreparedMemberTurn(current);
+        when(messages.lockForMember(CONVERSATION, MEMBER)).thenReturn(current)
+            .thenThrow(new ConversationException(ConversationErrorCode.LOCK_UNAVAILABLE)).thenReturn(current);
+        when(decisions.permitsAnswer(CONVERSATION, SOURCE, TITLE)).thenThrow(new AiException(AiException.Reason.UNAVAILABLE, "synthetic"));
+        when(handoffs.acceptsAutomationFailure(current)).thenReturn(true);
+        var waiting = new ConversationInfo(CONVERSATION, ConversationLocale.KO, ConversationChannel.WEB, ConversationStatus.WAITING_AGENT, 2);
+        when(handoffs.requestForAutomationFailure(current)).thenReturn(waiting);
+
+        assertThat(facade(true).answer(CONVERSATION, MEMBER, null, WRITE)).isEqualTo(FaqTurnResult.NONE);
+        verify(messages, times(3)).lockForMember(CONVERSATION, MEMBER);
+        verify(decisions, times(1)).permitsAnswer(CONVERSATION, SOURCE, TITLE);
+        verify(handoffs).requestForAutomationFailure(current);
+        verify(streams).publishAfterCommit(ConversationStreamEvent.statusChanged(CONVERSATION, ConversationStatus.WAITING_AGENT, 2));
+    }
+
+    @Test
+    void lockContentionUpToTheLimitFallsBackToTheNotice() {
+        Conversation current = member(ConversationStatus.AI_ACTIVE, 2, VERSION);
+        stubPreparedMemberTurn(current);
+        var busy = new ConversationException(ConversationErrorCode.LOCK_UNAVAILABLE);
+        when(messages.lockForMember(CONVERSATION, MEMBER)).thenReturn(current).thenThrow(busy, busy, busy).thenReturn(current);
+        when(decisions.permitsAnswer(CONVERSATION, SOURCE, TITLE)).thenThrow(new AiException(AiException.Reason.UNAVAILABLE, "synthetic"));
+        when(handoffs.acceptsAutomationFailure(current)).thenReturn(true);
+
+        assertThat(facade(true).answer(CONVERSATION, MEMBER, null, WRITE)).isEqualTo(new FaqTurnResult(null, KO_NOTICE));
+        // 준비 1 + 이관 시도 3(상한) + 고정 안내 1
+        verify(messages, times(5)).lockForMember(CONVERSATION, MEMBER);
+        verify(handoffs, never()).requestForAutomationFailure(any());
         verify(streams, never()).publishAfterCommit(any());
     }
 

@@ -1,6 +1,8 @@
 package com.commercefoundry.domainlayer.conversation.application.service;
 
 import com.commercefoundry.ai.client.AiException;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
+import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.FaqAnswerInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.FaqTurnResult;
@@ -19,8 +21,10 @@ import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEviden
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
 import com.commercefoundry.global.properties.SupportFaqAnswerProperties;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
@@ -35,6 +39,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @ConditionalOnProperty(prefix = "support.ai", name = "enabled", havingValue = "true")
 public class ConversationFaqTurnFacade {
+    // 판정 장애 이관의 잠금 재시도 — ConversationShipmentTurnFacade 와 같은 값
+    private static final int LOCK_ATTEMPTS = 3;
+    private static final Duration LOCK_RETRY_DELAY = Duration.ofMillis(25);
 
     private final ConversationMessageProcessor messages;
     private final FaqDecisionProcessor decisions;
@@ -160,11 +167,13 @@ public class ConversationFaqTurnFacade {
     /**
      * 판정 호출이 실패한 턴을 상담원 대기에 올린다(SYSTEM · AI_FAILURE). 새 트랜잭션에서 대화를 다시 잠그고, 이 턴의 고객 메시지가 여전히 마지막이며
      * AI_ACTIVE · 같은 버전일 때만 올린다 — 그 사이 상담원이 받았거나 새 메시지가 왔으면 아무것도 바꾸지 않는다. 비회원은 비회원 이관이 켜진 경우만.
-     * 이관 자체가 실패(잠금 경합 등)하면 롤백하고 false — 호출자는 고정 안내로 떨어진다. 고객 메시지는 이미 커밋됐으므로 응답을 실패시키지 않는다.
+     * 대화 · 비회원 세션 잠금은 NOWAIT 이라 같은 키 재전송 · 비회원 조회와 겹치면 LOCK_UNAVAILABLE 이 난다. 재전송은 다시 판정하지 않으므로 여기서 놓치면
+     * 이 턴은 영영 이관되지 않는다 — 배송 턴과 같은 짧은 재시도로 감싼다. 판정(원격 호출)은 반복하지 않는다.
+     * 재시도를 다 쓰거나 다른 이유로 실패하면 롤백하고 false — 호출자는 고정 안내로 떨어진다. 고객 메시지는 이미 커밋됐으므로 응답을 실패시키지 않는다.
      */
     private boolean handOffAfterDecisionFailure(long id, Long memberId, String guestToken, MessageAppendInfo write) {
         try {
-            return Boolean.TRUE.equals(transactions.execute(tx -> {
+            return Boolean.TRUE.equals(retryBusyConversation(() -> transactions.execute(tx -> {
                 Conversation conversation = lock(id, memberId, guestToken);
                 if (!receivesNewAnswer(conversation, write) || !handoffs.acceptsAutomationFailure(conversation)) {
                     return false;
@@ -172,10 +181,29 @@ public class ConversationFaqTurnFacade {
                 ConversationInfo waiting = handoffs.requestForAutomationFailure(conversation);
                 streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(waiting));
                 return true;
-            }));
+            })));
         } catch (RuntimeException failure) {
             log.warn("Support FAQ decision failure handoff unavailable. type={}", failure.getClass().getSimpleName());
             return false;
+        }
+    }
+
+    /** {@link ConversationShipmentTurnFacade} 와 같은 상한 · 지연 · 인터럽트 처리. 짧은 NOWAIT 경합만 다시 시도한다. */
+    private static <T> T retryBusyConversation(Supplier<T> work) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return work.get();
+            } catch (ConversationException failure) {
+                if (failure.getErrorCode() != ConversationErrorCode.LOCK_UNAVAILABLE || attempt >= LOCK_ATTEMPTS) {
+                    throw failure;
+                }
+                try {
+                    Thread.sleep(LOCK_RETRY_DELAY);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw failure;
+                }
+            }
         }
     }
 
