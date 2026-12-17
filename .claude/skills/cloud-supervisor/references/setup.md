@@ -21,10 +21,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .claude\skills\cloud-supervi
 - 마지막 줄의 `SESSION_ID=session_…` 를 장부에 적는다. 사용자에게 링크를 묻지 않는다. 메시지에 따옴표와 줄바꿈을 넣지 않는다.
 - **S1 을 먼저 열고 §4 로 배정한 뒤, 이슈 번호가 든 원격 브랜치가 올라오는지 본다.** `git ls-remote --heads origin` 을 백그라운드 대기로 최대 15분 확인한다. 브랜치가 올라오면 환경·스킬·GitHub 권한이 정상이므로 나머지를 열어 배정한다.
 - 15분 안에 브랜치도 이슈 댓글도 없으면 나머지를 열지 말고, 사용자에게 S1 화면의 오류 문구를 요청한다. `Setup script failed` 면 클라우드 환경의 설정 스크립트 문제다. 사용자가 claude.ai/code 환경 설정에서 고친 뒤 **새 세션**을 열어야 하며, 실패한 세션은 다시 쓰지 않는다.
-- 모델·effort 는 명령에 고정했지만 실제 적용 값은 감독이 확인할 수 없다. 필요하면 사용자가 세션 화면에서 본다.
+- **권한**: `--permission-mode acceptEdits` 로 연다. 파일 편집과 대부분의 명령을 묻지 않고 실행하는 모드다. 클라우드 세션은 권한 확인을 전부 끄는 `bypassPermissions` 를 지원하지 않고, `--dangerously-skip-permissions` 를 함께 주면 CLI 가 거절한다(2.1.351 실행 파일의 오류 문구 `a cloud session cannot bypass permissions`). 그래도 세션이 허용을 물으면 사용자가 claude.ai/code 화면의 모드 목록에서 `Accept edits` 로 바꾼다.
+- 모델·effort·권한 모드는 명령에 고정했지만 실제 적용 값은 감독이 확인할 수 없다. 필요하면 사용자가 세션 화면에서 본다.
 - `NO_SESSION_ID` 로 끝나면 바로 다시 열지 않는다. 세션이 이미 만들어졌을 수 있으니 claude.ai/code 목록 확인을 요청한다.
 - Windows 가 아니거나 스크립트가 실패하면 위 표의 `claude --cloud` 명령 전문을 사용자에게 건넨다.
-- **기존 세션 쓰기**: 받은 ID·링크를 장부에 적고 §4 로 바로 배정한다. 기존 세션은 만들 때의 모델을 유지할 수 있다.
+- **기존 세션 쓰기**: 받은 ID·링크를 장부에 적고 §4 로 바로 배정한다. 기존 세션은 만들 때의 모델과 권한 모드를 유지할 수 있다. 지시를 보내는 명령으로는 권한 모드를 바꿀 수 없다고 보고, 필요하면 사용자에게 화면에서 바꿔 달라고 요청한다.
 
 ## 4. 지시 보내기
 

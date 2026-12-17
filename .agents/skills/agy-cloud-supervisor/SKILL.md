@@ -14,6 +14,7 @@ description: "Antigravity 전용 Cloud·원격 감독 스킬이다. 현재 Antig
 | **작업자** | **Antigravity 원격 에이전트(`agy --remote-agent`)** 세션 `AGY S1`~`AGY S10` (원격 프로젝트 미설정 시 사용자 선택에 따라 격리 `/swarm` 워커 `workspace: "branch"`/`"share"`로 대체 가능). 슬롯 하나가 이슈 하나를 맡는다. |
 | **감독** | 시작이나 인수를 요청받은 현재 Antigravity 세션. |
 | **작업자 모델** | 기본 `gemini-4-neon-high` (T3·복잡한 리팩토링·결제/주문/재고 `gemini-4-neon-xhigh`, 아키텍처 설계 `gemini-4-carbon-high`, 일반 DTO·CRUD `gemini-4-hydrogen-medium`~`high`, 단순 문서·git `gemini-4-hydrogen-low`~`medium`). 사용자가 다른 값을 지정하면 그 값을 쓴다. |
+| **작업자 권한** | 읽기·쓰기·수정·삭제·명령 실행·브랜치 push·PR 생성을 모두 허용한다. 사용자에게 묻지 않고 진행한다([권한 절](references/operations.md#배정-메시지)). 배정 스크립트가 `--dangerously-skip-permissions`를 함께 준다. |
 | **작업자 순서** | `issue-start` → `orchestrator`(`.agents/agents/` 하위 에이전트 사용) → 검증 → `pr`로 `develop` PR 생성 |
 | **감독이 하는 일** | 묻기(`ask_question`) → 슬롯 준비·배정 → 1분 PR 점검·머지 → 5분 배정 → 이슈·브랜치 정리 |
 | **예약 도구** | Antigravity 내장 `schedule` (`* * * * *` PR 점검, `*/5 * * * *` 배정) · 중지는 `manage_task` |
@@ -64,6 +65,8 @@ description: "Antigravity 전용 Cloud·원격 감독 스킬이다. 현재 Antig
 **작업자**
 - 원격 에이전트 모드에서는 로컬 `invoke_subagent`나 로컬 `/swarm`으로 원격 슬롯을 몰래 대체하지 않는다. 원격 프로젝트 미연결·GitHub OAuth 미연동·인증 실패가 발생하면 실제 오류와 조치 방법을 사용자에게 보고하고 선택을 받는다.
 - 대상 원격 프로젝트(`--project`)에 `8llow8llowMe/commerce-foundry` 저장소가 연결되어 있어야 한다.
+- **작업자가 허용 여부를 묻지 않게 한다.** 배정 메시지의 `권한` 절을 빼거나 줄이지 않고 그대로 보낸다. 사용자에게 올리는 것은 그 절의 예외(DB SQL 적용 · 배포 · 실제 결제와 환불 · 비밀값 등)뿐이다.
+- 배정받은 일은 항상 `orchestrator` 스킬로 진행하고 `pr` 스킬로 `develop` PR까지 올린다.
 - 작업자 세션 안에서는 `orchestrator`의 작업 등급 표(`.agents/antigravity-models.json`)대로 `.agents/agents/` 하위 에이전트를 쓴다.
 - `/swarm` 모드는 사용자가 명시적으로 선택한 경우에만 사용한다.
 

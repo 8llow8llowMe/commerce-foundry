@@ -21,7 +21,7 @@
 ### 방식 A: Antigravity 원격 에이전트 (`agy --remote-agent`, Google Cloud ACE uVM)
 
 `agy --remote-agent`는 현재 `--print`(`-p`)를 지원하지 않는다(2026-12-16 실측: `error: --remote-agent does not support --print yet`).
-대신 [dispatch-remote-slot.py](../scripts/dispatch-remote-slot.py)가 창 없이(`CREATE_NO_WINDOW`) `agy --remote-agent --model <모델ID> --log-file <로그> -i <프롬프트>`를 실행해 Google 클라우드 `ACE uVM` 기동과 대화 ID 발급을 확인한 뒤 로컬 CLI 프로세스를 정리한다.
+대신 [dispatch-remote-slot.py](../scripts/dispatch-remote-slot.py)가 창 없이(`CREATE_NO_WINDOW`) `agy --remote-agent --dangerously-skip-permissions --model <모델ID> --log-file <로그> -i <프롬프트>`를 실행해 Google 클라우드 `ACE uVM` 기동과 대화 ID 발급을 확인한 뒤 로컬 CLI 프로세스를 정리한다.
 
 ```powershell
 # 새 원격 세션으로 배정 (창 없음, JSON으로 projectId · conversationId · vmId · resumeCommand 반환)
@@ -32,6 +32,7 @@ python -X utf8 .agents/skills/agy-cloud-supervisor/scripts/dispatch-remote-slot.
   --log-file "..\commerce-foundry-wt\.tmp\agy-cloud-supervisor\logs\<배정 키>.log"
 ```
 
+- **권한**: `--dangerously-skip-permissions`는 도구 허용을 묻지 않게 한다(1.5.32 도움말). 원격 VM에도 그대로 적용되는지는 아직 실측하지 않았다. 원격 프로젝트의 권한 설정이 더 좁으면 그 설정이 우선할 수 있으니, 첫 슬롯이 허용을 기다리면 사용자에게 원격 프로젝트의 권한 설정 확인을 요청한다.
 - **1회 사전 준비 (필수)**: 지정할 원격 프로젝트(`--project`)에 Antigravity App/Web의 **Remote > GitHub Repositories** (또는 대화형 `/projects`)로 `8llow8llowMe/commerce-foundry` 저장소가 연결되어 있어야 한다.
 - `--project`를 생략하면 이 머신의 기본 원격 프로젝트가 사용된다. 단, 처음 자동 생성된 빈 `CLI Project`에는 저장소가 연결되어 있지 않으므로 반드시 저장소가 연결된 원격 프로젝트 이름 또는 ID를 지정한다.
 - 반환 JSON의 `projectId` · `conversationId` · `vmId`를 장부의 `slots.S<n>`에 기록한다.
