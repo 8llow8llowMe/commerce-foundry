@@ -5,9 +5,11 @@ import {
   referenceIdOf,
   toDocument,
   type Block,
-  type DocumentV1,
   type EditorBlock,
+  type ImageAlt,
+  type PageDocument,
   type ReferenceType,
+  type SchemaVersion,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 
 export const DRAFT_PAGE_ID = '9007199254740993';
@@ -19,13 +21,14 @@ const MAX_VERSION = 2_147_483_647;
 const MAX_DOCUMENT_BYTES = 65_536;
 const MAX_BLOCKS = 60;
 const MAX_RUN_TEXT_UNITS = 2048;
+const MAX_IMAGE_ALT_UNITS = 160;
 
 export type DraftSnapshot = {
   slug: string;
   version: number;
   title: string;
   documentJson: string;
-  document: DocumentV1;
+  document: PageDocument;
 };
 
 export type DraftVersionSummary = {
@@ -169,7 +172,7 @@ export async function saveDraft(
   const json: DraftWrite = {
     expectedVersion: base.version,
     title: base.title,
-    documentJson: JSON.stringify(toDocument(items)),
+    documentJson: JSON.stringify(toDocument(items, base.document.schemaVersion)),
   };
   const error =
     draftContentProblem(items) ?? draftWriteProblem(json.expectedVersion, json.documentJson);
@@ -220,7 +223,7 @@ export function decodeSnapshot(value: unknown, pageId: string): DraftSnapshot {
     isDraftSlug(value.slug) &&
     isVersion(value.version) &&
     isDraftTitle(value.title) &&
-    value.schemaVersion === 1 &&
+    isSchemaVersion(value.schemaVersion) &&
     isPositiveLong(value.authoredBy) &&
     typeof value.createdAt === 'string' &&
     value.createdAt.endsWith('Z') &&
@@ -228,7 +231,7 @@ export function decodeSnapshot(value: unknown, pageId: string): DraftSnapshot {
     typeof value.documentJson === 'string'
   ) {
     const document = decodeDocument(value.documentJson);
-    if (document) {
+    if (document?.schemaVersion === value.schemaVersion) {
       return {
         slug: value.slug,
         title: value.title,
@@ -265,6 +268,10 @@ export function isVersion(value: unknown): value is number {
   return (
     typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= MAX_VERSION
   );
+}
+
+function isSchemaVersion(value: unknown): value is SchemaVersion {
+  return value === 1 || value === 2;
 }
 
 function isSpan(value: unknown): value is number {
@@ -320,6 +327,9 @@ function contentProblem(block: Block): string | null {
       return referenceProblem(block.type, referenceIdOf(block))
         ? `${REFERENCE_NAMES[block.type]} ID 입력 오류를 수정한 뒤 초안을 저장해 주세요.`
         : null;
+    case 'image':
+      // 판독에서 이미 검사했고 이 편집기는 이미지 필드를 바꾸지 않는다(FE-2에서 편집)
+      return null;
   }
 }
 
@@ -381,7 +391,7 @@ function countBlocks(blocks: Block[]): number {
   );
 }
 
-export function fitsDraftAddLimits(document: DocumentV1): boolean {
+export function fitsDraftAddLimits(document: PageDocument): boolean {
   return countBlocks(document.blocks) <= MAX_BLOCKS && fitsDocumentLimit(JSON.stringify(document));
 }
 
@@ -391,10 +401,65 @@ export function draftWriteProblem(version: number, documentJson: string): string
   return null;
 }
 
-export function decodeDocument(text: string): DocumentV1 | null {
+const ASSET_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$(?![\s\S])/;
+
+/** 자산 ID는 소문자 정규 UUID 문자열이다(스키마 2) */
+export function isAssetId(value: unknown): value is string {
+  return typeof value === 'string' && ASSET_ID.test(value);
+}
+
+/**
+ * 대체 텍스트 한 언어 값. 서버 저장 규칙과 같게 1~160 UTF-16 단위, 꺾쇠·제어·서식 문자·쌍이 없는 서로게이트 금지,
+ * 앞뒤 공백 없음, 결합 기호·채움 문자·공백만으로 된 값 금지를 확인한다.
+ */
+function isImageAltText(value: unknown): value is string {
+  return (
+    isText(value, MAX_IMAGE_ALT_UNITS) &&
+    value.trim() === value &&
+    /[^\p{M}\s\u115F\u1160\u3164\uFFA0\u2800]/u.test(value)
+  );
+}
+
+function decodeImageAlt(value: unknown): ImageAlt | null {
+  if (!hasFields(value, 'ko', 'en') || !isImageAltText(value.ko) || !isImageAltText(value.en)) {
+    return null;
+  }
+  return { ko: value.ko, en: value.en };
+}
+
+/** 스키마 2 이미지 블록의 두 형태만 받는다. 키 순서는 저장 문서와 비교할 수 있게 고정한다 */
+function decodeImageBlock(
+  block: Record<string, unknown>,
+  layout: { desktopSpan: number; mobileSpan: number },
+): Block | null {
+  if (!isAssetId(block.assetId)) return null;
+  const { assetId } = block;
+  if (block.decorative === true) {
+    return hasFields(block, 'type', 'desktopSpan', 'mobileSpan', 'assetId', 'decorative')
+      ? { type: 'image', ...layout, assetId, decorative: true }
+      : null;
+  }
+  if (
+    block.decorative !== false ||
+    !hasFields(block, 'type', 'desktopSpan', 'mobileSpan', 'assetId', 'decorative', 'alt')
+  ) {
+    return null;
+  }
+  const alt = decodeImageAlt(block.alt);
+  return alt && { type: 'image', ...layout, assetId, decorative: false, alt };
+}
+
+/**
+ * 저장 문서 원문을 편집 모델로 읽는다. 스키마 1·2를 받고 `image`는 스키마 2에서만 받는다.
+ * 블록 하나라도 계약과 다르면 문서 전체를 읽지 않는다(편집기가 모르는 원문을 덮어쓰지 않게).
+ */
+export function decodeDocument(text: string): PageDocument | null {
   if (!fitsDocumentLimit(text)) return null;
   const value = parseJson(text);
-  if (!hasFields(value, 'schemaVersion', 'blocks') || value.schemaVersion !== 1) return null;
+  if (!hasFields(value, 'schemaVersion', 'blocks') || !isSchemaVersion(value.schemaVersion)) {
+    return null;
+  }
+  const { schemaVersion } = value;
   let count = 0;
 
   function decodeBlocks(value: unknown, depth: number): Block[] | null {
@@ -445,6 +510,12 @@ export function decodeDocument(text: string): DocumentV1 | null {
           }
           blocks.push({ type, ...layout, lookId: block.lookId });
           break;
+        case 'image': {
+          const image = schemaVersion === 2 ? decodeImageBlock(block, layout) : null;
+          if (!image) return null;
+          blocks.push(image);
+          break;
+        }
         default:
           return null;
       }
@@ -453,5 +524,14 @@ export function decodeDocument(text: string): DocumentV1 | null {
   }
 
   const blocks = decodeBlocks(value.blocks, 1);
-  return blocks && { schemaVersion: 1, blocks };
+  return blocks && { schemaVersion, blocks };
+}
+
+/** 버전 단건(이력·게시본)의 원문을 읽는다. 응답의 `schemaVersion`과 원문이 다르면 읽지 않는다 */
+export function decodeVersionDocument({
+  schemaVersion,
+  documentJson,
+}: Pick<DraftVersion, 'schemaVersion' | 'documentJson'>): PageDocument | null {
+  const document = decodeDocument(documentJson);
+  return document?.schemaVersion === schemaVersion ? document : null;
 }

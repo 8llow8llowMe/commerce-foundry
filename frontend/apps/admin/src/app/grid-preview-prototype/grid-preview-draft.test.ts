@@ -1,16 +1,23 @@
 import { apiFetch } from '@cf/api-client';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   DRAFT_PATH,
   DRAFT_VERSIONS_PATH,
   decodeDocument,
+  decodeSnapshot,
+  decodeVersionDocument,
   draftWriteProblem,
   readDraft,
   readDraftVersion,
   readDraftVersions,
   referenceProblem,
+  saveDraft,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
-import { toEditorBlocks } from '@/app/grid-preview-prototype/grid-preview-model';
+import {
+  toDocument,
+  toEditorBlocks,
+  updateBlockSpan,
+} from '@/app/grid-preview-prototype/grid-preview-model';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 
 const product = { type: 'product', desktopSpan: 6, mobileSpan: 12, productId: '9007199254740993' };
@@ -169,3 +176,161 @@ it.each(['wrongPage', 'wrongOwner', 'duplicatedVersion'] as const)(
     });
   },
 );
+
+const ASSET_ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const decorativeImage = {
+  type: 'image',
+  desktopSpan: 6,
+  mobileSpan: 12,
+  assetId: ASSET_ID,
+  decorative: true,
+};
+const meaningfulImage = {
+  type: 'image',
+  desktopSpan: 4,
+  mobileSpan: 6,
+  assetId: '7c9e6679-7425-40de-944b-e07fc1f90ae7',
+  decorative: false,
+  alt: { ko: '봄 기획전 대표 사진', en: 'Spring collection hero photo' },
+};
+const schema2 = {
+  schemaVersion: 2,
+  blocks: [
+    decorativeImage,
+    { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [product, meaningfulImage] },
+  ],
+};
+
+it('스키마 2의 두 이미지 형태를 읽고 다시 직렬화해도 이미지 필드와 스키마 버전이 바뀌지 않는다', () => {
+  const text = JSON.stringify(schema2);
+  const document = decodeDocument(text);
+  expect(document).toEqual(schema2);
+  const items = toEditorBlocks(document!);
+  expect(items.map(({ key, label }) => [key, label])).toEqual([
+    ['image', '이미지'],
+    ['group', '그룹'],
+  ]);
+  expect(JSON.stringify(toDocument(items, document!.schemaVersion))).toBe(text);
+
+  // 칸 수만 바꾸면 이미지의 자산 ID·장식 여부·대체 텍스트는 그대로다
+  const moved = updateBlockSpan(items, 'image', 'desktopSpan', 3);
+  const nested = updateBlockSpan(moved, 'group', 'mobileSpan', 7, [1]);
+  expect(toDocument(nested, 2)).toEqual({
+    schemaVersion: 2,
+    blocks: [
+      { ...decorativeImage, desktopSpan: 3 },
+      {
+        type: 'group',
+        desktopSpan: 12,
+        mobileSpan: 12,
+        children: [product, { ...meaningfulImage, mobileSpan: 7 }],
+      },
+    ],
+  });
+});
+
+it('이미지가 없는 스키마 2와 스키마 1은 각자의 버전으로 왕복한다', () => {
+  for (const schemaVersion of [1, 2] as const) {
+    const source = { schemaVersion, blocks: [product, look] };
+    const document = decodeDocument(JSON.stringify(source));
+    expect(document?.schemaVersion).toBe(schemaVersion);
+    expect(toDocument(toEditorBlocks(document!), document!.schemaVersion)).toEqual(source);
+  }
+  expect(decodeDocument(JSON.stringify({ schemaVersion: 3, blocks: [] }))).toBeNull();
+  expect(decodeDocument(JSON.stringify({ schemaVersion: '2', blocks: [] }))).toBeNull();
+});
+
+it.each([
+  ['스키마 1의 이미지', 1, decorativeImage],
+  ['장식 여부 누락', 2, { ...decorativeImage, decorative: undefined }],
+  ['문자열 장식 여부', 2, { ...decorativeImage, decorative: 'true' }],
+  ['null 장식 여부', 2, { ...decorativeImage, decorative: null }],
+  ['장식 이미지의 alt', 2, { ...decorativeImage, alt: meaningfulImage.alt }],
+  ['장식 이미지의 null alt', 2, { ...decorativeImage, alt: null }],
+  ['장식 이미지의 빈 alt', 2, { ...decorativeImage, alt: {} }],
+  ['의미 있는 이미지의 alt 누락', 2, { ...meaningfulImage, alt: undefined }],
+  ['영문 alt 누락', 2, { ...meaningfulImage, alt: { ko: '사진' } }],
+  ['다른 언어 키', 2, { ...meaningfulImage, alt: { ko: '사진', en: 'Photo', ja: '写真' } }],
+  ['대문자 언어 키', 2, { ...meaningfulImage, alt: { KO: '사진', en: 'Photo' } }],
+  ['빈 alt', 2, { ...meaningfulImage, alt: { ko: '', en: 'Photo' } }],
+  ['앞뒤 공백 alt', 2, { ...meaningfulImage, alt: { ko: ' 사진', en: 'Photo' } }],
+  ['전각 공백 alt', 2, { ...meaningfulImage, alt: { ko: '사진\u3000', en: 'Photo' } }],
+  ['채움 문자만 있는 alt', 2, { ...meaningfulImage, alt: { ko: '\u3164', en: 'Photo' } }],
+  ['결합 기호만 있는 alt', 2, { ...meaningfulImage, alt: { ko: '\u0301', en: 'Photo' } }],
+  ['161단위 alt', 2, { ...meaningfulImage, alt: { ko: '가'.repeat(161), en: 'Photo' } }],
+  ['꺾쇠 alt', 2, { ...meaningfulImage, alt: { ko: '<b>사진</b>', en: 'Photo' } }],
+  ['숫자 alt', 2, { ...meaningfulImage, alt: { ko: 1, en: 'Photo' } }],
+  ['대문자 자산 ID', 2, { ...decorativeImage, assetId: ASSET_ID.toUpperCase() }],
+  ['URL 자산', 2, { ...decorativeImage, assetId: 'https://example.invalid/a.png' }],
+  ['추가 필드', 2, { ...decorativeImage, url: 'https://example.invalid/a.png' }],
+])('잘못된 이미지 블록(%s)이 있으면 문서를 읽지 않는다', (_reason, schemaVersion, block) => {
+  const blocks = [JSON.parse(JSON.stringify(block))];
+  expect(decodeDocument(JSON.stringify({ schemaVersion, blocks }))).toBeNull();
+  const nested = [{ type: 'group', desktopSpan: 12, mobileSpan: 12, children: blocks }];
+  expect(decodeDocument(JSON.stringify({ schemaVersion, blocks: nested }))).toBeNull();
+});
+
+it('대체 텍스트 안쪽 공백과 160단위 값은 그대로 받는다', () => {
+  const alt = { ko: '봄  기획전\u2028사진', en: 'a'.repeat(160) };
+  const document = decodeDocument(
+    JSON.stringify({ schemaVersion: 2, blocks: [{ ...meaningfulImage, alt }] }),
+  );
+  expect(document?.blocks[0]).toMatchObject({ alt });
+});
+
+const snapshot = {
+  pageId: '9007199254740993',
+  slug: 'image-page',
+  version: 3,
+  title: '이미지 페이지',
+  authoredBy: '9007199254740995',
+  createdAt: '2026-12-01T00:00:00Z',
+};
+
+it('응답의 스키마 버전과 원문의 스키마 버전이 같을 때만 초안·버전을 연다', () => {
+  const documentJson = JSON.stringify(schema2);
+  expect(decodeSnapshot({ ...snapshot, schemaVersion: 2, documentJson }, snapshot.pageId)).toEqual({
+    slug: snapshot.slug,
+    title: snapshot.title,
+    version: snapshot.version,
+    documentJson,
+    document: schema2,
+  });
+  expect(() =>
+    decodeSnapshot({ ...snapshot, schemaVersion: 1, documentJson }, snapshot.pageId),
+  ).toThrow();
+  expect(decodeVersionDocument({ schemaVersion: 2, documentJson })).toEqual(schema2);
+  expect(decodeVersionDocument({ schemaVersion: 1, documentJson })).toBeNull();
+  expect(
+    decodeVersionDocument({ schemaVersion: 3, documentJson: '{"schemaVersion":3}' }),
+  ).toBeNull();
+});
+
+it('스키마 2 초안의 배치 편집은 스키마 2로 저장하고 이미지 필드를 그대로 보낸다', async () => {
+  const documentJson = JSON.stringify(schema2);
+  const base = decodeSnapshot({ ...snapshot, schemaVersion: 2, documentJson }, snapshot.pageId);
+  const items = updateBlockSpan(toEditorBlocks(base.document), 'image', 'mobileSpan', 4);
+  const saved = JSON.stringify({
+    ...schema2,
+    blocks: [{ ...decorativeImage, mobileSpan: 4 }, schema2.blocks[1]],
+  });
+  const fetchImpl = vi.fn<typeof fetch>(async () =>
+    Response.json({
+      dataHeader: { success: true, resultCode: null, resultMessage: null, fieldErrors: null },
+      dataBody: { ...snapshot, version: 4, schemaVersion: 2, documentJson: saved },
+    }),
+  );
+  const result = await saveDraft(
+    fetchImpl,
+    new AbortController().signal,
+    base,
+    items,
+    snapshot.pageId,
+  );
+  expect(result.version).toBe(4);
+  expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body))).toEqual({
+    expectedVersion: 3,
+    title: snapshot.title,
+    documentJson: saved,
+  });
+});

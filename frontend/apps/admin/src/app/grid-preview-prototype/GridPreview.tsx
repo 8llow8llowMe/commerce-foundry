@@ -2,6 +2,7 @@ import { cx, PageDocumentText } from '@cf/ui';
 import type { CSSProperties } from 'react';
 import { isPositiveLong } from '@/app/grid-preview-prototype/grid-preview-draft';
 import type { Block, EditorBlock } from '@/app/grid-preview-prototype/grid-preview-model';
+import { PageImagePreview } from '@/app/grid-preview-prototype/PageImagePreview';
 import styles from './grid-preview.module.css';
 
 export function GridPreview({
@@ -80,5 +81,7 @@ function BlockContent({ block }: { block: Block }) {
           </p>
         </>
       );
+    case 'image':
+      return <PageImagePreview block={block} />;
   }
 }

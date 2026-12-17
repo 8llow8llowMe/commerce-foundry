@@ -19,8 +19,9 @@ import {
   updateBlockSpan,
   updateTextMark,
   type Block,
-  type DocumentV1,
+  type PageDocument,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+import { PAGE_DOCUMENT_WRITE_REJECTIONS } from '@/app/grid-preview-prototype/page-document-write-errors';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 
 const replace = vi.hoisted(() => vi.fn());
@@ -149,7 +150,7 @@ function renderedDocument() {
   );
 }
 
-function withDraft(document: DocumentV1) {
+function withDraft(document: PageDocument) {
   const transport = createSyntheticDraftFetch();
   return vi.fn<typeof fetch>(async (input, init) => {
     const response = await transport(input, init);
@@ -263,7 +264,7 @@ it('빈 초안에 지원 유형을 추가하고 같은 유형의 기존 행을 �
   expect(button('초안 저장').disabled).toBe(false);
 });
 
-function nearByteLimit(grouped = false): DocumentV1 {
+function nearByteLimit(grouped = false): PageDocument {
   const runs = Array.from({ length: 11 }, (_, index) => ({
     text: (index === 10 ? 'a' : '가').repeat(2048),
     marks: [],
@@ -272,7 +273,7 @@ function nearByteLimit(grouped = false): DocumentV1 {
   const block: Block = grouped
     ? { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [text] }
     : text;
-  const draft: DocumentV1 = { schemaVersion: 1, blocks: [block] };
+  const draft: PageDocument = { schemaVersion: 1, blocks: [block] };
   const encoder = new TextEncoder();
   runs.push({ text: 'a', marks: [] });
   const remaining = 65_536 - encoder.encode(JSON.stringify(draft)).length;
@@ -294,7 +295,7 @@ it.each([
       return {
         schemaVersion: 1,
         blocks: [{ type: 'group', desktopSpan: 12, mobileSpan: 12, children }],
-      } satisfies DocumentV1;
+      } satisfies PageDocument;
     },
     null,
   ],
@@ -1378,8 +1379,8 @@ it('중첩 룩 참조를 바꿔 초안을 다시 열어도 고정 미리보기 �
     children: [group],
   } satisfies Block;
   const replacementId = '9007199254740993';
-  const source: DocumentV1 = { schemaVersion: 1, blocks: [outerGroup] };
-  const expected: DocumentV1 = {
+  const source: PageDocument = { schemaVersion: 1, blocks: [outerGroup] };
+  const expected: PageDocument = {
     ...source,
     blocks: [
       {
@@ -1787,7 +1788,7 @@ it('현재 빌더가 해석할 수 없는 게시본은 확인 버튼을 열지 �
     .mockResolvedValueOnce(ok(liveDraft(2)))
     .mockResolvedValueOnce(historyPage([publication(1)]))
     .mockResolvedValueOnce(
-      ok({ ...liveDraft(1), schemaVersion: 2, documentJson: '{"schemaVersion":2,"blocks":[]}' }),
+      ok({ ...liveDraft(1), schemaVersion: 3, documentJson: '{"schemaVersion":3,"blocks":[]}' }),
     );
   await render(liveEditor(fetchImpl));
 
@@ -1845,7 +1846,7 @@ it('실제 페이지의 문서 버전 이력과 게시 이력을 다른 경로�
 it.each(['목록', '상세'] as const)(
   '실제 페이지 전환 뒤 이전 페이지의 늦은 버전 이력 %s 응답을 반영하지 않는다',
   async (pending) => {
-    function textDocument(text: string, desktopSpan: number, mobileSpan: number): DocumentV1 {
+    function textDocument(text: string, desktopSpan: number, mobileSpan: number): PageDocument {
       return {
         schemaVersion: 1,
         blocks: [{ type: 'text', desktopSpan, mobileSpan, runs: [{ text, marks: [] }] }],
@@ -1984,3 +1985,271 @@ it.each(['목록', '상세'] as const)(
     );
   },
 );
+
+const MEANINGFUL_ASSET = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const DECORATIVE_ASSET = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+const IMAGE_ALT = { ko: '봄 기획전 대표 사진', en: 'Spring collection hero photo' };
+const IMAGE_DOCUMENT: PageDocument = {
+  schemaVersion: 2,
+  blocks: [
+    {
+      type: 'text',
+      desktopSpan: 12,
+      mobileSpan: 12,
+      runs: [{ text: '이미지 소개', marks: ['bold'] }],
+    },
+    {
+      type: 'image',
+      desktopSpan: 6,
+      mobileSpan: 12,
+      assetId: MEANINGFUL_ASSET,
+      decorative: false,
+      alt: IMAGE_ALT,
+    },
+    {
+      type: 'group',
+      desktopSpan: 12,
+      mobileSpan: 12,
+      children: [
+        {
+          type: 'image',
+          desktopSpan: 4,
+          mobileSpan: 6,
+          assetId: DECORATIVE_ASSET,
+          decorative: true,
+        },
+      ],
+    },
+  ],
+};
+
+function imageDraft(version: number, document: PageDocument = IMAGE_DOCUMENT) {
+  return { ...liveDraft(version, JSON.stringify(document)), schemaVersion: 2 };
+}
+
+/** 이미지 미리보기 GET은 따로 답하고, 그 밖의 요청은 순서대로 준비한 응답을 쓴다 */
+function withImages(documentRequests: ReturnType<typeof vi.fn<typeof fetch>>) {
+  const assetPaths: string[] = [];
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    const path = String(input);
+    if (path.startsWith(`${LIVE_PATH}/assets/`)) {
+      assetPaths.push(path);
+      return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        headers: { 'content-type': 'image/png' },
+      });
+    }
+    return documentRequests(input, init);
+  });
+  return { fetchImpl, assetPaths };
+}
+
+function stubObjectUrls() {
+  let next = 0;
+  const createObjectURL = vi.fn(() => `blob:page-image-${++next}`);
+  const revokeObjectURL = vi.fn<(url: string) => void>();
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+  return { createObjectURL, revokeObjectURL };
+}
+
+function previewImages(selector = 'section:has([aria-label="미리보기 폭"])') {
+  return [...host.querySelectorAll<HTMLImageElement>(`${selector} img`)].map((image) => [
+    image.getAttribute('src'),
+    image.getAttribute('alt'),
+  ]);
+}
+
+const REJECTIONS = [
+  { code: 'PAGE_DOCUMENT_104' },
+  { code: 'PAGE_DOCUMENT_105' },
+  { code: 'PAGE_DOCUMENT_112' },
+] as const;
+
+it('스키마 2 초안을 열어 이미지를 미리보고 배치·문구만 바꿔 스키마 2로 저장한다', async () => {
+  const objectUrls = stubObjectUrls();
+  const updated: PageDocument = {
+    schemaVersion: 2,
+    blocks: [
+      {
+        type: 'text',
+        desktopSpan: 12,
+        mobileSpan: 12,
+        runs: [{ text: '바꾼 소개', marks: ['bold'] }],
+      },
+      { ...IMAGE_DOCUMENT.blocks[1]!, desktopSpan: 3 },
+      IMAGE_DOCUMENT.blocks[2]!,
+    ],
+  };
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(imageDraft(2)))
+    .mockResolvedValueOnce(ok(imageDraft(3, updated)));
+  const { fetchImpl, assetPaths } = withImages(documentRequests);
+  await render(liveEditor(fetchImpl));
+
+  expect(host.textContent).toContain('초안 버전 2');
+  expect(assetPaths).toEqual([
+    `${LIVE_PATH}/assets/${MEANINGFUL_ASSET}`,
+    `${LIVE_PATH}/assets/${DECORATIVE_ASSET}`,
+  ]);
+  expect(previewImages()).toEqual([
+    ['blob:page-image-1', IMAGE_ALT.ko],
+    ['blob:page-image-2', ''],
+  ]);
+  const imageInfo = host.querySelector('[aria-label="이미지 정보"]');
+  expect(imageInfo?.textContent).toContain('의미 있는 이미지');
+  expect(imageInfo?.textContent).toContain(IMAGE_ALT.ko);
+  expect(imageInfo?.textContent).toContain(IMAGE_ALT.en);
+  expect(imageInfo?.querySelector('input, textarea, select')).toBeNull();
+  expect(host.querySelector('[aria-label="그룹 하위 블록 1 정보"]')?.textContent).toContain(
+    '장식 이미지(대체 텍스트 없음)',
+  );
+  expect(renderedDocument()).toEqual(IMAGE_DOCUMENT);
+  expect(button('초안 저장').disabled).toBe(true);
+
+  await changeSpan('3', '이미지 PC 칸 수');
+  await changeText('바꾼 소개');
+  expect(renderedDocument()).toEqual(updated);
+  await click('초안 저장');
+
+  expect(host.textContent).toContain('초안을 저장했습니다.');
+  expect(host.textContent).toContain('초안 버전 3');
+  expect(documentRequests.mock.calls[1]).toEqual([
+    LIVE_PATH,
+    expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({
+        expectedVersion: 2,
+        title: liveDraft(2).title,
+        documentJson: JSON.stringify(updated),
+      }),
+    }),
+  ]);
+  // 같은 자산은 저장 뒤에도 다시 받지 않는다
+  expect(assetPaths).toHaveLength(2);
+  expect(objectUrls.createObjectURL).toHaveBeenCalledTimes(2);
+  await act(async () => root.unmount());
+  expect(objectUrls.revokeObjectURL.mock.calls.map(([url]) => url)).toEqual([
+    'blob:page-image-1',
+    'blob:page-image-2',
+  ]);
+  root = createRoot(host);
+});
+
+it.each(REJECTIONS)(
+  '초안 저장이 400 $code로 거절되면 결과 모름 대신 열린 상태와 편집을 유지한다',
+  async ({ code }) => {
+    stubObjectUrls();
+    const documentRequests = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(ok(imageDraft(2)))
+      .mockResolvedValueOnce(Response.json(errorEnvelope(code, '합성 거절'), { status: 400 }));
+    const { fetchImpl } = withImages(documentRequests);
+    await render(liveEditor(fetchImpl));
+
+    await changeSpan('5', '이미지 모바일 칸 수');
+    await changeText('고친 소개');
+    await click('초안 저장');
+
+    expect(host.textContent).toContain(PAGE_DOCUMENT_WRITE_REJECTIONS.저장[code]);
+    expect(host.textContent).not.toContain('저장 결과를 확인하지 못했습니다.');
+    expect(host.textContent).toContain('초안 버전 2');
+    expect(host.textContent).toContain('저장되지 않은 편집이 있습니다.');
+    expect(spanControl('이미지 모바일 칸 수').value).toBe('5');
+    expect(textField().value).toBe('고친 소개');
+    expect(textField().readOnly).toBe(false);
+    expect(button('초안 저장').disabled).toBe(false);
+    expect(host.textContent).not.toContain('최신 초안 적용');
+    expect(methods(documentRequests)).toEqual(['GET', 'PUT']);
+  },
+);
+
+it.each(REJECTIONS)(
+  '게시가 400 $code로 거절되면 초안을 유지하고 같은 버전을 다시 게시할 수 있다',
+  async ({ code }) => {
+    stubObjectUrls();
+    const documentRequests = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(ok(imageDraft(2)))
+      .mockResolvedValueOnce(Response.json(errorEnvelope(code, '합성 거절'), { status: 400 }))
+      .mockResolvedValueOnce(ok(publication(2)));
+    const { fetchImpl } = withImages(documentRequests);
+    await render(liveEditor(fetchImpl));
+
+    await click('초안 2번 게시');
+    expect(host.textContent).toContain(PAGE_DOCUMENT_WRITE_REJECTIONS.게시[code]);
+    expect(host.textContent).not.toContain('게시 결과를 확인하지 못했습니다.');
+    expect(host.textContent).toContain('초안 버전 2');
+    expect(renderedDocument()).toEqual(IMAGE_DOCUMENT);
+    expect(button('초안 2번 게시').disabled).toBe(false);
+    await click('초안 2번 게시');
+    expect(host.textContent).toContain('초안 2번을 게시했습니다.');
+    expect(methods(documentRequests)).toEqual(['GET', 'POST', 'POST']);
+  },
+);
+
+it('스키마 2 게시본 복원이 105로 닫혀 있으면 이력을 남겨 스키마 1 게시본을 복원할 수 있다', async () => {
+  stubObjectUrls();
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(imageDraft(3)))
+    .mockResolvedValueOnce(historyPage([publication(2), publication(1)]))
+    .mockResolvedValueOnce(ok(imageDraft(2)))
+    .mockResolvedValueOnce(
+      Response.json(errorEnvelope('PAGE_DOCUMENT_105', '합성 게이트'), { status: 400 }),
+    )
+    .mockResolvedValueOnce(ok(liveDraft(1)))
+    .mockResolvedValueOnce(ok(liveDraft(4)));
+  const { fetchImpl, assetPaths } = withImages(documentRequests);
+  await render(liveEditor(fetchImpl));
+
+  await click('게시 이력 조회');
+  await click('2번 게시본 복원 검토');
+  const review = 'section:has([aria-label="복원 미리보기 배치"])';
+  expect(previewImages(review)).toEqual([
+    ['blob:page-image-1', IMAGE_ALT.ko],
+    ['blob:page-image-2', ''],
+  ]);
+  // 편집 중 초안과 같은 자산은 한 번만 받는다
+  expect(assetPaths).toHaveLength(2);
+  await click('2번 게시본을 초안으로 복원');
+
+  expect(host.textContent).toContain(PAGE_DOCUMENT_WRITE_REJECTIONS.복원.PAGE_DOCUMENT_105);
+  expect(host.textContent).toContain('초안 버전 3');
+  expect(renderedDocument()).toEqual(IMAGE_DOCUMENT);
+  expect(button('1번 게시본 복원 검토').disabled).toBe(false);
+
+  await click('1번 게시본 복원 검토');
+  await click('1번 게시본을 초안으로 복원');
+  expect(host.textContent).toContain('1번 게시본을 초안 4번으로 복원했습니다.');
+  expect(renderedDocument()).toEqual(toDocument(sampleBlocks));
+  expect(renderedDocument().schemaVersion).toBe(1);
+  expect(documentRequests.mock.calls.map(([path, init]) => [init?.method, path])).toEqual([
+    ['GET', LIVE_PATH],
+    ['GET', `${LIVE_PATH}/publications?page=0&size=20`],
+    ['GET', `${LIVE_PATH}/versions/2`],
+    ['POST', `${LIVE_PATH}/publications/2/restoration`],
+    ['GET', `${LIVE_PATH}/versions/1`],
+    ['POST', `${LIVE_PATH}/publications/1/restoration`],
+  ]);
+});
+
+it('스키마 2 문서 버전 이력도 이미지와 함께 미리본다', async () => {
+  stubObjectUrls();
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(liveDraft(2)))
+    .mockResolvedValueOnce(historyPage([liveDraft(2), imageDraft(1)]))
+    .mockResolvedValueOnce(ok(imageDraft(1)));
+  const { fetchImpl, assetPaths } = withImages(documentRequests);
+  await render(liveEditor(fetchImpl));
+  expect(assetPaths).toEqual([]);
+
+  await click('버전 이력 조회');
+  await click('1번 버전 문서 보기');
+  const history = 'section:has([aria-label="저장된 문서 버전"])';
+  expect(previewImages(history)).toEqual([
+    ['blob:page-image-1', IMAGE_ALT.ko],
+    ['blob:page-image-2', ''],
+  ]);
+  expect(renderedDocument()).toEqual(toDocument(sampleBlocks));
+});

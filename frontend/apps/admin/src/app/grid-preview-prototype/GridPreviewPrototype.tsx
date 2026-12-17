@@ -16,10 +16,14 @@ import {
   sortableKeyboardCoordinates,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
-import { GroupLayoutFields, TextRunFields } from '@/app/grid-preview-prototype/GridBlockFields';
+import {
+  GroupLayoutFields,
+  ImageBlockFields,
+  TextRunFields,
+} from '@/app/grid-preview-prototype/GridBlockFields';
 import { GridDraftHistory } from '@/app/grid-preview-prototype/GridDraftHistory';
 import { GridPublications } from '@/app/grid-preview-prototype/GridPublications';
 import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
@@ -39,11 +43,16 @@ import {
   updateReference,
   updateTextMark,
   updateTextRun,
-  type Block,
+  type AddableBlockType,
   type EditorBlock,
   type SpanField,
   type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+import { createPageImagePreviewStore } from '@/app/grid-preview-prototype/page-image-preview';
+import {
+  PageImagePreviewContext,
+  type PageImagePreviewSource,
+} from '@/app/grid-preview-prototype/PageImagePreview';
 import { ReferenceField } from '@/app/grid-preview-prototype/ReferenceField';
 import { SortableBlockRow, type MoveControl } from '@/app/grid-preview-prototype/SortableBlockRow';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
@@ -84,6 +93,7 @@ export function GridDraftEditor({
   const {
     view,
     operation,
+    schemaVersion,
     dirty,
     writeProblem,
     cooldownMessage,
@@ -100,6 +110,13 @@ export function GridDraftEditor({
     changePublication,
   } = useGridPreviewDraft(fetchImpl, publicationPageId ?? DRAFT_PAGE_ID, !publicationPageId);
   const items = view.kind === 'unopened' ? EMPTY_ITEMS : view.items;
+  // 이미지 미리보기는 실제 페이지에서만 부른다. 편집기가 사라지면 진행 중 요청과 Blob URL을 모두 해제한다
+  const [imageStore] = useState(() => createPageImagePreviewStore({ fetchImpl }));
+  useEffect(() => () => imageStore.dispose(), [imageStore]);
+  const imageSource = useMemo<PageImagePreviewSource | null>(
+    () => (publicationPageId ? { store: imageStore, pageId: publicationPageId } : null),
+    [imageStore, publicationPageId],
+  );
   const editLocked = operation !== null || view.kind !== 'ready';
   const [isDragging, setIsDragging] = useState(false);
   const fieldsLocked = editLocked || isDragging;
@@ -146,7 +163,7 @@ export function GridDraftEditor({
     onDragCancel: ({ active }) => `‘${nameOf(active.id)}’ 블록 이동을 취소했습니다.`,
   };
 
-  function addBlock(type: Block['type'], referenceId?: string) {
+  function addBlock(type: AddableBlockType, referenceId?: string) {
     if (fieldsLocked) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
     if (publicationPageId && isReferenceType(type)) {
       const error = referenceProblem(type, referenceId ?? '');
@@ -154,7 +171,7 @@ export function GridDraftEditor({
     }
     const item = createTopLevelBlock(items, type, referenceId, !publicationPageId);
     const next = [...items, item];
-    if (!fitsDraftAddLimits(toDocument(next))) {
+    if (!fitsDraftAddLimits(toDocument(next, schemaVersion))) {
       return ADD_LIMIT;
     }
     pendingFocus.current = { key: item.key, control: 'handle' };
@@ -180,7 +197,7 @@ export function GridDraftEditor({
   function addGroupBlock(
     key: string,
     path: readonly number[],
-    type: Block['type'],
+    type: AddableBlockType,
     referenceId?: string,
   ) {
     if (fieldsLocked) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
@@ -189,7 +206,7 @@ export function GridDraftEditor({
       if (error) return error;
     }
     const next = appendGroupBlock(items, key, path, type, referenceId);
-    if (next === items || !fitsDraftAddLimits(toDocument(next))) return ADD_LIMIT;
+    if (next === items || !fitsDraftAddLimits(toDocument(next, schemaVersion))) return ADD_LIMIT;
     editItems(() => next);
     return null;
   }
@@ -225,7 +242,7 @@ export function GridDraftEditor({
   }
 
   const Content = publicationPageId ? 'div' : 'main';
-  return (
+  const content = (
     <Content className="min-w-0 space-y-8 py-8">
       <header className={PANEL}>
         <h1 className="text-2xl font-semibold">
@@ -391,6 +408,8 @@ export function GridDraftEditor({
               }
               onReferenceChange={(path, referenceId) => changeReference(key, referenceId, path)}
             />
+          ) : block.type === 'image' ? (
+            <ImageBlockFields key={key} label={label} block={block} />
           ) : block.type === 'product' || (block.type === 'look' && publicationPageId) ? (
             <div key={key} className="min-w-0 bg-muted p-3">
               <ReferenceField
@@ -446,10 +465,11 @@ export function GridDraftEditor({
             className="mt-2 bg-muted p-3 text-xs break-all whitespace-pre-wrap"
             data-testid="grid-preview-document-json"
           >
-            {JSON.stringify(toDocument(items), null, 2)}
+            {JSON.stringify(toDocument(items, schemaVersion), null, 2)}
           </pre>
         </details>
       </div>
     </Content>
   );
+  return <PageImagePreviewContext value={imageSource}>{content}</PageImagePreviewContext>;
 }
