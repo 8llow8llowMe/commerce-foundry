@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPageImagePreviewStore } from '@/app/grid-preview-prototype/page-image-preview';
 import {
   ASSISTANT_QUESTION_OPERATOR_HEADER,
   ASSISTANT_QUESTION_PATH,
@@ -46,6 +47,90 @@ function browserRequest(
   if (method === 'POST') headers.set('Idempotency-Key', '00000000-0000-4000-8000-000000000001');
   return new Request(BASE + PATH + suffix, { method, headers });
 }
+
+describe('페이지 이미지 미리보기 취소', () => {
+  const pageId = '101';
+  const firstAsset = '00000000-0000-4000-8000-000000000001';
+  const nextAsset = '00000000-0000-4000-8000-000000000002';
+  const pagePath = `/api/v1/admin/pages/${pageId}`;
+  const firstPath = `${pagePath}/assets/${firstAsset}`;
+
+  beforeEach(() => {
+    vi.resetModules();
+    upstream.mockReset().mockImplementation(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', upstream);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('이미지 교체와 편집기 정리가 각각의 게이트웨이 요청을 취소한다', async () => {
+    const { GET } = await import('./route');
+    const gatewayAborts: AbortSignal[] = [];
+    upstream.mockImplementation((_input, init) => {
+      const signal = init?.signal;
+      if (!signal) return Promise.reject(new Error('미리보기 요청의 취소 신호가 없습니다.'));
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            gatewayAborts.push(signal);
+            reject(signal.reason);
+          },
+          { once: true },
+        );
+      });
+    });
+    const browserFetch = vi.fn<typeof fetch>(async (input, init) => {
+      const headers = new Headers(init?.headers);
+      headers.set('Cookie', `cf_admin_at=${cookie('100')}`);
+      return GET(new Request(new URL(String(input), BASE), { ...init, headers }));
+    });
+    const store = createPageImagePreviewStore({ fetchImpl: browserFetch });
+
+    try {
+      const releaseFirst = store.retain(pageId, firstAsset);
+      await Promise.resolve();
+      expect(upstream).toHaveBeenCalledTimes(1);
+      const [firstUrl, firstInit] = upstream.mock.calls[0]!;
+      const firstSignal = firstInit?.signal;
+      expect(new URL(String(firstUrl)).pathname).toBe(firstPath);
+      expect(new Headers(firstInit?.headers).get('Authorization')).toBe(`Bearer ${cookie('100')}`);
+      expect(firstSignal?.aborted).toBe(false);
+
+      releaseFirst();
+      store.retain(pageId, nextAsset);
+      await Promise.resolve();
+      expect(upstream).toHaveBeenCalledTimes(2);
+      const [nextUrl, nextInit] = upstream.mock.calls[1]!;
+      const nextSignal = nextInit?.signal;
+      expect(new URL(String(nextUrl)).pathname).toBe(`${pagePath}/assets/${nextAsset}`);
+      expect(gatewayAborts).toEqual([firstSignal]);
+      expect(nextSignal).not.toBe(firstSignal);
+      expect(nextSignal?.aborted).toBe(false);
+
+      store.dispose();
+      expect(gatewayAborts).toEqual([firstSignal, nextSignal]);
+      await Promise.all(browserFetch.mock.results.map(({ value }) => value));
+      expect(upstream).toHaveBeenCalledTimes(2);
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it.each([
+    ['GET', pagePath],
+    ['GET', firstPath + '/extra'],
+    ['PATCH', firstPath],
+  ] as const)('%s %s 요청의 취소 신호는 게이트웨이에 전달하지 않는다', async (method, path) => {
+    const handler = (await import('./route'))[method];
+    const controller = new AbortController();
+    const response = handler(new Request(BASE + path, { method, signal: controller.signal }));
+    controller.abort();
+
+    expect((await response).status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(1);
+    expect(upstream.mock.calls[0]?.[1]?.signal).toBeUndefined();
+  });
+});
 
 describe('상담 요청의 세션 일치 확인', () => {
   beforeEach(() => {

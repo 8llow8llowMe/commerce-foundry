@@ -38,7 +38,9 @@ import {
   isConversationMutation,
 } from '@/lib/support/conversations';
 
+const PAGE_IMAGE_PREVIEW_PATH = /^\/api\/v1\/admin\/pages\/[^/]+\/assets\/[^/]+$/;
 const proxy = createProxyHandler(bffOptions);
+const previewProxy = createProxyHandler({ ...bffOptions, forwardRequestSignal: true });
 
 async function handler(request: Request) {
   const { pathname } = new URL(request.url);
@@ -65,7 +67,9 @@ async function handler(request: Request) {
       });
     }
   }
-  const response = await proxy(request);
+  const forward =
+    request.method === 'GET' && PAGE_IMAGE_PREVIEW_PATH.test(pathname) ? previewProxy : proxy;
+  const response = await forward(request);
   if (supportRead || preflightDownload) {
     response.headers.set('Cache-Control', 'private, no-store');
   }
