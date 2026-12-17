@@ -21,12 +21,12 @@ import jakarta.validation.constraints.Size;
  */
 @Schema(description = "클레임 주문 정리")
 public record ClaimOrderSettlementRequest(
-    @Schema(description = "미리보기 응답의 version", example = "3")
+    @Schema(description = "미리보기 응답의 version", example = "3", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotNull(message = OrderValidationMessage.CLAIM_EXPECTED_VERSION)
     @PositiveOrZero(message = OrderValidationMessage.CLAIM_EXPECTED_VERSION)
     Long expectedVersion,
 
-    @Schema(description = "미리보기 응답의 orderStatus.code — 잠근 주문 상태가 이 값과 다르면 409 ORDER_076", example = "PAID",
+    @Schema(description = "미리보기 응답의 orderStatus.code(OrderStatus 이름 정확 일치) — 잠근 주문 상태가 이 값과 다르면 409 ORDER_076", example = "PAID",
         requiredMode = Schema.RequiredMode.REQUIRED)
     @NotNull(message = OrderValidationMessage.CLAIM_ORDER_SETTLEMENT_EXPECTED_ORDER_STATUS)
     @Pattern(regexp = ClaimOrderSettlementRequest.ORDER_STATUS_PATTERN, message = OrderValidationMessage.CLAIM_ORDER_SETTLEMENT_EXPECTED_ORDER_STATUS)
@@ -39,7 +39,7 @@ public record ClaimOrderSettlementRequest(
     String expectedAction,
 
     @Schema(description = "판단 근거 (1~200자) — 예: '결제 관리 화면에서 환불 확인, 주문 취소로 정리'. 고객 개인정보 · 계좌번호를 적지 않는다",
-        example = "결제 관리 화면에서 환불 확인, 주문 취소로 정리")
+        example = "결제 관리 화면에서 환불 확인, 주문 취소로 정리", requiredMode = Schema.RequiredMode.REQUIRED)
     @NotBlank(message = OrderValidationMessage.CLAIM_DECISION_REASON_REQUIRED)
     @Pattern(regexp = "(?s).*\\P{javaWhitespace}.*", message = OrderValidationMessage.CLAIM_DECISION_REASON_REQUIRED)
     @Size(max = 200, message = OrderValidationMessage.REASON_LENGTH_MAX)

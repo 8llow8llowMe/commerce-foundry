@@ -1826,7 +1826,8 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
   `REFUNDED`(취소 완료 · 결제 완료 복귀 · 그대로)일 때만 기존 `OrderCancellationPipelineProcessor#progress` 를 부른다 — `REFUNDED` 는 환불 대기(`isAwaitingRefund`)가 아니라
   파이프라인이 결제 취소를 부르지 않고 재고 복원만 한다(`OrderCancellationPipelineProcessorTest` 가 고정). 출고 뒤 종결(`COMPLETED`)은 부르지 않는다 — 출고된 주문의 재고를
   되돌리지 않는다. 복원이 끊기면 다시 시도와 같이 미확정 한 번으로 세고 그 시점 상세 200 이며(클레임은 `REFUNDED` + lease) 재시도 스케줄러가 같은 클레임으로 잇는다.
-  기록 미확정 503 `ORDER_036` 만 그대로 전달한다. Facade 는 결제 취소 · payment 기록을 직접 부르지 않는다.
+  `REFUNDED` 는 환불 기록 단계를 지나지 않으므로 기록 미확정 503 `ORDER_036` 은 이 API 에서 나오지 않는다(공용 `progress` 의 전달 분기는 방어용으로만 남는다).
+  Facade 는 결제 취소 · payment 기록을 직접 부르지 않는다.
 - 시험 (PR-3) — `ClaimAdminControllerTest`(권한: 실행 ADMIN · OWNER 만 · 미리보기 SETTLEMENT_READ, MANAGER · STAFF · 고객 403 · 무토큰 401, 본문 169 · 176 · 177 · 170 · 148 · 151 ·
   아이디 166, 미리보기 응답 모양 · no-store), `ClaimOrderSettlementRequestTest`(허용 정규식 = enum 값 전체), `ClaimAdminFacadeTest`(REFUNDED → 복원 1회, COMPLETED → 0회,
   정리 거절 → 실패 감사 · 전파 · 복원 0회, 복원 중단은 미확정 세기 · 036 만 전파), `OrderCancellationPipelineProcessorTest`(정리로 연 REFUNDED 는 결제 취소 없이 복원만),
