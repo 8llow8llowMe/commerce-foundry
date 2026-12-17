@@ -14,6 +14,7 @@ import {
 import {
   PageImagePreview,
   PageImagePreviewContext,
+  previewAltOf,
 } from '@/app/grid-preview-prototype/PageImagePreview';
 
 const PAGE_ID = '9007199254740993';
@@ -86,6 +87,16 @@ it('합성 프로토타입에서는 이미지를 부르지 않고 자리와 대�
   expect(markup).toContain('장식 이미지');
   expect(markup).toContain('대체 텍스트: 봄 기획전 대표 사진');
   expect(markup).toContain('합성 초안에서는 이미지를 불러오지 않습니다.');
+});
+
+it('국문 대체 텍스트가 아직 빈 새 이미지는 빈 이름 대신 미입력으로 보인다', () => {
+  const unnamed: ImageBlock = { ...meaningful, alt: { ko: '', en: '' } };
+  expect(previewAltOf(unnamed)).toBe('대체 텍스트 미입력 이미지');
+  expect(previewAltOf(decorative)).toBe('');
+  expect(previewAltOf(meaningful)).toBe('봄 기획전 대표 사진');
+  const markup = renderToStaticMarkup(<PageImagePreview block={unnamed} />);
+  expect(markup).toContain('대체 텍스트: (미입력)');
+  expect(markup).not.toContain('대체 텍스트: <');
 });
 
 it('서버 렌더링 첫 화면은 불러오는 중이며 요청하지 않는다', () => {

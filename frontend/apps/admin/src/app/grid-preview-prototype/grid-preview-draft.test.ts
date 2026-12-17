@@ -6,7 +6,9 @@ import {
   decodeDocument,
   decodeSnapshot,
   decodeVersionDocument,
+  draftContentProblem,
   draftWriteProblem,
+  imageAltProblem,
   readDraft,
   readDraftVersion,
   readDraftVersions,
@@ -14,9 +16,13 @@ import {
   saveDraft,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
+  createTopLevelBlock,
+  sampleBlocks,
   toDocument,
   toEditorBlocks,
   updateBlockSpan,
+  updateImageAlt,
+  updateImageDecorative,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 
@@ -339,4 +345,73 @@ it('스키마 2 초안의 배치 편집은 스키마 2로 저장하고 이미지
     title: snapshot.title,
     documentJson: saved,
   });
+});
+
+it('대체 텍스트 입력 오류는 판독 규칙과 같은 판정을 쓴다', () => {
+  for (const text of [
+    '',
+    ' ',
+    ' 사진',
+    '사진\u3000',
+    '\u3164',
+    '\u0301',
+    '가'.repeat(161),
+    '<b>사진</b>',
+    '사진\ud800',
+    '사\u200b진',
+    '\ufeff사진',
+    '\u00a0사진',
+    '\u2028사진',
+    '사진\u2028',
+  ]) {
+    expect(imageAltProblem(text)).not.toBeNull();
+    const document = {
+      schemaVersion: 2,
+      blocks: [{ ...meaningfulImage, alt: { ko: text, en: 'A' } }],
+    };
+    expect(decodeDocument(JSON.stringify(document))).toBeNull();
+  }
+  for (const text of ['사진', '봄  기획전\u2028사진', 'a'.repeat(160)]) {
+    expect(imageAltProblem(text)).toBeNull();
+  }
+});
+
+it('완성되지 않은 이미지 블록은 저장을 막고 이유를 알려 준다', () => {
+  const added = [...sampleBlocks, createTopLevelBlock(sampleBlocks, 'image', ASSET_ID, false)];
+  expect(draftContentProblem(added)).toBe(
+    '이미지의 국문·영문 대체 텍스트를 입력하거나 장식 이미지로 표시한 뒤 초안을 저장해 주세요.',
+  );
+  const koOnly = updateImageAlt(added, 'image', 'ko', '봄 사진');
+  expect(draftContentProblem(koOnly)).not.toBeNull();
+  expect(draftContentProblem(updateImageAlt(koOnly, 'image', 'en', 'Spring photo'))).toBeNull();
+  expect(draftContentProblem(updateImageDecorative(added, 'image', true))).toBeNull();
+  const notUploaded = [...sampleBlocks, createTopLevelBlock(sampleBlocks, 'image', '', false)];
+  expect(draftContentProblem(notUploaded)).toBe('이미지를 올린 뒤 초안을 저장해 주세요.');
+});
+
+it('스키마 1 초안에 이미지를 더해 저장하면 스키마 2 문서로 보낸다', async () => {
+  const documentJson = JSON.stringify(toDocument(sampleBlocks));
+  const base = decodeSnapshot({ ...snapshot, schemaVersion: 1, documentJson }, snapshot.pageId);
+  const items = updateImageDecorative(
+    [...toEditorBlocks(base.document), createTopLevelBlock(sampleBlocks, 'image', ASSET_ID, false)],
+    'image',
+    true,
+  );
+  const expected = JSON.stringify(toDocument(items, 1));
+  expect(JSON.parse(expected).schemaVersion).toBe(2);
+  const fetchImpl = vi.fn<typeof fetch>(async () =>
+    Response.json({
+      dataHeader: { success: true, resultCode: null, resultMessage: null, fieldErrors: null },
+      dataBody: { ...snapshot, version: 4, schemaVersion: 2, documentJson: expected },
+    }),
+  );
+  const saved = await saveDraft(
+    fetchImpl,
+    new AbortController().signal,
+    base,
+    items,
+    snapshot.pageId,
+  );
+  expect(saved.document.schemaVersion).toBe(2);
+  expect(JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body)).documentJson).toBe(expected);
 });

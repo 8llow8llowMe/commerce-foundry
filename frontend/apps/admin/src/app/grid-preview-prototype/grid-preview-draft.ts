@@ -328,7 +328,14 @@ function contentProblem(block: Block): string | null {
         ? `${REFERENCE_NAMES[block.type]} ID 입력 오류를 수정한 뒤 초안을 저장해 주세요.`
         : null;
     case 'image':
-      // 판독에서 이미 검사했고 이 편집기는 이미지 필드를 바꾸지 않는다(FE-2에서 편집)
+      // 판독한 이미지는 이미 맞다. 편집(FE-2)으로 생긴 미완성 블록만 여기서 걸린다
+      if (!isAssetId(block.assetId)) return '이미지를 올린 뒤 초안을 저장해 주세요.';
+      if (
+        !block.decorative &&
+        (imageAltProblem(block.alt.ko) !== null || imageAltProblem(block.alt.en) !== null)
+      ) {
+        return '이미지의 국문·영문 대체 텍스트를 입력하거나 장식 이미지로 표시한 뒤 초안을 저장해 주세요.';
+      }
       return null;
   }
 }
@@ -409,15 +416,23 @@ export function isAssetId(value: unknown): value is string {
 }
 
 /**
- * 대체 텍스트 한 언어 값. 서버 저장 규칙과 같게 1~160 UTF-16 단위, 꺾쇠·제어·서식 문자·쌍이 없는 서로게이트 금지,
- * 앞뒤 공백 없음, 결합 기호·채움 문자·공백만으로 된 값 금지를 확인한다.
+ * 대체 텍스트 한 언어 값의 입력 오류. 서버 저장 규칙과 같게 1~160 UTF-16 단위, 꺾쇠·제어·서식 문자·쌍이 없는 서로게이트 금지,
+ * 앞뒤 공백 없음, 결합 기호·채움 문자·공백만으로 된 값 금지를 확인한다. 판독(`isImageAltText`)과 편집 화면이 이 함수 하나를 쓴다.
+ * JS의 `trim()`과 `\s`는 같은 공백 집합(전각 공백·줄 바꿈 없는 공백·줄 구분자 포함)을 쓴다.
  */
+export function imageAltProblem(text: string): string | null {
+  if (text.trim() === '') return '대체 텍스트를 입력해 주세요.';
+  const problem = textProblem(text, MAX_IMAGE_ALT_UNITS);
+  if (problem) return problem;
+  if (text.trim() !== text) return '앞뒤 공백 없이 입력해 주세요.';
+  if (!/[^\p{M}\s\u115F\u1160\u3164\uFFA0\u2800]/u.test(text)) {
+    return '보이는 글자를 하나 이상 입력해 주세요.';
+  }
+  return null;
+}
+
 function isImageAltText(value: unknown): value is string {
-  return (
-    isText(value, MAX_IMAGE_ALT_UNITS) &&
-    value.trim() === value &&
-    /[^\p{M}\s\u115F\u1160\u3164\uFFA0\u2800]/u.test(value)
-  );
+  return typeof value === 'string' && imageAltProblem(value) === null;
 }
 
 function decodeImageAlt(value: unknown): ImageAlt | null {
