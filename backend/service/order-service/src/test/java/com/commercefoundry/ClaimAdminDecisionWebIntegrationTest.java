@@ -896,4 +896,86 @@ class ClaimAdminDecisionWebIntegrationTest {
             audit.stop();
         }
     }
+
+    @Test
+    @DisplayName("주문 정리 — 환불 뒤 주문이 출고(배송 중)돼 멈춘 취소는 CLOSE_WITHOUT_RESTOCK 이고, 미리보기 값 그대로 보내면 주문 · 재고는 그대로 둔 채 결제사를 다시 "
+        + "부르지 않고 COMPLETED 로 닫는다 — 재고 복원은 부르지 않는다 (#695 PR-3)")
+    void orderSettlementClosesShippedOrderWithoutRestock() {
+        Order order = paidOrder();
+        // 환불이 나가는 사이 엔진 밖 변경(운영 SQL)으로 주문이 출고됐다(배송 중 + 출고 시각) — 환불 기록이 주문을 정리하지 못하고
+        // RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED) 로 닫는다. 결제 기록은 위 취소 완료 정리와 같다(전액 결제 · 전액 환불이라 돈 대조가 맞는다)
+        doAnswer(invocation -> {
+            jdbc.update("update orders.orders set status = 'SHIPPING', shipped_at = ?, version = version + 1 where id = ?",
+                java.sql.Timestamp.from(Instant.now().minusSeconds(60)), order.id());
+            return PaymentCancelQueryResult.succeeded();
+        }).when(paymentCancelPort).cancel(anyLong(), anyLong(), any());
+        customerCancel(order.id());
+        assertThat(claim(order.id())).containsEntry("status", "RESTORATION_FAILED").containsEntry("failure_code", "ORDER_STATUS_UNEXPECTED");
+        assertThat(orderStatus(order.id())).isEqualTo("SHIPPING");
+        long claimId = claimId(order.id());
+        long seen = version(order.id());
+        long orderVersionBefore = orderVersion(order.id());
+        long historyBefore = historyCount(order.id());
+        Logger auditLogger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        ListAppender<ILoggingEvent> audit = new ListAppender<>();
+        audit.start();
+        auditLogger.addAppender(audit);
+        try {
+            MvcTestResult preview = previewSettlement(claimId, MemberRole.OWNER);
+            assertThat(preview).hasStatus(200);
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.version").isEqualTo((int) seen);
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.settleable").isEqualTo(true);
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.blocker").isNull();
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.action.code").isEqualTo("CLOSE_WITHOUT_RESTOCK");
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.orderStatus.code").isEqualTo("SHIPPING");
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.nextOrderStatus.code").isEqualTo("SHIPPING");
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.restoresStock").isEqualTo(false);
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.notices.length()").isEqualTo(1);
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.notices[0].code").isEqualTo("RETRIEVE_SHIPPED_GOODS");
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.matched").isEqualTo(true);
+            assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.paid.amount").isEqualTo((int) order.quote().totalAmount().amount());
+            assertThat(version(order.id())).as("미리보기는 아무것도 바꾸지 않는다").isEqualTo(seen);
+
+            // 실행 요청은 미리보기의 version · orderStatus.code · action.code 를 그대로 보낸다
+            String previewOrderStatus = jsonString(preview, "$.dataBody.orderStatus.code");
+            String previewAction = jsonString(preview, "$.dataBody.action.code");
+            MvcTestResult settled = settleOrder(claimId, seen, previewOrderStatus, previewAction, MemberRole.OWNER);
+
+            assertThat(settled).hasStatus(200);
+            assertThat(settled).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("COMPLETED");
+            assertThat(settled).bodyJson().extractingPath("$.dataBody.recovery.situation.code").isEqualTo("NO_ACTION");
+            assertThat(settled).bodyJson().extractingPath("$.dataBody.recovery.lastDecision.reason").isEqualTo(REASON);
+            assertThat(settled).bodyJson().extractingPath("$.dataBody.decisionHistory.length()").isEqualTo(1);
+            assertThat(settled).bodyJson().extractingPath("$.dataBody.decisionHistory[0].kind").isEqualTo("ORDER_SETTLEMENT");
+            // 출고된 주문은 상태 · 버전 · 이력 모두 그대로다 — 클레임만 닫힌다
+            assertThat(orderStatus(order.id())).isEqualTo("SHIPPING");
+            assertThat(orderVersion(order.id())).isEqualTo(orderVersionBefore);
+            assertThat(historyCount(order.id())).isEqualTo(historyBefore);
+            assertThat(claim(order.id())).containsEntry("status", "COMPLETED").containsEntry("decision_reason", REASON)
+                .containsEntry("decision_failure_code", "ORDER_STATUS_UNEXPECTED").containsEntry("failure_code", null);
+            assertThat(jdbc.queryForList("select kind from orders.claim_decision where claim_id = ?", String.class, claimId))
+                .containsExactly("ORDER_SETTLEMENT");
+            // 새 환불은 없다 — 결제 취소는 처음 고객 취소의 한 번뿐이고 payment 기록 · 무환불 판정도 부르지 않는다. 재고 복원은 한 번도 부르지 않는다
+            verify(paymentCancelPort, times(1)).cancel(anyLong(), anyLong(), any());
+            neverRecordsExternalRefund();
+            verify(paymentCancelPort, never()).confirmNoRefund(anyLong(), anyLong(), anyLong(), any());
+            verifyNoInteractions(stockRestorationPort);
+
+            String settlePrefix = "action=CLAIM_ORDER_SETTLE actorMemberId=1 target=claim:" + claimId + " result=";
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage).filteredOn(message -> message.startsWith(settlePrefix))
+                .containsExactly(settlePrefix + "SUCCESS");
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage).noneMatch(message -> message.contains(REASON));
+        } finally {
+            auditLogger.detachAppender(audit);
+            audit.stop();
+        }
+    }
+
+    private static String jsonString(MvcTestResult result, String path) {
+        try {
+            return com.jayway.jsonpath.JsonPath.read(result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8), path);
+        } catch (java.io.UnsupportedEncodingException exception) {
+            throw new IllegalStateException(exception);
+        }
+    }
 }
