@@ -218,7 +218,10 @@ export type ClaimOrderSettlementPreview = {
     paid: Money | null;
     /** 기록된 환불 합 — 정산된 취소 환불 + 정산된 반품 환불 */
     settledRefund: Money | null;
-    /** 정산된 반품 차감액 합(승인 기록의 차감). 정산된 반품이 없으면 null */
+    /**
+     * 이 주문에서 환불이 기록된 반품 전부의 차감액 합(승인 기록의 차감). 정산된 반품이 없으면 null.
+     * BE #1754 머지 전 응답 호환용 선택 필드 — 머지 뒤 `Money | null` 로 좁힐 수 있다
+     */
     returnDeduction?: Money | null;
     /**
      * 있어야 할 환불 합. 일부만 반품된 주문이면 null 이고 그때 서버는 상한(`settledRefund` + `returnDeduction` ≤ `paid`)만 대조한다 —

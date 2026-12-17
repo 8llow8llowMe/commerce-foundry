@@ -5,12 +5,14 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DECISION_SESSION_EXPIRED, REASON_REQUIRED } from '@/lib/claim/decision';
 import {
+  ORDER_SETTLEMENT_DONE,
   ORDER_SETTLEMENT_DONE_RESTOCK,
   ORDER_SETTLEMENT_MATCH_UNCONFIRMED,
   ORDER_SETTLEMENT_NO_PG_REFUND,
   ORDER_SETTLEMENT_OWNER_ONLY,
   ORDER_SETTLEMENT_PARTIAL_RETURN_CAP,
   ORDER_SETTLEMENT_RECORDED,
+  ORDER_SETTLEMENT_RESTOCK_UNDECIDED,
   ORDER_SETTLEMENT_UNKNOWN,
 } from '@/lib/claim/order-settlement';
 import type { ClaimDetail, ClaimOrderSettlementPreview } from '@/lib/claim/types';
@@ -201,6 +203,7 @@ describe('어드민 클레임 주문 정리', () => {
     await render();
     expect(mockFetch.mock.calls).toEqual([read]);
     expect(panel()?.textContent).toContain(ORDER_SETTLEMENT_NO_PG_REFUND);
+    expect(panel()?.textContent).toContain('멈춘 취소를 정리합니다');
 
     await click('주문 정리 미리보기');
     expect(mockFetch.mock.calls).toEqual([read, readPreview]);
@@ -306,6 +309,9 @@ describe('어드민 클레임 주문 정리', () => {
     expect(notice()?.textContent).toBe('환불 합계가 맞지 않습니다.');
     expect(document.activeElement).toBe(notice());
     expect(panel()?.textContent).toContain('지금 정리할 수 없습니다 — 환불 합계 불일치');
+    // 정리 방법이 없는 막힌 판정은 restoresStock 을 따르지 않는다(의도한 변경 — 이전에는 "이 취소의 수량을 재고로 되돌립니다")
+    expect(panel()?.textContent).toContain(ORDER_SETTLEMENT_RESTOCK_UNDECIDED);
+    expect(panel()?.textContent).not.toContain('수량을 재고로 되돌립니다');
     expect(panel()?.textContent).not.toContain(ORDER_SETTLEMENT_MATCH_UNCONFIRMED);
     expect(button('주문 정리')).toBeUndefined();
     expect(button('주문 정리 확인')).toBeUndefined();
@@ -486,7 +492,7 @@ describe('어드민 클레임 주문 정리', () => {
     ]);
     expect(rows).toContainEqual(['정리 방법', '반품 완료 처리주문을 반품 완료로 바꿉니다']);
     expect(rows).toContainEqual(['재고 복원', '이 반품의 수량을 재고로 되돌립니다']);
-    expect(rows).toContainEqual(['반품 차감', '3,000원']);
+    expect(rows).toContainEqual(['반품 차감 합', '3,000원']);
     expect(rows).toContainEqual(['있어야 할 환불 합', '27,000원']);
     expect(panel()?.textContent).toContain('수동 재고 조정 확인');
     expect(panel()?.textContent).toContain('합성 수동 재고 설명');
@@ -522,7 +528,8 @@ describe('어드민 클레임 주문 정리', () => {
         ...returnPreview,
         restoresStock: false,
         notices: [metadata('RETURN_NOT_RESTOCKED', '재고 미복원 반품', '합성 미복원 설명')],
-      });
+      })
+      .mockResolvedValueOnce({ ...settled, type: stuckReturn.type });
     await render();
     await click('주문 정리 미리보기');
     expect(panel()?.textContent).toContain('재고를 되돌리지 않습니다');
@@ -534,6 +541,54 @@ describe('어드민 클레임 주문 정리', () => {
     expect(container.querySelector('[role="group"]')?.textContent).toContain(
       '재고는 되돌리지 않습니다.',
     );
+
+    await click('주문 정리 확인');
+    expect(notice()?.textContent).toBe(ORDER_SETTLEMENT_DONE);
+  });
+
+  it('반품 클레임이 막히면(정리 방법 없음) restoresStock 을 따르지 않고 재고 판단을 하지 않았다고 보인다', async () => {
+    mockFetch
+      .mockReset()
+      .mockResolvedValueOnce(stuckReturn)
+      .mockResolvedValueOnce({
+        ...returnPreview,
+        action: null,
+        settleable: false,
+        blocker: metadata('REFUND_TOTAL_MISMATCH', '환불 합계 불일치', '합성 불일치 설명'),
+        refundCheck: { ...returnPreview.refundCheck, expectedSettledRefund: null, matched: false },
+      });
+    await render();
+    await click('주문 정리 미리보기');
+    const rows = [...panel()!.querySelectorAll('dt')].map((dt) => [
+      dt.textContent,
+      dt.nextElementSibling?.textContent,
+    ]);
+    expect(rows).toContainEqual(['재고 복원', ORDER_SETTLEMENT_RESTOCK_UNDECIDED]);
+    expect(panel()?.textContent).toContain('지금 정리할 수 없습니다 — 환불 합계 불일치');
+    expect(panel()?.textContent).not.toContain('수량을 재고로 되돌립니다');
+    expect(button('주문 정리')).toBeUndefined();
+  });
+
+  it('반품 차감 합 행은 이 클레임의 승인 차감이 아니라 refundCheck.returnDeduction 을 보인다', async () => {
+    mockFetch
+      .mockReset()
+      .mockResolvedValueOnce(stuckReturn)
+      .mockResolvedValueOnce({
+        ...returnPreview,
+        refundCheck: {
+          ...returnPreview.refundCheck,
+          returnDeduction: { amount: 5000, currency: 'KRW' },
+        },
+      });
+    await render();
+    await click('주문 정리 미리보기');
+    const rows = [...panel()!.querySelectorAll('dt')].map((dt) => [
+      dt.textContent,
+      dt.nextElementSibling?.textContent,
+    ]);
+    expect(stuckReturn.returnApproval?.deduction.amount).toBe(3000);
+    expect(rows).toContainEqual(['반품 차감 합', '5,000원']);
+    expect(rows).not.toContainEqual(['반품 차감 합', '3,000원']);
   });
 
   it('일부 반품이라 있어야 할 환불 합이 없고 상한 대조가 맞으면 "미산정" 대신 상한 대조로 보인다', async () => {

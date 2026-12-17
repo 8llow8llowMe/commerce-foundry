@@ -134,7 +134,7 @@ describe('orderSettlementExecutable · orderSettlementBody', () => {
     expect(orderSettlementBody(value, '합성 사유')).toBeNull();
   });
 
-  it('돈 대조가 맞지 않아도 막힌 이유가 없으면 실행할 수 있다 — blocker 로만 판단한다', () => {
+  it('blocker 가 null 이고 matched 가 false 인 미리보기도 실행할 수 있다 — 화면은 matched 로 판단하지 않고 blocker 로만 판단한다', () => {
     const value = preview({ refundCheck: { ...preview().refundCheck, matched: false } });
     expect(orderSettlementExecutable(value)).toBe(true);
   });
