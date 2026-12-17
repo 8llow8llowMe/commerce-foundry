@@ -14,7 +14,10 @@
 > 익명 공개 경로는 `GET /api/v1/pages/{slug}/assets/{assetId}`이며 현재 게시본이 참조하는 이미지만 바이트로 준다. 성공은 `Cache-Control: public, max-age=300`·`nosniff`·`sandbox`,
 > 오류(400 `PAGE_DOCUMENT_101`, 404 `003`, 503 `030`, 포화만 `Retry-After: 1`)는 `Accept: image/*`에도 `no-store` JSON 봉투다. 이미지 요청에는 Bearer 토큰을 싣지 않는다 — 일반 BFF 프록시는 로그인 사용자 요청에 토큰을 붙이지만 스토어프론트 BFF 는 이 경로를 전용 핸들러로 토큰 없이 중계한다
 > ([익명 게시 이미지 조회](../../backend/docs/page-document-guide.md#익명-게시-이미지-조회)).
-> 쓰기 게이트는 운영 DDL 적용 뒤 운영자가 연다. 스토어프론트는 스키마 2 이미지 블록을 읽어 그린다([공개 렌더러](page-builder-public-renderer.md)). 어드민의 스키마 2 읽기와 편집 화면은 후속이다.
+> 쓰기 게이트는 운영 DDL 적용 뒤 운영자가 연다. 스토어프론트는 스키마 2 이미지 블록을 읽어 그린다([공개 렌더러](page-builder-public-renderer.md)).
+> 어드민 편집기는 스키마 2 초안·버전·게시본 읽기, 관리자 미리보기 API를 쓰는 이미지 미리보기,
+> 저장·게시·복원의 104·105·112 안내를 구현했다([그리드 편집기](page-builder-grid-preview-prototype.md#스키마-2-초안-열기와-이미지-미리보기-75)).
+> 이미지 블록은 읽기 전용이며 이미지 추가·교체와 대체 텍스트 편집은 후속(FE-2)이다.
 
 ## 확인한 현재 계약
 

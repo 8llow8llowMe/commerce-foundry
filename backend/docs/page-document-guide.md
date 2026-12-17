@@ -165,13 +165,14 @@ product-service `page-document.schema-v2-write-enabled`(기본 `false`, `applica
 게이트를 여는 PR 전에 아래를 모두 갖춘다.
 
 1. (구현됨) `decorative: false` + 국·영문 `alt` 구현([스키마 2](#문서-스키마-2-75) 이미지 블록 두 형태)
-2. 어드민 편집기·스토어프론트 렌더러의 스키마 2 읽기 배포, 105·112 오류 안내 (스토어프론트 렌더러 구현됨, 어드민 후속)
+2. (구현됨) 어드민 편집기·스토어프론트 렌더러의 스키마 2 읽기, 104·105·112 오류 안내. 게이트를 열기 전에 두 앱을 배포한다
 3. (구현됨) [이미지 업로드·미리보기 API](#관리자-이미지-업로드와-미리보기-api)와 Gateway 경로, 버전별 자산 참조 기록,
    현재 게시본 참조만 허용하는 [익명 조회](#익명-게시-이미지-조회)
 4. (결정됨) 익명 이미지 응답 `Cache-Control: public, max-age=300`, CDN 퍼지 연동 없음(2026-12-16). 회수는 재게시이고 공유 캐시 사본은 최대 5분 남는다
 5. 운영 DDL(`product.page_document_asset`·`product.page_document_version_asset`) 적용. 테이블 없이 게이트가 열리면 이미지 저장이 500이 된다
 6. 실제 버킷에서 `page-media/`·`uploads/page-media/` 익명 GET이 403인지 확인
 7. EXIF 등 메타데이터 제거 여부 결정. 지금은 바이트를 그대로 익명에게 내준다
+8. 어드민 편집기 블록 삭제(이미지 회수 수단). 회수는 이미지를 뺀 새 버전을 게시하는 것인데, 지금 편집기로는 블록을 뺄 수 없어 과거 게시본 복원만 남는다
 
 게이트는 운영 DDL 적용이 먼저라 코드 PR에서 열지 않는다. 위 조건을 갖춘 뒤 운영자가 product-service `application.yml`의
 `page-document.schema-v2-write-enabled`를 `true`로 바꾸는 PR을 올리거나, 배포 환경 변수 `PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED=true`로 연다.
