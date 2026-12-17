@@ -173,7 +173,8 @@ product-service `page-document.schema-v2-write-enabled`(기본 `false`, `applica
 6. 실제 버킷에서 `page-media/`·`uploads/page-media/` 익명 GET이 403인지 확인
 7. EXIF 등 메타데이터 제거 여부 결정. 지금은 바이트를 그대로 익명에게 내준다
 8. (구현됨) 어드민 편집기 블록 삭제(이미지 회수 수단). 회수는 이미지를 뺀 새 버전을 게시하는 것이다. 편집기는 플래그와 무관하게 최상위·그룹 하위 블록을 지우고,
-   빈 그룹은 만들지 않는다([그리드 편집기](../../frontend/docs/page-builder-grid-preview-prototype.md#블록-삭제-75-fe-3))
+   빈 그룹은 만들지 않는다([그리드 편집기](../../frontend/docs/page-builder-grid-preview-prototype.md#블록-삭제-75-fe-3)).
+   게이트를 닫은 상태에서는 이미지를 지운 문서도 스키마 2라 저장이 105로 거절된다. 그때 회수는 스키마 1 게시본 복원이다
 
 게이트는 운영 DDL 적용이 먼저라 코드 PR에서 열지 않는다. 위 조건을 갖춘 뒤 운영자가 product-service `application.yml`의
 `page-document.schema-v2-write-enabled`를 `true`로 바꾸는 PR을 올리거나, 배포 환경 변수 `PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED=true`로 연다.

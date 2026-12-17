@@ -33,7 +33,11 @@ type DraftView =
   | { kind: 'unopened'; message: string; denied?: AccessDenied | null }
   | (OpenDraft & ({ kind: 'ready' } | { kind: 'review'; latest: DraftSnapshot | null }));
 
-type OpenDraft = { base: DraftSnapshot; items: EditorBlock[]; message: string };
+/**
+ * `generation`은 문서를 새로 열 때(`openDraft`: 최신 초안 조회·적용·복원)마다 바뀐다. 위쪽·하위 블록 키는 문서에서 다시 만들어
+ * 이전 문서와 겹칠 수 있으므로, 편집 칸은 이 값으로 다시 마운트해 이전 칸의 상태(확정 실패 뒤 "다시 확인" 등)가 넘어가지 않게 한다.
+ */
+type OpenDraft = { base: DraftSnapshot; items: EditorBlock[]; message: string; generation: number };
 type Operation =
   | '초안 조회 중…'
   | '초안 저장 중…'
@@ -69,8 +73,17 @@ function missingReferenceType(cause: unknown): ReferenceType | null {
   return null;
 }
 
+let draftGeneration = 0;
+
 function openDraft(base: DraftSnapshot, sampleReferences: boolean, message = ''): DraftView {
-  return { kind: 'ready', base, items: toEditorBlocks(base.document, sampleReferences), message };
+  draftGeneration += 1;
+  return {
+    kind: 'ready',
+    base,
+    items: toEditorBlocks(base.document, sampleReferences),
+    message,
+    generation: draftGeneration,
+  };
 }
 
 async function fetchLatest(
@@ -194,6 +207,7 @@ export function useGridPreviewDraft(
         base: latest,
         items: view.items,
         message: '최신 초안을 확인했습니다.',
+        generation: view.generation,
       });
     } else if (view.kind === 'ready' && !dirty) {
       complete(controller, openDraft(latest, sampleReferences, '최신 초안을 불러왔습니다.'));
@@ -462,6 +476,7 @@ export function useGridPreviewDraft(
 
   return {
     view,
+    generation: view.kind === 'unopened' ? 0 : view.generation,
     operation,
     schemaVersion,
     dirty,
