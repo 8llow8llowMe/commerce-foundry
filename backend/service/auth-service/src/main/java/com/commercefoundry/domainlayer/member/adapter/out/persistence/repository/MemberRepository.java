@@ -21,7 +21,10 @@ public interface MemberRepository extends JpaRepository<MemberEntity, Long> {
     String SECURITY_LOCK_TIMEOUT_MILLIS = "0";
     String SECURITY_QUERY_TIMEOUT_MILLIS = "2000";
 
-    /** 수신자 조회는 ID만 읽는다. 운영자 계정 변경에 쓰는 잠금 조회와 분리한다 (#477). 역할 묶음은 대표 관리자 역할({@code OWNER_ROLES})이다 (#236). */
+    /**
+     * 수신자 조회는 ID만 읽는다. 운영자 계정 변경에 쓰는 잠금 조회와 분리한다 (#477). 역할 묶음은 시스템 경보면 대표 관리자 역할({@code OWNER_ROLES}, #236),
+     * 업무 할 일 알림이면 기능 권한을 가진 운영자 역할이다 (#224).
+     */
     interface AdminRecipientIdView {
         Long getId();
     }
