@@ -82,6 +82,8 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(classes = ConversationFaqFailureWebTest.FixtureApplication.class, properties = {
     "support.ai.enabled=true", "support.stream.relay.enabled=false", "ai.enabled=true", "ai.provider=openai", "ai.features.support-faq.provider=openai",
     "support.shipment-answer.enabled=true",
+    // 판정 장애 이관(#471)을 끈 동작 — 고정 안내만 주고 대화는 AI_ACTIVE 로 둔다. 켠 동작은 ConversationExchangeHandoffWebTest · MessagePersistenceContract
+    "support.faq-answer.decision-failure-handoff=false",
     "ai.read-timeout=4s", "ai.request-timeout=5s", "ai.allow-insecure-loopback=true", "ai.openai.api-key=stub-openai-key", "ai.openai.model=synthetic-model",
     "spring.datasource.url=jdbc:h2:mem:faq-failure-web;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;INIT=CREATE SCHEMA IF NOT EXISTS support"
 })

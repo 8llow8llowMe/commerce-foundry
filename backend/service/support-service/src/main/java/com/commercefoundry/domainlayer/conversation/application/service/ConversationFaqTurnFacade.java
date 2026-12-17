@@ -1,9 +1,13 @@
 package com.commercefoundry.domainlayer.conversation.application.service;
 
+import com.commercefoundry.ai.client.AiException;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.FaqAnswerInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.FaqTurnResult;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqDecisionProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
@@ -13,6 +17,7 @@ import com.commercefoundry.domainlayer.guestsession.application.service.processo
 import com.commercefoundry.domainlayer.knowledge.application.service.processor.KnowledgeProcessor;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEvidence;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
+import com.commercefoundry.global.properties.SupportFaqAnswerProperties;
 import java.time.Clock;
 import java.util.Objects;
 import java.util.Optional;
@@ -35,15 +40,22 @@ public class ConversationFaqTurnFacade {
     private final FaqDecisionProcessor decisions;
     private final GuestSessionProcessor guests;
     private final KnowledgeProcessor knowledge;
+    private final ConversationHandoffProcessor handoffs;
+    private final ConversationStreamProcessor streams;
+    private final SupportFaqAnswerProperties faqAnswer;
     private final Clock clock;
     private final TransactionTemplate transactions;
 
     public ConversationFaqTurnFacade(ConversationMessageProcessor messages, FaqDecisionProcessor decisions, GuestSessionProcessor guests,
-                                     KnowledgeProcessor knowledge, Clock clock, PlatformTransactionManager transactionManager) {
+                                     KnowledgeProcessor knowledge, ConversationHandoffProcessor handoffs, ConversationStreamProcessor streams,
+                                     SupportFaqAnswerProperties faqAnswer, Clock clock, PlatformTransactionManager transactionManager) {
         this.messages = messages;
         this.decisions = decisions;
         this.guests = guests;
         this.knowledge = knowledge;
+        this.handoffs = handoffs;
+        this.streams = streams;
+        this.faqAnswer = faqAnswer;
         this.clock = clock;
         this.transactions = new TransactionTemplate(transactionManager);
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
@@ -65,16 +77,28 @@ public class ConversationFaqTurnFacade {
             return new FaqTurnResult(prepared.replay(), null);
         }
         if (prepared.candidate() != null) {
+            boolean permitted;
             try {
-                if (decisions.permitsAnswer(id, write.message().id(), prepared.candidate().title())) {
+                permitted = decisions.permitsAnswer(id, write.message().id(), prepared.candidate().title());
+            } catch (RuntimeException failure) {
+                // 판정 호출 실패만 AI 장애로 본다(타임아웃 · 공급자 오류 · 응답 형식 등, 사용 한도 초과 제외). 저장 단계의 DB 예외는 이관하지 않는다.
+                // 고객 메시지는 이미 저장됐다. 모델·원장의 본문이나 자격 증명은 로그에 싣지 않는다.
+                log.warn("Support FAQ decision failed. type={}", failure.getClass().getSimpleName());
+                if (faqAnswer.decisionFailureHandoff() && !budgetExceeded(failure) && handOffAfterDecisionFailure(id, memberId, guestToken, write)) {
+                    return FaqTurnResult.NONE;
+                }
+                permitted = false;
+            }
+            if (permitted) {
+                try {
                     FaqAnswerInfo saved = transactions.execute(tx -> save(lock(id, memberId, guestToken), write, prepared.candidate()));
                     if (saved != null) {
                         return new FaqTurnResult(saved, null);
                     }
+                } catch (RuntimeException failure) {
+                    // 고객 메시지는 이미 저장됐다. 원장·DB의 본문이나 자격 증명은 로그에 싣지 않는다.
+                    log.warn("Support FAQ turn failed. type={}", failure.getClass().getSimpleName());
                 }
-            } catch (RuntimeException failure) {
-                // 고객 메시지는 이미 저장됐다. 모델·원장·DB의 본문이나 자격 증명은 로그에 싣지 않는다.
-                log.warn("Support FAQ turn failed. type={}", failure.getClass().getSimpleName());
             }
         }
         try {
@@ -131,6 +155,41 @@ public class ConversationFaqTurnFacade {
         return knowledge.lockCurrentFaqBody(candidate.documentId(), candidate.revisionNumber(), locale, clock)
             .map(body -> FaqAnswerInfo.from(messages.storeGroundedAi(conversation, sourceId, body, candidate.documentId(), candidate.revisionNumber())))
             .orElse(null);
+    }
+
+    /**
+     * 판정 호출이 실패한 턴을 상담원 대기에 올린다(SYSTEM · AI_FAILURE). 새 트랜잭션에서 대화를 다시 잠그고, 이 턴의 고객 메시지가 여전히 마지막이며
+     * AI_ACTIVE · 같은 버전일 때만 올린다 — 그 사이 상담원이 받았거나 새 메시지가 왔으면 아무것도 바꾸지 않는다. 비회원은 비회원 이관이 켜진 경우만.
+     * 이관 자체가 실패(잠금 경합 등)하면 롤백하고 false — 호출자는 고정 안내로 떨어진다. 고객 메시지는 이미 커밋됐으므로 응답을 실패시키지 않는다.
+     */
+    private boolean handOffAfterDecisionFailure(long id, Long memberId, String guestToken, MessageAppendInfo write) {
+        try {
+            return Boolean.TRUE.equals(transactions.execute(tx -> {
+                Conversation conversation = lock(id, memberId, guestToken);
+                if (!receivesNewAnswer(conversation, write) || !handoffs.acceptsAutomationFailure(conversation)) {
+                    return false;
+                }
+                ConversationInfo waiting = handoffs.requestForAutomationFailure(conversation);
+                streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(waiting));
+                return true;
+            }));
+        } catch (RuntimeException failure) {
+            log.warn("Support FAQ decision failure handoff unavailable. type={}", failure.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /**
+     * 운영자가 정한 AI 사용 한도 초과는 이관하지 않는다 — 한도가 풀릴 때까지 모든 FAQ 턴이 상담원 대기로 몰리는 것을 막는다(고정 안내로 답한다).
+     * ai-core 는 {@link AiException} 을 감싸지 않고 그대로 던지지만, 감싸여 와도 놓치지 않게 원인 사슬을 함께 본다.
+     */
+    private static boolean budgetExceeded(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause() == current ? null : current.getCause()) {
+            if (current instanceof AiException ai) {
+                return ai.reason() == AiException.Reason.BUDGET_EXCEEDED;
+            }
+        }
+        return false;
     }
 
     private FaqTurnResult safeNotice(Conversation conversation, MessageAppendInfo write) {

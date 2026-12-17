@@ -681,6 +681,13 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - order-service와 delivery-service의 상담 전용 읽기 경로 및 모든 support-service 인스턴스를 배포한 뒤 `SUPPORT_SHIPMENT_ANSWER_ENABLED`를 승인된 환경에서 적용한다. 기본값은 `false`이며 운영 AI 설정은 사용하지 않는다. 설정을 끄면 새 조회는 정지하고 저장된 배송 답변은 회원 이력에 남는다.
 - 이전 support-service로 되돌릴 때는 배송 설정을 끄고 추가 DDL은 유지한다. 이전 버전에서는 배송 답변이 회원 이력에 표시되지 않는다.
 
+### FAQ 판정 AI 장애 시 안전 이관 (#471)
+
+- 운영 DDL 은 없다. `SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED`(비밀 아님)는 기본 `true`(빈 값도 `true`)다. FAQ 판정 AI 가 실패하면 상담원 대기(AI_FAILURE)로 넘긴다.
+  사용 한도 초과(`BUDGET_EXCEEDED`)는 제외하고 고정 안내를 준다. `false` 면 모든 실패에 고정 안내만 준다.
+- 공급자 장애가 길면 그동안의 FAQ 턴(정확한 FAQ 후보가 있는 질문)이 상담원 큐로 들어간다. 상담원이 없는 환경이면 배포 전에 `false` 로 둔다.
+- 이전 support-service 로 되돌리면 판정 실패는 다시 고정 안내만 준다. 이미 이관된 대화는 그대로 대기열에 남는다.
+
 ### 운영자 AI 답변 피드백 어드민 API (#472)
 
 - **DDL 필요 (플래그를 켜기 전, 운영)** — `service/support-service/src/test/resources/ddl/support-cs-message-feedback.sql`을 UTF-8 · `psql -v ON_ERROR_STOP=1 -f`로 실행한다(preflight `to_regclass` 가 null 이어야 한다). 새 테이블 하나만 만들고 기존 행 · 제약은 바꾸지 않는다. dev 는 `ddl-auto=update` 가 만든다.

@@ -169,6 +169,11 @@ support:
   ai:
     # 게시 지식 기반 상담 응답과 원장 연결은 기본으로 열리지 않는다.
     enabled: ${SUPPORT_AI_ENABLED:false}
+  faq-answer:
+    # FAQ 판정 AI 호출이 실패(타임아웃 · 공급자 오류 · 응답 형식 등)하면 그 턴이 여전히 최신인 대화를 SYSTEM · AI_FAILURE 로 상담원 대기에 올린다(#471).
+    # 사용 한도 초과(BUDGET_EXCEEDED)는 이관하지 않는다. 비회원은 store.support.guest-handoff 가 켜진 경우만. 끄면 고정 안내 문구만 준다.
+    # 비우거나 빠지면 켜짐(SupportFaqAnswerProperties)
+    decision-failure-handoff: ${SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED:true}
   ai-feedback:
     # 운영자 AI 답변 피드백 어드민 API(#472) 3개를 연다. 운영 DB 에 support_cs_message_feedback DDL(#1027)을 적용한 뒤 켠다 — 꺼지면 경로가 없다(404)
     enabled: ${SUPPORT_AI_FEEDBACK_ENABLED:false}
