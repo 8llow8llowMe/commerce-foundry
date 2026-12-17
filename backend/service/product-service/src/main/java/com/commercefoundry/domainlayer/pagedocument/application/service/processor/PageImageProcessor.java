@@ -46,8 +46,12 @@ public class PageImageProcessor {
     static final long PUBLIC_READ_PERMIT_BYTES = 1024L * 1024L;
     /** 블록 상한 60장인 한 화면의 동시 요청이 빠지는 대기. 넘으면 {@code Retry-After} 를 붙인 503 이다. */
     static final Duration PUBLIC_READ_WAIT = Duration.ofSeconds(2);
-    /** 기다리는 요청 상한. 같은 Tomcat 풀이 주문용 internal 재고 API 도 처리하므로 이 경로가 잡아 두는 스레드를 묶는다. 넘으면 기다리지 않고 503 이다. */
-    static final int PUBLIC_READ_MAX_WAITERS = 64;
+    /**
+     * 자리를 기다리거나 쥐고 있는 요청 합의 상한. 같은 Tomcat 풀(기본 200)이 주문용 internal 재고 API 도 처리하므로 이 경로가
+     * 잡아 두는 스레드를 풀의 약 16% 로 묶는다 — 바이트 예산만으로는 1 MiB 이하 이미지가 80건까지 동시에 자리를 쥘 수 있다.
+     * 넘으면 기다리지 않고 503 이다.
+     */
+    static final int PUBLIC_READ_MAX_IN_FLIGHT = 32;
 
     private final PageDocumentRepositoryPort repository;
     private final PageImageStoragePort storage;
@@ -58,7 +62,7 @@ public class PageImageProcessor {
     @Autowired
     public PageImageProcessor(PageDocumentRepositoryPort repository, PageImageStoragePort storage, Clock clock) {
         this(repository, storage, clock, ReadGate.preview(new Semaphore(PREVIEW_CONCURRENCY), PREVIEW_WAIT),
-            ReadGate.publicRead(new Semaphore(PUBLIC_READ_BUDGET_MIB, true), PUBLIC_READ_WAIT, PUBLIC_READ_MAX_WAITERS));
+            ReadGate.publicRead(new Semaphore(PUBLIC_READ_BUDGET_MIB, true), PUBLIC_READ_WAIT, PUBLIC_READ_MAX_IN_FLIGHT));
     }
 
     PageImageProcessor(
@@ -66,7 +70,7 @@ public class PageImageProcessor {
         Semaphore previewPermits, Duration previewWait
     ) {
         this(repository, storage, clock, ReadGate.preview(previewPermits, previewWait),
-            ReadGate.publicRead(new Semaphore(PUBLIC_READ_BUDGET_MIB, true), PUBLIC_READ_WAIT, PUBLIC_READ_MAX_WAITERS));
+            ReadGate.publicRead(new Semaphore(PUBLIC_READ_BUDGET_MIB, true), PUBLIC_READ_WAIT, PUBLIC_READ_MAX_IN_FLIGHT));
     }
 
     PageImageProcessor(PageDocumentRepositoryPort repository, PageImageStoragePort storage, Clock clock, ReadGate previewGate, ReadGate publicGate) {
@@ -199,61 +203,81 @@ public class PageImageProcessor {
     }
 
     /**
-     * 동시 읽기 자리. 자산마다 잡을 자리 수와 대기 시간 · 대기자 상한을 정한다. 대기자 상한을 넘거나 기다려도 자리가 나지 않으면
-     * {@code PREVIEW_BUSY}(503 030 + {@code Retry-After}) 다. 포화는 장애가 아니라 혼잡이라 WARN 한 줄(페이지 · 자산 아이디만)을 남긴다.
+     * 동시 읽기 자리. 자산마다 잡을 자리 수와 대기 시간, 기다리거나 쥐고 있는 요청 합의 상한을 정한다. 그 상한을 넘거나 기다려도
+     * 자리가 나지 않으면 {@code PREVIEW_BUSY}(503 030 + {@code Retry-After}) 다. 포화는 장애가 아니라 혼잡이다 — 미리보기는 WARN
+     * 한 줄(페이지 · 자산 아이디만)을 남기고, 누구나 부를 수 있는 익명 조회는 폭주가 로그 양으로 번지지 않게 DEBUG 로 남긴다.
      */
     static final class ReadGate {
         private final String name;
         private final Semaphore permits;
         private final Duration wait;
         private final ToIntFunction<PageImageAsset> weight;
-        private final int maxWaiters;
-        private final AtomicInteger waiters = new AtomicInteger();
+        private final int maxInFlight;
+        private final boolean warnOnSaturation;
+        private final AtomicInteger inFlight = new AtomicInteger();
 
-        private ReadGate(String name, Semaphore permits, Duration wait, ToIntFunction<PageImageAsset> weight, int maxWaiters) {
+        private ReadGate(
+            String name, Semaphore permits, Duration wait, ToIntFunction<PageImageAsset> weight, int maxInFlight, boolean warnOnSaturation
+        ) {
             this.name = name;
             this.permits = permits;
             this.wait = wait;
             this.weight = weight;
-            this.maxWaiters = maxWaiters;
+            this.maxInFlight = maxInFlight;
+            this.warnOnSaturation = warnOnSaturation;
         }
 
-        /** 미리보기 — 건당 자리 하나, 대기자 상한 없음(운영자 화면이라 동시 요청이 적다). */
+        /** 미리보기 — 건당 자리 하나, 요청 합 상한 없음(자리 4개가 곧 상한이고 운영자 화면이라 동시 요청이 적다). */
         static ReadGate preview(Semaphore permits, Duration wait) {
-            return new ReadGate("preview", permits, wait, asset -> 1, Integer.MAX_VALUE);
+            return new ReadGate("preview", permits, wait, asset -> 1, Integer.MAX_VALUE, true);
         }
 
         /** 익명 조회 — 원장 크기만큼(1 MiB 단위) 자리를 잡는다. 공정 세마포어여야 큰 이미지가 작은 이미지에 밀려 계속 굶지 않는다. */
-        static ReadGate publicRead(Semaphore permits, Duration wait, int maxWaiters) {
-            return new ReadGate("public read", permits, wait, asset -> publicReadPermits(asset.contentLength()), maxWaiters);
+        static ReadGate publicRead(Semaphore permits, Duration wait, int maxInFlight) {
+            return new ReadGate("public read", permits, wait, asset -> publicReadPermits(asset.contentLength()), maxInFlight, false);
         }
 
         int acquire(PageImageAsset asset) {
             int count = weight.applyAsInt(asset);
-            if (waiters.incrementAndGet() > maxWaiters) {
-                waiters.decrementAndGet();
-                log.warn("page image {} waiters exceeded. pageId={}, assetId={}", name, asset.pageId(), asset.assetId());
-                throw new PageDocumentException(Reason.PREVIEW_BUSY);
+            if (inFlight.incrementAndGet() > maxInFlight) {
+                inFlight.decrementAndGet();
+                saturated("in-flight limit exceeded", asset);
             }
-            boolean acquired;
+            boolean acquired = false;
             try {
                 acquired = permits.tryAcquire(count, wait.toMillis(), TimeUnit.MILLISECONDS);
             } catch (InterruptedException exception) {
                 Thread.currentThread().interrupt();
                 throw new PageDocumentException(Reason.IMAGE_STORAGE);
             } finally {
-                waiters.decrementAndGet();
+                if (!acquired) {
+                    inFlight.decrementAndGet();
+                }
             }
             if (!acquired) {
-                // 객체 키는 남기지 않는다
-                log.warn("page image {} saturated. pageId={}, assetId={}", name, asset.pageId(), asset.assetId());
-                throw new PageDocumentException(Reason.PREVIEW_BUSY);
+                saturated("saturated", asset);
             }
             return count;
         }
 
+        /** 자리를 돌려주고 요청 합에서 뺀다. 임대의 {@code close} 나 읽기 실패 때 한 번만 부른다. */
         void release(int count) {
             permits.release(count);
+            inFlight.decrementAndGet();
+        }
+
+        int inFlight() {
+            return inFlight.get();
+        }
+
+        private void saturated(String what, PageImageAsset asset) {
+            // 객체 키는 남기지 않는다
+            if (warnOnSaturation) {
+                log.warn("page image {} {}. pageId={}, assetId={}", name, what, asset.pageId(), asset.assetId());
+            } else {
+                log.debug("page image {} {}. pageId={}, assetId={}", name, what, asset.pageId(), asset.assetId());
+            }
+            throw new PageDocumentException(Reason.PREVIEW_BUSY);
         }
     }
 }
