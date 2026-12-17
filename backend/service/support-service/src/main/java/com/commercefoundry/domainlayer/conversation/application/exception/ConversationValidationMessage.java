@@ -19,6 +19,10 @@ public final class ConversationValidationMessage {
     public static final String FEEDBACK_MEMO = "SUPPORT_126:메모는 1000자 이하로, 개인정보를 가린 뒤 500자 이하여야 합니다.";
     public static final String FEEDBACK_PAGE_SIZE = "SUPPORT_128:페이지 크기는 1부터 100입니다.";
 
+    // 장기 미수락 관측 internal API(#471). 누락 · 형식 오류도 같은 필드 코드다
+    public static final String HANDOFF_OBSERVATION_MIN_WAIT = "SUPPORT_130:최소 대기 시간(분)은 1부터 1440입니다.";
+    public static final String HANDOFF_OBSERVATION_SIZE = "SUPPORT_131:조회 크기는 1부터 100입니다.";
+
     private ConversationValidationMessage() {
     }
 }

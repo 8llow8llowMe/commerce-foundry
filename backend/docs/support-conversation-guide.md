@@ -384,6 +384,7 @@ PostgreSQL에는 승자의 담당자와 `WAITING_AGENT → HUMAN_ACTIVE` 배정 
 `SUPPORT_016` 같은 소유자의 열린 대화를 동시에 만든 요청의 패자(409, #470 B2b-2 — 다시 보내면 열린 대화를 받는다).
 `SUPPORT_020` 표 밖 전이 · `SUPPORT_021` 다른 상담원이 이미 맡음 / 대기 아님 · `SUPPORT_022` 비회원 연결 꺼짐 · `SUPPORT_023` 내가 맡아 상담 중인 대화가 아님(모두 409).
 어드민 검증 메시지는 `ConversationValidationMessage` 의 `SUPPORT_116`(대화 아이디) · `117`(페이지) · `118`(크기) · `119`(바꿀 상태) · `120`(담당자 조건)이다.
+장기 미수락 관측 internal 의 검증은 `SUPPORT_130`(최소 대기 분) · `131`(크기)이다.
 
 ### 상담원 이관 알림 이벤트 (#471-B)
 
@@ -413,7 +414,8 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 ### 범위 밖 · 후속
 
-- AI 스트림 취소 · 상담원 부재 감지 · 미수락 타임아웃 재알림은 범위 밖이다. 영업시간 밖 대기의 재알림(영업 시작 때 다시 알리기)은 #471 후속 PR 이다.
+- AI 스트림 취소 · 상담원 부재 감지는 범위 밖이다. 장기 미수락 재알림은 support 관측 원천(아래 "장기 미수락 관측 internal API")까지 있고,
+  operations 의 재알림 판정 · 알림 생성은 #471 PR-2b 다.
 
 ### 상담 영업시간 (#471)
 
@@ -435,6 +437,29 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
   앞으로 31일 안에 열리지(끝나지) 않으면 그 시각 키를 뺀다. `expectedResponseMinutes` 는 영업시간 안이고 설정했을 때만 싣는다 — 밖에서 "곧 답한다"는 값과 다음 영업 시작이 같이 나가면 고객이 헷갈린다. 계산이 실패하면 안내만 뺀다(시각 범위 · 변환 한계는 WARN, 그 밖은 버그라 스택과 함께 ERROR) — 계산이 이관 트랜잭션 안에서 불리므로 예외를 올리면 이관이 롤백되기 때문이다.
 - **FE** — 고객 위젯(#223)은 `conversation.status.changed` 프레임을 신호로 상세를 다시 읽어 안내를 갱신한다. 프레임 자체에는 안내가 없다.
   켜는 순서는 deploy-guide.md "상담 영업시간 (#471)".
+
+### 장기 미수락 관측 internal API (#471)
+
+operations 의 상담 재알림(PR-2b)이 주기 조회하는 읽기 전용 원천이다(`architecture-guide.md` §8-1 운영 관측 예외). support 는 대기 사실만 내고, 몇 번 · 누구에게 다시 알릴지는 operations 가 정한다.
+
+- **경로 · 권한**: `GET /internal/v1/support/handoff-observations?minWaitMinutes=&size=`, `SERVICE_operations-service` 만(`@Hidden`, `Cache-Control: no-store`).
+  다른 서비스 토큰 403 `SECURITY_005`, 무토큰 · 사용자 토큰 401 `SECURITY_007`.
+- **파라미터**: `minWaitMinutes` 필수 1~1440, `size` 기본 50 · 1~100. 범위 · 누락 · 형식 오류는 필드별 400 `SUPPORT_130`(minWaitMinutes) · `SUPPORT_131`(size).
+- **대상**: `status = WAITING_AGENT` 인 대화. 대기 시작점 `waitingSince` = max(`handoffRequestedAt`, 지금 이어지는 영업시간의 시작) — 영업시간 밖에 접수돼 개장을 기다린 시간은
+  대기로 세지 않는다. 영업 시작은 맞닿거나 겹친 구간 · 전날 시작한 자정 넘김 구간을 이어서 거슬러 올라간 시각이며(`BusinessHours.openedAt`), 31일 넘게 이어졌으면 요청 시각을 그대로 쓴다.
+- **영업시간 판정 `businessHours`**: `OPEN` · `CLOSED` · `NOT_CONFIGURED`({code, name, description}). 설정이 꺼짐(`NOT_CONFIGURED`)이면 `waitingSince = handoffRequestedAt`.
+  영업시간 밖(`CLOSED`)이면 DB 를 읽지 않고 `items` 는 빈 목록이다 — 밤사이 재알림을 하지 않는다.
+- **선별 · 정렬**: `observedAt`(업무 `Clock` 한 번, 마이크로초 미만 버림) 기준 `waitingSince` 경과가 `minWaitMinutes` 이상(경계 포함)인 것만, 오래 기다린 순 `size` 개와 `hasMore`.
+  같은 영업 시작에 묶인 행은 요청 시각 · 아이디 순이다.
+- **쿼리**: `handoff_requested_at <= observedAt - minWait` 한 조건으로 `idx_support_conversation_status_handoff_requested_at_id`(status, handoff_requested_at, id)를 정렬 없이
+  앞에서부터 `size + 1` 행 읽는다(아이디 · 요청 시각만). 영업 시작이 그 경계보다 늦으면 어떤 행도 조건을 만족하지 못하므로 DB 를 읽지 않고, 경계 이하면 읽은 행이 모두 조건을 만족한다 —
+  `waitingSince` 가 요청 시각에 대해 단조 증가라 넉넉히 읽어 다시 거를 필요가 없다. Facade 읽기 트랜잭션 한 번이다.
+- **응답**: `{observedAt, businessHours, items:[{conversationId(문자열), handoffRequestedAt, waitingSince}], hasMore}`. 회원 · 비회원 · 메시지 · 이관 사유는 싣지 않는다.
+
+```json
+{"observedAt":"2026-12-16T09:45:00Z","businessHours":{"code":"OPEN","name":"상담 영업시간 안","description":"..."},
+ "items":[{"conversationId":"7340032019324928","handoffRequestedAt":"2026-12-16T07:00:00Z","waitingSince":"2026-12-16T09:00:00Z"}],"hasMore":false}
+```
 
 ## 상담 품질·AI 비용 지표 (#472)
 

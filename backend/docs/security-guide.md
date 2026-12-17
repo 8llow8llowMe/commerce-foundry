@@ -1046,6 +1046,15 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   (`StoreNavigationCategoryInternalIntegrationTest`). 상품 대표 카테고리 컨트롤러 슬라이스는 이미 인증된 회원 권한의 403도 확인한다
   (`ProductCategoryInternalControllerTest`).
 
+  support-service 의 허용 호출자 목록:
+
+  | 엔드포인트 | 허용 호출자 | 비고 |
+  |------------|-------------|------|
+  | `GET /internal/v1/support/metrics` | `SERVICE_operations-service` | 읽기, 기간 안 상담 접수 · 이관 · 종료 집계만. 대화 · 회원 아이디 · 메시지 없음, `no-store` (#472) |
+  | `GET /internal/v1/support/handoff-observations` | `SERVICE_operations-service` | 읽기, 장기 미수락 대기 대화 아이디(문자열) · 이관 요청 시각 · 대기 시작점과 영업시간 판정만. 회원 · 비회원 · 메시지 · 이관 사유 없음, `no-store` (#471) |
+
+  그 밖의 서비스 토큰은 403, 토큰 없음 · 사용자 토큰은 401 이다(`ConversationMetricsInternalControllerTest`, `ConversationHandoffObservationInternalControllerTest`).
+
   AI 사이즈표 초안(#217)은 기능 전용 internal 계약만 추가한다([ai-size-chart-guide.md](ai-size-chart-guide.md)).
 
   | 엔드포인트 | 허용 호출자 | 비고 |

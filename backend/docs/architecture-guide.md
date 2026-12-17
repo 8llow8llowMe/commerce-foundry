@@ -376,7 +376,8 @@ Info → Presenter → Response
 - **결과가 필요한 명령은 Feign, 일어난 사실은 Kafka.** 선점 확정 · 해제 · 금액 조회처럼 응답으로 분기하는 호출은 internal API(§7) 그대로다.
   결제 승인됨 · 주문 만료됨 · 작업 등록됨 같은 사실은 outbox → Kafka → 컨슈머로 전한다.
 - **업무 주기 조회는 두 곳에만 남는다** — ① outbox 릴레이 ② 시간 기준 만료 판정 트리거(주문 만료 · 재고 선점 안전망 · 작업 lease 회수 · 결제 재조회 등).
-  운영 관측 예외로 operations는 읽기 전용 internal outbox 사실을 주기 조회하여 발행 지연·해소 알림만 저장할 수 있다(#477). 같은 예외로 product의 읽기 전용 internal 품절 임박 관측을 주기 조회해 알림·알림 상태만 저장할 수 있다(#229, `stock-alert-guide.md`). 또 product는 자기 스키마의 확정 선점·복원·재고·재주문 설정을 주기 집계해 재주문 추천 스냅숏만 다시 계산·저장할 수 있다(#229 ②, `stock-alert-guide.md` 재주문 추천 절) — 재고·선점·주문 상태를 바꾸지 않고 다른 서비스를 부르지 않으며 outbox를 발행하지 않는다. 업무 상태 변경·PG 호출·후속 업무 처리를 폴링으로 실행하지 않는다.
+  운영 관측 예외로 operations는 읽기 전용 internal outbox 사실을 주기 조회하여 발행 지연·해소 알림만 저장할 수 있다(#477).
+  같은 예외로 operations 의 상담 재알림이 support 의 읽기 전용 internal 대기 관측(`GET /internal/v1/support/handoff-observations`)을 주기 조회한다(#471) — 상담 상태를 바꾸지 않는다. 같은 예외로 product의 읽기 전용 internal 품절 임박 관측을 주기 조회해 알림·알림 상태만 저장할 수 있다(#229, `stock-alert-guide.md`). 또 product는 자기 스키마의 확정 선점·복원·재고·재주문 설정을 주기 집계해 재주문 추천 스냅숏만 다시 계산·저장할 수 있다(#229 ②, `stock-alert-guide.md` 재주문 추천 절) — 재고·선점·주문 상태를 바꾸지 않고 다른 서비스를 부르지 않으며 outbox를 발행하지 않는다. 업무 상태 변경·PG 호출·후속 업무 처리를 폴링으로 실행하지 않는다.
   **정산 대사(#219)는 시간 기준 트리거 예외다**(사용자 결정 2026-11-17) — PG 정산 내역은 이벤트로 오지 않아 operations 정기 작업이 매일 최근 7일의 매출일을 한 날짜씩 차례로
   payment 의 internal API 로 요청하고, PG 조회 · 대사 · 불일치 기록은 payment `settlement` 컨텍스트가 한다(`payment-guide.md` §10). operations 가 PG 를 직접 부르지 않는다.
   그 밖의 업무 처리는 모두 Kafka 컨슈머가 한다. 만료 트리거는 판정 + 상태 전이 + outbox 발행만 하고(건별 트랜잭션 · `@Version`), 후속 처리는 컨슈머가 한다.

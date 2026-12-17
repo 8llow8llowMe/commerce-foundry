@@ -148,6 +148,57 @@ class BusinessHoursTest {
     }
 
     @Test
+    void openedAtIsTheStartOfTheCurrentRunAndEmptyWhenClosed() {
+        BusinessHours hours = weekdays(SEOUL, "09:00-12:00", "13:00-18:00");
+
+        assertThat(hours.openedAt(seoul("2026-12-16T10:00"))).contains(seoul("2026-12-16T09:00"));
+        assertThat(hours.openedAt(seoul("2026-12-16T09:00"))).contains(seoul("2026-12-16T09:00"));
+        assertThat(hours.openedAt(seoul("2026-12-16T15:00"))).contains(seoul("2026-12-16T13:00"));
+        assertThat(hours.openedAt(seoul("2026-12-16T12:00"))).isEmpty();
+        assertThat(hours.openedAt(seoul("2026-12-16T12:30"))).isEmpty();
+        assertThat(hours.openedAt(seoul("2026-12-19T10:00"))).isEmpty();
+    }
+
+    @Test
+    void openedAtFollowsTouchingAndOvernightRunsBackwards() {
+        BusinessHours touching = weekdays(SEOUL, "09:00-12:00", "12:00-18:00");
+        assertThat(touching.openedAt(seoul("2026-12-16T12:00"))).contains(seoul("2026-12-16T09:00"));
+        assertThat(touching.openedAt(seoul("2026-12-16T17:00"))).contains(seoul("2026-12-16T09:00"));
+
+        BusinessHours friday = new BusinessHours(SEOUL, Map.of(DayOfWeek.FRIDAY, windows("22:00-02:00")), Set.of());
+        assertThat(friday.openedAt(seoul("2026-12-19T01:00"))).contains(seoul("2026-12-18T22:00"));
+
+        Map<DayOfWeek, List<Window>> weekly = Map.of(DayOfWeek.MONDAY, windows("22:00-02:00"), DayOfWeek.TUESDAY, windows("01:00-09:00"));
+        BusinessHours acrossDays = new BusinessHours(SEOUL, weekly, Set.of());
+        assertThat(acrossDays.openedAt(seoul("2026-12-22T08:00"))).contains(seoul("2026-12-21T22:00"));
+
+        // 전날이 휴무일이면 그날 시작한 자정 넘김 구간이 없다 — 이어지지 않는다
+        BusinessHours mondayHoliday = new BusinessHours(SEOUL, weekly, dates("2026-12-21"));
+        assertThat(mondayHoliday.openedAt(seoul("2026-12-22T08:00"))).contains(seoul("2026-12-22T01:00"));
+    }
+
+    @Test
+    void openedAtIsEmptyWhenTheRunStartedMoreThanThirtyOneDaysAgo() {
+        Map<DayOfWeek, List<Window>> everyDay = new EnumMap<>(DayOfWeek.class);
+        Arrays.stream(DayOfWeek.values()).forEach(day -> everyDay.put(day, windows("00:00-00:00")));
+
+        assertThat(new BusinessHours(SEOUL, everyDay, Set.of()).openedAt(seoul("2026-12-21T10:00"))).isEmpty();
+        BusinessHours sinceHoliday = new BusinessHours(SEOUL, everyDay, dates("2026-12-14"));
+        assertThat(sinceHoliday.openedAt(seoul("2026-12-21T10:00"))).contains(seoul("2026-12-15T00:00"));
+    }
+
+    @Test
+    void openedAtFollowsDaylightSavingTime() {
+        // 2027-03-14 02:00 에 뉴욕이 EST(-05) → EDT(-04). 토 22:00 EST 는 03:00Z
+        BusinessHours overnight = new BusinessHours(NEW_YORK, Map.of(DayOfWeek.SATURDAY, windows("22:00-06:00")), Set.of());
+        assertThat(overnight.openedAt(Instant.parse("2027-03-14T09:00:00Z"))).contains(Instant.parse("2027-03-14T03:00:00Z"));
+
+        // 공백 안의 시작 02:30 은 03:30 EDT(07:30Z)로 밀린다
+        BusinessHours gap = new BusinessHours(NEW_YORK, Map.of(DayOfWeek.SUNDAY, windows("02:30-04:00")), Set.of());
+        assertThat(gap.openedAt(Instant.parse("2027-03-14T07:45:00Z"))).contains(Instant.parse("2027-03-14T07:30:00Z"));
+    }
+
+    @Test
     void refusesEmptyOrOverlappingSchedules() {
         assertThatThrownBy(() -> new BusinessHours(SEOUL, Map.of(DayOfWeek.MONDAY, List.of()), Set.of()))
             .isInstanceOf(IllegalArgumentException.class);
