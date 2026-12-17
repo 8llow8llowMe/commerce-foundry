@@ -42,6 +42,7 @@ import {
   skuLabelsFrom,
 } from '@/lib/picking/workbench';
 import { CloseBatchConfirmation } from './CloseBatchConfirmation';
+import { DisplacedOrdersNote } from './DisplacedOrdersNote';
 import { HeldBatchLink, type HeldBatch } from './HeldBatchLink';
 import { OrderCheckCard } from './OrderCheckCard';
 
@@ -81,7 +82,11 @@ export function PickingWorkbench({
   const [counts, setCounts] = useState<Record<string, Record<string, string>>>({});
   const [extras, setExtras] = useState<Record<string, string[]>>({});
   const [errors, setErrors] = useState<Record<string, Record<string, string>>>({});
-  const [busy, setBusy] = useState(false);
+  /** 보내는 중인 쓰기 — 버튼 비활성은 함께 쓰고, 문구는 그 쓰기의 버튼만 바꾼다 */
+  const [pending, setPending] = useState<'check' | 'close' | null>(null);
+  const busy = pending !== null;
+  /** 상세를 다시 읽은 횟수 — 담긴 묶음도 그때마다 다시 읽는다 */
+  const [loadCount, setLoadCount] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [bulk, setBulk] = useState<BulkOutcome | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -98,6 +103,7 @@ export function PickingWorkbench({
     try {
       const batch = await apiFetch<PickingBatch>(pickingBatchPath(batchId), { cache: 'no-store' });
       setLoaded({ kind: 'ok', batch });
+      setLoadCount((count) => count + 1);
       return batch;
     } catch (cause) {
       setLoaded(loadedFromFailure(cause));
@@ -138,7 +144,8 @@ export function PickingWorkbench({
     };
   }, [labelKey]);
 
-  // 다른 묶음에 있어 빠진 주문 · 점유하지 않는 주문이 담긴 열린 묶음 — 묶음 하나에 20건 이하라 한 번에 읽는다(#742)
+  // 다른 묶음에 있어 빠진 주문 · 점유하지 않는 주문이 담긴 열린 묶음 — 묶음 하나에 20건 이하라 한 번에 읽는다(#742).
+  // 상세를 다시 읽으면(`loadCount`) 대상이 같아도 다시 읽는다 — 새 결과가 올 때까지 앞선 결과를 보인다
   const holdingKey = loaded?.kind === 'ok' ? holdingTargetsOf(loaded.batch).join(',') : '';
   useEffect(() => {
     if (holdingKey === '') return;
@@ -153,7 +160,7 @@ export function PickingWorkbench({
     return () => {
       alive = false;
     };
-  }, [holdingKey]);
+  }, [holdingKey, loadCount]);
 
   if (!loaded) return <p className="text-sm text-muted-fg">불러오는 중…</p>;
   if (loaded.kind === 'denied') return <AccessNotice denied={loaded.denied} />;
@@ -191,7 +198,7 @@ export function PickingWorkbench({
 
   /** 실패를 화면 처리로. 다시 읽어야 하면 상세를 새로 읽는다(자동으로 다시 보내지 않는다) */
   const handleFailure = async (cause: unknown, orderId: string | null) => {
-    const failure = checkFailure(cause);
+    const failure = checkFailure(cause, orderId ? 'single' : 'bulk');
     if (failure.kind === 'notFound') setLoaded({ kind: 'notFound' });
     else if (failure.kind === 'access') setLoaded({ kind: 'denied', denied: failure.denied });
     else if (failure.kind === 'reload') {
@@ -201,18 +208,22 @@ export function PickingWorkbench({
     else setNotice(failure.message);
   };
 
-  const run = async (task: () => Promise<void>) => {
+  const run = async (task: () => Promise<void>, kind: 'check' | 'close' = 'check') => {
     if (inFlight.current) return;
     inFlight.current = true;
-    setBusy(true);
+    setPending(kind);
     setNotice(null);
+    setCloseNotice(null);
     try {
       await task();
     } finally {
       inFlight.current = false;
-      setBusy(false);
+      setPending(null);
     }
   };
+
+  const focusClosedHeading = () =>
+    setTimeout(() => document.getElementById(closedHeadingId)?.focus(), 0);
 
   const checkOne = (orderId: string) =>
     run(async () => {
@@ -298,24 +309,25 @@ export function PickingWorkbench({
   /** 묶음 닫기(#742). 결과를 모르면 자동으로 다시 보내지 않고 상세를 다시 읽어 닫혔는지 보인다 */
   const closeBatch = () =>
     run(async () => {
-      setCloseNotice(null);
       try {
         const next = await apiFetch<PickingBatch>(pickingClosurePath(batch.batchId), {
           method: 'POST',
         });
         setLoaded({ kind: 'ok', batch: next });
         setBulk(null);
-        setTimeout(() => document.getElementById(closedHeadingId)?.focus(), 0);
+        focusClosedHeading();
       } catch (cause) {
         const failure = closeFailure(cause);
         if (failure.kind === 'notFound') setLoaded({ kind: 'notFound' });
         else if (failure.kind === 'access') setLoaded({ kind: 'denied', denied: failure.denied });
         else if (failure.kind === 'reload') {
           setCloseNotice(failure.message);
-          await load();
+          // 결과를 몰랐는데 닫혀 있었으면 성공처럼 닫힌 묶음 안내로 초점을 옮긴다
+          const reloaded = await load();
+          if (reloaded && isClosed(reloaded)) focusClosedHeading();
         } else setCloseNotice(failure.message);
       }
-    });
+    }, 'close');
 
   const download = async () => {
     if (downloadInFlight.current) return;
@@ -366,7 +378,7 @@ export function PickingWorkbench({
               disabled={busy}
               data-close-batch
             >
-              출고 묶음 닫기
+              {pending === 'close' ? '닫는 중…' : '출고 묶음 닫기'}
             </Button>
           </div>
         )}
@@ -441,6 +453,7 @@ export function PickingWorkbench({
             </Button>
           </div>
         </div>
+        <DisplacedOrdersNote batch={batch} />
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-border text-left text-muted-fg">
@@ -530,7 +543,7 @@ export function PickingWorkbench({
             disabled={busy || closed}
             data-tour="picking-check-all"
           >
-            {busy ? '검수 중…' : '수량 넣은 주문 모두 검수'}
+            {pending === 'check' ? '검수 중…' : '수량 넣은 주문 모두 검수'}
           </Button>
         </div>
         {notice && (
@@ -578,6 +591,7 @@ export function PickingWorkbench({
               extraSkuIds={extras[order.orderId] ?? []}
               errors={errors[order.orderId] ?? {}}
               busy={busy}
+              checking={pending === 'check'}
               onCount={(skuId, text) =>
                 setCounts((current) => ({
                   ...current,

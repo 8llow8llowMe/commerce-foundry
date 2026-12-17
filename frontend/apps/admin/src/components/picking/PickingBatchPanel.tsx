@@ -36,17 +36,30 @@ export function PickingBatchPanel({
   const id = useId();
   const router = useRouter();
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [held, setHeld] = useState<HeldOrders | null>(null);
+  /** 마지막 만들기의 실패 안내 · 담긴 묶음 — 어느 선택(`key`)으로 보냈는지 함께 둔다 */
+  const [outcome, setOutcome] = useState<{
+    key: string;
+    error: string;
+    held: HeldOrders | null;
+  } | null>(null);
   const inFlight = useRef(false);
   const tooMany = selected.length > BATCH_ORDER_MAX;
+  const selectionKey = selected.map((order) => order.orderId).join(',');
+  // 고른 주문이 바뀌면 앞선 안내 · 담긴 묶음 링크를 비운다(렌더 중 조정 — 다른 선택의 결과를 보이지 않게)
+  const [shownFor, setShownFor] = useState(selectionKey);
+  if (shownFor !== selectionKey) {
+    setShownFor(selectionKey);
+    setOutcome(null);
+  }
+  // 보내는 중 선택이 바뀌어 늦게 온 결과는 그 선택일 때만 보인다
+  const shown = outcome?.key === selectionKey ? outcome : null;
 
   const create = async () => {
     if (inFlight.current || selected.length === 0 || tooMany) return;
     inFlight.current = true;
     setSending(true);
-    setError(null);
-    setHeld(null);
+    setOutcome(null);
+    const key = selectionKey;
     const orderIds = selected.map((order) => order.orderId);
     try {
       const batch = await apiFetch<PickingBatch>(PICKING_BATCHES_PATH, {
@@ -60,9 +73,11 @@ export function PickingBatchPanel({
       const failure = createFailure(cause);
       if (failure.kind === 'access') onDenied(failure.denied);
       else if (failure.kind === 'heldElsewhere') {
-        setError(failure.message);
-        setHeld(await heldOrdersOf(orderIds));
-      } else if (failure.kind === 'message' || failure.kind === 'reload') setError(failure.message);
+        setOutcome({ key, error: failure.message, held: null });
+        const held = await heldOrdersOf(orderIds);
+        setOutcome((current) => (current?.key === key ? { ...current, held } : current));
+      } else if (failure.kind === 'message' || failure.kind === 'reload')
+        setOutcome({ key, error: failure.message, held: null });
     }
     inFlight.current = false;
     setSending(false);
@@ -97,19 +112,19 @@ export function PickingBatchPanel({
       <FieldError
         messages={[
           ...(tooMany ? [`출고 묶음에는 ${BATCH_ORDER_MAX}건까지 담을 수 있습니다.`] : []),
-          ...(error ? [error] : []),
+          ...(shown ? [shown.error] : []),
         ]}
       />
-      {held?.kind === 'ok' && (
+      {shown?.held?.kind === 'ok' && (
         <ul className="flex flex-col gap-1 text-sm">
-          {held.rows.map((row) => (
+          {shown.held.rows.map((row) => (
             <li key={row.orderId}>
               주문 {row.orderId} — <HeldBatchLink held={row.held} />
             </li>
           ))}
         </ul>
       )}
-      {held?.kind === 'failed' && <HeldBatchLink held={held} />}
+      {shown?.held?.kind === 'failed' && <HeldBatchLink held={shown.held} />}
     </section>
   );
 }

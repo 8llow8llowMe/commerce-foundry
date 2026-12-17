@@ -7,7 +7,7 @@ export type HeldBatch =
   { kind: 'loading' } | { kind: 'failed' } | { kind: 'ok'; batchId: string | null };
 
 /**
- * 주문이 지금 담긴 열린 묶음으로 가는 링크. 담긴 묶음이 없으면(그사이 닫힘 · 담긴 적 없음) 빈 링크 대신 다시 만들 수 있다고 알린다.
+ * 주문이 지금 담긴 열린 묶음으로 가는 링크. 담긴 묶음이 없으면(그사이 닫힘 · 상태로 빠져 담긴 적 없음 · 없는 주문) 빈 링크 대신 주문 상태를 확인하라고만 알린다 — 다시 만들 수 있다고 단정하지 않는다.
  * 조회에 실패하면 링크 없이 사유만 남긴다(부르는 쪽이 사유를 이미 보인다).
  */
 export function HeldBatchLink({ held }: { held: HeldBatch }) {
