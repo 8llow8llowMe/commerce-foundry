@@ -5,15 +5,17 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { orderItem } from '@/lib/order/test-fixtures';
 import { pickingBatch } from '@/lib/picking/test-fixtures';
-import type { PickingBatch } from '@/lib/picking/types';
+import type { BulkCheckResponse, PickingBatch } from '@/lib/picking/types';
 import { FORBIDDEN_INLINE } from '@/lib/api-errors';
 import {
   ALL_HELD_ELSEWHERE_NOTICE,
   BATCH_CLOSED_NOTICE,
+  BULK_CLOSED_NOTICE,
   CLOSE_CONFLICT_NOTICE,
   CLOSE_UNKNOWN_NOTICE,
   CREATE_RACE_NOTICE,
   HOLDINGS_FAILED,
+  HOLDINGS_RETRY,
   NO_OPEN_HOLDING,
 } from '@/lib/picking/workbench';
 import { PickingBatchPanel } from './PickingBatchPanel';
@@ -32,6 +34,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 const BATCH_PATH = '/api/v1/admin/deliveries/picking-batches/9';
 const CLOSURE_PATH = `${BATCH_PATH}/closure`;
 const ORDER_CHECK_PATH = `${BATCH_PATH}/orders/1/checks`;
+const BULK_CHECK_PATH = `${BATCH_PATH}/checks`;
 const HOLDINGS_PREFIX = '/api/v1/admin/deliveries/picking-batches/holdings?orderIds=';
 const CLOSED_AT = '2026-11-01T03:00:00Z';
 
@@ -47,6 +50,7 @@ function route(options: {
   detail: () => PickingBatch;
   close?: () => PickingBatch;
   check?: () => PickingBatch;
+  bulk?: () => BulkCheckResponse;
   held?: Record<string, string | null>;
   holdingsFail?: boolean;
 }) {
@@ -59,6 +63,10 @@ function route(options: {
     if (path === ORDER_CHECK_PATH && init?.method === 'POST') {
       if (!options.check) throw new Error('검수 응답 없음');
       return options.check();
+    }
+    if (path === BULK_CHECK_PATH && init?.method === 'POST') {
+      if (!options.bulk) throw new Error('일괄 검수 응답 없음');
+      return options.bulk();
     }
     if (path.startsWith(HOLDINGS_PREFIX)) {
       if (options.holdingsFail) throw new ApiError('unavailable', 503, null, null);
@@ -115,6 +123,14 @@ const button = (label: string) =>
 const click = (target: HTMLElement) => act(async () => target.click());
 /** 닫은 뒤 초점 이동(setTimeout 0)까지 흘려 보낸다 */
 const flushTimers = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+/** 첫 수량 칸에 글자를 넣는다(주문 1) */
+const typeFirstCount = async (text: string) => {
+  const input = host.querySelector<HTMLInputElement>('input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, text);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+};
 const detailReads = () => apiFetch.mock.calls.filter(([path]) => path === BATCH_PATH).length;
 const calls = (path: string) =>
   apiFetch.mock.calls.filter(([called]) => (called as string).startsWith(path));
@@ -232,6 +248,36 @@ describe('출고 묶음 닫기', () => {
     expect(host.textContent).toContain('주문별 포장 검수');
     expect(detailReads()).toBe(1);
   });
+
+  it('미검수 · 실패 주문이 남아 있으면 확인 대화상자에 경고 한 줄을 보이고 설명으로 읽히게 한다', async () => {
+    // 주문 1 미검수 · 주문 2 검수 완료(기본 픽스처)
+    route({ detail: () => pickingBatch() });
+    await render(true);
+    await click(button('출고 묶음 닫기')!);
+    const dialog = host.querySelector('dialog')!;
+    const warning =
+      '검수하지 않은 주문 1건이 남아 있습니다. 닫으면 이 묶음에서는 더 검수할 수 없습니다.';
+    expect(dialog.textContent).toContain(warning);
+    const described = dialog.getAttribute('aria-describedby')!.split(' ');
+    expect(described).toHaveLength(2);
+    expect(described.map((id) => document.getElementById(id)?.textContent)).toContain(warning);
+  });
+
+  it('모든 주문의 검수를 마쳤으면 경고 없이 묻는다', async () => {
+    const base = pickingBatch();
+    route({
+      detail: () => ({
+        ...base,
+        inspectionComplete: true,
+        orders: base.orders.map((order) => ({ ...order, checked: true })),
+      }),
+    });
+    await render(true);
+    await click(button('출고 묶음 닫기')!);
+    const dialog = host.querySelector('dialog')!;
+    expect(dialog.textContent).not.toContain('남아 있습니다');
+    expect(dialog.getAttribute('aria-describedby')!.split(' ')).toHaveLength(1);
+  });
 });
 
 describe('단건 검수 409 DELIVERY_043', () => {
@@ -257,6 +303,68 @@ describe('단건 검수 409 DELIVERY_043', () => {
     expect(host.textContent).toContain('닫힌 출고 묶음');
     expect(button('출고 묶음 닫기')).toBeUndefined();
     expect(button('이 주문 검수')?.disabled).toBe(true);
+  });
+});
+
+describe('일괄 검수', () => {
+  it('409 DELIVERY_043 이면 일괄 닫힘 안내와 함께 상세를 다시 읽어 닫힌 묶음으로 바꿔 그린다', async () => {
+    let closed = false;
+    route({
+      detail: () => (closed ? closedBatch() : pickingBatch()),
+      bulk: () => {
+        closed = true;
+        throw new ApiError('conflict', 409, 'DELIVERY_043', '닫힘');
+      },
+    });
+    await render(true);
+    await typeFirstCount('2');
+    await click(button('수량 넣은 주문 모두 검수')!);
+    expect(calls(BULK_CHECK_PATH)).toHaveLength(1);
+    expect(host.textContent).toContain(BULK_CLOSED_NOTICE);
+    expect(detailReads()).toBe(2);
+    expect(host.textContent).toContain('닫힌 출고 묶음');
+    expect(host.textContent).not.toContain('일괄 검수 1건');
+    expect(button('수량 넣은 주문 모두 검수')?.disabled).toBe(true);
+    expect(button('출고 묶음 닫기')).toBeUndefined();
+  });
+
+  it('저장이 겹친 주문을 다시 보낼 때 대상이 같으면 담긴 묶음은 보낸 뒤 한 번만 다시 읽는다', async () => {
+    route({
+      detail: () =>
+        pickingBatch({
+          exclusions: [
+            {
+              orderId: '5',
+              reason: { code: 'IN_ANOTHER_BATCH', name: '다른 출고 묶음에 있음', description: '' },
+            },
+          ],
+        }),
+      bulk: () => ({
+        batchId: '9',
+        results: [
+          {
+            orderId: '1',
+            successful: false,
+            retryable: true,
+            reason: { code: 'CONFLICT', name: '저장 충돌', description: '' },
+          },
+        ],
+      }),
+      held: { '5': '12' },
+    });
+    await render(true);
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(1);
+    await typeFirstCount('2');
+    await click(button('수량 넣은 주문 모두 검수')!);
+    expect(detailReads()).toBe(2);
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(2);
+
+    await click(button('저장이 겹친 1건만 다시 보내기')!);
+    expect(calls(BULK_CHECK_PATH)).toHaveLength(2);
+    // 보내기 전 · 뒤 두 번 상세를 읽지만 담긴 묶음은 보낸 뒤 한 번만
+    expect(detailReads()).toBe(4);
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(3);
+    expect(host.querySelector('a[href="/picking/12"]')).not.toBeNull();
   });
 });
 
@@ -323,6 +431,55 @@ describe('닫힌 묶음 · 점유 표시', () => {
     expect(host.textContent).toContain(HOLDINGS_FAILED);
     expect(host.querySelector('a[href^="/picking/"]')).toBeNull();
   });
+
+  it('담긴 묶음 조회 실패 뒤 "다시 확인" 은 담긴 묶음만 한 번 다시 읽고(여러 행을 눌러도) 읽는 동안 확인 중으로 보인다', async () => {
+    const base = pickingBatch();
+    const detail = () => ({
+      ...base,
+      orders: base.orders.map((order) =>
+        order.orderId === '1' ? { ...order, holding: false } : order,
+      ),
+      exclusions: [
+        {
+          orderId: '5',
+          reason: { code: 'IN_ANOTHER_BATCH', name: '다른 출고 묶음에 있음', description: '' },
+        },
+      ],
+    });
+    route({ detail, holdingsFail: true });
+    await render(true);
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(1);
+    // 빠진 주문 줄과 밀린 주문 카드에 하나씩
+    const retries = [...host.querySelectorAll('button')].filter(
+      (item) => item.textContent === HOLDINGS_RETRY,
+    );
+    expect(retries).toHaveLength(2);
+    expect(retries.every((item) => item.type === 'button')).toBe(true);
+
+    // 이번에는 성공하되, 응답을 붙잡아 읽는 중 화면을 본다
+    route({ detail, held: { '1': '12', '5': '13' } });
+    const routed = apiFetch.getMockImplementation()!;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (path.startsWith(HOLDINGS_PREFIX)) await gate;
+      return routed(path, init);
+    });
+    await act(async () => {
+      retries[0]!.click();
+      retries[1]!.click();
+    });
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(2);
+    expect(detailReads()).toBe(1);
+    expect(host.textContent).toContain('담긴 묶음 확인 중…');
+    expect(button(HOLDINGS_RETRY)).toBeUndefined();
+
+    await act(async () => release());
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(2);
+    expect(host.querySelector('a[href="/picking/12"]')).not.toBeNull();
+    expect(host.querySelector('a[href="/picking/13"]')).not.toBeNull();
+    expect(host.textContent).not.toContain(HOLDINGS_FAILED);
+  });
 });
 
 describe('묶음 만들기 409 DELIVERY_041 · 042', () => {
@@ -381,5 +538,36 @@ describe('묶음 만들기 409 DELIVERY_041 · 042', () => {
     expect(host.textContent).toContain(CREATE_RACE_NOTICE);
     expect(calls(HOLDINGS_PREFIX)).toHaveLength(0);
     expect(apiFetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+  });
+
+  it('041 뒤 담긴 묶음 조회가 실패하면 "다시 확인" 으로 조회만 다시 해 링크를 보인다(연달아 눌러도 한 번)', async () => {
+    let holdingsReads = 0;
+    apiFetch.mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (init?.method === 'POST') throw new ApiError('conflict', 409, 'DELIVERY_041', '거절');
+      if (path.startsWith(HOLDINGS_PREFIX)) {
+        holdingsReads += 1;
+        if (holdingsReads === 1) throw new ApiError('unavailable', 503, null, null);
+        return { holdings: [{ orderId: '1', batchId: '12' }] };
+      }
+      throw new Error(`예상하지 못한 요청 ${path}`);
+    });
+    await panel(['1']);
+    await click(button('출고 묶음 만들기')!);
+    expect(host.textContent).toContain(ALL_HELD_ELSEWHERE_NOTICE);
+    expect(host.textContent).toContain(HOLDINGS_FAILED);
+    expect(host.querySelector('a[href^="/picking/"]')).toBeNull();
+
+    const retry = button(HOLDINGS_RETRY)!;
+    expect(retry.type).toBe('button');
+    await act(async () => {
+      retry.click();
+      retry.click();
+    });
+    expect(calls(HOLDINGS_PREFIX)).toHaveLength(2);
+    // 묶음은 다시 만들지 않는다
+    expect(apiFetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+    expect(host.querySelector('a[href="/picking/12"]')).not.toBeNull();
+    expect(host.textContent).not.toContain(HOLDINGS_FAILED);
+    expect(host.textContent).toContain(ALL_HELD_ELSEWHERE_NOTICE);
   });
 });
