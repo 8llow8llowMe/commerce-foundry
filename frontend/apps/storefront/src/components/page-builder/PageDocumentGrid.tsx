@@ -1,15 +1,24 @@
-import { cx, PageDocumentText, type HomeMediaSlot } from '@cf/ui';
+import { cx, PageDocumentText, type HomeMediaSlot, type Locale } from '@cf/ui';
 import type { CSSProperties, ReactNode } from 'react';
 import { ProductCard } from '@/components/product/ProductCard';
 import type { ProductListItem } from '@/lib/catalog/types';
+import { pageImageSrc } from '@/lib/page-document/image-path';
 import { readPageDocumentBlocks, type PageDocumentBlock } from './page-document-grid';
 import styles from './page-document-grid.module.css';
+import { PageDocumentImage } from './PageDocumentImage';
 import { PageDocumentLookMedia } from './PageDocumentLookMedia';
 
 type ReferencePreviews = {
   productsById?: ReadonlyMap<string, ProductListItem>;
   looksById?: ReadonlyMap<string, HomeMediaSlot>;
+  /** 게시 페이지 slug. 이미지 주소를 만든다 — 없으면(단독 미리보기) 이미지 블록을 그리지 않는다 */
+  slug?: string;
+  /** 의미 있는 이미지의 대체 텍스트 언어. 없으면 이미지 블록을 그리지 않는다 */
+  locale?: Locale;
 };
+
+/** 한 번 그리는 동안의 상태. 문서 순서의 첫 이미지만 eager 로 읽는다 */
+type RenderState = ReferencePreviews & { imageSeen: boolean };
 
 /** 주입된 미리보기 자료로 페이지 문서를 서버에서 그린다. */
 export function PageDocumentGrid({
@@ -23,7 +32,7 @@ export function PageDocumentBlocksGrid({
   blocks,
   ...previews
 }: ReferencePreviews & { blocks: PageDocumentBlock[] }) {
-  const rendered = renderBlocks(blocks, previews);
+  const rendered = renderBlocks(blocks, { ...previews, imageSeen: false });
   if (!rendered.length) return null;
 
   return (
@@ -35,7 +44,7 @@ export function PageDocumentBlocksGrid({
   );
 }
 
-function renderBlocks(blocks: PageDocumentBlock[], previews: ReferencePreviews) {
+function renderBlocks(blocks: PageDocumentBlock[], previews: RenderState) {
   return blocks.flatMap((block, index) => {
     const content = renderContent(block, previews);
     if (content === null) return [];
@@ -61,7 +70,7 @@ function renderBlocks(blocks: PageDocumentBlock[], previews: ReferencePreviews) 
   });
 }
 
-function renderContent(block: PageDocumentBlock, previews: ReferencePreviews): ReactNode {
+function renderContent(block: PageDocumentBlock, previews: RenderState): ReactNode {
   switch (block.type) {
     case 'group': {
       const children = renderBlocks(block.children, previews);
@@ -80,6 +89,20 @@ function renderContent(block: PageDocumentBlock, previews: ReferencePreviews): R
     case 'look': {
       const look = previews.looksById?.get(block.lookId);
       return look ? <PageDocumentLookMedia slot={look} /> : null;
+    }
+    case 'image': {
+      const { slug, locale } = previews;
+      const src = slug && locale ? pageImageSrc(slug, block.assetId) : null;
+      if (!src || !locale) return null;
+      const eager = !previews.imageSeen;
+      previews.imageSeen = true;
+      return (
+        <PageDocumentImage
+          src={src}
+          alt={block.decorative ? null : block.alt[locale]}
+          eager={eager}
+        />
+      );
     }
   }
 }

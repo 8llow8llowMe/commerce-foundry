@@ -6,12 +6,11 @@ import {
   type PageDocumentBlock,
 } from '@/components/page-builder/page-document-grid';
 import { PageDocumentBlocksGrid } from '@/components/page-builder/PageDocumentGrid';
-import { isFlagOn, siteUrl } from '@/lib/env';
+import { publicPageRendererEnabled, siteUrl } from '@/lib/env';
 import { hasLocale, localeRouting } from '@/lib/i18n/config';
 import { localeUrl } from '@/lib/i18n/routing';
+import { isPageSlug } from '@/lib/page-document/image-path';
 import { serverFetch } from '@/lib/server-api';
-
-const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 async function loadPublishedDocument(slug: string): Promise<string> {
   let body: unknown;
@@ -39,7 +38,7 @@ async function loadPublishedDocument(slug: string): Promise<string> {
   return body.documentJson;
 }
 
-// 공백만 있는 텍스트도 본문에 그리지만 색인 가능한 콘텐츠로 보지 않는다.
+// 공백만 있는 텍스트도 본문에 그리지만 색인 가능한 콘텐츠로 보지 않는다. 장식 이미지만 있는 문서도 색인하지 않는다.
 function hasIndexableContent(
   blocks: PageDocumentBlock[],
   references: Awaited<ReturnType<typeof loadCatalogReferences>>,
@@ -54,18 +53,15 @@ function hasIndexableContent(
         return references.productsById.get(block.productId)?.productId === block.productId;
       case 'look':
         return references.looksById.has(block.lookId);
+      case 'image':
+        return !block.decorative;
     }
   });
 }
 
 export default async function PublicPage({ params }: PageProps<'/[locale]/pages/[slug]'>) {
   const { locale, slug } = await params;
-  if (
-    !isFlagOn(process.env.STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED) ||
-    !hasLocale(locale) ||
-    slug.length > 80 ||
-    !SLUG_PATTERN.test(slug)
-  ) {
+  if (!publicPageRendererEnabled() || !hasLocale(locale) || !isPageSlug(slug)) {
     notFound();
   }
 
@@ -80,7 +76,7 @@ export default async function PublicPage({ params }: PageProps<'/[locale]/pages/
         <meta name="robots" content="noindex" />
       )}
       <main className="mx-auto w-full max-w-screen-2xl px-4 py-12 sm:px-6">
-        <PageDocumentBlocksGrid blocks={blocks} {...references} />
+        <PageDocumentBlocksGrid blocks={blocks} {...references} slug={slug} locale={locale} />
       </main>
     </>
   );
