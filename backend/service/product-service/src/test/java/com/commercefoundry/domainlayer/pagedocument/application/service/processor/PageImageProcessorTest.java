@@ -357,8 +357,9 @@ class PageImageProcessorTest {
             PageImageProcessor.ReadGate.publicRead(new Semaphore(0, true), Duration.ofMillis(10), 64));
         var web = new PageImageWebFacade(processor, new PageDocumentWebPresenter());
         var lines = processorLog(() -> webFails(() -> web.getPublishedImage(SLUG.value(), ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, true));
+        // 누구나 부를 수 있는 경로라 익명 포화는 DEBUG 로만 남긴다
         assertThat(lines).singleElement().satisfies(line -> {
-            assertThat(line.getLevel()).isEqualTo(Level.WARN);
+            assertThat(line.getLevel()).isEqualTo(Level.DEBUG);
             assertThat(line.getFormattedMessage()).contains("public read", "pageId=" + PAGE, "assetId=" + ASSET).doesNotContain(OBJECT_KEY, "page-media");
         });
         verify(storage, never()).read(anyString(), anyLong());
@@ -376,7 +377,7 @@ class PageImageProcessorTest {
     }
 
     @Test
-    void publicReadsBeyondTheWaiterLimitFailFastWhileEarlierWaitersKeepTheirTurn() throws Exception {
+    void publicReadsBeyondTheInFlightLimitFailFastWhileEarlierWaitersKeepTheirTurn() throws Exception {
         given(repository.findPublishedImageAsset(SLUG, ASSET)).willReturn(Optional.of(asset(PAGE, ACTOR, PageImageFormat.WEBP)));
         given(storage.read(OBJECT_KEY, 12)).willReturn(Optional.of(WEBP));
         var budget = new Semaphore(0, true);
@@ -395,7 +396,7 @@ class PageImageProcessorTest {
             }
             assertThat(budget.hasQueuedThreads()).isTrue();
 
-            // 대기자 상한(1)이 차 있으면 기다리지 않고 바로 포화다
+            // 요청 합 상한(1)이 차 있으면 기다리지 않고 바로 포화다
             long started = System.nanoTime();
             webFails(() -> web.getPublishedImage(SLUG.value(), ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, true);
             assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
@@ -410,9 +411,37 @@ class PageImageProcessorTest {
         }
     }
 
-    private PageImageWebFacade webFacade(Semaphore budget, Duration wait, int maxWaiters) {
+    @Test
+    void requestsHoldingPermitsCountTowardTheInFlightLimitUntilTheLeaseCloses() {
+        given(repository.findPublishedImageAsset(SLUG, ASSET)).willReturn(Optional.of(asset(PAGE, ACTOR, PageImageFormat.WEBP)));
+        given(storage.read(OBJECT_KEY, 12)).willReturn(Optional.of(WEBP));
+        var budget = new Semaphore(PageImageProcessor.PUBLIC_READ_BUDGET_MIB, true);
+        var web = webFacade(budget, Duration.ofSeconds(10), 2);
+
+        // 바이트 예산은 남아도, 자리를 쥔 요청이 상한(2)을 채우면 세 번째는 기다리지 않고 포화다 — 스레드 점유를 묶는다
+        var first = web.getPublishedImage(SLUG.value(), ASSET.toString());
+        var second = web.getPublishedImage(SLUG.value(), ASSET.toString());
+        long started = System.nanoTime();
+        webFails(() -> web.getPublishedImage(SLUG.value(), ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, true);
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
+
+        // 임대를 닫으면 요청 합에서 빠져 다음 요청이 들어온다. 두 번 닫아도 한 번만 뺀다
+        first.close();
+        first.close();
+        web.getPublishedImage(SLUG.value(), ASSET.toString()).close();
+        second.close();
+        assertThat(budget.availablePermits()).isEqualTo(PageImageProcessor.PUBLIC_READ_BUDGET_MIB);
+
+        // 읽기 실패도 요청 합에서 뺀다
+        given(storage.read(OBJECT_KEY, 12)).willReturn(Optional.empty());
+        for (int i = 0; i < 3; i++) {
+            webFails(() -> web.getPublishedImage(SLUG.value(), ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, false);
+        }
+    }
+
+    private PageImageWebFacade webFacade(Semaphore budget, Duration wait, int maxInFlight) {
         var processor = new PageImageProcessor(repository, storage, CLOCK, PageImageProcessor.ReadGate.preview(new Semaphore(4), Duration.ofMillis(10)),
-            PageImageProcessor.ReadGate.publicRead(budget, wait, maxWaiters));
+            PageImageProcessor.ReadGate.publicRead(budget, wait, maxInFlight));
         return new PageImageWebFacade(processor, new PageDocumentWebPresenter());
     }
 
@@ -426,11 +455,14 @@ class PageImageProcessorTest {
     private static List<ILoggingEvent> processorLog(Runnable action) {
         var logger = (Logger) LoggerFactory.getLogger(PageImageProcessor.class);
         var lines = new ListAppender<ILoggingEvent>();
+        var level = logger.getLevel();
         lines.start();
         logger.addAppender(lines);
+        logger.setLevel(Level.DEBUG);
         try {
             action.run();
         } finally {
+            logger.setLevel(level);
             logger.detachAppender(lines);
             lines.stop();
         }
