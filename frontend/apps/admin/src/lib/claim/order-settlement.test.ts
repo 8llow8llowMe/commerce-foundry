@@ -8,8 +8,13 @@ import {
   orderSettlementCount,
   orderSettlementExecutable,
   orderSettlementFailure,
+  orderSettlementIntro,
   orderSettlementPanel,
+  orderSettlementPartialReturnCap,
   orderSettlementPreviewFailure,
+  orderSettlementRestockConfirm,
+  orderSettlementRestockLabel,
+  orderSettlementSubject,
 } from './order-settlement';
 import {
   adminClaimOrderSettlementPath,
@@ -132,6 +137,78 @@ describe('orderSettlementExecutable · orderSettlementBody', () => {
   it('돈 대조가 맞지 않아도 막힌 이유가 없으면 실행할 수 있다 — blocker 로만 판단한다', () => {
     const value = preview({ refundCheck: { ...preview().refundCheck, matched: false } });
     expect(orderSettlementExecutable(value)).toBe(true);
+  });
+});
+
+describe('반품 주문 정리(#695 PR-4)', () => {
+  const returned = (refundCheck: Partial<ClaimOrderSettlementPreview['refundCheck']> = {}) =>
+    preview({
+      action: metadata('COMPLETE_RETURN', '반품 완료'),
+      orderStatus: metadata('RETURN_REQUESTED', '반품 요청'),
+      nextOrderStatus: metadata('RETURNED', '반품 완료'),
+      refundCheck: {
+        paid: { amount: 30000, currency: 'KRW' },
+        settledRefund: { amount: 10000, currency: 'KRW' },
+        returnDeduction: { amount: 3000, currency: 'KRW' },
+        expectedSettledRefund: null,
+        matched: true,
+        ...refundCheck,
+      },
+    });
+
+  it('반품 정리 방법도 미리보기 code 를 그대로 expectedAction 으로 싣는다', () => {
+    expect(orderSettlementBody(returned(), '합성 사유')).toEqual({
+      expectedVersion: 3,
+      expectedOrderStatus: 'RETURN_REQUESTED',
+      expectedAction: 'COMPLETE_RETURN',
+      reason: '합성 사유',
+    });
+    // 모르는 정리 방법도 그대로 돌려보낸다(서버가 판정을 다시 한다)
+    expect(
+      orderSettlementBody(preview({ action: metadata('FUTURE_ACTION') }), '합성 사유')
+        ?.expectedAction,
+    ).toBe('FUTURE_ACTION');
+  });
+
+  it('문구의 유형 이름은 클레임 유형 code 로 고르고, 모르는 유형은 "클레임" 이다', () => {
+    expect(orderSettlementSubject(claim())).toBe('취소');
+    expect(orderSettlementSubject({ type: metadata('RETURN', '반품') })).toBe('반품');
+    expect(orderSettlementSubject({ type: metadata('EXCHANGE', '교환') })).toBe('클레임');
+  });
+
+  it('머리 설명은 유형에 맞춘 조사로 쓴다', () => {
+    expect(orderSettlementIntro('취소')).toBe(
+      '환불은 기록됐지만 주문 상태가 맞지 않아 멈춘 취소를 정리합니다.',
+    );
+    expect(orderSettlementIntro('반품')).toBe(
+      '환불은 기록됐지만 주문 상태가 맞지 않아 멈춘 반품을 정리합니다.',
+    );
+    expect(orderSettlementIntro('클레임')).toContain('멈춘 클레임을');
+  });
+
+  it('재고 복원 문구는 restoresStock 만 따른다', () => {
+    expect(orderSettlementRestockLabel('반품', true)).toBe('이 반품의 수량을 재고로 되돌립니다');
+    expect(orderSettlementRestockLabel('반품', false)).toBe('재고를 되돌리지 않습니다');
+    expect(orderSettlementRestockConfirm('반품', true)).toContain(
+      '정리하면 이 반품의 수량을 재고로 되돌립니다',
+    );
+    expect(orderSettlementRestockConfirm('반품', false)).toBe('재고는 되돌리지 않습니다.');
+  });
+
+  it('일부 반품(있어야 할 환불 합 null · 반품 차감 있음 · 대조 맞음)이면 상한 대조로 본다', () => {
+    expect(orderSettlementPartialReturnCap(returned().refundCheck)).toBe(true);
+  });
+
+  it.each([
+    { name: '대조가 맞지 않음', value: { matched: false } },
+    { name: '반품 차감 없음(반품 없음)', value: { returnDeduction: null } },
+    { name: '반품 차감 필드가 없음(PR-3 응답)', value: { returnDeduction: undefined } },
+    {
+      name: '있어야 할 환불 합이 있음(전량 반품)',
+      value: { expectedSettledRefund: { amount: 27000, currency: 'KRW' as const } },
+    },
+  ])('$name 이면 상한 대조 표시가 아니다', ({ value }) => {
+    expect(orderSettlementPartialReturnCap(returned(value).refundCheck)).toBe(false);
   });
 });
 

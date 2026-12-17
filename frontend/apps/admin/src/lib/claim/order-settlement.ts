@@ -4,8 +4,8 @@ import { DECISION_SESSION_EXPIRED, normalizeDecisionReason, REASON_CODES } from 
 import type { ClaimDetail, ClaimOrderSettlementPreview } from './types';
 
 /**
- * 어드민 클레임 주문 정리(#695 PR-3, `GET` · `POST /api/v1/admin/claims/{claimId}/order-settlement`, 대표만).
- * 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소(`recovery.situation` `ORDER_STATUS_MISMATCH`)를 사유와 함께 정리한다.
+ * 어드민 클레임 주문 정리(#695 PR-3 · 반품 PR-4, `GET` · `POST /api/v1/admin/claims/{claimId}/order-settlement`, 대표만).
+ * 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소 · 승인된 반품(`recovery.situation` `ORDER_STATUS_MISMATCH`)을 사유와 함께 정리한다.
  * 결제사에 환불을 다시 요청하지 않는다. 미리보기는 표시용이고 실행이 잠근 뒤 같은 판정을 다시 한다 — 본문은 미리보기 값을 그대로 보낸다.
  * 막힌 이유는 `blocker` 로만 본다(`refundCheck.matched` 로 판단하지 않는다, api-design-guide 어드민 클레임 절).
  */
@@ -22,6 +22,55 @@ export const ORDER_SETTLEMENT_NO_PG_REFUND =
 /** 돈 대조가 맞지 않거나 계산할 수 없지만 막힌 이유가 없을 때의 보조 문구 — 막힌 이유는 `blocker` 로만 본다 */
 export const ORDER_SETTLEMENT_MATCH_UNCONFIRMED =
   '막힌 이유가 없으면 정리할 수 있습니다. 결제 관리 화면에서 금액을 확인하세요.';
+
+/**
+ * 문구에 쓰는 클레임 유형 이름 — 취소 · 반품 클레임이 같은 칸을 쓴다. 모르는 유형은 "클레임" 으로 둔다.
+ * 서버 `type.name`(예: "결제 후 취소")은 문장에 넣기 길어 code 로 고른다
+ */
+export function orderSettlementSubject(claim: Pick<ClaimDetail, 'type'>): string {
+  switch (claim.type.code) {
+    case 'CANCELLATION':
+      return '취소';
+    case 'RETURN':
+      return '반품';
+    default:
+      return '클레임';
+  }
+}
+
+/** 목적격 조사 — 받침이 있으면 "을", 없으면 "를"(취소를 · 반품을 · 클레임을) */
+const objectParticle = (word: string) => {
+  const last = word.charCodeAt(word.length - 1) - 0xac00;
+  return last >= 0 && last < 11172 && last % 28 !== 0 ? '을' : '를';
+};
+
+/** 칸 머리 설명 — 유형에 맞춘다 */
+export const orderSettlementIntro = (subject: string) =>
+  `환불은 기록됐지만 주문 상태가 맞지 않아 멈춘 ${subject}${objectParticle(subject)} 정리합니다.`;
+
+/** 재고 복원 행 · 확인 단계 문구 — `restoresStock`(서버 판정)만 따른다. 정리 방법으로 짐작하지 않는다 */
+export const orderSettlementRestockLabel = (subject: string, restoresStock: boolean) =>
+  restoresStock ? `이 ${subject}의 수량을 재고로 되돌립니다` : '재고를 되돌리지 않습니다';
+export const orderSettlementRestockConfirm = (subject: string, restoresStock: boolean) =>
+  restoresStock
+    ? `정리하면 이 ${subject}의 수량을 재고로 되돌립니다. 재고를 손으로 조정했거나 보정한 건이면 정리하지 마세요 — 재고가 두 번 늘어납니다.`
+    : '재고는 되돌리지 않습니다.';
+
+/** 일부 반품이라 있어야 할 환불 합을 정하지 않고 상한만 대조해 맞았을 때 "미산정" 대신 보인다 */
+export const ORDER_SETTLEMENT_PARTIAL_RETURN_CAP =
+  '일부 반품 — 기록된 환불 합과 반품 차감이 결제 총액 이하인지만 확인합니다';
+
+/**
+ * 있어야 할 환불 합이 없는 이유가 "일부 반품이라 상한만 대조" 인가 — `expectedSettledRefund` null · `returnDeduction` 있음 · `matched` true.
+ * 반품 차감이 없으면(반품 없음) null 은 계산할 수 없음(기존 "미산정")이다. 대조가 맞지 않았으면 상한도 확인하지 못했으니 "미산정" 그대로다
+ */
+export function orderSettlementPartialReturnCap({
+  expectedSettledRefund,
+  returnDeduction,
+  matched,
+}: ClaimOrderSettlementPreview['refundCheck']): boolean {
+  return expectedSettledRefund === null && returnDeduction != null && matched;
+}
 
 /**
  * 주문 정리 칸을 어떻게 그릴지. 처리 상황이 `ORDER_STATUS_MISMATCH` 일 때만이다.

@@ -9,6 +9,7 @@ import {
   ORDER_SETTLEMENT_MATCH_UNCONFIRMED,
   ORDER_SETTLEMENT_NO_PG_REFUND,
   ORDER_SETTLEMENT_OWNER_ONLY,
+  ORDER_SETTLEMENT_PARTIAL_RETURN_CAP,
   ORDER_SETTLEMENT_RECORDED,
   ORDER_SETTLEMENT_UNKNOWN,
 } from '@/lib/claim/order-settlement';
@@ -87,6 +88,34 @@ const mismatchPreview: ClaimOrderSettlementPreview = {
   action: null,
   settleable: false,
   blocker: metadata('REFUND_TOTAL_MISMATCH', '환불 합계 불일치', '합성 불일치 설명'),
+};
+
+/** 승인된 반품이 주문 정리 대상으로 멈춤(#695 PR-4) — 승인 때 재고 복원을 골랐다 */
+const stuckReturn: ClaimDetail = {
+  ...stuck,
+  type: metadata('RETURN', '반품'),
+  returnApproval: {
+    fault: metadata('CUSTOMER', '고객 귀책'),
+    restock: true,
+    deduction: { amount: 3000, currency: 'KRW' },
+    approvedAt: '2026-11-01T00:01:00Z',
+  },
+};
+
+const returnPreview: ClaimOrderSettlementPreview = {
+  ...preview,
+  action: metadata('COMPLETE_RETURN', '반품 완료 처리', '주문을 반품 완료로 바꿉니다'),
+  orderStatus: metadata('RETURN_REQUESTED', '반품 요청'),
+  nextOrderStatus: metadata('RETURNED', '반품 완료'),
+  restoresStock: true,
+  refundCheck: {
+    paid: { amount: 30000, currency: 'KRW' },
+    settledRefund: { amount: 27000, currency: 'KRW' },
+    returnDeduction: { amount: 3000, currency: 'KRW' },
+    expectedSettledRefund: { amount: 27000, currency: 'KRW' },
+    matched: true,
+  },
+  notices: [metadata('MANUAL_RESTOCK_CHECK', '수동 재고 조정 확인', '합성 수동 재고 설명')],
 };
 
 const detailPath = '/api/v1/admin/claims/7';
@@ -439,5 +468,121 @@ describe('어드민 클레임 주문 정리', () => {
     expect(deniedNotice?.textContent).toContain('이 기능을 사용할 권한이 없습니다.');
     expect(document.activeElement).toBe(deniedNotice);
     expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+  it('반품 클레임은 반품 문구 · 반품 차감 · 반품 안내를 보이고 반품 정리 방법을 그대로 보낸다', async () => {
+    mockFetch
+      .mockReset()
+      .mockResolvedValueOnce(stuckReturn)
+      .mockResolvedValueOnce(returnPreview)
+      .mockResolvedValueOnce({ ...settled, type: stuckReturn.type });
+    await render();
+    expect(panel()?.textContent).toContain('멈춘 반품을 정리합니다');
+    expect(panel()?.textContent).not.toContain('멈춘 취소');
+
+    await click('주문 정리 미리보기');
+    const rows = [...panel()!.querySelectorAll('dt')].map((dt) => [
+      dt.textContent,
+      dt.nextElementSibling?.textContent,
+    ]);
+    expect(rows).toContainEqual(['정리 방법', '반품 완료 처리주문을 반품 완료로 바꿉니다']);
+    expect(rows).toContainEqual(['재고 복원', '이 반품의 수량을 재고로 되돌립니다']);
+    expect(rows).toContainEqual(['반품 차감', '3,000원']);
+    expect(rows).toContainEqual(['있어야 할 환불 합', '27,000원']);
+    expect(panel()?.textContent).toContain('수동 재고 조정 확인');
+    expect(panel()?.textContent).toContain('합성 수동 재고 설명');
+    expect(panel()?.textContent).not.toContain('이 취소의');
+
+    await type(reason);
+    await click('주문 정리');
+    const group = container.querySelector('[role="group"]');
+    expect(group?.textContent).toContain('반품 요청 → 반품 완료');
+    expect(group?.textContent).toContain('정리하면 이 반품의 수량을 재고로 되돌립니다');
+
+    await click('주문 정리 확인');
+    expect(mockFetch.mock.calls.at(-1)).toEqual([
+      settlementPath,
+      {
+        method: 'POST',
+        json: {
+          expectedVersion: 4,
+          expectedOrderStatus: 'RETURN_REQUESTED',
+          expectedAction: 'COMPLETE_RETURN',
+          reason,
+        },
+      },
+    ]);
+    expect(notice()?.textContent).toBe(ORDER_SETTLEMENT_DONE_RESTOCK);
+  });
+
+  it('재고로 되돌리지 않는 반품은 restoresStock 을 따라 재고를 되돌리지 않는다고 보인다', async () => {
+    mockFetch
+      .mockReset()
+      .mockResolvedValueOnce(stuckReturn)
+      .mockResolvedValueOnce({
+        ...returnPreview,
+        restoresStock: false,
+        notices: [metadata('RETURN_NOT_RESTOCKED', '재고 미복원 반품', '합성 미복원 설명')],
+      });
+    await render();
+    await click('주문 정리 미리보기');
+    expect(panel()?.textContent).toContain('재고를 되돌리지 않습니다');
+    expect(panel()?.textContent).not.toContain('수량을 재고로 되돌립니다');
+    expect(panel()?.textContent).toContain('재고 미복원 반품');
+
+    await type(reason);
+    await click('주문 정리');
+    expect(container.querySelector('[role="group"]')?.textContent).toContain(
+      '재고는 되돌리지 않습니다.',
+    );
+  });
+
+  it('일부 반품이라 있어야 할 환불 합이 없고 상한 대조가 맞으면 "미산정" 대신 상한 대조로 보인다', async () => {
+    mockFetch
+      .mockReset()
+      .mockResolvedValueOnce(stuckReturn)
+      .mockResolvedValueOnce({
+        ...returnPreview,
+        action: metadata('RESUME_DELIVERED', '배송 완료로 되돌림'),
+        nextOrderStatus: metadata('DELIVERED', '배송 완료'),
+        refundCheck: {
+          ...returnPreview.refundCheck,
+          settledRefund: { amount: 10000, currency: 'KRW' },
+          expectedSettledRefund: null,
+          matched: true,
+        },
+      });
+    await render();
+    await click('주문 정리 미리보기');
+    const text = panel()?.textContent ?? '';
+    expect(text).toContain(ORDER_SETTLEMENT_PARTIAL_RETURN_CAP);
+    expect(text).not.toContain('미산정');
+    expect(text).toContain('맞습니다');
+    expect(text).not.toContain(ORDER_SETTLEMENT_MATCH_UNCONFIRMED);
+  });
+
+  it('반품 차감이 있어도 대조가 맞지 않으면 있어야 할 환불 합은 "미산정" 그대로다', async () => {
+    mockFetch
+      .mockReset()
+      .mockResolvedValueOnce(stuckReturn)
+      .mockResolvedValueOnce({
+        ...returnPreview,
+        refundCheck: { ...returnPreview.refundCheck, expectedSettledRefund: null, matched: false },
+      });
+    await render();
+    await click('주문 정리 미리보기');
+    const text = panel()?.textContent ?? '';
+    expect(text).toContain('미산정');
+    expect(text).not.toContain(ORDER_SETTLEMENT_PARTIAL_RETURN_CAP);
+  });
+
+  it('반품 차감이 없으면(취소 · 반품 없음) 반품 차감 행을 두지 않는다', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ...preview,
+      refundCheck: { ...preview.refundCheck, returnDeduction: null },
+    });
+    await render();
+    await click('주문 정리 미리보기');
+    expect(panel()?.textContent).not.toContain('반품 차감');
+    expect(panel()?.textContent).toContain('미산정');
   });
 });

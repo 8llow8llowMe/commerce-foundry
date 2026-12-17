@@ -1518,9 +1518,10 @@ BFF 는 범용 프록시가 넘긴다. 코드는 `lib/claim/`(계약 `types.ts` 
   버튼은 `recovery.cancellationRejectable` 이고 대표일 때만 둔다(`decisionActions`, 대표가 아니면 같은 "대표 관리자만" 안내 — `decisionNeedsOwner` 도 이 플래그를 본다). 결제사 거절 환불 실패에서는 `refundConfirmable` 과 함께 true 라 두 버튼이 같이 보이고, 어느 쪽인지는 운영자가 결제사 관리 화면과 송금 내역을 확인한 뒤 고른다는 안내 한 줄이 붙는다.
   서버가 무환불을 확인했을 때만 거절을 기록한다. 결제사 조회 지원 여부와 선행 상태 확인에 따라 실제 조회 여부가 달라진다. `ORDER_052`는 이미 환불된 건, `ORDER_053`은 무환불을 확인하지 못한 건으로 결제 내역을 확인하도록 안내한다.
   `ORDER_054`, 버전 충돌, 응답 유실·결과 미확인은 상세를 다시 읽는 동안 쓰기를 잠근다. 최신 상세의 거절 상태와 취소 거절 결정 이력으로 기록 여부를 확인한다. 이전 기록은 마지막 운영자 결정을 사용한다. `ORDER_054` 뒤에는 같은 버전의 환불 실패 후보가 확인되고 대표 권한이 있을 때 같은 사유로 다시 요청할 수 있다고 안내한다. 거절 사유는 어드민 클레임 상세에 표시한다.
-- **주문 정리**(#695 · BE PR-3, `ClaimOrderSettlement`, 처리 상황 칸 아래 — `GET` · `POST /api/v1/admin/claims/{claimId}/order-settlement`) — 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 취소(`recovery.situation` `ORDER_STATUS_MISMATCH`)를 대표가 정리한다.
+- **주문 정리**(#695 · BE PR-3 · 반품 PR-4, `ClaimOrderSettlement`, 처리 상황 칸 아래 — `GET` · `POST /api/v1/admin/claims/{claimId}/order-settlement`) — 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 취소 · 승인된 반품(`recovery.situation` `ORDER_STATUS_MISMATCH`)을 대표가 정리한다.
+  문구는 `claim.type`(취소 · 반품, 모르면 "클레임")에 맞추고(`orderSettlementSubject`), 재고 복원 여부는 정리 방법으로 짐작하지 않고 미리보기 `restoresStock` 만 따른다(반품은 승인 때 고른 `restock`).
   칸은 그 상황에서만 그리고 대표가 아니면 "대표 관리자만" 안내만 둔다(`orderSettlementPanel`). 미리보기는 돈 대조 금액을 보이는 정산 조회라 **버튼으로 열 때만** 부른다.
-  정리 방법 · 지금 주문 상태 → 정리 뒤 상태 · 재고 복원 여부 · 돈 대조 세 금액(`null` 은 "미산정") · 안내 · 막힌 이유를 보이고, 막힌 이유는 `blocker` 로만 판단한다(`matched` 로 판단하지 않는다 — `blocker` 가 있으면 실행 버튼이 없다).
+  정리 방법 · 지금 주문 상태 → 정리 뒤 상태 · 재고 복원 여부 · 돈 대조 금액(`null` 은 "미산정", 정산된 반품이 있으면 "반품 차감" 행 — 일부 반품이라 있어야 할 환불 합이 `null` 이고 `matched` 면 "미산정" 대신 상한만 대조했다고 보인다, `orderSettlementPartialReturnCap`) · 안내 · 막힌 이유를 보이고, 막힌 이유는 `blocker` 로만 판단한다(`matched` 로 판단하지 않는다 — `blocker` 가 있으면 실행 버튼이 없다).
   사유(결정과 같은 검증) → 한 번 더 확인("결제사에 환불을 요청하지 않습니다" · 재고 복원 여부) → POST 이고, 본문은 미리보기의 `version` · `orderStatus.code` · `action.code` 를 그대로 싣는다(`orderSettlementBody`). 멱등 키는 없다.
   상세의 `recovery.version` 이 미리보기와 달라지면 실행 버튼을 거두고 다시 불러오라고 안내한다 — 그때의 다시 불러오기는 어느 쪽이 새로운지 모르니 상세 → 미리보기 순서로 잠금을 쥔 채 읽는다.
   돈 대조가 false 여도 막힌 이유가 없으면 실행할 수 있고, 그때는 결제 관리 화면에서 금액을 확인하라는 보조 문구를 붙인다. 실패 분류는 `orderSettlementFailure` — 사유 `170` · `148` · `151` 은 칸 아래, 쓰기 401 은 확인 단계 오류(입력 유지), 403 은 `AccessNotice`,
