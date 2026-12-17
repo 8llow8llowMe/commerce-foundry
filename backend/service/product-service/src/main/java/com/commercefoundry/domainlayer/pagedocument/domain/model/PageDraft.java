@@ -30,6 +30,8 @@ public final class PageDraft {
     /** 의미 있는 이미지의 대체 텍스트 언어. 국문 · 영문 둘 다 필수이고 다른 언어 키는 받지 않는다 (2026-12-16 결정) */
     private static final String[] ALT_LOCALES = {"ko", "en"};
     private static final int MAX_ALT_LENGTH = 160;
+    /** 빈칸으로 그려지지만 공백 분류가 아닌 문자(한글 채움 · 반각 한글 채움 · 점자 빈칸) — 대체 텍스트를 이것만으로 채울 수 없다. */
+    private static final Set<Integer> INVISIBLE_FILLERS = Set.of(0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800);
     private static final Set<String> MARKS = Set.of("bold", "italic");
     private static final Pattern POSITIVE_ID = Pattern.compile("[1-9][0-9]{0,18}");
     // MediaUploadKey 와 같은 lowercase canonical UUID. UUID.fromString 은 대문자 · 짧은 자리도 받아 원문과 다른 문자열이 같은 자산이 된다
@@ -126,10 +128,22 @@ public final class PageDraft {
 
     /**
      * 원문을 고치지 않고 저장하므로 다듬을 공백이 없는 값만 받는다 — 앞뒤 공백을 다듬은 결과가 원문과 같아야 한다.
-     * 공백만 있는 값도 다듬으면 비어 이 조건에서 거절된다. 값 안쪽의 줄 바꿈 · 탭은 {@link #safeText} 가 제어문자로 거절한다.
+     * 공백만 있는 값도 다듬으면 비어 이 조건에서 거절된다. 값 안쪽의 C0 · C1 제어문자(줄 바꿈 · 탭 등)는 {@link #safeText} 가 거절하지만,
+     * 안쪽의 U+2028 · U+2029 는 제목 · 텍스트와 같이 받는다(맨 앞 · 뒤면 여기서 거절).
      */
     private static boolean alreadyTrimmed(String text) {
         return !text.isEmpty() && !space(text.codePointAt(0)) && !space(text.codePointBefore(text.length()));
+    }
+
+    /**
+     * 대체 텍스트에 보이는 글자가 하나라도 있는지. 공백 · 결합 기호와 한글 채움 문자 · 점자 빈칸처럼 빈칸으로 그려지는 문자만으로 된 값은
+     * 의미 있는 이미지의 필수 대체 텍스트를 사실상 비우므로 거절한다.
+     */
+    private static boolean visible(String text) {
+        return text.codePoints().anyMatch(cp -> !space(cp) && !INVISIBLE_FILLERS.contains(cp)
+            && Character.getType(cp) != Character.NON_SPACING_MARK
+            && Character.getType(cp) != Character.ENCLOSING_MARK
+            && Character.getType(cp) != Character.COMBINING_SPACING_MARK);
     }
 
     /** {@link String#strip()} 의 공백에 더해 줄 바꿈 없는 공백(U+00A0 · U+2007 · U+202F)도 다듬을 공백으로 본다. */
@@ -201,7 +215,8 @@ public final class PageDraft {
             fields(alt, ALT_LOCALES);
             for (String locale : ALT_LOCALES) {
                 JsonNode text = alt.get(locale);
-                require(text.isString() && alreadyTrimmed(text.stringValue()) && safeText(text.stringValue(), MAX_ALT_LENGTH));
+                require(text.isString() && alreadyTrimmed(text.stringValue()) && safeText(text.stringValue(), MAX_ALT_LENGTH)
+                    && visible(text.stringValue()));
             }
         }
 

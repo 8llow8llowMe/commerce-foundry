@@ -53,7 +53,7 @@ class PageDocumentFacadeTest {
     private static final UUID OTHER_ASSET = UUID.fromString("9a1f2e3d-4c5b-4a69-8877-665544332211");
     private static final Set<UUID> BOTH_ASSETS = Set.of(ASSET, OTHER_ASSET);
     private static final String ALT = "\"alt\":{\"ko\":\"겨울 생활한복 앞모습\",\"en\":\"Front view of a winter hanbok\"}";
-    private static final String V1 ="{\"schemaVersion\":1,\"blocks\":[]}";
+    private static final String V1 = "{\"schemaVersion\":1,\"blocks\":[]}";
     private static final String V2_EMPTY = "{\"schemaVersion\":2,\"blocks\":[]}";
     // 장식 이미지와 국 · 영문 대체 텍스트를 가진 의미 있는 이미지를 함께 담는다
     private static final String V2_IMAGES = "{\"schemaVersion\":2,\"blocks\":[" + image(ASSET) + ","
