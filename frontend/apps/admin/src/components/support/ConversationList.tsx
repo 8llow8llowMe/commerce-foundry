@@ -10,6 +10,7 @@ import { AreaGuide } from '@/components/member-support-guide/AreaGuide';
 import { SUPPORT_INBOX_TOUR } from '@/components/member-support-guide/guides';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
 import { formatDateTime } from '@/lib/display/text';
+import { SUPPORT_QUALITY_HREF } from '@/lib/support/ai-feedback';
 import { SUPPORT_METRICS_HREF } from '@/lib/support/daily-metrics';
 import {
   CONVERSATION_HANDOFF_REOPENED,
@@ -101,6 +102,9 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
         <div className="flex flex-wrap items-center gap-3">
           <Link href={SUPPORT_METRICS_HREF} className="text-sm underline underline-offset-4">
             일별 지표
+          </Link>
+          <Link href={SUPPORT_QUALITY_HREF} className="text-sm underline underline-offset-4">
+            AI 답변 품질
           </Link>
           <Button variant="secondary" disabled={!current} onClick={refreshList}>
             새로고침

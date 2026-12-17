@@ -38,12 +38,15 @@ export function ConversationDetailScreen({
   canManage,
   operatorId,
   inboxHref = CONVERSATIONS_HREF,
+  aiAnswers = null,
 }: {
   conversationId: string;
   canAssign: boolean;
   canManage: boolean;
   operatorId: string | null;
   inboxHref?: string;
+  /** AI 답변 · 피드백(#472). null 이면 대화 이력에 AI 답변을 읽지 않는다 */
+  aiAnswers?: { canFeedback: boolean } | null;
 }) {
   const path = conversationPath(conversationId);
   const [loaded, setLoaded] = useState<{ refresh: Refresh; result: LoadResult } | null>(null);
@@ -321,6 +324,7 @@ export function ConversationDetailScreen({
           sentReplies={sentReplies}
           onReadDenied={handleReadDenial}
           onReadMissing={handleReadMissing}
+          aiAnswers={aiAnswers}
         />
       )}
       {canManage && operatorId && !sessionChanged && (

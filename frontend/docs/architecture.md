@@ -1478,6 +1478,32 @@ BFF 는 범용 프록시가 넘긴다. 코드는 `lib/claim/`(계약 `types.ts` 
 - 상세·메시지 조회와 화면의 수락 요청에 담긴 운영자 ID는 BFF에서 현재 어드민 쿠키와 대조하고 중계 전에 소비한다. 상세·메시지 응답에는 `Cache-Control: private, no-store`를 적용한다. 서비스는 조회에 `CS_READ`, 수락에 `CS_MANAGE`를 검사한다.
 - 세션 만료·권한 상실 또는 상담 부재 응답이면 상세와 대화 이력을 지운다. BFF에서 현재 계정을 확인할 수 없거나 화면 계정과 다르면 이전 계정의 답장 양식도 제거한다. 메시지 조회가 429이면 `Retry-After`(기본 3초, 1초~1시간) 동안 다시 읽기 버튼을 막고, 운영자가 직접 조회를 재개할 때까지 자동 조회를 멈춘다.
 
+#### AI 답변 피드백 · 품질 (#472 · #473, BE 계약 `backend/docs/support-conversation-guide.md` "운영자 피드백 어드민 API")
+
+코드는 `lib/support/ai-feedback.ts`(경로 · 파서 · 끼우기 · 실패 분류), `components/support/AiAnswerFeedback.tsx`(읽기 훅 · 답변 한 건 · 등록 폼), `components/support/SupportQualityScreen.tsx` 다.
+플래그 `support.ai-feedback.enabled` 가 꺼지면 경로가 404 다 — 화면은 오류가 아니라 **기능 꺼짐**으로 보고 영역을 숨기거나 짧은 안내만 둔다.
+
+- **상담 상세 대화 이력** — 페이지가 `aiAnswers={{ canFeedback }}` 를 넘길 때만 `GET …/{id}/ai-answers` 를 읽는다(기존 메시지 GET 은 고객 · 상담원만 준다).
+  답변은 `sourceCustomerMessageId` 의 고객 메시지 바로 뒤에 순번 순으로 끼우고, 원천 메시지가 아직 보이지 않는 답변은 원천을 읽을 때 나타난다(`interleaveAiAnswers`).
+  끼울 메시지가 생긴 뒤 처음 읽고, 새 메시지가 보이거나 운영자가 "새 메시지 확인"을 누르면 마지막 `nextCursor` 부터 이어 읽는다(한 번에 10페이지까지, 남으면 "AI 답변 더 불러오기").
+  상세 · 메시지 조회처럼 화면 계정 헤더를 싣고 BFF 가 쿠키 계정과 대조하며 응답은 `private, no-store` 다. 401 · 403 은 상세와 같이 이력을 지운다. 404 `SUPPORT_010`(대화 없음)은 상세의 상담 없음 처리로 넘기고, 그 밖의 404 면 이 상담에서는 더 읽지 않고 기존 이력만 보인다. 그 밖의 실패는 이력을 가리지 않고 "AI 답변 다시 불러오기"만 둔다.
+- **등록** — `POST …/messages/{messageId}/feedback` `{reason, memo?}`(`CS_MANAGE`). 사유(잘못된 안내 · 근거 없음 · 정책 위반) + 메모(선택, 500자 카운터, 자르지 않고 초과 안내, 앞뒤 공백만이면 보내지 않음).
+  메모는 **원문 기준 500자**로 막는다 — BE 는 마스킹 · 앞뒤 공백 제거 뒤 500자를 보므로(원문은 1000자까지) FE 기준이 더 엄격하지만, 가린 결과 길이를 화면이 미리 알 수 없어 원문 기준이 더 안전하다(정책).
+  입력 안내에 "고객 이름 · 주소 · 주문번호를 적지 마세요(자동으로 가려지지 않습니다)"를 둔다. 버튼마다 `aria-label` "AI 답변(작성 시각) 피드백"으로 답변을 가린다. 화면 계정 헤더가 필수이고 다르면 BFF 가 401 `BFF_SUPPORT_SESSION_CHANGED` 로 막는다.
+  버튼은 STAFF 에게 두지 않는다(역할을 모르면 두고 서버 403 에 맡긴다). 내 피드백(`myFeedback`)이 있으면 사유 · 메모 · 시각만 보이고 버튼을 두지 않는다.
+  201 · 200(`created:false`, 같은 내용)은 응답으로 내 피드백을 바꾼다. 409 `SUPPORT_031` 은 "이미 다른 내용으로 남긴 피드백이 있습니다" + 처음부터 다시 읽어 내 피드백을 맞춘다.
+  404 `SUPPORT_030` 은 그 대화의 AI 답변이 아님, 그 밖의 404 는 기능 꺼짐(영역을 숨기고 안내 한 줄). 400 `SUPPORT_125` · `126` 은 사유 · 메모 칸 오류, 403 은 모든 답변의 버튼을 숨기고 권한 안내, 401 은 입력을 둔 채 `SESSION_EXPIRED_ON_SAVE`.
+  결과를 모르는 실패(연결 끊김 · 5xx · 모양 다름)는 자동으로 다시 보내지 않고 AI 답변을 처음부터 다시 읽어 확인하게 한다 — 같은 내용 재등록은 서버가 200 으로 돌려줘 다시 눌러도 안전하다.
+- **품질 화면** (`/support/conversations/quality`, 인박스 · 일별 지표 머리의 "AI 답변 품질" 링크) — 일별 지표와 기간 규칙(31일)이 달라 따로 둔다. 서울 날짜 `from` 포함 · `to` 제외 1~92일, 기본은 오늘을 포함한 최근 7일.
+  `feedback/summary` 는 사유별 **피드백 받은 답변 수**(`flaggedMessageCount`, 대표값)와 운영자 표시 수(`feedbackCount`, 보조)를 순서 · 0 행 그대로 보이고, 전체 행은 서로 다른 메시지 수라 사유 합보다 작을 수 있다.
+  `message-feedbacks` 개선 목록은 사유 · 메모 · AI 답변 본문(null 이면 "더 읽을 수 없습니다") · 상담 링크 · 시각이고, 불투명 `nextCursor` 를 그대로 돌려보내 "더 보기"로 잇는다.
+  두 조회는 따로 실패를 보이고(`SUPPORT_127` 기간 · `129` 커서 · `504` 일시 장애), 401 · 403 은 `AccessNotice`, 404 는 기능 꺼짐 안내다. 메모 · 본문이 담겨 BFF 가 `private, no-store` 를 붙인다(`isSupportQualityRead`).
+- **일별 지표 표** — `days[]` 의 `aiResponse` · `recontact` 를 전용 파서로 읽는다(`parseAiResponse` · `parseRecontact`). 둘 다 스냅숏과 무관해 `asOf === null` 인 날에도 붙인다.
+  계약 위반(null · 잘못된 모양)은 응답 전체를 버리지 않고 그 칸만 "조회 불가"(AI) · "확인 불가"(재문의)로 격리한다. 칸이 아예 없으면(해당 BE 배포 전) "미제공"이다. 비율은 % 소수 1~2자리이고 null 은 0% 가 아니라 "미산출"이다.
+  AI 응답 실패율은 `DAY_OPEN` "당일 집계 전" · `UNAVAILABLE` "조회 불가" · `NO_ELIGIBLE_CALLS` "미산출" · `OBSERVED` 비율에 "실패 n / 대상 m", `provisional` 이면 "잠정 (대기 n건)"을 덧붙인다.
+  재문의율 열은 "재문의율"이고 값 아래에 `observationDays` 가 7 이상이면 "회원 기준", 7 미만이면 "비회원 일부 포함"을 붙인다 — 관측 창을 덮지 못한 비회원 종료(`excludedGuestTerminalCount`, 없거나 null 이어도 받는다)가 분모에서 빠진다. `DISABLED` "미산출" · `OBSERVING` "관측 중(N일)" · `NO_ELIGIBLE_TERMINALS` "미산출" · `OBSERVED` 비율이다.
+  기존 `recontactRate` 는 0~1 이면 받고, `OBSERVED` 일 때 `rate` 와 같아야 한다. 범위를 벗어나거나 다르면 응답 전체가 아니라 재문의 칸만 확인 불가다. `automaticResolutionRate` 는 계속 null 이어야 하고 "미산출"로 보인다.
+
 ### 상담 지식 (`/support/knowledge` · `/new` · `/[documentId]` · `/[documentId]/edit`, #473 · BE #469)
 
 메뉴 `CS > 지식 관리`. support-service `/api/v1/admin/support/knowledge`(ADMIN, 계약 정본 `backend/docs/support-knowledge-guide.md` "관리자 계약") — BFF 는 범용 프록시가 넘긴다.
@@ -1497,7 +1523,7 @@ BFF 는 범용 프록시가 넘긴다. 코드는 `lib/claim/`(계약 `types.ts` 
 - **입력** — 제목(앞뒤 공백 뺀 200자) · 본문(8,000자, 그대로 보냄) · 카테고리 · 유효 시작(필수) · 종료(선택, 시작보다 뒤). 기간은 datetime-local(이 컴퓨터 시간대) → UTC ISO(`localInputToIso`).
   필드 오류는 코드(`SUPPORT_104~108`)로 칸을 찾고 요약 문구를 둔다. 제목 · 본문은 plain text 라 React 텍스트로만 보인다(본문은 `whitespace-pre-wrap`).
 - **영문(en)** — 같은 문서의 번역이 아니라 언어가 `EN` 인 별도 문서다. 언어 · 유형은 만든 뒤 바꿀 수 없다. 언어 대체(영어 → 한국어)는 BE 후속이다.
-- **후속 범위** — 지난 리비전 목록 · 비교, 최신이 초안일 때 이전 게시본만 해제(그 리비전 버전을 상세가 주지 않는다), 상담 품질 지표(#472).
+- **후속 범위** — 지난 리비전 목록 · 비교, 최신이 초안일 때 이전 게시본만 해제(그 리비전 버전을 상세가 주지 않는다), 상담 품질 지표는 상담 인박스 "AI 답변 피드백 · 품질" 절(#472).
 
 ### 약관 · 개인정보처리방침 (`/store/legal-documents`, #570 · BE #569)
 

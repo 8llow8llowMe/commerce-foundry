@@ -29,6 +29,7 @@ import {
   REORDER_EXPLANATION_PATH,
   REORDER_EXPLANATION_SESSION_CHANGED,
 } from '@/lib/stock/reorder-explanation';
+import { isSupportQualityRead } from '@/lib/support/ai-feedback';
 import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
@@ -41,7 +42,9 @@ const proxy = createProxyHandler(bffOptions);
 
 async function handler(request: Request) {
   const { pathname } = new URL(request.url);
-  const supportRead = isConversationDetailRead(request.method, pathname);
+  const supportRead =
+    isConversationDetailRead(request.method, pathname) ||
+    isSupportQualityRead(request.method, pathname);
   const preflight = preflightPostKind(request.method, pathname);
   const preflightDownload =
     preflight === 'download' && request.headers.has(PREFLIGHT_OPERATOR_HEADER);

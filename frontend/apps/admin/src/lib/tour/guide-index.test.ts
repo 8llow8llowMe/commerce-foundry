@@ -66,6 +66,10 @@ describe('업무별 가이드', () => {
       title: '상담 일별 지표',
       actions: [],
     });
+    expect(screenHelpFor('/support/conversations/quality', menu, 'STAFF')).toMatchObject({
+      title: 'AI 답변 품질',
+      actions: [],
+    });
     const absent = [
       '/support/conversations/slug',
       '/support/conversations/42/edit',

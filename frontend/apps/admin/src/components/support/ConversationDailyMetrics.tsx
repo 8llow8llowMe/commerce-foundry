@@ -12,13 +12,17 @@ import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors
 import { CONVERSATIONS_HREF } from '@/lib/support/conversations';
 import {
   AI_COST_AMOUNTS,
+  aiResponseCell,
   METRIC_COUNTS,
   METRICS_PERIOD_ERROR,
   metricsApiPath,
   metricsPeriodError,
   parseMetricsDays,
+  recontactCell,
+  type MetricCell,
   type MetricsDay,
 } from '@/lib/support/daily-metrics';
+import { SUPPORT_QUALITY_HREF } from '@/lib/support/ai-feedback';
 
 type Result =
   | { kind: 'ready'; days: MetricsDay[] }
@@ -93,9 +97,14 @@ export function ConversationDailyMetrics({ initialPeriod }: { initialPeriod: Per
     <div className="flex max-w-6xl flex-col gap-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold">상담 일별 지표</h1>
-        <Link href={CONVERSATIONS_HREF} className="text-sm underline underline-offset-4">
-          상담 인박스로 돌아가기
-        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <Link href={SUPPORT_QUALITY_HREF} className="text-sm underline underline-offset-4">
+            AI 답변 품질
+          </Link>
+          <Link href={CONVERSATIONS_HREF} className="text-sm underline underline-offset-4">
+            상담 인박스로 돌아가기
+          </Link>
+        </div>
       </header>
 
       {current?.kind === 'ready' && <AreaGuide tour={SUPPORT_DAILY_METRICS_TOUR} />}
@@ -162,13 +171,27 @@ export function ConversationDailyMetrics({ initialPeriod }: { initialPeriod: Per
   );
 }
 
-const headings = [
-  '기준일 (서울)',
+const snapshotHeadings = [
   '관측 기준 (UTC)',
   ...METRIC_COUNTS.slice(0, 2).map(([, label]) => label),
   '이관률',
   ...METRIC_COUNTS.slice(2).map(([, label]) => label),
 ];
+const qualityHeadings = ['AI 응답 실패율', '재문의율', '자동 해결률'];
+const headings = ['기준일 (서울)', ...snapshotHeadings, ...qualityHeadings];
+
+function QualityCell({ cell }: { cell: MetricCell }) {
+  return (
+    <td className="px-3 py-2 tabular-nums">
+      {cell.value}
+      {cell.notes.map((note) => (
+        <span key={note} className="block text-xs text-muted-fg">
+          {note}
+        </span>
+      ))}
+    </td>
+  );
+}
 
 function DailyMetricsTable({ days }: { days: MetricsDay[] }) {
   return (
@@ -182,7 +205,14 @@ function DailyMetricsTable({ days }: { days: MetricsDay[] }) {
         처음 해결 종료 또는 일반 종료된 건수입니다.
       </p>
       <p className="text-sm text-muted-fg">
-        자동 해결률, 재문의율, 미확인 종료 전체 및 이탈은 미산출입니다.
+        AI 응답 실패율은 정산된 AI 호출 중 실패로 정산된 비율입니다. 정산 대기가 남은 날은 잠정
+        값이라 다음 조회에서 바뀔 수 있습니다. 재문의율은 관측 기간 안에 같은 고객이 다시 문의한
+        종료 상담의 비율이며, 관측 기간이 끝나기 전에는 관측 중으로 표시합니다. 관측 기간을 다
+        추적하지 못하는 비회원 종료는 분모에서 빠집니다. 관측 기간이 7일 이상이면 회원 기준, 그보다
+        짧으면 비회원 일부 포함으로 표시합니다. 대상이 0건이면 0%가 아니라 미산출입니다.
+      </p>
+      <p className="text-sm text-muted-fg">
+        자동 해결률, 미확인 종료 전체 및 이탈은 근거 데이터가 없어 미산출입니다.
       </p>
       <div
         role="region"
@@ -190,7 +220,7 @@ function DailyMetricsTable({ days }: { days: MetricsDay[] }) {
         tabIndex={0}
         className="overflow-x-auto rounded-md border border-border focus-visible:outline-2 focus-visible:outline-primary"
       >
-        <table className="w-full min-w-[62rem] text-left text-sm">
+        <table className="w-full min-w-[78rem] text-left text-sm">
           <caption className="sr-only">서울 날짜별 상담 지표</caption>
           <thead className="border-b border-border bg-muted text-muted-fg">
             <tr>
@@ -208,7 +238,7 @@ function DailyMetricsTable({ days }: { days: MetricsDay[] }) {
                   {day.metricDate}
                 </th>
                 {day.asOf === null ? (
-                  <td colSpan={headings.length - 1} className="px-3 py-2 text-muted-fg">
+                  <td colSpan={snapshotHeadings.length} className="px-3 py-2 text-muted-fg">
                     미집계
                   </td>
                 ) : (
@@ -233,6 +263,9 @@ function DailyMetricsTable({ days }: { days: MetricsDay[] }) {
                     ))}
                   </>
                 )}
+                <QualityCell cell={aiResponseCell(day.aiResponse)} />
+                <QualityCell cell={recontactCell(day.recontact)} />
+                <td className="px-3 py-2 text-muted-fg">미산출</td>
               </tr>
             ))}
           </tbody>

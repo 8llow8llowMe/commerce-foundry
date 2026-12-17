@@ -4,6 +4,7 @@ import { ApiError, apiFetch } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import { useEffect, useRef, useState, type Ref } from 'react';
 import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
+import { FEEDBACK_DISABLED, interleaveAiAnswers } from '@/lib/support/ai-feedback';
 import {
   CONVERSATION_OPERATOR_HEADER,
   CONVERSATION_SESSION_CHANGED,
@@ -11,6 +12,7 @@ import {
   type ConversationMessage,
   type MessagePage,
 } from '@/lib/support/conversations';
+import { AiAnswerItem, useAiAnswers } from './AiAnswerFeedback';
 
 type ReadRequest = { cursor: number };
 type ReadResult =
@@ -29,6 +31,7 @@ export function ConversationMessages({
   sentReplies,
   onReadDenied,
   onReadMissing,
+  aiAnswers = null,
 }: {
   ref?: Ref<HTMLElement>;
   conversationId: string;
@@ -37,6 +40,8 @@ export function ConversationMessages({
   sentReplies: ConversationMessage[];
   onReadDenied: (denied: AccessDenied, sessionChanged?: boolean) => void;
   onReadMissing: () => void;
+  /** AI 답변 · 피드백(#472)을 보일 때만 준다. null 이면 AI 답변을 읽지 않는다 */
+  aiAnswers?: { canFeedback: boolean } | null;
 }) {
   const [request, setRequest] = useState<ReadRequest>({ cursor: 0 });
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
@@ -196,6 +201,8 @@ export function ConversationMessages({
   }, [retryAt]);
   // The POST response can be beyond the page cursor. Only GET advances the read cursor.
   const history = sentReplies.length ? mergeMessages(sentReplies, messages) : messages;
+  // 수동 확인은 새 메시지가 없어도 AI 답변을 이어 읽게 한다
+  const [manualChecks, setManualChecks] = useState(0);
 
   return (
     <section
@@ -230,23 +237,24 @@ export function ConversationMessages({
       {(loading || current?.kind !== 'ready') && history.length > 0 && (
         <p className="mt-3 text-sm text-muted-fg">이전에 확인한 메시지입니다.</p>
       )}
-      {history.length > 0 && (
-        <ol className="mt-4 space-y-3">
-          {history.map((message) => (
-            <li
-              key={message.seq}
-              className={cx(
-                'w-fit max-w-[90%] rounded-md border px-4 py-3 text-sm',
-                message.authorType.code === 'AGENT'
-                  ? 'ml-auto border-primary'
-                  : 'border-border bg-muted',
-              )}
-            >
-              <p className="font-medium">{message.authorType.name}</p>
-              <p className="mt-1 wrap-anywhere whitespace-pre-wrap">{message.content}</p>
-            </li>
-          ))}
-        </ol>
+      {aiAnswers ? (
+        <HistoryWithAiAnswers
+          conversationId={conversationId}
+          operatorId={operatorId}
+          history={history}
+          trigger={`${history.length}:${manualChecks}`}
+          canFeedback={aiAnswers.canFeedback}
+          onReadDenied={onReadDenied}
+          onReadMissing={onReadMissing}
+        />
+      ) : (
+        history.length > 0 && (
+          <ol className="mt-4 space-y-3">
+            {history.map((message) => (
+              <MessageItem key={message.seq} message={message} />
+            ))}
+          </ol>
+        )
       )}
       {previous && (
         <Button
@@ -255,6 +263,7 @@ export function ConversationMessages({
           aria-disabled={!current || coolingDown}
           onClick={() => {
             if (!current || coolingDown) return;
+            setManualChecks((value) => value + 1);
             setRequest({ cursor: current.kind === 'ready' ? current.cursor : request.cursor });
           }}
         >
@@ -268,6 +277,100 @@ export function ConversationMessages({
         </Button>
       )}
     </section>
+  );
+}
+
+function MessageItem({ message }: { message: ConversationMessage }) {
+  return (
+    <li
+      className={cx(
+        'w-fit max-w-[90%] rounded-md border px-4 py-3 text-sm',
+        message.authorType.code === 'AGENT' ? 'ml-auto border-primary' : 'border-border bg-muted',
+      )}
+    >
+      <p className="font-medium">{message.authorType.name}</p>
+      <p className="mt-1 wrap-anywhere whitespace-pre-wrap">{message.content}</p>
+    </li>
+  );
+}
+
+/**
+ * AI 답변을 원천 고객 메시지 바로 뒤에 끼워 보인다(#472). 기능이 꺼져 있으면(404) 기존 이력만 보인다.
+ * 실패는 이력을 가리지 않고 이 영역의 짧은 안내와 다시 불러오기만 둔다.
+ */
+function HistoryWithAiAnswers({
+  conversationId,
+  operatorId,
+  history,
+  trigger,
+  canFeedback,
+  onReadDenied,
+  onReadMissing,
+}: {
+  conversationId: string;
+  operatorId: string | null;
+  history: ConversationMessage[];
+  trigger: string;
+  canFeedback: boolean;
+  onReadDenied: (denied: AccessDenied, sessionChanged?: boolean) => void;
+  onReadMissing: () => void;
+}) {
+  const ai = useAiAnswers({
+    conversationId,
+    operatorId,
+    trigger,
+    enabled: history.length > 0,
+    onReadDenied,
+    onReadMissing,
+  });
+  const [forbidden, setForbidden] = useState(false);
+  const timeline = interleaveAiAnswers(history, ai.status === 'disabled' ? [] : ai.answers);
+
+  return (
+    <>
+      {timeline.length > 0 && (
+        <ol className="mt-4 space-y-3">
+          {timeline.map((entry) =>
+            entry.kind === 'message' ? (
+              <MessageItem key={entry.message.seq} message={entry.message} />
+            ) : (
+              <AiAnswerItem
+                key={`ai-${entry.answer.messageId}`}
+                conversationId={conversationId}
+                operatorId={operatorId}
+                answer={entry.answer}
+                canFeedback={canFeedback}
+                forbidden={forbidden}
+                onForbidden={() => setForbidden(true)}
+                onDisabled={ai.disable}
+                onSaved={ai.saveFeedback}
+                onReload={ai.reload}
+                onReadDenied={onReadDenied}
+              />
+            ),
+          )}
+        </ol>
+      )}
+      {ai.turnedOff && <p className="mt-3 text-sm text-muted-fg">{FEEDBACK_DISABLED}</p>}
+      {forbidden && (
+        <p className="mt-3 text-sm text-muted-fg">
+          AI 답변 피드백을 남길 권한이 없습니다. 답변 내용만 확인할 수 있습니다.
+        </p>
+      )}
+      {ai.status === 'failed' && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <p className="text-sm text-muted-fg">AI 답변을 불러오지 못했습니다.</p>
+          <Button variant="secondary" onClick={ai.reload}>
+            AI 답변 다시 불러오기
+          </Button>
+        </div>
+      )}
+      {ai.status === 'ready' && ai.hasMore && (
+        <Button className="mt-3" variant="secondary" onClick={ai.readMore}>
+          AI 답변 더 불러오기
+        </Button>
+      )}
+    </>
   );
 }
 
