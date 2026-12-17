@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendGroupBlock,
+  blockAt,
   childKeysOf,
   createTopLevelBlock,
   descendantCount,
@@ -176,6 +177,9 @@ describe('이미지 블록 편집(FE-2)', () => {
   it('위쪽 블록을 지우고, 그룹을 지우면 하위 블록도 함께 사라진다', () => {
     expect(descendantCount(sampleBlocks[3]!.block)).toBe(4);
     expect(descendantCount(sampleBlocks[0]!.block)).toBe(0);
+    expect(blockAt(sampleBlocks, 'group', [1, 0])).toMatchObject({ type: 'product' });
+    expect(blockAt(sampleBlocks, 'group', [0, 0])).toBeUndefined();
+    expect(blockAt(sampleBlocks, 'missing')).toBeUndefined();
     const removed = removeBlock(sampleBlocks, 'product');
     expect(removed.map(({ key }) => key)).toEqual(['intro', 'look', 'group']);
     expect(removeBlock(sampleBlocks, 'missing')).toBe(sampleBlocks);

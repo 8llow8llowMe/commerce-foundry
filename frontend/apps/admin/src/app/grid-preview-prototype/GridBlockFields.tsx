@@ -88,6 +88,8 @@ const SOLE_CHILD =
  * 블록 삭제 버튼(FE-3). 하위 블록이 있는 그룹은 함께 사라질 개수를 보이는 확인 단계를 한 번 거친다(Esc·삭제 취소로 돌아간다).
  * 지운 편집은 저장 전까지 초안에만 있고, 저장한 뒤에는 버전 이력·게시본 복원으로 되돌린다.
  * `blockedReason`이 있으면 누를 수 없고 이유를 버튼 설명으로 잇는다(그룹의 마지막 하위 블록).
+ * 확인 단계를 연 사이에 형제가 지워져 막히면 확인을 닫는다. 포커스가 확인 단계에 있었으면 삭제 버튼으로 돌려놓고,
+ * 형제 삭제의 포커스 이동(`GroupLayoutFields`, 다음·이전 형제 = 이 블록의 PC 칸 수)이 뒤따르면 그쪽이 이긴다.
  */
 export function DeleteBlockButton({
   label,
@@ -107,11 +109,26 @@ export function DeleteBlockButton({
   const [confirming, setConfirming] = useState(false);
   const moveFocus = useRef<'confirm' | 'trigger' | null>(null);
   const descendants = descendantCount(block);
+  // 확인 중에 막히면(이전 렌더의 상태를 고치는 렌더 중 갱신) 확인을 닫는다
+  if (confirming && blockedReason) setConfirming(false);
+  const wasConfirming = useRef(false);
 
   useLayoutEffect(() => {
-    const target = moveFocus.current;
+    const closed = wasConfirming.current && !confirming;
+    wasConfirming.current = confirming;
+    const target = moveFocus.current ?? (closed ? 'trigger' : null);
     if (!target) return;
     moveFocus.current = null;
+    // 막혀서 닫혔을 때는 사라진 확인 단계에 포커스가 있던 경우만 돌려놓는다(다른 블록을 지운 포커스 이동을 지키게)
+    const active = document.activeElement;
+    if (
+      target === 'trigger' &&
+      active &&
+      active !== document.body &&
+      !box.current?.contains(active)
+    ) {
+      return;
+    }
     box.current?.querySelector<HTMLButtonElement>(`[data-delete-control="${target}"]`)?.focus();
   }, [confirming]);
 
@@ -140,6 +157,7 @@ export function DeleteBlockButton({
             className="h-11! rounded-none!"
             disabled={disabled}
             onClick={() => {
+              if (blockedReason) return;
               setConfirming(false);
               onDelete();
             }}
@@ -200,8 +218,8 @@ type GroupLayoutProps = {
   fetchImpl: typeof fetch;
   /** 이미지는 업로드가 끝날 때 더하므로, 그 사이 앞 형제가 지워져도 같은 그룹을 찾게 키 경로를 함께 준다 */
   onAdd: (keyPath: BlockKeyPath, type: AddableBlockType, referenceId?: string) => string | null;
-  /** 하위 블록 삭제. `groupLabel`·`position`(그룹 안 1부터)은 알림용이다. 잠겨서 지우지 않았으면 `false` */
-  onDelete: (path: BlockPath, groupLabel: string, position: number) => boolean;
+  /** 하위 블록 삭제. `label`은 알림용 하위 블록 이름이다. 잠기거나 지울 수 없어 그대로면 `false` */
+  onDelete: (path: BlockPath, label: string) => boolean;
   onSpanChange: (path: BlockPath, field: SpanField, span: number) => void;
   onTextChange: (path: BlockPath, run: number, text: string) => void;
   onMarkChange: (path: BlockPath, run: number, mark: TextMark, checked: boolean) => void;
@@ -287,7 +305,7 @@ export function GroupLayoutFields({
                   disabled={disabled}
                   blockedReason={blocks.length === 1 ? SOLE_CHILD : undefined}
                   onDelete={() => {
-                    if (props.onDelete(childPath, label, index + 1)) {
+                    if (props.onDelete(childPath, childLabel)) {
                       focusAfterDelete.current =
                         childKeys[index + 1]?.key ?? childKeys[index - 1]?.key ?? null;
                     }

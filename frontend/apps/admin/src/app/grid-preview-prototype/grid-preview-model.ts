@@ -376,6 +376,19 @@ function countBlocks(blocks: readonly Block[]): number {
   );
 }
 
+/** 위쪽 블록 `key`의 `path` 위치 블록. 없으면 `undefined` */
+export function blockAt(
+  items: readonly EditorBlock[],
+  key: string,
+  path: readonly number[] = [],
+): Block | undefined {
+  let block = items.find((item) => item.key === key)?.block;
+  for (const index of path) {
+    block = block?.type === 'group' ? block.children[index] : undefined;
+  }
+  return block;
+}
+
 /** 블록을 지우면 함께 사라지는 하위 블록 수(중첩 포함) */
 export function descendantCount(block: Block): number {
   return block.type === 'group' ? countBlocks(block.children) : 0;

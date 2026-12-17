@@ -2597,7 +2597,7 @@ it('위쪽 블록을 지우면 다음(없으면 이전, 없으면 블록 추가)
   const [intro, , look, group] = sampleBlocks;
 
   await click('상품 참조 삭제');
-  expect(announcement()).toBe('2번째 블록을 삭제했습니다.');
+  expect(announcement()).toBe('‘상품 참조’ 블록을 삭제했습니다.');
   expect(document.activeElement).toBe(button('샘플 룩 순서 바꾸기'));
   expect(renderedDocument().blocks).toEqual([intro!.block, look!.block, group!.block]);
   expect(
@@ -2621,7 +2621,7 @@ it('위쪽 블록을 지우면 다음(없으면 이전, 없으면 블록 추가)
   expect(document.activeElement).toBe(button('샘플 그룹 삭제'));
   await click('샘플 그룹 삭제');
   await click('샘플 그룹 삭제 확인');
-  expect(announcement()).toBe('3번째 블록을 하위 블록 4개와 함께 삭제했습니다.');
+  expect(announcement()).toBe('‘샘플 그룹’ 블록을 하위 블록 4개와 함께 삭제했습니다.');
   expect(document.activeElement).toBe(button('샘플 룩 순서 바꾸기'));
 
   await click('초안 저장');
@@ -2634,7 +2634,7 @@ it('위쪽 블록을 지우면 다음(없으면 이전, 없으면 블록 추가)
   await click('소개 문구 삭제');
   expect(document.activeElement).toBe(button('샘플 룩 순서 바꾸기'));
   await click('샘플 룩 삭제');
-  expect(announcement()).toBe('1번째 블록을 삭제했습니다.');
+  expect(announcement()).toBe('‘샘플 룩’ 블록을 삭제했습니다.');
   expect(document.activeElement).toBe(button('블록 추가'));
   expect(host.textContent).toContain('초안에 블록이 없습니다.');
   // 서버는 빈 루트 배열을 빈 초안으로 받는다
@@ -2650,14 +2650,14 @@ it('그룹 하위 블록을 지우고 남은 형제로 포커스를 옮기며, �
   const groupBlock = () => renderedDocument().blocks[3];
 
   await click('샘플 그룹 하위 블록 1 삭제');
-  expect(announcement()).toBe('샘플 그룹의 1번째 하위 블록을 삭제했습니다.');
+  expect(announcement()).toBe('‘샘플 그룹 하위 블록 1’ 블록을 삭제했습니다.');
   expect(groupBlock().children).toEqual([nested]);
   // 앞 형제가 사라진 중첩 그룹이 1번이 되고 포커스를 받는다
   expect(document.activeElement).toBe(spanControl('샘플 그룹 하위 블록 1 PC 칸 수'));
 
   // 중첩 그룹의 하위 블록은 그 그룹 이름으로 알린다
   await click('샘플 그룹 하위 블록 1 하위 블록 2 삭제');
-  expect(announcement()).toBe('샘플 그룹 하위 블록 1의 2번째 하위 블록을 삭제했습니다.');
+  expect(announcement()).toBe('‘샘플 그룹 하위 블록 1 하위 블록 2’ 블록을 삭제했습니다.');
   expect(groupBlock().children).toEqual([{ ...nested, children: [nested.children[0]] }]);
   expect(document.activeElement).toBe(spanControl('샘플 그룹 하위 블록 1 하위 블록 1 PC 칸 수'));
 
@@ -2669,8 +2669,13 @@ it('그룹 하위 블록을 지우고 남은 형제로 포커스를 옮기며, �
       document.getElementById(sole.getAttribute('aria-describedby') ?? '')?.textContent,
     ).toContain('하위 블록이 하나 이상');
     const before = renderedDocument();
+    const spoken = announcement();
+    sole.focus();
     await act(async () => sole.click());
     expect(renderedDocument()).toEqual(before);
+    expect(announcement()).toBe(spoken);
+    expect(host.textContent).not.toContain('함께 삭제됩니다');
+    expect(document.activeElement).toBe(sole);
   }
 
   // 새로 더한 하위 블록도 지울 수 있고, 다음이 없으면 이전 형제로 간다
@@ -2679,6 +2684,17 @@ it('그룹 하위 블록을 지우고 남은 형제로 포커스를 옮기며, �
   await click('샘플 그룹 하위 블록 2 삭제');
   expect(groupBlock().children).toHaveLength(1);
   expect(document.activeElement).toBe(spanControl('샘플 그룹 하위 블록 1 PC 칸 수'));
+
+  // 같은 자리를 연달아 지워 같은 문구가 이어지면 공백을 번갈아 붙여 다시 읽힌다
+  await click('샘플 그룹에 하위 텍스트 추가');
+  await click('샘플 그룹에 하위 텍스트 추가');
+  await click('샘플 그룹 하위 블록 2 삭제');
+  const first = announcement();
+  expect(first?.trim()).toBe('‘샘플 그룹 하위 블록 2’ 블록을 삭제했습니다.');
+  await click('샘플 그룹 하위 블록 2 삭제');
+  expect(announcement()).not.toBe(first);
+  expect(announcement()?.trim()).toBe(first?.trim());
+  expect(groupBlock().children).toHaveLength(1);
 
   await click('초안 저장');
   expect(savedDocument(fetchImpl).blocks[3]).toEqual({
@@ -2803,5 +2819,165 @@ it('교체 업로드 중인 이미지 블록을 지우면 업로드를 취소하
   expect(document.activeElement).toBe(spanControl('그룹 하위 블록 2 PC 칸 수'));
   await act(async () => gates.release());
   expect(renderedDocument().blocks[0].children).toEqual([text, decorative]);
+  expect(button('초안 저장').disabled).toBe(false);
+});
+
+it('확인 단계를 연 사이 형제가 지워져 마지막 하위 블록이 되면 확인을 닫고 지우지 않는다', async () => {
+  const fetchImpl = vi.fn(createSyntheticDraftFetch());
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  const group = sampleBlocks[3]!.block as Extract<Block, { type: 'group' }>;
+
+  // 중첩 그룹(하위 블록 2)의 확인 단계를 연 채 앞 형제(하위 블록 1)를 지운다
+  await click('샘플 그룹 하위 블록 2 삭제');
+  expect(host.textContent).toContain('샘플 그룹 하위 블록 2의 하위 블록 2개도 함께 삭제됩니다.');
+  const confirm = button('샘플 그룹 하위 블록 2 삭제 확인');
+  await click('샘플 그룹 하위 블록 1 삭제');
+  expect(announcement()).toBe('‘샘플 그룹 하위 블록 1’ 블록을 삭제했습니다.');
+
+  expect(host.textContent).not.toContain('함께 삭제됩니다');
+  expect(confirm.isConnected).toBe(false);
+  const sole = button('샘플 그룹 하위 블록 1 삭제');
+  expect(sole.getAttribute('aria-disabled')).toBe('true');
+  expect(document.activeElement).toBe(spanControl('샘플 그룹 하위 블록 1 PC 칸 수'));
+  // 떨어져 나간 확인 버튼을 눌러도 지우지 않고 알리지 않는다
+  await act(async () => confirm.click());
+  expect(renderedDocument().blocks[3].children).toEqual([group.children[1]]);
+  expect(announcement()).toBe('‘샘플 그룹 하위 블록 1’ 블록을 삭제했습니다.');
+});
+
+it('확인 단계에 포커스가 있을 때 막혀도 포커스는 같은 블록 안에 남는다', async () => {
+  const fetchImpl = vi.fn(createSyntheticDraftFetch());
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  await click('샘플 그룹 하위 블록 2 삭제');
+  expect(document.activeElement).toBe(button('샘플 그룹 하위 블록 2 삭제 확인'));
+  // 포커스를 확인 단계에 둔 채 다른 경로(키보드 없이)로 앞 형제를 지운다
+  await act(async () => button('샘플 그룹 하위 블록 1 삭제').click());
+  expect(host.textContent).not.toContain('함께 삭제됩니다');
+  expect(button('샘플 그룹 하위 블록 1 삭제').getAttribute('aria-disabled')).toBe('true');
+  // 남은 형제(막힌 중첩 그룹)로 포커스가 간다. 사라진 확인 버튼에 남지 않는다
+  expect(document.activeElement).toBe(spanControl('샘플 그룹 하위 블록 1 PC 칸 수'));
+});
+
+it('문서를 새로 열면 편집 칸을 다시 마운트해 확정 실패 상태가 다른 이미지로 넘어가지 않는다', async () => {
+  stubObjectUrls();
+  const replaced: PageDocument = {
+    ...IMAGE_DOCUMENT,
+    blocks: IMAGE_DOCUMENT.blocks.map((block) =>
+      block.type === 'image' ? { ...block, assetId: NEW_ASSET } : block,
+    ),
+  };
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(imageDraft(2)))
+    .mockResolvedValueOnce(ok(imageDraft(3, replaced)));
+  const { fetchImpl, uploadPaths } = withUploads(documentRequests, () =>
+    Response.json({ message: 'gateway timeout' }, { status: 504 }),
+  );
+  await render(imageEditor(fetchImpl));
+  await pickFile('이미지 이미지 교체');
+  expect(button('이미지 이미지 교체 다시 확인')).toBeDefined();
+
+  await click('최신 초안 조회');
+  expect(host.textContent).toContain('초안 버전 3');
+  expect(hasButton('이미지 이미지 교체 다시 확인')).toBe(false);
+  expect(renderedDocument()).toEqual(replaced);
+  expect(uploadPaths.filter((path) => path === 'confirm')).toHaveLength(1);
+});
+
+it('그룹에 이미지를 추가하는 중에 그 그룹의 앞 형제를 지워도 같은 그룹에 넣는다', async () => {
+  stubObjectUrls();
+  const gates = confirmGates();
+  const nestedText: Block = {
+    type: 'text',
+    desktopSpan: 12,
+    mobileSpan: 12,
+    runs: [{ text: '안쪽', marks: [] }],
+  };
+  const doc: PageDocument = {
+    schemaVersion: 2,
+    blocks: [
+      {
+        type: 'group',
+        desktopSpan: 12,
+        mobileSpan: 12,
+        children: [
+          { type: 'text', desktopSpan: 12, mobileSpan: 12, runs: [{ text: '앞', marks: [] }] },
+          { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [nestedText] },
+        ],
+      },
+    ],
+  };
+  const documentRequests = vi.fn<typeof fetch>().mockResolvedValueOnce(ok(imageDraft(2, doc)));
+  const { fetchImpl } = withUploads(documentRequests, gates.confirm);
+  await render(imageEditor(fetchImpl));
+
+  const addChild = button('그룹 하위 블록 2에 하위 블록 추가');
+  await act(async () => addChild.click());
+  const addImage = [...addChild.parentElement!.querySelectorAll('button')].find(
+    (candidate) => candidate.textContent === '이미지 추가',
+  );
+  await act(async () => addImage!.click());
+  await pickFile('그룹 하위 블록 2에 추가할 이미지 파일');
+  await click('그룹 하위 블록 1 삭제');
+  expect(host.textContent).toContain('이미지를 올리는 중입니다.');
+  await act(async () => gates.release());
+
+  expect(renderedDocument().blocks[0].children).toEqual([
+    {
+      type: 'group',
+      desktopSpan: 12,
+      mobileSpan: 12,
+      children: [
+        nestedText,
+        {
+          type: 'image',
+          desktopSpan: 12,
+          mobileSpan: 12,
+          assetId: NEW_ASSET,
+          decorative: false,
+          alt: { ko: '', en: '' },
+        },
+      ],
+    },
+  ]);
+});
+
+it('스키마 2 문서에서 이미지를 모두 지워도 스키마 2로 저장한다(플래그와 무관)', async () => {
+  stubObjectUrls();
+  const textOnly: PageDocument = { schemaVersion: 2, blocks: [IMAGE_DOCUMENT.blocks[0]!] };
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(imageDraft(2)))
+    .mockResolvedValueOnce(ok(imageDraft(3, textOnly)));
+  const { fetchImpl } = withImages(documentRequests);
+  await render(liveEditor(fetchImpl));
+
+  await click('이미지 삭제');
+  await click('그룹 삭제');
+  await click('그룹 삭제 확인');
+  expect(renderedDocument()).toEqual(textOnly);
+  await click('초안 저장');
+  expect(host.textContent).toContain('초안을 저장했습니다.');
+  const body = JSON.parse(String(documentRequests.mock.calls[1]?.[1]?.body));
+  expect(JSON.parse(body.documentJson)).toEqual(textOnly);
+});
+
+it('최상위 이미지 블록을 교체 업로드 중에 지우면 업로드를 취소한다', async () => {
+  stubObjectUrls();
+  const gates = confirmGates();
+  const documentRequests = vi.fn<typeof fetch>().mockResolvedValueOnce(ok(imageDraft(2)));
+  const { fetchImpl } = withUploads(documentRequests, gates.confirm);
+  await render(imageEditor(fetchImpl));
+
+  await pickFile('이미지 이미지 교체');
+  expect(host.textContent).toContain('이미지를 올리는 중입니다.');
+  await click('이미지 삭제');
+  expect(host.textContent).not.toContain('이미지를 올리는 중입니다.');
+  expect(document.activeElement).toBe(button('그룹 순서 바꾸기'));
+  await act(async () => gates.release());
+  expect(renderedDocument()).toEqual({
+    schemaVersion: 2,
+    blocks: [IMAGE_DOCUMENT.blocks[0], IMAGE_DOCUMENT.blocks[2]],
+  });
   expect(button('초안 저장').disabled).toBe(false);
 });

@@ -16,7 +16,16 @@ import {
   sortableKeyboardCoordinates,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
 import {
@@ -35,6 +44,7 @@ import {
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
   appendGroupBlock,
+  blockAt,
   childKeysOf,
   createTopLevelBlock,
   descendantCount,
@@ -52,6 +62,7 @@ import {
   updateTextMark,
   updateTextRun,
   type AddableBlockType,
+  type Block,
   type EditorBlock,
   type ImageAlt,
   type ImageAltLocale,
@@ -94,6 +105,14 @@ const LOCKED = '편집을 다시 시작할 수 있을 때 추가해 주세요.';
 const GROUP_GONE = '하위 블록을 더할 그룹이 없습니다.';
 const UPLOADING = '이미지를 올리는 중입니다. 다 올린 뒤 저장·조회·게시할 수 있습니다.';
 
+/** 삭제 알림. 블록 이름을 넣어(추가·이동 알림과 같은 꼴) 이어지는 알림이 서로 다르게 읽히게 한다 */
+function deletedMessage(label: string, block: Block) {
+  const descendants = descendantCount(block);
+  return descendants > 0
+    ? `‘${label}’ 블록을 하위 블록 ${descendants}개와 함께 삭제했습니다.`
+    : `‘${label}’ 블록을 삭제했습니다.`;
+}
+
 export function GridPreviewPrototype() {
   const [fetchImpl] = useState(createSyntheticDraftFetch);
   return <GridDraftEditor fetchImpl={fetchImpl} />;
@@ -126,6 +145,7 @@ export function GridDraftEditor({
   const canEditImages = !!publicationPageId && imageEditing;
   const {
     view,
+    generation,
     operation,
     schemaVersion,
     dirty,
@@ -175,6 +195,9 @@ export function GridDraftEditor({
   const fieldsLocked = editLocked || isDragging;
   const [preview, setPreview] = useState<(typeof PRESETS)[number]>(PRESETS[0]);
   const [announcement, setAnnouncement] = useState('');
+  /** 같은 문구가 이어지면(같은 자리의 하위 블록을 연달아 지울 때) 끝에 공백 하나를 번갈아 붙여 상태 영역이 다시 읽게 한다 */
+  const announce = (message: string) =>
+    setAnnouncement((current) => (current === message ? `${message}\u00a0` : message));
   const list = useRef<HTMLOListElement>(null);
   const addArea = useRef<HTMLDivElement>(null);
   const draftActions = useRef<HTMLDivElement>(null);
@@ -297,28 +320,23 @@ export function GridDraftEditor({
     if (fieldsLocked) return;
     const index = indexOf(key);
     const item = items[index];
-    if (!item) return;
+    if (!item || removeBlock(items, key) === items) return;
     const near = items[index + 1] ?? items[index - 1];
     pendingFocus.current = { key: near?.key ?? null, control: 'handle' };
-    const descendants = descendantCount(item.block);
     editItems((current) => removeBlock(current, key));
-    setAnnouncement(
-      descendants > 0
-        ? `${index + 1}번째 블록을 하위 블록 ${descendants}개와 함께 삭제했습니다.`
-        : `${index + 1}번째 블록을 삭제했습니다.`,
-    );
+    announce(deletedMessage(item.label, item.block));
   }
 
-  /** 그룹 하위 블록 삭제. 그룹의 마지막 하위 블록은 버튼에서 막는다(서버는 빈 그룹을 거절한다) */
-  function deleteGroupBlock(
-    key: string,
-    groupLabel: string,
-    path: readonly number[],
-    position: number,
-  ) {
+  /**
+   * 그룹 하위 블록 삭제. 그룹의 마지막 하위 블록은 버튼에서 막고(서버는 빈 그룹을 거절한다),
+   * 그 사이 형제가 지워져 지울 수 없게 됐으면 알리지 않고 `false`를 돌려준다
+   */
+  function deleteGroupBlock(key: string, label: string, path: readonly number[]) {
     if (fieldsLocked) return false;
+    const block = blockAt(items, key, path);
+    if (!block || removeBlock(items, key, path) === items) return false;
     editItems((current) => removeBlock(current, key, path));
-    setAnnouncement(`${groupLabel}의 ${position}번째 하위 블록을 삭제했습니다.`);
+    announce(deletedMessage(label, block));
     return true;
   }
 
@@ -551,7 +569,7 @@ export function GridDraftEditor({
             >
               {items.map((item, index) => (
                 <SortableBlockRow
-                  key={item.key}
+                  key={`${generation}:${item.key}`}
                   item={item}
                   position={index + 1}
                   total={items.length}
@@ -571,67 +589,70 @@ export function GridDraftEditor({
         <p role="status" className="sr-only">
           {announcement}
         </p>
-        {items.map((item) => {
-          const { key, label, block } = item;
-          return block.type === 'text' ? (
-            <TextRunFields
-              key={key}
-              label={label}
-              runs={block.runs}
-              readOnly={fieldsLocked}
-              onTextChange={(index, text) => changeText(key, index, text)}
-              onMarkChange={(index, mark, checked) => changeMark(key, index, mark, checked)}
-            />
-          ) : block.type === 'group' ? (
-            <GroupLayoutFields
-              key={key}
-              label={label}
-              blocks={block.children}
-              childKeys={childKeysOf(item)}
-              draftItems={items}
-              draftVersion={view.kind === 'unopened' ? 0 : view.base.version}
-              disabled={fieldsLocked}
-              allowSampleReferences={!publicationPageId}
-              fetchImpl={fetchImpl}
-              onAdd={(keyPath, type, referenceId) => addGroupBlock(key, keyPath, type, referenceId)}
-              onCheckImage={(keyPath) =>
-                addGroupBlock(key, keyPath, 'image', PLACEHOLDER_ASSET, true)
-              }
-              onDelete={(path, groupLabel, position) =>
-                deleteGroupBlock(key, groupLabel, path, position)
-              }
-              onSpanChange={(path, field, span) => changeSpan(key, field, span, path)}
-              onTextChange={(path, index, text) => changeText(key, index, text, path)}
-              onMarkChange={(path, index, mark, checked) =>
-                changeMark(key, index, mark, checked, path)
-              }
-              onReferenceChange={(path, referenceId) => changeReference(key, referenceId, path)}
-              imageUpload={imageUpload}
-              renderImage={
-                imageUpload
-                  ? (keyPath, childLabel, child) =>
-                      imageFields(imageUpload, key, childLabel, child, keyPath)
-                  : undefined
-              }
-            />
-          ) : block.type === 'image' ? (
-            imageUpload ? (
-              imageFields(imageUpload, key, label, block)
-            ) : (
-              <ImageBlockFields key={key} label={label} block={block} />
-            )
-          ) : block.type === 'product' || (block.type === 'look' && publicationPageId) ? (
-            <div key={key} className="min-w-0 bg-muted p-3">
-              <ReferenceField
-                label={`${label} ID`}
-                referenceType={block.type}
-                referenceId={referenceIdOf(block)}
+        {/* 문서를 새로 열면 편집 칸을 다시 마운트한다(`generation`). 이전 문서의 업로드 상태가 같은 키의 다른 블록으로 넘어가지 않게 */}
+        <Fragment key={generation}>
+          {items.map((item) => {
+            const { key, label, block } = item;
+            return block.type === 'text' ? (
+              <TextRunFields
+                key={key}
+                label={label}
+                runs={block.runs}
                 readOnly={fieldsLocked}
-                onChange={(referenceId) => changeReference(key, referenceId)}
+                onTextChange={(index, text) => changeText(key, index, text)}
+                onMarkChange={(index, mark, checked) => changeMark(key, index, mark, checked)}
               />
-            </div>
-          ) : null;
-        })}
+            ) : block.type === 'group' ? (
+              <GroupLayoutFields
+                key={key}
+                label={label}
+                blocks={block.children}
+                childKeys={childKeysOf(item)}
+                draftItems={items}
+                draftVersion={view.kind === 'unopened' ? 0 : view.base.version}
+                disabled={fieldsLocked}
+                allowSampleReferences={!publicationPageId}
+                fetchImpl={fetchImpl}
+                onAdd={(keyPath, type, referenceId) =>
+                  addGroupBlock(key, keyPath, type, referenceId)
+                }
+                onCheckImage={(keyPath) =>
+                  addGroupBlock(key, keyPath, 'image', PLACEHOLDER_ASSET, true)
+                }
+                onDelete={(path, childLabel) => deleteGroupBlock(key, childLabel, path)}
+                onSpanChange={(path, field, span) => changeSpan(key, field, span, path)}
+                onTextChange={(path, index, text) => changeText(key, index, text, path)}
+                onMarkChange={(path, index, mark, checked) =>
+                  changeMark(key, index, mark, checked, path)
+                }
+                onReferenceChange={(path, referenceId) => changeReference(key, referenceId, path)}
+                imageUpload={imageUpload}
+                renderImage={
+                  imageUpload
+                    ? (keyPath, childLabel, child) =>
+                        imageFields(imageUpload, key, childLabel, child, keyPath)
+                    : undefined
+                }
+              />
+            ) : block.type === 'image' ? (
+              imageUpload ? (
+                imageFields(imageUpload, key, label, block)
+              ) : (
+                <ImageBlockFields key={key} label={label} block={block} />
+              )
+            ) : block.type === 'product' || (block.type === 'look' && publicationPageId) ? (
+              <div key={key} className="min-w-0 bg-muted p-3">
+                <ReferenceField
+                  label={`${label} ID`}
+                  referenceType={block.type}
+                  referenceId={referenceIdOf(block)}
+                  readOnly={fieldsLocked}
+                  onChange={(referenceId) => changeReference(key, referenceId)}
+                />
+              </div>
+            ) : null;
+          })}
+        </Fragment>
       </section>
 
       <section className="min-w-0 space-y-3" hidden={view.kind === 'unopened'}>
