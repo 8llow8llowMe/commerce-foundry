@@ -85,6 +85,23 @@ eureka:
     prefer-ip-address: true
 
 management:
+  otlp:
+    metrics:
+      export:
+        enabled: ${COMMERCE_METRICS_ENABLED:false}
+        url: ${COMMERCE_METRICS_URL:http://localhost:4318/v1/metrics}
+        step: 30s
+        base-time-unit: seconds
+        headers:
+          "[Authorization]": "Bearer ${COMMERCE_METRICS_TOKEN:}"
+  opentelemetry:
+    resource-attributes:
+      "[service.name]": ${spring.application.name}
+      "[deployment.environment.name]": ${spring.profiles.active:local}
+  metrics:
+    distribution:
+      slo:
+        "[http.server.requests]": 100ms,250ms,500ms,1s,2s,5s
   endpoints:
     web:
       exposure:

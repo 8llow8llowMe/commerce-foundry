@@ -263,6 +263,18 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
 | 접속 주소 | `KAFKA_BOOTSTRAP_SERVERS`에 Infra 외부 리스너 주소를 Vault로 주입한다 | — |
 | 보안 | 로컬·전환 중 dev는 `PLAINTEXT`를 지원한다. 공유 클러스터 인증은 `SASL_SSL` · `SCRAM-SHA-512` · 서버 CA와 환경별 ACL을 사용한다 | — |
 
+### 중앙 Grafana 메트릭
+
+실행 모듈 9개는 기존 헬스 엔드포인트와 네트워크 구성을 유지합니다. 중앙 Grafana용 메트릭은 Micrometer가 30초마다 사설 HTTPS OTLP 수집기로 보냅니다. 수집기에서 HTTP 요청·5xx·지연과 JVM 메트릭을 저장할 때 애플리케이션 이름과 배포 프로파일을 구분해 기록합니다. HTTP 지연 버킷은 100ms, 250ms, 500ms, 1s, 2s, 5s입니다.
+
+| 환경변수 | 사용 방법 |
+| --- | --- |
+| `COMMERCE_METRICS_ENABLED` | 기본 `false`. 수집기 TLS와 토큰을 확인한 환경에서만 `true` |
+| `COMMERCE_METRICS_URL` | 신뢰 가능한 사설 HTTPS 주소와 `/v1/metrics` 경로 |
+| `COMMERCE_METRICS_TOKEN` | 해당 환경의 수집기 전용 Bearer 토큰 |
+
+값은 기존 백엔드 환경별 Vault KV에서 주입합니다. 메트릭 토큰을 앱 API나 다른 환경에 재사용하지 않습니다. TLS 인증서는 실행 이미지의 신뢰 저장소에서 검증되어야 합니다. 먼저 Gateway 한 개에서 수신과 헬스를 확인하고 다른 백엔드 서비스를 배포합니다. 중단 시 `COMMERCE_METRICS_ENABLED=false`로 되돌리고 해당 앱을 다시 배포합니다. 초기 적용 대상은 dev입니다. 중앙 설정은 [Infra #88](https://github.com/8llow8llowMe/infra/issues/88)에서 관리합니다.
+
 ## 5. 헬스 체크 · 기동 순서
 
 개발 배포에서는 컨테이너가 안정화된 뒤 Eureka의 등록 상태를 확인합니다. 개별 서비스 배포는 Eureka 컨테이너에서 조회해

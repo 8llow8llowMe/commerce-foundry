@@ -16,6 +16,9 @@
 x-operations-service-environment: &operations_service_environment
   # JVM 시간대(로그 시각만 바뀐다). 비우면 UTC
   TIME_ZONE: ${TIME_ZONE:-UTC}
+  COMMERCE_METRICS_ENABLED: ${COMMERCE_METRICS_ENABLED:-false}
+  COMMERCE_METRICS_URL: ${COMMERCE_METRICS_URL:-http://localhost:4318/v1/metrics}
+  COMMERCE_METRICS_TOKEN: ${COMMERCE_METRICS_TOKEN:-}
   # Eureka 서버 호스트(컨테이너 이름 commerce-service-discovery-<env>). 기본값을 두지 않는다 — yml 기본값(localhost)은 컨테이너 안에서 자기 자신이라 등록이 실패한다.
   EUREKA_HOST: ${EUREKA_HOST:?deploy-guide.md 4절}
   # 레지스트리 비밀번호(service-discovery 와 같은 값, #248). yml 이 defaultZone URL 에 싣는다
