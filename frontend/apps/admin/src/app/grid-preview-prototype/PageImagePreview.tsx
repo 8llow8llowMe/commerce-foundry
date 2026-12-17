@@ -8,10 +8,10 @@ export type PageImagePreviewSource = { store: PageImagePreviewStore; pageId: str
 
 export const PageImagePreviewContext = createContext<PageImagePreviewSource | null>(null);
 
-/** 어드민은 한국어 화면이라 의미 있는 이미지는 국문 대체 텍스트를 쓴다. 장식 이미지는 빈 alt다 */
 /** 편집 중 국문 대체 텍스트가 아직 비어 있는 의미 있는 이미지를 가리키는 이름 */
 const UNNAMED_IMAGE = '대체 텍스트 미입력 이미지';
 
+/** 어드민은 한국어 화면이라 의미 있는 이미지는 국문 대체 텍스트를 쓴다. 장식 이미지는 빈 alt다 */
 export function previewAltOf(block: ImageBlock): string {
   if (block.decorative) return '';
   return block.alt.ko.trim() === '' ? UNNAMED_IMAGE : block.alt.ko;

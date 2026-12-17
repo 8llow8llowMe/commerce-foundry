@@ -7,7 +7,9 @@ export const legalDraftGenerationEnabled =
 
 /**
  * 페이지 편집기의 이미지 블록 추가·교체·대체 텍스트 편집 UI(#75 FE-2) 런타임 플래그. 정확히 `true`일 때만 켠다.
- * 꺼져 있어도 스키마 2 문서 열기·이미지 미리보기는 동작한다. 저장 허용은 BE 스키마 2 쓰기 게이트가 따로 정한다.
+ * 꺼져 있어도 스키마 2 문서 열기·이미지 미리보기는 동작한다.
+ * 화면 표시 플래그일 뿐 권한·업로드 차단 경계가 아니다. 플래그가 꺼져도 발급·확정 API는 BFF로 부를 수 있고,
+ * 권한은 product-service `CATALOG_MANAGE`, 스키마 2 저장 허용은 `page-document.schema-v2-write-enabled`가 정본이다.
  */
 export const pageImageBlockEnabled = process.env.ADMIN_PAGE_IMAGE_BLOCK_ENABLED === 'true';
 

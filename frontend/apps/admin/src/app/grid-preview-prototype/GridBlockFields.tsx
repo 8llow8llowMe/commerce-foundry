@@ -89,6 +89,8 @@ type GroupLayoutProps = {
   onReferenceChange: (path: BlockPath, referenceId: string) => void;
   /** 이미지 편집(FE-2)을 켠 실제 페이지만 준다. 없으면 하위 이미지는 읽기 전용이고 이미지 추가가 없다 */
   imageUpload?: PageImageUploadTarget | null;
+  /** "이미지 추가"를 누를 때(업로드 전) 그 그룹에 더할 수 있는지 본다 */
+  onCheckImage?: (path: BlockPath) => string | null;
   renderImage?: (path: BlockPath, label: string, block: ImageBlock) => ReactNode;
 };
 
@@ -121,7 +123,8 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
 
   function add(type: AddableBlockType, referenceId?: string) {
     const error = onAdd(path, type, referenceId);
-    focusNewChild.current = !error;
+    // 끌기 중에 업로드를 마친 이미지가 들어오면(잠긴 동안) 포커스를 옮기지 않는다
+    focusNewChild.current = !error && !disabled;
     return error;
   }
 
@@ -204,6 +207,7 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
         fetchImpl={fetchImpl}
         group={{ label, canAddGroup: path.length + 2 < MAX_BLOCK_DEPTH }}
         imageUpload={imageUpload}
+        onCheckImage={props.onCheckImage && (() => props.onCheckImage!(path))}
         onAdd={add}
       />
       <p id={errorId} role="status" className="text-sm text-danger">

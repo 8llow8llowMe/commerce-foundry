@@ -2452,7 +2452,7 @@ it('이미지 편집이 켜지면 장식 이미지로 바꿔 저장하고, 112 �
   await render(imageEditor(fetchImpl));
 
   const decorative = host.querySelector<HTMLInputElement>(
-    'input[type="checkbox"][aria-label="이미지 장식 이미지"]',
+    'input[type="checkbox"][aria-label="이미지 장식 이미지(대체 텍스트 없음)"]',
   );
   await act(async () => decorative!.click());
   expect(renderedDocument().blocks[1]).toEqual({
@@ -2472,4 +2472,112 @@ it('이미지 편집이 켜지면 장식 이미지로 바꿔 저장하고, 112 �
   // 장식 여부를 되돌리면 직전 대체 텍스트가 되살아난다
   await act(async () => decorative!.click());
   expect(renderedDocument().blocks[1]).toEqual(IMAGE_DOCUMENT.blocks[1]);
+});
+
+/** 확정 응답을 붙잡아 두는 문. 연 순서대로 푼다 */
+function confirmGates() {
+  const releases: Array<() => void> = [];
+  const confirm = async () => {
+    await new Promise<void>((resolve) => releases.push(resolve));
+    return ok({ assetId: NEW_ASSET, contentType: 'image/png', contentLength: 4 });
+  };
+  return { confirm, release: () => releases.shift()?.() };
+}
+
+it('올리는 동안 저장·게시·복원을 막고, 추가 취소와 Esc는 진행 중인 업로드를 취소한다', async () => {
+  stubObjectUrls();
+  const gates = confirmGates();
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(liveDraft(2)))
+    .mockResolvedValueOnce(historyPage([publication(1)]));
+  const { fetchImpl, uploadPaths } = withUploads(documentRequests, gates.confirm);
+  await render(imageEditor(fetchImpl));
+  await click('게시 이력 조회');
+  const actions = ['초안 2번 게시', '1번 게시본 복원 검토', '최신 초안 조회', '게시 이력 조회'];
+  for (const label of actions) expect(button(label).disabled).toBe(false);
+
+  await click('블록 추가');
+  await click('이미지 추가');
+  await pickFile('추가할 이미지 파일');
+  expect(uploadPaths).toEqual([`${LIVE_PATH}/image-uploads`, 'PUT', 'confirm']);
+  expect(host.textContent).toContain('이미지를 올리는 중입니다.');
+  for (const label of [...actions, '초안 저장']) expect(button(label).disabled).toBe(true);
+
+  // 추가 취소는 업로드를 버리고 잠금을 푼다. 늦게 온 확정도 블록을 만들지 않는다
+  await click('추가 취소');
+  expect(host.textContent).not.toContain('이미지를 올리는 중입니다.');
+  for (const label of actions) expect(button(label).disabled).toBe(false);
+  expect(document.activeElement).toBe(button('블록 추가'));
+  await act(async () => gates.release());
+  expect(renderedDocument()).toEqual(toDocument(sampleBlocks));
+  expect(host.textContent).not.toContain('저장되지 않은 편집이 있습니다.');
+
+  // Esc도 같다
+  await click('블록 추가');
+  await click('이미지 추가');
+  await pickFile('추가할 이미지 파일');
+  expect(host.textContent).toContain('이미지를 올리는 중입니다.');
+  const fileInput = referenceField('추가할 이미지 파일');
+  await act(async () => {
+    fileInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  });
+  expect(host.textContent).not.toContain('이미지를 올리는 중입니다.');
+  expect(host.querySelector('input[type="file"]')).toBeNull();
+  expect(button('초안 2번 게시').disabled).toBe(false);
+  await act(async () => gates.release());
+  expect(renderedDocument()).toEqual(toDocument(sampleBlocks));
+});
+
+it('블록을 끄는 중에 확정이 끝나도 올린 이미지를 추가하고 포커스는 옮기지 않는다', async () => {
+  stubObjectUrls();
+  // jsdom에는 scrollIntoView가 없다(키보드 끌기 시작이 부른다)
+  const scrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = vi.fn();
+  try {
+    const gates = confirmGates();
+    const documentRequests = vi.fn<typeof fetch>().mockResolvedValueOnce(ok(liveDraft(2)));
+    const { fetchImpl } = withUploads(documentRequests, gates.confirm);
+    await render(imageEditor(fetchImpl));
+    await click('블록 추가');
+    await click('이미지 추가');
+    await pickFile('추가할 이미지 파일');
+
+    // 키보드로 첫 블록을 집는다
+    const handle = host.querySelector<HTMLButtonElement>('[data-move-control="handle"]')!;
+    handle.focus();
+    await act(async () => {
+      handle.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Space', key: ' ', bubbles: true }),
+      );
+    });
+    expect(document.body.textContent).toContain('블록을 집었습니다.');
+    expect(referenceField('추가할 이미지 파일').disabled).toBe(true);
+
+    await act(async () => gates.release());
+    expect(renderedDocument().schemaVersion).toBe(2);
+    expect(renderedDocument().blocks).toHaveLength(5);
+    expect(renderedDocument().blocks[4]).toMatchObject({ type: 'image', assetId: NEW_ASSET });
+    expect(document.activeElement).toBe(handle);
+    expect(host.textContent).not.toContain('이미지를 올리는 중입니다.');
+  } finally {
+    Element.prototype.scrollIntoView = scrollIntoView;
+  }
+});
+
+it('블록 수·문서 크기 한도에 이미 닿았으면 이미지 추가를 누를 때 파일 칸을 열지 않는다', async () => {
+  stubObjectUrls();
+  const draft = nearByteLimit();
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(liveDraft(2, JSON.stringify(draft))));
+  const { fetchImpl, uploadPaths } = withUploads(documentRequests);
+  await render(imageEditor(fetchImpl));
+  await click('블록 추가');
+  await click('이미지 추가');
+
+  expect(host.textContent).toContain('초안의 블록 수 또는 문서 크기 제한에 도달했습니다.');
+  expect(host.querySelector('input[type="file"]')).toBeNull();
+  expect(uploadPaths).toEqual([]);
+  expect(renderedDocument()).toEqual(draft);
 });

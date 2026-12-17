@@ -84,6 +84,9 @@ const PANEL = 'mx-auto w-full max-w-4xl px-4 sm:px-6';
 const EMPTY_ITEMS: EditorBlock[] = [];
 const ADD_LIMIT = '초안의 블록 수 또는 문서 크기 제한에 도달했습니다.';
 const IMAGE_NOT_UPLOADED = '이미지를 올린 뒤 추가해 주세요.';
+/** 업로드 전 한도 검사용 자리표시 자산 ID. 실제 자산 ID와 길이가 같아 문서 크기 계산이 같다 */
+const PLACEHOLDER_ASSET = '00000000-0000-0000-0000-000000000000';
+const LOCKED = '편집을 다시 시작할 수 있을 때 추가해 주세요.';
 const UPLOADING = '이미지를 올리는 중입니다. 다 올린 뒤 저장·조회·게시할 수 있습니다.';
 
 export function GridPreviewPrototype() {
@@ -215,8 +218,17 @@ export function GridDraftEditor({
       : null;
   }
 
-  function addBlock(type: AddableBlockType, referenceId?: string) {
-    if (fieldsLocked) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
+  /**
+   * 추가 잠금. 업로드를 마친 이미지는 끌기 중이어도 넣는다(교체와 같다). 업로드 중에는 다른 요청이 시작되지 않아
+   * `editLocked`는 업로드를 시작할 때와 같다. 검사(`check`)는 "이미지 추가"를 누를 때라 다른 추가와 같이 끌기도 막는다
+   */
+  function addLocked(type: AddableBlockType, check: boolean) {
+    return type === 'image' && !check ? editLocked : fieldsLocked;
+  }
+
+  /** `check`면 문서를 바꾸지 않고 추가할 수 있는지만 본다(이미지 업로드 전 한도 검사) */
+  function addBlock(type: AddableBlockType, referenceId?: string, check = false) {
+    if (addLocked(type, check)) return LOCKED;
     const error = addProblem(type, referenceId);
     if (error) return error;
     const item = createTopLevelBlock(items, type, referenceId, !publicationPageId);
@@ -224,7 +236,9 @@ export function GridDraftEditor({
     if (!fitsDraftAddLimits(toDocument(next, schemaVersion))) {
       return ADD_LIMIT;
     }
-    pendingFocus.current = { key: item.key, control: 'handle' };
+    if (check) return null;
+    // 끌기 중에 들어온 이미지는 손잡이로 포커스를 옮기지 않는다(키보드 끌기를 끊지 않게)
+    if (!isDragging) pendingFocus.current = { key: item.key, control: 'handle' };
     editItems(() => next);
     setAnnouncement(`‘${item.label}’ 블록을 ${next.length}번째에 추가했습니다.`);
     return null;
@@ -249,12 +263,14 @@ export function GridDraftEditor({
     path: readonly number[],
     type: AddableBlockType,
     referenceId?: string,
+    check = false,
   ) {
-    if (fieldsLocked) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
+    if (addLocked(type, check)) return LOCKED;
     const error = addProblem(type, referenceId);
     if (error) return error;
     const next = appendGroupBlock(items, key, path, type, referenceId);
     if (next === items || !fitsDraftAddLimits(toDocument(next, schemaVersion))) return ADD_LIMIT;
+    if (check) return null;
     editItems(() => next);
     return null;
   }
@@ -433,6 +449,7 @@ export function GridDraftEditor({
           allowSampleReferences={!publicationPageId}
           fetchImpl={fetchImpl}
           imageUpload={imageUpload}
+          onCheckImage={() => addBlock('image', PLACEHOLDER_ASSET, true)}
           onAdd={addBlock}
         />
         <DndContext
@@ -505,6 +522,7 @@ export function GridDraftEditor({
               allowSampleReferences={!publicationPageId}
               fetchImpl={fetchImpl}
               onAdd={(path, type, referenceId) => addGroupBlock(key, path, type, referenceId)}
+              onCheckImage={(path) => addGroupBlock(key, path, 'image', PLACEHOLDER_ASSET, true)}
               onSpanChange={(path, field, span) => changeSpan(key, field, span, path)}
               onTextChange={(path, index, text) => changeText(key, index, text, path)}
               onMarkChange={(path, index, mark, checked) =>

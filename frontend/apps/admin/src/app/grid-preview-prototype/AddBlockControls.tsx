@@ -30,6 +30,8 @@ type AddBlockControlsProps = {
   group?: { label: string; canAddGroup: boolean };
   /** 이미지 편집(FE-2)을 켠 실제 페이지만 준다. 없으면 이미지 추가를 보이지 않는다(합성 프로토타입·플래그 꺼짐) */
   imageUpload?: PageImageUploadTarget | null;
+  /** "이미지 추가"를 누를 때(업로드 전) 블록 수·문서 크기 한도를 먼저 본다. 문구를 돌려주면 파일 칸을 열지 않는다 */
+  onCheckImage?: () => string | null;
   /** 이미지는 업로드를 확정한 자산 ID를 `referenceId` 자리로 넘긴다 */
   onAdd: (type: AddableBlockType, referenceId?: string) => string | null;
 };
@@ -41,6 +43,7 @@ export function AddBlockControls({
   fetchImpl,
   group,
   imageUpload,
+  onCheckImage,
   onAdd,
 }: AddBlockControlsProps) {
   const blockOptions = OPTIONS.filter(
@@ -147,8 +150,9 @@ export function AddBlockControls({
                   disabled={disabled}
                   onClick={() => {
                     if (type === 'image') {
-                      setProblem('');
-                      setAddingImage(true);
+                      const error = onCheckImage?.() ?? null;
+                      setProblem(error ?? '');
+                      if (!error) setAddingImage(true);
                     } else if (!allowSampleReferences && isReferenceType(type)) {
                       setReference({ type, id: '' });
                     } else {
