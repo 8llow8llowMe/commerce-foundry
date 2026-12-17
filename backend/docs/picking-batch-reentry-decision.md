@@ -35,7 +35,7 @@
 |---|---|
 | PR-A | 점유 칼럼 `picking_order.open_order_id`와 유일 키 `uk_picking_order_open_order_id`, 제외 사유 `IN_ANOTHER_BATCH`, `DELIVERY_041`·`042`, 생성 경합 재판정, 운영 DDL [`picking-order-open-order-id.sql`](../service/delivery-service/src/test/resources/ddl/picking-order-open-order-id.sql)과 업그레이드 시험 |
 | PR-B1 | 묶음 닫기 `POST …/{batchId}/closure`(점유 해제, 감사 `PICKING_BATCH_CLOSE`), `picking_batch.closed_at`, 상세 `closedAt`·`orders[].holding`, 닫힌 묶음 검수 409 `DELIVERY_043`, 밀린 행 검수 409 `DELIVERY_044`, 이행 스크립트 합침·재실행 안전 |
-| PR-B2 | 점유 조회 `GET …/holdings?orderIds=` |
+| PR-B2 | 담긴 묶음 조회 `GET …/holdings?orderIds=`(`FULFILLMENT_READ`, 1~20건 · 중복은 첫 등장 순서로 합침, 점유 없으면 `batchId` null, 감사 없음, 400 `DELIVERY_164` · `151` · `199`), DDL 없음 |
 
 **릴리스 게이트** — 운영 배포는 PR-A · PR-B1 · PR-B2 · PR-C(FE 작업대: `041`~`044` 안내 · 담긴 묶음 링크 · 닫기 버튼)가 모두 develop 에 들어간 뒤 함께 한다.
 닫기 버튼과 담긴 묶음 찾기 없이 운영하면 생성 응답을 잃었거나 `041` 을 받은 주문이 어느 묶음에 있는지 찾지 못해 작업에서 빠진다. 릴리스 점검은 [배포 가이드](deploy-guide.md)

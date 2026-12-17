@@ -1,10 +1,15 @@
 package com.commercefoundry.domainlayer.picking.adapter.in.admin.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBatchAdminResponse;
+import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingHoldingsAdminResponse;
 import com.commercefoundry.domainlayer.picking.application.command.PickingOrderCheckCommand;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingErrorCode;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingException;
@@ -39,6 +44,7 @@ class PickingBatchAdminControllerTest {
     private static final String CHECK = DETAIL + "/orders/2/checks";
     private static final String BULK_CHECK = DETAIL + "/checks";
     private static final String CLOSURE = DETAIL + "/closure";
+    private static final String HOLDINGS = PATH + "/holdings";
     private static final String BULK_BODY = """
         {"items":[{"orderId":"2","check":{"quantities":{"10":2}}}]}
         """;
@@ -197,6 +203,62 @@ class PickingBatchAdminControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage").isEqualTo(errorCode.getMessage());
         assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
         assertThat(result.getResponse().getHeader(HttpHeaders.LOCATION)).isNull();
+    }
+
+    @Test
+    void readersSeeHoldingsInRequestOrderWithTheLiteralPathMatchedBeforeBatchId() {
+        PickingHoldingsAdminResponse response = new PickingHoldingsAdminResponse(List.of(
+            new PickingHoldingsAdminResponse.Holding("3", BATCH_ID), new PickingHoldingsAdminResponse.Holding("2", null)));
+        given(useCase.holdings(List.of(3L, 2L, 3L))).willReturn(response);
+        given(useCase.holdings(List.of(3L, 2L))).willReturn(response);
+
+        for (MemberRole role : List.of(MemberRole.STAFF, MemberRole.MANAGER)) {
+            var result = get(HOLDINGS + "?orderIds=3,2,3", role);
+            assertThat(result).hasStatusOk();
+            assertThat(result).bodyJson().extractingPath("$.dataBody.holdings[*].orderId").isEqualTo(List.of("3", "2"));
+            assertThat(result).bodyJson().extractingPath("$.dataBody.holdings[0].batchId").isEqualTo(BATCH_ID);
+            assertThat(result).bodyJson().extractingPath("$.dataBody.holdings[1].batchId").isNull();
+        }
+        // 파라미터를 되풀이해도 같은 목록으로 받는다
+        assertThat(get(HOLDINGS + "?orderIds=3&orderIds=2", MemberRole.STAFF)).hasStatusOk();
+        verify(useCase, times(2)).holdings(List.of(3L, 2L, 3L));
+        verify(useCase).holdings(List.of(3L, 2L));
+        verify(useCase, never()).detail(anyLong());
+    }
+
+    @Test
+    void rejectsHoldingsForAnonymousAndCustomers() {
+        assertCode(mvc.get().uri(HOLDINGS + "?orderIds=2").exchange(), 401, "SECURITY_001");
+        assertCode(get(HOLDINGS + "?orderIds=2", MemberRole.CUSTOMER), 403, "SECURITY_005");
+        verifyNoInteractions(useCase);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', nullValues = "NONE", textBlock = """
+        NONE | DELIVERY_199
+        orderIds= | DELIVERY_164
+        orderIds=0 | DELIVERY_151
+        orderIds=-1 | DELIVERY_151
+        orderIds=abc | DELIVERY_151
+        orderIds=2,,3 | DELIVERY_151
+        orderIds=9223372036854775808 | DELIVERY_151
+        orderIds=1&orderIds=x | DELIVERY_151
+        """)
+    void rejectsInvalidHoldingQueriesBeforeCallingUseCase(String query, String code) {
+        assertCode(get(query == null ? HOLDINGS : HOLDINGS + "?" + query, MemberRole.STAFF), 400, code);
+        verifyNoInteractions(useCase);
+    }
+
+    @Test
+    void rejectsMoreThanTwentyHoldingOrdersEvenWhenSomeRepeat() {
+        String twentyOne = LongStream.rangeClosed(1, 21).map(id -> id == 21 ? 1 : id).mapToObj(Long::toString).collect(Collectors.joining(","));
+        var result = get(HOLDINGS + "?orderIds=" + twentyOne, MemberRole.STAFF);
+        assertCode(result, 400, "DELIVERY_164");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].field").isEqualTo("orderIds");
+        // 개수와 형식이 함께 틀리면 개수(길이)가 먼저다
+        String withInvalid = LongStream.rangeClosed(1, 20).mapToObj(Long::toString).collect(Collectors.joining(",")) + ",bad";
+        assertCode(get(HOLDINGS + "?orderIds=" + withInvalid, MemberRole.STAFF), 400, "DELIVERY_164");
+        verifyNoInteractions(useCase);
     }
 
     private MvcTestResult get(String path, MemberRole role) {

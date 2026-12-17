@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.request.Pick
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.request.PickingSingleCheckRequest;
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBatchAdminResponse;
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBulkCheckAdminResponse;
+import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingHoldingsAdminResponse;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingValidationMessage;
 import com.commercefoundry.domainlayer.picking.application.port.in.PickingBatchAdminUseCase;
 import com.commercefoundry.security.audit.AdminAudited;
@@ -20,9 +21,14 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
@@ -36,9 +42,10 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "[어드민] 출고 묶음", description = "출고 묶음 생성·상세 조회·닫기와 주문별 포장 검수")
+@Tag(name = "[어드민] 출고 묶음", description = "출고 묶음 생성·상세 조회·닫기, 주문별 담긴 묶음 조회와 포장 검수")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
@@ -66,6 +73,31 @@ public class PickingBatchAdminController {
     ) {
         PickingBatchAdminResponse response = useCase.create(request.toOrderIds(), member.memberId());
         return ResponseEntity.created(URI.create(PATH + "/" + response.batchId())).body(Response.success(response));
+    }
+
+    /**
+     * 리터럴 경로 {@code /holdings} 는 {@code /{batchId}} 보다 구체적이라 먼저 매칭된다(컨트롤러 시험이 고정한다). 개수 · 형식 검증은 Spring MVC 메서드 검증이
+     * 하고({@code @Validated} 없음 — {@code coding-conventions.md} §8-2), 같은 주문의 중복은 400 이 아니라 Processor 가 첫 등장 순서로 합친다.
+     */
+    @Operation(
+        summary = "주문별 담긴 출고 묶음 조회",
+        description = "주문 1~20건마다 그 주문을 담은 열린 출고 묶음을 조회한다. 요청한 주문을 모두 요청 순서대로 답하고, 같은 주문은 처음 나온 자리에 한 번만 답한다. "
+            + "담긴 열린 묶음이 없으면 batchId 가 null 이다 — 닫힌 묶음은 주문을 담지 않으며, 주문이 있는지는 판정하지 않는다. "
+            + "생성이 409(DELIVERY_041)로 막혔을 때 그 주문이 어느 묶음에 있는지 찾는 데 쓴다. "
+            + "orderIds 누락은 400(DELIVERY_199), 0건 · 21건 이상은 400(DELIVERY_164), 1 이상의 숫자가 아닌 값은 400(DELIVERY_151)이다."
+    )
+    @PreAuthorize(AdminAuthority.FULFILLMENT_READ)
+    @GetMapping("/holdings")
+    public ResponseEntity<Response<PickingHoldingsAdminResponse>> holdings(
+        @Parameter(description = "주문 식별자 1~20개 — 쉼표로 잇거나(orderIds=1,2) 파라미터를 되풀이한다(orderIds=1&orderIds=2)", required = true,
+            example = "4611686018427387905,4611686018427387906")
+        @RequestParam
+        @Size(min = 1, max = 20, message = PickingValidationMessage.HOLDING_ORDERS)
+        List<@NotNull(message = PickingValidationMessage.ORDER_ID)
+            @Pattern(regexp = "[1-9][0-9]{0,18}", message = PickingValidationMessage.ORDER_ID)
+            @DecimalMax(value = "9223372036854775807", message = PickingValidationMessage.ORDER_ID) String> orderIds
+    ) {
+        return ResponseEntity.ok(Response.success(useCase.holdings(orderIds.stream().map(Long::parseLong).toList())));
     }
 
     @Operation(summary = "출고 묶음 상세", description = "상품 옵션별 피킹 수량, 대상·제외 주문, 검수 이력을 조회한다. 없는 묶음은 404(DELIVERY_034)다.")

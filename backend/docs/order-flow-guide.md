@@ -1110,6 +1110,7 @@ outbox 이벤트로 하지 않는다 — 출고할 수 있는지를 운영자가
   열린 묶음 사이의 동시 담김은 주문 점유(#742 PR-A)가 막는다 — 대상 행만 `picking_order.open_order_id = order_id` 로 점유하고 유일 키 `uk_picking_order_open_order_id` 가
   주문당 점유 하나를 DB 에서 보장한다(사전 조회는 제외 사유 `IN_ANOTHER_BATCH` 안내용, 이행 때 밀린 레거시 행은 `deploy-guide.md` "출고 묶음 주문 점유 배포"). 이것도 주문 아이디 단위라 이 보정과 겹치지 않는다.
   점유는 운영자가 묶음을 닫을 때(#742 PR-B1, `closed_at`) 같은 트랜잭션에서 풀리고, 그 뒤에야 그 주문을 새 묶음(새 스냅숏)에 다시 담는다 — 닫기도 주문 상태는 바꾸지 않는다.
+  주문이 지금 어느 묶음에 담겼는지는 담긴 묶음 조회(#742 PR-B2, `GET …/picking-batches/holdings?orderIds=`)가 같은 점유 칸으로 답한다.
   결정과 검증 기준은 [출고 묶음 중복 방지와 재편입 결정](picking-batch-reentry-decision.md), 계약은 `api-design-guide.md` §2-20 이다.
 - **데이터 이상** — 취소 수량이 주문 수량을 넘는 줄이 있으면 그 주문은 줄을 하나도 내지 않고(잘못된 수량으로 꺼내지 않음) 주문 · 항목 아이디만 error 로그로 남긴다.
   delivery 화면에는 "상품이 없는 주문"으로만 보이므로, 운영자는 그 주문 아이디로 order-service error 로그 `picking snapshot canceled quantity exceeds ordered quantity`

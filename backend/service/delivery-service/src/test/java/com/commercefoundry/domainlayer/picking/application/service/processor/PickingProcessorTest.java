@@ -8,9 +8,11 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.commercefoundry.domainlayer.picking.application.exception.PickingErrorCode;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingException;
+import com.commercefoundry.domainlayer.picking.application.info.PickingHoldingsInfo;
 import com.commercefoundry.domainlayer.picking.application.port.out.OrderPickingSnapshotQueryPort;
 import com.commercefoundry.domainlayer.picking.application.port.out.PickingBatchRepositoryPort;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingBatch;
@@ -172,6 +174,33 @@ class PickingProcessorTest {
             given(repository.insert(any())).willThrow(violation);
 
             assertThatThrownBy(() -> batches.create(selection)).isSameAs(violation);
+        }
+    }
+
+    @Nested
+    @DisplayName("담긴 묶음 조회")
+    class Holdings {
+
+        @Test
+        @DisplayName("같은 주문은 처음 나온 자리에 한 번만 남겨 한 번 조회하고, 점유가 없는 주문도 묶음 null 로 요청 순서 그대로 답한다")
+        void mergesDuplicatesAndKeepsUnheldOrders() {
+            given(repository.findHoldingBatchIds(List.of(3L, 1L, 2L))).willReturn(Map.of(3L, 77L, 2L, 78L));
+
+            PickingHoldingsInfo info = batches.holdings(List.of(3L, 1L, 3L, 2L, 1L));
+
+            assertThat(info.holdings()).containsExactly(
+                new PickingHoldingsInfo.Holding(3, 77L), new PickingHoldingsInfo.Holding(1, null), new PickingHoldingsInfo.Holding(2, 78L));
+            verify(repository).findHoldingBatchIds(List.of(3L, 1L, 2L));
+            verifyNoMoreInteractions(repository);
+            verifyNoInteractions(remote);
+        }
+
+        @Test
+        @DisplayName("아무 주문도 점유되지 않았으면 모두 묶음 null 이다")
+        void noneHeld() {
+            given(repository.findHoldingBatchIds(List.of(5L))).willReturn(Map.of());
+
+            assertThat(batches.holdings(List.of(5L)).holdings()).containsExactly(new PickingHoldingsInfo.Holding(5, null));
         }
     }
 
