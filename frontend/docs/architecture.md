@@ -101,6 +101,25 @@ pnpm workspace + Turborepo. 앱 둘과 패키지 넷이다.
 - 재발급 · 재시도는 하지 않는다. 401 · 403 · 503 은 봉투 그대로이고, 다시 열지 · 따라잡을지는 화면이 정한다.
 - 브라우저는 `EventSource` 대신 `readEventStream`(`@cf/api-client`, `fetch` + SSE 해석)으로 연다 — `EventSource` 는 401 · 403 상태를 알려 주지 않고 스스로 다시 연결해서다.
 
+### 익명 이미지 중계 (#75)
+
+게시 페이지 이미지(`<img src="/api/v1/pages/{slug}/assets/{assetId}">`)는 일반 프록시가 아니라 **전용 route handler**
+(`app/api/v1/pages/[slug]/assets/[assetId]/route.ts`, `createAnonymousGetProxyHandler`)로 중계한다. BE 계약은
+`backend/docs/page-document-guide.md` "익명 게시 이미지 조회"다.
+
+- **쿠키를 읽지 않는다** — Authorization 을 붙이지 않고, 재발급하지 않으며, Set-Cookie 를 심지 않는다. 일반 프록시로 보내면 로그인 고객의
+  요청에 토큰이 붙어 만료 토큰이 401, 재발급 일시 장애가 `BFF_002`, 재발급 쿠키 때문에 `private, no-store` 덮어쓰기가 된다.
+  이 핸들러는 쿠키를 심지 않으므로 BE 의 `public, max-age=300` · `nosniff` · `CSP: sandbox` 가 그대로 남는다.
+- 경로는 원문 `pathname` 에 정확히 맞춘다(`lib/page-document/image-path.ts` — `<img src>` 를 만드는 함수와 같은 파일). 디코드 · 대소문자 접기 ·
+  끝 슬래시 정리를 하지 않고, slug 는 80자 이하, 자산 ID 는 소문자 UUID 만 받는다. 안 맞거나 공개 렌더러 플래그
+  (`STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED`)가 꺼져 있으면 게이트웨이를 부르지 않고 404 `BFF_001` + `no-store` 다. 쿼리는 넘기지 않는다.
+- 넘기는 요청 헤더는 `Accept` 하나, `X-Forwarded-For` 는 위 클라이언트 IP 규칙과 같다. 본문은 모으지 않고 스트림 그대로 넘기며(`relay`,
+  `Content-Length` 는 빠져 chunked 로 나간다) 요청 `signal` 을 넘겨 브라우저가 끊으면 게이트웨이 요청도 끊는다. `cache: 'no-store'` 라 Next 데이터 캐시에 넣지 않는다.
+- route 는 GET 만 내보낸다. Next 가 HEAD 를 GET 핸들러로 자동 연결하므로 핸들러가 GET 외 메서드를 게이트웨이 호출 없이 405(`Allow: GET`)로 답한다.
+- 2xx 인데 `Content-Type` 이 JPEG · PNG · WebP 가 아니거나 3xx 면 중계하지 않고 502 `BFF_007` + `no-store` 다. 4xx · 5xx(404 `PAGE_DOCUMENT_003`,
+  503 `PAGE_DOCUMENT_030` + `Retry-After`)는 봉투 그대로 중계하되 `no-store` 로 둔다. 연결 실패는 `BFF_002` 503 이다.
+- 화면은 `next/image` 를 쓰지 않는다 — 최적화기가 BE 의 "현재 게시본 참조" 판정과 무관하게 사본을 보관해 회수 목표(5분)를 깬다.
+
 ### 클라이언트 IP (#134)
 
 게이트웨이는 토큰 없는 쓰기 요청을 클라이언트 IP 로 센다(`backend/docs/security-guide.md` §7-3, 켜는 일은 #135). BFF 뒤에서는
