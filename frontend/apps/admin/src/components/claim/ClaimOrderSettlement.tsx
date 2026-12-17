@@ -13,14 +13,20 @@ import {
   ORDER_SETTLEMENT_MATCH_UNCONFIRMED,
   ORDER_SETTLEMENT_NO_PG_REFUND,
   ORDER_SETTLEMENT_OWNER_ONLY,
+  ORDER_SETTLEMENT_PARTIAL_RETURN_CAP,
   ORDER_SETTLEMENT_RECORDED,
   ORDER_SETTLEMENT_SITUATION,
   orderSettlementBody,
   orderSettlementCount,
   orderSettlementExecutable,
   orderSettlementFailure,
+  orderSettlementIntro,
   orderSettlementPanel,
+  orderSettlementPartialReturnCap,
   orderSettlementPreviewFailure,
+  orderSettlementRestockConfirm,
+  orderSettlementRestockLabel,
+  orderSettlementSubject,
 } from '@/lib/claim/order-settlement';
 import {
   adminClaimOrderSettlementPath,
@@ -42,7 +48,8 @@ type PreviewState =
 const STALE_PREVIEW = '처리 상황이 바뀌었습니다. 미리보기를 다시 불러온 뒤 판단해 주세요.';
 
 /**
- * 어드민 클레임 주문 정리(#695 PR-3) — 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소(`ORDER_STATUS_MISMATCH`)를 대표가 정리한다.
+ * 어드민 클레임 주문 정리(#695 PR-3 · 반품 PR-4) — 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소 · 승인된 반품(`ORDER_STATUS_MISMATCH`)을 대표가 정리한다.
+ * 문구는 클레임 유형(`claim.type`)에 맞추고, 재고 복원 여부는 미리보기의 `restoresStock`(서버 판정)만 따른다.
  * 미리보기는 돈 대조 금액을 보이는 정산 조회라 버튼으로 열 때만 부른다. 막힌 이유(`blocker`)가 있으면 실행 버튼을 두지 않는다.
  * 사유 → 한 번 더 확인 → 실행이고, 본문은 미리보기 값을 그대로 보낸다. 같은 상세의 다른 쓰기와 잠금(`useClaimMutation`)을 함께 쓴다.
  * 성공 · 실패 문구는 이 칸에 두고, 정리 뒤 처리 상황이 바뀌어도 문구가 남게 칸을 지운다.
@@ -95,6 +102,7 @@ export function ClaimOrderSettlement({
   }, [focusRequest]);
 
   const panel = orderSettlementPanel(claim, canSettle);
+  const subject = orderSettlementSubject(claim);
   const preview = state.kind === 'ready' ? state.preview : null;
   /** 미리보기와 상세의 버전이 다르다 — 어느 쪽이 새로운지 모르니 다시 불러올 때 상세부터 읽는다 */
   const stale = preview !== null && preview.version !== claim.recovery.version;
@@ -264,8 +272,7 @@ export function ClaimOrderSettlement({
       {panel === 'panel' && (
         <>
           <p className="text-sm text-muted-fg">
-            환불은 기록됐지만 주문 상태가 맞지 않아 멈춘 취소를 정리합니다.{' '}
-            {ORDER_SETTLEMENT_NO_PG_REFUND}
+            {orderSettlementIntro(subject)} {ORDER_SETTLEMENT_NO_PG_REFUND}
           </p>
           <div>
             <Button
@@ -334,17 +341,24 @@ export function ClaimOrderSettlement({
                 <dt className="text-muted-fg">정리 뒤 주문 상태</dt>
                 <dd>{preview.nextOrderStatus?.name ?? '정할 수 없습니다'}</dd>
                 <dt className="text-muted-fg">재고 복원</dt>
-                <dd>
-                  {preview.restoresStock
-                    ? '이 취소의 수량을 재고로 되돌립니다'
-                    : '재고를 되돌리지 않습니다'}
-                </dd>
+                <dd>{orderSettlementRestockLabel(subject, preview.restoresStock)}</dd>
                 <dt className="text-muted-fg">결제 총액</dt>
                 <dd>{refundLabel(preview.refundCheck.paid)}</dd>
                 <dt className="text-muted-fg">기록된 환불 합</dt>
                 <dd>{refundLabel(preview.refundCheck.settledRefund)}</dd>
+                {/* 정산된 반품이 있을 때만 온다 — 반품 차감은 환불 합에 들지 않고 결제 총액 대조에 더해진다 */}
+                {preview.refundCheck.returnDeduction && (
+                  <>
+                    <dt className="text-muted-fg">반품 차감</dt>
+                    <dd>{refundLabel(preview.refundCheck.returnDeduction)}</dd>
+                  </>
+                )}
                 <dt className="text-muted-fg">있어야 할 환불 합</dt>
-                <dd>{refundLabel(preview.refundCheck.expectedSettledRefund)}</dd>
+                <dd>
+                  {orderSettlementPartialReturnCap(preview.refundCheck)
+                    ? ORDER_SETTLEMENT_PARTIAL_RETURN_CAP
+                    : refundLabel(preview.refundCheck.expectedSettledRefund)}
+                </dd>
                 <dt className="text-muted-fg">돈 대조</dt>
                 <dd>
                   <p>
@@ -428,11 +442,7 @@ export function ClaimOrderSettlement({
                       주문 상태: {preview.orderStatus?.name} →{' '}
                       {preview.nextOrderStatus?.name ?? preview.orderStatus?.name}
                     </li>
-                    <li>
-                      {preview.restoresStock
-                        ? '정리하면 이 취소의 수량을 재고로 되돌립니다. 재고를 손으로 조정했거나 보정한 건이면 정리하지 마세요 — 재고가 두 번 늘어납니다.'
-                        : '재고는 되돌리지 않습니다.'}
-                    </li>
+                    <li>{orderSettlementRestockConfirm(subject, preview.restoresStock)}</li>
                     <li>{ORDER_SETTLEMENT_NO_PG_REFUND}</li>
                     <li>사유는 클레임 결정 이력과 주문 이력에 남습니다.</li>
                   </ul>

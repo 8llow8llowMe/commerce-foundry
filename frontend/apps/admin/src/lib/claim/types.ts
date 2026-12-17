@@ -27,8 +27,8 @@ export const adminClaimReturnApprovalPath = (claimId: string) =>
 export const adminClaimReturnRejectionPath = (claimId: string) =>
   `${adminClaimPath(claimId)}/return-rejection`;
 /**
- * 주문 정리(#695 PR-3) — 미리보기 GET(SETTLEMENT_READ) · 실행 POST(SETTLEMENT_MANAGE), 둘 다 대표만.
- * 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소(`ORDER_STATUS_MISMATCH`)를 정리한다. 결제사에 환불을 요청하지 않는다
+ * 주문 정리(#695 PR-3 · 반품 PR-4) — 미리보기 GET(SETTLEMENT_READ) · 실행 POST(SETTLEMENT_MANAGE), 둘 다 대표만.
+ * 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소 · 승인된 반품(`ORDER_STATUS_MISMATCH`)을 정리한다. 결제사에 환불을 요청하지 않는다
  */
 export const adminClaimOrderSettlementPath = (claimId: string) =>
   `${adminClaimPath(claimId)}/order-settlement`;
@@ -161,16 +161,45 @@ export type ReturnApproval = {
 export type ManualRefundChannel = 'PG' | 'OFF_PG';
 
 /**
- * `ClaimOrderSettlementPreviewResponse`(#695 PR-3) — 잠그지 않은 표시용 판정이다. 실행이 잠근 뒤 같은 판정을 다시 한다.
- * 막힌 이유는 `blocker` 로만 본다(`refundCheck.matched` 로 판단하지 않는다).
+ * 주문 정리 방법 — 취소는 CANCEL_ORDER · RESUME_ORDER · KEEP_ORDER · CLOSE_WITHOUT_RESTOCK, 반품(PR-4)은 COMPLETE_RETURN · RESUME_DELIVERED · KEEP_ORDER.
+ * 화면은 `name` · `description` 을 그대로 보이고 code 는 실행 본문 `expectedAction` 으로 그대로 돌려보낸다 — 모르는 코드도 깨지지 않게 string 을 허용한다
+ */
+export type ClaimOrderSettlementActionCode =
+  | 'CANCEL_ORDER'
+  | 'RESUME_ORDER'
+  | 'KEEP_ORDER'
+  | 'CLOSE_WITHOUT_RESTOCK'
+  | 'COMPLETE_RETURN'
+  | 'RESUME_DELIVERED'
+  | (string & {});
+
+/**
+ * 주문 정리 안내(표시 전용 — 실행 본문에 보내지 않는다). 취소 RETRIEVE_SHIPPED_GOODS · REMAINING_QUANTITY_SHIPS,
+ * 반품 MANUAL_RESTOCK_CHECK · RETURN_NOT_RESTOCKED · OTHER_RETURN_OPEN · PURCHASE_CONFIRMED_KEPT,
+ * 유형과 무관한 OTHER_UNSETTLED_CANCELLATION · OTHER_UNSETTLED_RETURN(같은 주문에 정리할 클레임이 더 있음). 모르는 코드도 그대로 보인다
+ */
+export type ClaimOrderSettlementNoticeCode =
+  | 'RETRIEVE_SHIPPED_GOODS'
+  | 'REMAINING_QUANTITY_SHIPS'
+  | 'MANUAL_RESTOCK_CHECK'
+  | 'RETURN_NOT_RESTOCKED'
+  | 'OTHER_RETURN_OPEN'
+  | 'PURCHASE_CONFIRMED_KEPT'
+  | 'OTHER_UNSETTLED_CANCELLATION'
+  | 'OTHER_UNSETTLED_RETURN'
+  | (string & {});
+
+/**
+ * `ClaimOrderSettlementPreviewResponse`(#695 PR-3 · 반품 PR-4) — 잠그지 않은 표시용 판정이다. 실행이 잠근 뒤 같은 판정을 다시 한다.
+ * 막힌 이유는 `blocker` 로만 본다(`refundCheck.matched` 로 판단하지 않는다). 취소 · 반품 클레임이 같은 모양이다.
  */
 export type ClaimOrderSettlementPreview = {
   claimId: string;
   orderId: string;
   /** 실행 본문의 `expectedVersion` 으로 그대로 보낸다 — 상세의 `recovery.version` 과 같은 값이다 */
   version: number;
-  /** CANCEL_ORDER · RESUME_ORDER · KEEP_ORDER · CLOSE_WITHOUT_RESTOCK. 정하지 못했으면 null */
-  action: CodeName | null;
+  /** 정리 방법(`ClaimOrderSettlementActionCode`) — 실행 본문의 `expectedAction` 으로 code 를 그대로 보낸다. 정하지 못했으면 null */
+  action: (CodeName & { code: ClaimOrderSettlementActionCode }) | null;
   /** FEATURE_OFF · NOT_TARGET · ORDER_NOT_SETTLEABLE · OTHER_CANCELLATION_OPEN · REFUND_TOTAL_MISMATCH · AUTO_PROCESSING_OFF. 정리할 수 있으면 null */
   blocker: CodeName | null;
   /** `blocker` 가 null 일 때만 true */
@@ -179,17 +208,27 @@ export type ClaimOrderSettlementPreview = {
   orderStatus: CodeName | null;
   /** 정리 뒤 주문 상태. 정리 방법이 없으면 null */
   nextOrderStatus: CodeName | null;
-  /** 이 취소의 수량을 재고로 되돌리는가 */
+  /**
+   * 이 클레임의 수량을 재고로 되돌리는가 — 서버 판정 값이 정본이다(취소: CLOSE_WITHOUT_RESTOCK 이 아닌 방법, 반품: 승인 때 고른 `restock`).
+   * 정리 방법으로 짐작하지 않는다
+   */
   restoresStock: boolean;
   /** 돈 대조 — 저장된 값만 본다. 금액이 null 이면 계산할 수 없음(0원과 다르다) */
   refundCheck: {
     paid: Money | null;
+    /** 기록된 환불 합 — 정산된 취소 환불 + 정산된 반품 환불 */
     settledRefund: Money | null;
+    /** 정산된 반품 차감액 합(승인 기록의 차감). 정산된 반품이 없으면 null */
+    returnDeduction?: Money | null;
+    /**
+     * 있어야 할 환불 합. 일부만 반품된 주문이면 null 이고 그때 서버는 상한(`settledRefund` + `returnDeduction` ≤ `paid`)만 대조한다 —
+     * `matched` 가 true 일 수 있다
+     */
     expectedSettledRefund: Money | null;
     matched: boolean;
   };
-  /** RETRIEVE_SHIPPED_GOODS · REMAINING_QUANTITY_SHIPS · OTHER_UNSETTLED_CANCELLATION. 없으면 빈 배열 */
-  notices: CodeName[];
+  /** 안내(`ClaimOrderSettlementNoticeCode`). 없으면 빈 배열 */
+  notices: (CodeName & { code: ClaimOrderSettlementNoticeCode })[];
 };
 
 /** `ClaimAdminResponse` — 항목은 주문 항목 아이디 오름차순. 운영자 동작도 현재 상세를 반환한다. */
