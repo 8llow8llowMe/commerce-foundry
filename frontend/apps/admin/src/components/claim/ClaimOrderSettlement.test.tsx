@@ -6,9 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DECISION_SESSION_EXPIRED, REASON_REQUIRED } from '@/lib/claim/decision';
 import {
   ORDER_SETTLEMENT_DONE_RESTOCK,
+  ORDER_SETTLEMENT_MATCH_UNCONFIRMED,
   ORDER_SETTLEMENT_NO_PG_REFUND,
   ORDER_SETTLEMENT_OWNER_ONLY,
   ORDER_SETTLEMENT_RECORDED,
+  ORDER_SETTLEMENT_UNKNOWN,
 } from '@/lib/claim/order-settlement';
 import type { ClaimDetail, ClaimOrderSettlementPreview } from '@/lib/claim/types';
 import { ClaimDetailScreen } from './ClaimDetailScreen';
@@ -78,6 +80,13 @@ const preview: ClaimOrderSettlementPreview = {
     matched: false,
   },
   notices: [metadata('RETRIEVE_SHIPPED_GOODS', '출고 상품 회수 확인', '합성 안내 설명')],
+};
+
+const mismatchPreview: ClaimOrderSettlementPreview = {
+  ...preview,
+  action: null,
+  settleable: false,
+  blocker: metadata('REFUND_TOTAL_MISMATCH', '환불 합계 불일치', '합성 불일치 설명'),
 };
 
 const detailPath = '/api/v1/admin/claims/7';
@@ -175,8 +184,9 @@ describe('어드민 클레임 주문 정리', () => {
     expect(text).toContain('미산정');
     expect(text).toContain('출고 상품 회수 확인');
     expect(document.activeElement?.getAttribute('data-focus')).toBe('settlement-preview');
-    // 돈 대조가 false 여도 막힌 이유가 없으면 실행할 수 있다
+    // 돈 대조가 false 여도 막힌 이유가 없으면 실행할 수 있다 — 보조 문구로 금액 확인을 권한다
     expect(button('주문 정리')).toBeDefined();
+    expect(text).toContain(ORDER_SETTLEMENT_MATCH_UNCONFIRMED);
   });
 
   it('막힌 이유가 있으면 이름 · 설명을 보이고 실행 버튼과 사유 칸을 두지 않는다', async () => {
@@ -194,7 +204,7 @@ describe('어드민 클레임 주문 정리', () => {
     expect(input()).toBeNull();
   });
 
-  it('사유가 비면 확인 단계로 넘기지 않는다', async () => {
+  it('사유가 비면 확인 단계로 넘기지 않고, 같은 오류가 되풀이돼도 매번 사유 칸으로 포커스를 옮긴다', async () => {
     mockFetch.mockResolvedValueOnce(preview);
     await render();
     await click('주문 정리 미리보기');
@@ -202,6 +212,11 @@ describe('어드민 클레임 주문 정리', () => {
 
     expect(panel()?.textContent).toContain(REASON_REQUIRED);
     expect(button('주문 정리 확인')).toBeUndefined();
+    expect(document.activeElement).toBe(input());
+
+    button('주문 정리')!.focus();
+    expect(document.activeElement).toBe(button('주문 정리'));
+    await click('주문 정리');
     expect(document.activeElement).toBe(input());
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
@@ -247,19 +262,30 @@ describe('어드민 클레임 주문 정리', () => {
     expect(mockFetch.mock.calls[5]).toEqual(post(6));
   });
 
-  it('환불 합계 불일치(075)는 서버 문구를 보이고 실행 버튼을 닫는다 — 다시 읽지 않는다', async () => {
+  it('환불 합계 불일치(075)는 서버 문구를 두고 미리보기만 다시 읽어 실제 막힌 이유를 보인다', async () => {
     mockFetch
       .mockResolvedValueOnce(preview)
       .mockRejectedValueOnce(
         new ApiError('conflict', 409, 'ORDER_075', '환불 합계가 맞지 않습니다.'),
-      );
+      )
+      .mockResolvedValueOnce(mismatchPreview)
+      .mockResolvedValueOnce(preview);
     await openAndConfirm();
     await click('주문 정리 확인');
 
+    expect(mockFetch.mock.calls).toEqual([read, readPreview, post(), readPreview]);
     expect(notice()?.textContent).toBe('환불 합계가 맞지 않습니다.');
+    expect(document.activeElement).toBe(notice());
+    expect(panel()?.textContent).toContain('지금 정리할 수 없습니다 — 환불 합계 불일치');
+    expect(panel()?.textContent).not.toContain(ORDER_SETTLEMENT_MATCH_UNCONFIRMED);
     expect(button('주문 정리')).toBeUndefined();
     expect(button('주문 정리 확인')).toBeUndefined();
-    expect(mockFetch).toHaveBeenCalledTimes(3);
+
+    // 다시 불러온 미리보기에 막힌 이유가 없으면 실행 버튼이 돌아온다(버전이 같아 상세는 다시 읽지 않는다)
+    await click('미리보기 다시 불러오기');
+    expect(mockFetch.mock.calls[4]).toEqual(readPreview);
+    expect(button('주문 정리')).toBeDefined();
+    expect(input()?.value).toBe(reason);
   });
 
   it('결과를 모를 때 다시 읽은 상세에 주문 정리가 늘었으면 이미 기록됐다고 알린다', async () => {
@@ -310,5 +336,108 @@ describe('어드민 클레임 주문 정리', () => {
 
     expect(panel()?.textContent).toContain('이 기능을 사용할 권한이 없습니다.');
     expect(button('주문 정리')).toBeUndefined();
+  });
+
+  it('역할을 모르면(canSettle null) 칸과 미리보기 버튼을 두고 서버 판단에 맡긴다', async () => {
+    await render(null);
+    expect(button('주문 정리 미리보기')).toBeDefined();
+    expect(panel()?.textContent).not.toContain(ORDER_SETTLEMENT_OWNER_ONLY);
+    expect(mockFetch.mock.calls).toEqual([read]);
+  });
+
+  it('다른 칸의 쓰기로 상세 버전이 바뀌면 실행 버튼을 거두고, 다시 불러오면 상세 → 미리보기 순서로 읽는다', async () => {
+    const retryable = { ...stuck, recovery: { ...stuck.recovery, retryable: true } };
+    const bumped = { ...retryable, recovery: { ...retryable.recovery, version: 5 } };
+    mockFetch
+      .mockReset()
+      .mockResolvedValueOnce(retryable)
+      .mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce(bumped)
+      .mockResolvedValueOnce({ ...bumped, recovery: { ...bumped.recovery, retryable: false } })
+      .mockResolvedValueOnce({ ...preview, version: 5 });
+    await render();
+    await click('주문 정리 미리보기');
+    expect(button('주문 정리')).toBeDefined();
+
+    await click('다시 시도');
+    await click('다시 시도 확인');
+    expect(mockFetch.mock.calls[2]?.[0]).toBe(`${detailPath}/retries`);
+    expect(panel()?.textContent).toContain('처리 상황이 바뀌었습니다');
+    expect(button('주문 정리')).toBeUndefined();
+    expect(input()).toBeNull();
+
+    await click('미리보기 다시 불러오기');
+    expect(mockFetch.mock.calls.slice(3)).toEqual([read, readPreview]);
+    expect(panel()?.textContent).not.toContain('처리 상황이 바뀌었습니다');
+    expect(button('주문 정리')).toBeDefined();
+  });
+
+  it('미리보기가 상세보다 새로우면 다시 불러오기가 상세를 먼저 읽어 실행 버튼을 되살린다', async () => {
+    mockFetch
+      .mockResolvedValueOnce({ ...preview, version: 5 })
+      .mockResolvedValueOnce({ ...stuck, recovery: { ...stuck.recovery, version: 5 } })
+      .mockResolvedValueOnce({ ...preview, version: 5 })
+      .mockResolvedValueOnce(settled);
+    await render();
+    await click('주문 정리 미리보기');
+    expect(panel()?.textContent).toContain('처리 상황이 바뀌었습니다');
+    expect(button('주문 정리')).toBeUndefined();
+
+    await click('미리보기 다시 불러오기');
+    expect(mockFetch.mock.calls).toEqual([read, readPreview, read, readPreview]);
+    expect(button('주문 정리')).toBeDefined();
+
+    await type(reason);
+    await click('주문 정리');
+    await click('주문 정리 확인');
+    expect(mockFetch.mock.calls[4]).toEqual(post(5));
+  });
+
+  it('보내는 중 확인을 다시 눌러도 한 번만 보낸다', async () => {
+    let resolve!: (claim: ClaimDetail) => void;
+    mockFetch.mockResolvedValueOnce(preview).mockReturnValueOnce(
+      new Promise<ClaimDetail>((complete) => {
+        resolve = complete;
+      }),
+    );
+    await openAndConfirm();
+    await click('주문 정리 확인');
+    expect(button('보내는 중…')?.getAttribute('aria-disabled')).toBe('true');
+    await click('보내는 중…');
+    await click('미리보기 다시 불러오기');
+    expect(mockFetch.mock.calls).toEqual([read, readPreview, post()]);
+
+    await act(async () => resolve(settled));
+    expect(notice()?.textContent).toBe(ORDER_SETTLEMENT_DONE_RESTOCK);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('결과를 모르고 기록도 늘지 않았는데 아직 정리 대상이면 미리보기를 다시 읽는다', async () => {
+    mockFetch
+      .mockResolvedValueOnce(preview)
+      .mockRejectedValueOnce(new ApiError('network', null, null, null))
+      .mockResolvedValueOnce(stuck)
+      .mockResolvedValueOnce(preview);
+    await openAndConfirm();
+    await click('주문 정리 확인');
+
+    expect(mockFetch.mock.calls).toEqual([read, readPreview, post(), read, readPreview]);
+    expect(notice()?.textContent).toBe(ORDER_SETTLEMENT_UNKNOWN);
+    expect(notice()?.getAttribute('role')).toBe('alert');
+    expect(button('주문 정리')).toBeDefined();
+    expect(input()?.value).toBe(reason);
+  });
+
+  it('쓰기 403 뒤에는 권한 안내로 포커스를 옮긴다', async () => {
+    mockFetch
+      .mockResolvedValueOnce(preview)
+      .mockRejectedValueOnce(new ApiError('forbidden', 403, 'SECURITY_005', null));
+    await openAndConfirm();
+    await click('주문 정리 확인');
+
+    const deniedNotice = container.querySelector('[data-focus="settlement-denied"]');
+    expect(deniedNotice?.textContent).toContain('이 기능을 사용할 권한이 없습니다.');
+    expect(document.activeElement).toBe(deniedNotice);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
   });
 });
