@@ -243,10 +243,21 @@ class PickingBatchAdminControllerTest {
         orderIds=2,,3 | DELIVERY_151
         orderIds=9223372036854775808 | DELIVERY_151
         orderIds=1&orderIds=x | DELIVERY_151
+        orderIds=1,2&orderIds=3 | DELIVERY_151
         """)
     void rejectsInvalidHoldingQueriesBeforeCallingUseCase(String query, String code) {
         assertCode(get(query == null ? HOLDINGS : HOLDINGS + "?" + query, MemberRole.STAFF), 400, code);
         verifyNoInteractions(useCase);
+    }
+
+    @Test
+    void acceptsExactlyTwentyHoldingOrders() {
+        List<Long> twenty = LongStream.rangeClosed(1, 20).boxed().toList();
+        given(useCase.holdings(twenty)).willReturn(new PickingHoldingsAdminResponse(List.of()));
+        String query = twenty.stream().map(Object::toString).collect(Collectors.joining(","));
+
+        assertThat(get(HOLDINGS + "?orderIds=" + query, MemberRole.STAFF)).hasStatusOk();
+        verify(useCase).holdings(twenty);
     }
 
     @Test
