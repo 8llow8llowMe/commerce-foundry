@@ -37,10 +37,10 @@ export type ImageUploadTicket = {
   expiresAt: string;
 };
 
-/** ①② 실패 — 이미지 · 영상이 같은 모양을 쓴다 */
+/** ①② 실패 — 이미지 · 영상이 같은 모양을 쓴다. `cooldownSec` 은 429 뒤 같은 버튼을 막아 둘 초를 주는 화면만 채운다(페이지 이미지) */
 export type UploadFailure =
   | { ok: false; kind: 'access'; denied: AccessDenied }
-  | { ok: false; kind: 'error'; message: string };
+  | { ok: false; kind: 'error'; message: string; cooldownSec?: number };
 export type UploadResult = { ok: true; uploadKey: string } | UploadFailure;
 export type ImageUploadFailure = UploadFailure;
 export type ImageUploadResult = UploadResult;
@@ -235,11 +235,14 @@ export const CONFIRM_GONE = '올린 파일을 찾지 못했습니다. 파일을 
 export const CONFIRM_SESSION_EXPIRED =
   '로그인이 만료되어 이미지를 마무리하지 못했습니다. 새 탭에서 어드민에 다시 로그인한 뒤 "다시 확인"을 눌러 주세요.';
 
-/** 전시 업로드 결과(이미지 · 영상). 확정만 실패하면 `retryKey` 로 같은 파일을 다시 확정할 수 있다(키는 화면에 보이지 않는다) */
-export type DisplayUploadResult =
-  | { ok: true; publicUrl: string }
+/** ③ 실패. 다시 확정해 풀리는 실패만 `retryKey` 로 같은 파일을 다시 확정할 수 있다(키는 화면에 보이지 않는다) */
+export type ConfirmFailure =
   | { ok: false; kind: 'access'; denied: AccessDenied }
-  | { ok: false; kind: 'error'; message: string; retryKey?: string };
+  | { ok: false; kind: 'error'; message: string; retryKey?: string; cooldownSec?: number };
+/** ③ 결과 — 성공 본문의 판독은 종류별이다(전시는 공개 주소, 페이지 이미지는 자산 ID) */
+export type ConfirmResult<T> = { ok: true; value: T } | ConfirmFailure;
+/** 전시 업로드 결과(이미지 · 영상) */
+export type DisplayUploadResult = { ok: true; publicUrl: string } | ConfirmFailure;
 export type DisplayImageResult = DisplayUploadResult;
 
 /** 확정 응답 — BE `MediaImageUploadResponse` · `MediaVideoUploadResponse`. 주소는 업로드 주소와 같은 규칙(https, 로컬 http 화면만 http)으로 본다 */
@@ -275,9 +278,9 @@ export function confirmFailureWith({
   retry: Readonly<Record<string, string>>;
   sessionExpired: string;
   unknown: string;
-}): (cause: unknown, uploadKey: string) => DisplayUploadResult {
+}): (cause: unknown, uploadKey: string) => ConfirmFailure {
   return (cause, uploadKey) => {
-    const again = (message: string): DisplayUploadResult => ({
+    const again = (message: string): ConfirmFailure => ({
       ok: false,
       kind: 'error',
       message,
@@ -313,7 +316,36 @@ export const confirmFailure = confirmFailureWith({
   unknown: CONFIRM_UNKNOWN,
 });
 
-/** ③ 공용 — 확정 경로를 부르고 공개 주소를 돌려준다. 취소(`signal`)만 그대로 던진다 */
+/**
+ * ③ 공용 뼈대 — 확정 경로를 부르고 성공 본문을 `decode` 로 판독한다. 취소(`signal`)만 그대로 던진다.
+ * 본문 모양이 다르면(`decode` 가 null) 결과를 모르는 것과 같다 — 확정은 같은 키로 다시 불러도 같은 결과를 준다.
+ */
+export async function confirmUploadAs<T>(
+  confirmPath: string,
+  uploadKey: string,
+  {
+    signal,
+    failure,
+    decode,
+  }: {
+    signal?: AbortSignal;
+    failure: (cause: unknown, uploadKey: string) => ConfirmFailure;
+    decode: (body: unknown) => T | null;
+  },
+  fetchImpl: typeof fetch,
+): Promise<ConfirmResult<T>> {
+  let body: unknown;
+  try {
+    body = await apiFetch<unknown>(confirmPath, { method: 'POST', signal }, fetchImpl);
+  } catch (cause) {
+    if (signal?.aborted) throw cause;
+    return failure(cause, uploadKey);
+  }
+  const value = decode(body);
+  return value !== null ? { ok: true, value } : failure(null, uploadKey);
+}
+
+/** ③ 전시 공용 — 확정 경로를 부르고 공개 주소를 돌려준다. 취소(`signal`)만 그대로 던진다 */
 export async function confirmUpload(
   confirmPath: string,
   uploadKey: string,
@@ -322,20 +354,17 @@ export async function confirmUpload(
     failure,
   }: {
     signal?: AbortSignal;
-    failure: (cause: unknown, uploadKey: string) => DisplayUploadResult;
+    failure: (cause: unknown, uploadKey: string) => ConfirmFailure;
   },
   fetchImpl: typeof fetch,
 ): Promise<DisplayUploadResult> {
-  let body: unknown;
-  try {
-    body = await apiFetch<unknown>(confirmPath, { method: 'POST', signal }, fetchImpl);
-  } catch (cause) {
-    if (signal?.aborted) throw cause;
-    return failure(cause, uploadKey);
-  }
-  const publicUrl = usablePublicUrl(body);
-  // 본문 모양이 다르면 결과를 모르는 것과 같다 — 다시 확정하면 같은 주소를 받는다
-  return publicUrl ? { ok: true, publicUrl } : failure(null, uploadKey);
+  const result = await confirmUploadAs(
+    confirmPath,
+    uploadKey,
+    { signal, failure, decode: (body) => usablePublicUrl(body) },
+    fetchImpl,
+  );
+  return result.ok ? { ok: true, publicUrl: result.value } : result;
 }
 
 /** 이미지 ③ 만 — 처음 확정과 "다시 확인"이 같이 쓴다. 취소(`signal`)만 그대로 던진다 */
