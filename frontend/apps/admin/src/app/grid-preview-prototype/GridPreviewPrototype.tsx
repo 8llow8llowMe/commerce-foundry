@@ -35,9 +35,13 @@ import {
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
   appendGroupBlock,
+  childKeysOf,
   createTopLevelBlock,
+  descendantCount,
+  findChildPath,
   isReferenceType,
   referenceIdOf,
+  removeBlock,
   reorderBlocks,
   toDocument,
   updateBlockSpan,
@@ -87,6 +91,7 @@ const IMAGE_NOT_UPLOADED = '이미지를 올린 뒤 추가해 주세요.';
 /** 업로드 전 한도 검사용 자리표시 자산 ID. 실제 자산 ID와 길이가 같아 문서 크기 계산이 같다 */
 const PLACEHOLDER_ASSET = '00000000-0000-0000-0000-000000000000';
 const LOCKED = '편집을 다시 시작할 수 있을 때 추가해 주세요.';
+const GROUP_GONE = '하위 블록을 더할 그룹이 없습니다.';
 const UPLOADING = '이미지를 올리는 중입니다. 다 올린 뒤 저장·조회·게시할 수 있습니다.';
 
 export function GridPreviewPrototype() {
@@ -171,9 +176,11 @@ export function GridDraftEditor({
   const [preview, setPreview] = useState<(typeof PRESETS)[number]>(PRESETS[0]);
   const [announcement, setAnnouncement] = useState('');
   const list = useRef<HTMLOListElement>(null);
+  const addArea = useRef<HTMLDivElement>(null);
   const draftActions = useRef<HTMLDivElement>(null);
   const hasMovedOverAnotherBlock = useRef(false);
-  const pendingFocus = useRef<{ key: string; control: MoveControl }>(null);
+  // 마지막 위쪽 블록을 지우면 `key`가 없고 블록 추가 버튼으로 간다
+  const pendingFocus = useRef<{ key: string | null; control: MoveControl }>(null);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
@@ -183,6 +190,10 @@ export function GridDraftEditor({
     const target = pendingFocus.current;
     if (!target) return;
     pendingFocus.current = null;
+    if (target.key === null) {
+      addArea.current?.querySelector('button')?.focus();
+      return;
+    }
     list.current
       ?.querySelector<HTMLButtonElement>(
         `[data-block-key="${target.key}"] [data-move-control="${target.control}"]`,
@@ -258,9 +269,10 @@ export function GridDraftEditor({
     editItems(() => next);
   }
 
+  /** 그룹은 키 경로로 찾는다. 이미지는 업로드가 끝날 때 더하므로 그 사이 앞 형제가 지워져도 같은 그룹에 넣는다 */
   function addGroupBlock(
     key: string,
-    path: readonly number[],
+    keyPath: readonly string[],
     type: AddableBlockType,
     referenceId?: string,
     check = false,
@@ -268,11 +280,46 @@ export function GridDraftEditor({
     if (addLocked(type, check)) return LOCKED;
     const error = addProblem(type, referenceId);
     if (error) return error;
+    const path = findChildPath(items, key, keyPath);
+    if (!path) return GROUP_GONE;
     const next = appendGroupBlock(items, key, path, type, referenceId);
     if (next === items || !fitsDraftAddLimits(toDocument(next, schemaVersion))) return ADD_LIMIT;
     if (check) return null;
     editItems(() => next);
     return null;
+  }
+
+  /**
+   * 위쪽 블록 삭제(FE-3). 끌기·편집 잠금 중에는 막는다. 업로드 중에도 지울 수 있고, 지운 블록 안에서 올리던 업로드는
+   * 칸이 사라지며 취소되고 결과를 버린다. 포커스는 다음 블록(없으면 이전 블록, 없으면 블록 추가)으로 옮긴다.
+   */
+  function deleteBlock(key: string) {
+    if (fieldsLocked) return;
+    const index = indexOf(key);
+    const item = items[index];
+    if (!item) return;
+    const near = items[index + 1] ?? items[index - 1];
+    pendingFocus.current = { key: near?.key ?? null, control: 'handle' };
+    const descendants = descendantCount(item.block);
+    editItems((current) => removeBlock(current, key));
+    setAnnouncement(
+      descendants > 0
+        ? `${index + 1}번째 블록을 하위 블록 ${descendants}개와 함께 삭제했습니다.`
+        : `${index + 1}번째 블록을 삭제했습니다.`,
+    );
+  }
+
+  /** 그룹 하위 블록 삭제. 그룹의 마지막 하위 블록은 버튼에서 막는다(서버는 빈 그룹을 거절한다) */
+  function deleteGroupBlock(
+    key: string,
+    groupLabel: string,
+    path: readonly number[],
+    position: number,
+  ) {
+    if (fieldsLocked) return false;
+    editItems((current) => removeBlock(current, key, path));
+    setAnnouncement(`${groupLabel}의 ${position}번째 하위 블록을 삭제했습니다.`);
+    return true;
   }
 
   function changeSpan(key: string, field: SpanField, span: number, path?: readonly number[]) {
@@ -301,30 +348,47 @@ export function GridDraftEditor({
     editItems((current) => updateReference(current, key, referenceId, path));
   }
 
+  /**
+   * 이미지 블록 편집은 하위 블록을 키 경로로 찾는다. 바꾸는 순간의 목록에서 위치를 다시 구하므로, 교체 업로드 중에
+   * 앞 형제를 지워도 다른 이미지에 들어가지 않는다. 그 블록이 지워졌으면 아무것도 바꾸지 않는다.
+   */
+  function editImage(
+    key: string,
+    keyPath: readonly string[] | undefined,
+    edit: (current: EditorBlock[], path: readonly number[]) => EditorBlock[],
+  ) {
+    editItems((current) => {
+      const path = findChildPath(current, key, keyPath);
+      return path ? edit(current, path) : current;
+    });
+  }
+
   // 확정이 끝난 자산은 끌기 중이어도 넣는다. 업로드 중에는 다른 요청이 시작되지 않아 편집이 잠겨 있지 않다
-  function changeImageAsset(key: string, assetId: string, path?: readonly number[]) {
+  function changeImageAsset(key: string, assetId: string, keyPath?: readonly string[]) {
     if (!isAssetId(assetId)) return;
-    editItems((current) => updateImageAsset(current, key, assetId, path));
+    editImage(key, keyPath, (current, path) => updateImageAsset(current, key, assetId, path));
   }
 
   function changeImageDecorative(
     key: string,
     decorative: boolean,
     alt?: ImageAlt,
-    path?: readonly number[],
+    keyPath?: readonly string[],
   ) {
     if (fieldsLocked) return;
-    editItems((current) => updateImageDecorative(current, key, decorative, alt, path));
+    editImage(key, keyPath, (current, path) =>
+      updateImageDecorative(current, key, decorative, alt, path),
+    );
   }
 
   function changeImageAlt(
     key: string,
     locale: ImageAltLocale,
     text: string,
-    path?: readonly number[],
+    keyPath?: readonly string[],
   ) {
     if (fieldsLocked) return;
-    editItems((current) => updateImageAlt(current, key, locale, text, path));
+    editImage(key, keyPath, (current, path) => updateImageAlt(current, key, locale, text, path));
   }
 
   function imageFields(
@@ -332,7 +396,7 @@ export function GridDraftEditor({
     key: string,
     label: string,
     block: ImageBlock,
-    path?: readonly number[],
+    keyPath?: readonly string[],
   ) {
     return (
       <PageImageBlockFields
@@ -341,9 +405,11 @@ export function GridDraftEditor({
         block={block}
         target={target}
         disabled={fieldsLocked}
-        onAssetChange={(assetId) => changeImageAsset(key, assetId, path)}
-        onDecorativeChange={(decorative, alt) => changeImageDecorative(key, decorative, alt, path)}
-        onAltChange={(locale, text) => changeImageAlt(key, locale, text, path)}
+        onAssetChange={(assetId) => changeImageAsset(key, assetId, keyPath)}
+        onDecorativeChange={(decorative, alt) =>
+          changeImageDecorative(key, decorative, alt, keyPath)
+        }
+        onAltChange={(locale, text) => changeImageAlt(key, locale, text, keyPath)}
       />
     );
   }
@@ -443,15 +509,17 @@ export function GridDraftEditor({
         ) : (
           <p className="text-sm text-muted-fg">초안에 블록이 없습니다.</p>
         )}
-        <AddBlockControls
-          editLocked={editLocked}
-          isDragging={isDragging}
-          allowSampleReferences={!publicationPageId}
-          fetchImpl={fetchImpl}
-          imageUpload={imageUpload}
-          onCheckImage={() => addBlock('image', PLACEHOLDER_ASSET, true)}
-          onAdd={addBlock}
-        />
+        <div ref={addArea}>
+          <AddBlockControls
+            editLocked={editLocked}
+            isDragging={isDragging}
+            allowSampleReferences={!publicationPageId}
+            fetchImpl={fetchImpl}
+            imageUpload={imageUpload}
+            onCheckImage={() => addBlock('image', PLACEHOLDER_ASSET, true)}
+            onAdd={addBlock}
+          />
+        </div>
         <DndContext
           id={dndId}
           sensors={sensors}
@@ -493,6 +561,8 @@ export function GridDraftEditor({
                     move(index, index + (direction === 'up' ? -1 : 1), direction)
                   }
                   onSpanChange={(field, span) => changeSpan(item.key, field, span)}
+                  deleteLocked={fieldsLocked}
+                  onDelete={() => deleteBlock(item.key)}
                 />
               ))}
             </ol>
@@ -501,8 +571,9 @@ export function GridDraftEditor({
         <p role="status" className="sr-only">
           {announcement}
         </p>
-        {items.map(({ key, label, block }) =>
-          block.type === 'text' ? (
+        {items.map((item) => {
+          const { key, label, block } = item;
+          return block.type === 'text' ? (
             <TextRunFields
               key={key}
               label={label}
@@ -516,13 +587,19 @@ export function GridDraftEditor({
               key={key}
               label={label}
               blocks={block.children}
+              childKeys={childKeysOf(item)}
               draftItems={items}
               draftVersion={view.kind === 'unopened' ? 0 : view.base.version}
               disabled={fieldsLocked}
               allowSampleReferences={!publicationPageId}
               fetchImpl={fetchImpl}
-              onAdd={(path, type, referenceId) => addGroupBlock(key, path, type, referenceId)}
-              onCheckImage={(path) => addGroupBlock(key, path, 'image', PLACEHOLDER_ASSET, true)}
+              onAdd={(keyPath, type, referenceId) => addGroupBlock(key, keyPath, type, referenceId)}
+              onCheckImage={(keyPath) =>
+                addGroupBlock(key, keyPath, 'image', PLACEHOLDER_ASSET, true)
+              }
+              onDelete={(path, groupLabel, position) =>
+                deleteGroupBlock(key, groupLabel, path, position)
+              }
               onSpanChange={(path, field, span) => changeSpan(key, field, span, path)}
               onTextChange={(path, index, text) => changeText(key, index, text, path)}
               onMarkChange={(path, index, mark, checked) =>
@@ -532,8 +609,8 @@ export function GridDraftEditor({
               imageUpload={imageUpload}
               renderImage={
                 imageUpload
-                  ? (path, childLabel, child) =>
-                      imageFields(imageUpload, key, childLabel, child, path)
+                  ? (keyPath, childLabel, child) =>
+                      imageFields(imageUpload, key, childLabel, child, keyPath)
                   : undefined
               }
             />
@@ -553,8 +630,8 @@ export function GridDraftEditor({
                 onChange={(referenceId) => changeReference(key, referenceId)}
               />
             </div>
-          ) : null,
-        )}
+          ) : null;
+        })}
       </section>
 
       <section className="min-w-0 space-y-3" hidden={view.kind === 'unopened'}>

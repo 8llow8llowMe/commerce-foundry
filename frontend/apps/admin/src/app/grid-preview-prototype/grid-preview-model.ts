@@ -54,10 +54,18 @@ export function referenceIdOf(block: ReferenceBlock): string {
 export type SchemaVersion = 1 | 2;
 export type PageDocument = { schemaVersion: SchemaVersion; blocks: Block[] };
 
+/**
+ * 그룹 하위 블록의 고정 키. `block.children`과 같은 모양의 나무이고 문서에는 쓰지 않는다.
+ * 위치(index)는 앞 형제를 지우면 바뀌므로, 끝날 때를 모르는 일(이미지 업로드 완료)과 React 키는 이 키로 대상을 찾는다.
+ */
+export type ChildKey = { key: string; children: readonly ChildKey[] };
+
 export type EditorBlock = {
   key: string;
   label: string;
   block: Block;
+  /** 하위 블록을 더하거나 지운 뒤에만 둔다. 없으면 위치로 만든 기본 키(`childKeysOf`)다 */
+  childKeys?: readonly ChildKey[];
 };
 
 const productId = '9007199254740993';
@@ -171,8 +179,14 @@ export function createTopLevelBlock(
   referenceId: string | undefined,
   sampleLabels: boolean,
 ): EditorBlock {
-  const count = items.filter(({ block }) => block.type === type).length;
-  return toEditorBlock(createBlock(type, referenceId), count + 1, sampleLabels);
+  // 블록을 지운 뒤에는 같은 유형의 개수와 번호가 어긋날 수 있다. 키(와 이름)가 겹치지 않는 번호를 고른다
+  let count = items.filter(({ block }) => block.type === type).length + 1;
+  const block = createBlock(type, referenceId);
+  let item = toEditorBlock(block, count, sampleLabels);
+  while (items.some(({ key }) => key === item.key)) {
+    item = toEditorBlock(block, ++count, sampleLabels);
+  }
+  return item;
 }
 
 /** `referenceId`는 상품·룩이면 참조 ID, 이미지면 확정한 자산 ID다 */
@@ -272,15 +286,131 @@ export function appendGroupBlock(
   if (childDepth > MAX_BLOCK_DEPTH || (type === 'group' && childDepth === MAX_BLOCK_DEPTH)) {
     return items;
   }
-  return updateBlock(
+  const child = createBlock(type, referenceId);
+  const next = updateBlock(
     items,
     key,
     (block) =>
-      block.type === 'group'
-        ? { ...block, children: [...block.children, createBlock(type, referenceId)] }
-        : block,
+      block.type === 'group' ? { ...block, children: [...block.children, child] } : block,
     path,
   );
+  return next === items
+    ? items
+    : withChildKeys(items, next, key, path, (siblings) => [
+        ...siblings,
+        { key: newChildKey(), children: defaultChildKeys(child) },
+      ]);
+}
+
+let childKeySeq = 0;
+
+/** 새로 더한 하위 블록의 키. 위치 기본 키(`c0`…)와 겹치지 않고 다시 쓰지 않는다 */
+function newChildKey(): string {
+  childKeySeq += 1;
+  return `n${childKeySeq}`;
+}
+
+function defaultChildKeys(block: Block): readonly ChildKey[] {
+  return block.type === 'group'
+    ? block.children.map((child, index) => ({
+        key: `c${index}`,
+        children: defaultChildKeys(child),
+      }))
+    : [];
+}
+
+/** 블록의 하위 키 나무. 아직 하위 구조를 바꾸지 않았으면 위치로 만든 기본 키다 */
+export function childKeysOf(item: EditorBlock): readonly ChildKey[] {
+  return item.childKeys ?? defaultChildKeys(item.block);
+}
+
+/** 키 경로를 지금 위치로 바꾼다. 그 사이에 지워졌으면 `null`. 위쪽 블록 자체는 빈 경로다 */
+export function findChildPath(
+  items: readonly EditorBlock[],
+  key: string,
+  keyPath: readonly string[] = [],
+): number[] | null {
+  const item = items.find((candidate) => candidate.key === key);
+  if (!item) return null;
+  const path: number[] = [];
+  let siblings = childKeysOf(item);
+  for (const childKey of keyPath) {
+    const index = siblings.findIndex((node) => node.key === childKey);
+    if (index < 0) return null;
+    path.push(index);
+    siblings = siblings[index]!.children;
+  }
+  return path;
+}
+
+/**
+ * 구조를 바꾼 목록(`next`)에 `groupPath` 그룹의 하위 키 목록을 맞춘다. 키는 바꾸기 전 목록(`before`)에서 읽으므로,
+ * 처음 바꿀 때는 그때까지 화면이 쓰던 위치 기본 키가 그대로 고정된다.
+ */
+function withChildKeys(
+  before: readonly EditorBlock[],
+  next: EditorBlock[],
+  key: string,
+  groupPath: readonly number[],
+  edit: (siblings: readonly ChildKey[]) => readonly ChildKey[],
+): EditorBlock[] {
+  function visit(tree: readonly ChildKey[], depth: number): readonly ChildKey[] {
+    if (depth === groupPath.length) return edit(tree);
+    const index = groupPath[depth]!;
+    const node = tree[index];
+    if (!node) return tree;
+    const next = [...tree];
+    next[index] = { ...node, children: visit(node.children, depth + 1) };
+    return next;
+  }
+  const original = before.find((item) => item.key === key);
+  if (!original) return next;
+  const childKeys = visit(childKeysOf(original), 0);
+  return next.map((item) => (item.key === key ? { ...item, childKeys } : item));
+}
+
+function countBlocks(blocks: readonly Block[]): number {
+  return blocks.reduce(
+    (total, block) => total + 1 + (block.type === 'group' ? countBlocks(block.children) : 0),
+    0,
+  );
+}
+
+/** 블록을 지우면 함께 사라지는 하위 블록 수(중첩 포함) */
+export function descendantCount(block: Block): number {
+  return block.type === 'group' ? countBlocks(block.children) : 0;
+}
+
+/**
+ * 블록 삭제(FE-3). 빈 경로면 위쪽 블록을, 아니면 그 위치의 하위 블록을 지운다. 그룹을 지우면 하위 블록도 함께 사라진다.
+ * 서버는 빈 루트 배열은 받지만 빈 그룹은 거절하므로(`backend/docs/page-document-guide.md` 문서 스키마 1),
+ * 그룹의 마지막 하위 블록은 지우지 않고 그대로 돌려준다(편집기는 삭제 버튼에서 미리 막고 이유를 보인다).
+ */
+export function removeBlock(
+  items: EditorBlock[],
+  key: string,
+  path: readonly number[] = [],
+): EditorBlock[] {
+  if (path.length === 0) {
+    const next = items.filter((item) => item.key !== key);
+    return next.length === items.length ? items : next;
+  }
+  const groupPath = path.slice(0, -1);
+  const index = path.at(-1)!;
+  const next = updateBlock(
+    items,
+    key,
+    (block) =>
+      block.type === 'group' && block.children.length > 1 && index < block.children.length
+        ? { ...block, children: block.children.filter((_, position) => position !== index) }
+        : block,
+    groupPath,
+  );
+  return next === items
+    ? items
+    : withChildKeys(items, next, key, groupPath, (siblings) =>
+        siblings.filter((_, position) => position !== index),
+      );
 }
 
 function updateBlock(

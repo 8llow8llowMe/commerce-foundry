@@ -2,7 +2,7 @@ import { Button, cx } from '@cf/ui';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useId } from 'react';
-import { BlockSpanFields } from '@/app/grid-preview-prototype/GridBlockFields';
+import { BlockSpanFields, DeleteBlockButton } from '@/app/grid-preview-prototype/GridBlockFields';
 import type { EditorBlock, SpanField } from '@/app/grid-preview-prototype/grid-preview-model';
 
 type Direction = 'up' | 'down';
@@ -16,6 +16,9 @@ type SortableBlockRowProps = {
   spanLocked: boolean;
   onMove: (direction: Direction) => void;
   onSpanChange: (field: SpanField, value: number) => void;
+  /** 끌기·편집 잠금 중에는 막는다(칸 수와 같은 잠금) */
+  deleteLocked: boolean;
+  onDelete: () => void;
 };
 
 const MOVE_BUTTON = 'h-11! w-11 rounded-none! px-0!';
@@ -28,6 +31,8 @@ export function SortableBlockRow({
   spanLocked,
   onMove,
   onSpanChange,
+  deleteLocked,
+  onDelete,
 }: SortableBlockRowProps) {
   const positionId = useId();
   const {
@@ -101,6 +106,12 @@ export function SortableBlockRow({
         descriptionId={positionId}
         disabled={spanLocked}
         onSpanChange={onSpanChange}
+      />
+      <DeleteBlockButton
+        label={item.label}
+        block={item.block}
+        disabled={deleteLocked}
+        onDelete={onDelete}
       />
     </li>
   );
