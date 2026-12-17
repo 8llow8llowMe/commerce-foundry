@@ -5,12 +5,17 @@ import com.commercefoundry.domainlayer.campaign.application.port.out.CampaignCon
 import com.commercefoundry.domainlayer.campaign.application.port.out.CartAbandonmentEligibilityQueryPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
+import com.commercefoundry.domainlayer.campaign.domain.model.QuietHours;
+import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
+import com.commercefoundry.global.properties.MarketingDeliveryProperties.FrequencyCap;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,6 +25,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 @RequiredArgsConstructor
 public class MarketingDeliveryProcessor {
+
+    static final String QUIET_HOURS = "MARKETING_DELIVERY_QUIET_HOURS";
+    static final String FREQUENCY_CAPPED = "MARKETING_DELIVERY_FREQUENCY_CAPPED";
 
     private final MarketingDeliveryRepositoryPort marketingDeliveryRepositoryPort;
     private final CampaignConsentQueryPort campaignConsentQueryPort;
@@ -66,10 +74,36 @@ public class MarketingDeliveryProcessor {
             MarketingDelivery.schedule(snowflakeIdGenerator.generateId(), command.scenario(), command.memberId(), command.subjectKey(), scheduledAt));
     }
 
-    /** 같은 회원이 {@code since} 이후(포함) 채널 호출을 시작한 예약 수 — 회원별 발송 빈도 제한 (#230). 시나리오와 무관하다. */
-    @Transactional(readOnly = true)
-    public long channelAttemptsSince(long memberId, Instant since) {
-        return marketingDeliveryRepositoryPort.countChannelAttemptsSince(memberId, since);
+    /**
+     * 회원의 빈도 판정과 선점을 함께 커밋한다. 락과 집계는 별도 SQL 문이라 대기가 끝난 뒤 직전 선점이 보인다.
+     * 체크포인트는 워커 메모리만 확인하며 동의 · 장바구니 조회와 채널 호출은 이 트랜잭션 밖에서 한다.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW, isolation = Isolation.READ_COMMITTED, timeout = 8)
+    public ChannelAttempt claimCappedChannelAttempt(MarketingDelivery delivery, FrequencyCap cap, QuietHours quietHours, Clock clock, Runnable checkpoint) {
+        if (!marketingDeliveryRepositoryPort.lockMemberForFrequencyCap(delivery.id())) {
+            throw new JobExecutionException("MARKETING_DELIVERY_NOT_FOUND", false);
+        }
+        MarketingDelivery current = marketingDeliveryRepositoryPort.findById(delivery.id())
+            .orElseThrow(() -> new JobExecutionException("MARKETING_DELIVERY_NOT_FOUND", false));
+        if (current.status().finished()) {
+            return new ChannelAttempt(current, false);
+        }
+        checkpoint.run();
+        Instant decisionAt = clock.instant();
+        requireOutsideQuietHours(quietHours, decisionAt);
+        if (marketingDeliveryRepositoryPort.countChannelAttemptsSince(delivery.memberId(), decisionAt.minus(cap.window())) >= cap.maxCount()) {
+            throw new JobExecutionException(FREQUENCY_CAPPED, true);
+        }
+        return new ChannelAttempt(marketingDeliveryRepositoryPort.update(delivery.beginChannelAttempt(decisionAt)), true);
+    }
+
+    static void requireOutsideQuietHours(QuietHours quietHours, Instant now) {
+        if (quietHours.contains(now)) {
+            throw new JobExecutionException(QUIET_HOURS, true);
+        }
+    }
+
+    record ChannelAttempt(MarketingDelivery delivery, boolean claimed) {
     }
 
     /** 끝 상태를 저장한다. 다른 실행이 먼저 끝냈으면 낙관적 락 예외로 롤백된다(다시 실행하면 끝난 예약이라 아무것도 하지 않는다). */

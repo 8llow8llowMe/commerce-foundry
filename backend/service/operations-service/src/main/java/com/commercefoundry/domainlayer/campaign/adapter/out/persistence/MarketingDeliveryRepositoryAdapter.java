@@ -10,6 +10,8 @@ import java.time.Instant;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Component
 @RequiredArgsConstructor
@@ -41,6 +43,12 @@ public class MarketingDeliveryRepositoryAdapter implements MarketingDeliveryRepo
             throw new IllegalArgumentException("저장하지 않은 발송 예약입니다. deliveryId=" + delivery.id());
         }
         return repository.saveAndFlush(new MarketingDeliveryEntity(delivery)).toDomain();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean lockMemberForFrequencyCap(long deliveryId) {
+        return !repository.lockMemberForFrequencyCap(deliveryId).isEmpty();
     }
 
     @Override
