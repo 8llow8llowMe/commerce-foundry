@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import { en } from '@/lib/i18n/dictionaries/en';
+import { ko } from '@/lib/i18n/dictionaries/ko';
 import { PageDocumentImage } from './PageDocumentImage';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -26,10 +27,10 @@ afterEach(() => {
   container.remove();
 });
 
-function render(src: string, alt: string | null, eager = false) {
+function render(src: string, alt: string | null, eager = false, locale: 'ko' | 'en' = 'en') {
   act(() =>
     root.render(
-      <LocaleProvider locale="en" prefix="/en" dict={en}>
+      <LocaleProvider locale={locale} prefix={`/${locale}`} dict={locale === 'ko' ? ko : en}>
         <PageDocumentImage src={src} alt={alt} eager={eager} />
       </LocaleProvider>,
     ),
@@ -58,6 +59,14 @@ describe('PageDocumentImage', () => {
     expect(status?.textContent).toBe(`Synthetic linen jacket${en.pageDocument.imageUnavailable}`);
     expect(status?.getAttribute('tabindex')).toBe('0');
     expect(container.firstElementChild?.getAttribute('data-page-image')).toBe('unavailable');
+  });
+
+  it('국문 화면에서는 국문 실패 안내를 쓴다', () => {
+    render(SRC, '합성 린넨 재킷', false, 'ko');
+    fail();
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      `합성 린넨 재킷${ko.pageDocument.imageUnavailable}`,
+    );
   });
 
   it('장식 이미지를 읽지 못하면 문구 없이 빈 칸을 남긴다', () => {

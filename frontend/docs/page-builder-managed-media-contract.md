@@ -14,14 +14,14 @@
 > 익명 공개 경로는 `GET /api/v1/pages/{slug}/assets/{assetId}`이며 현재 게시본이 참조하는 이미지만 바이트로 준다. 성공은 `Cache-Control: public, max-age=300`·`nosniff`·`sandbox`,
 > 오류(400 `PAGE_DOCUMENT_101`, 404 `003`, 503 `030`, 포화만 `Retry-After: 1`)는 `Accept: image/*`에도 `no-store` JSON 봉투다. 이미지 요청에는 Bearer 토큰을 싣지 않는다 — 일반 BFF 프록시는 로그인 사용자 요청에 토큰을 붙이지만 스토어프론트 BFF 는 이 경로를 전용 핸들러로 토큰 없이 중계한다
 > ([익명 게시 이미지 조회](../../backend/docs/page-document-guide.md#익명-게시-이미지-조회)).
-> 쓰기 게이트는 운영 DDL 적용 뒤 운영자가 연다. 어드민·스토어프론트의 스키마 2 읽기와 편집 화면은 후속이다.
+> 쓰기 게이트는 운영 DDL 적용 뒤 운영자가 연다. 스토어프론트는 스키마 2 이미지 블록을 읽어 그린다([공개 렌더러](page-builder-public-renderer.md)). 어드민의 스키마 2 읽기와 편집 화면은 후속이다.
 
 ## 확인한 현재 계약
 
 | 경계 | 현행 동작과 근거 |
 | --- | --- |
 | 페이지 원문 | 스키마 1은 `group`, `text`, `product`, `look`의 정확한 필드 집합만 저장한다. 상품·룩은 문자열 ID로 참조하며, 직접 이미지·영상 타입이나 임의 URL 필드는 저장 검증에서 거절한다. 저장은 버전을 추가하고 현재 게시본 조회는 마지막으로 게시한 원문을 읽는다. 게시 이력 복원은 대상이 최신 초안과 같으면 기존 초안을 반환하고, 다르면 새 초안을 만든다. 공개본은 명시적으로 재게시해야 전환된다. [문서 스키마 1](../../backend/docs/page-document-guide.md#문서-스키마-1) · [게시 이력과 초안 복원](../../backend/docs/page-document-guide.md#관리자-게시-이력과-초안-복원) |
-| 편집·공개 렌더러 | #1396은 관리자 초안 생성, 지원 블록 편집, 데스크톱·모바일 저장과 재조회, 게시 전 미노출, 익명 국·영문 공개 및 권한 실패를 합성 두 앱으로 검증했다. 고객 렌더러는 문서 배열 순서와 12열 배치를 사용하고 상품·룩을 공개 카탈로그에서 읽는다. 현재 파서는 스키마 1만 처리한다. [#1396](https://github.com/8llow8llowMe/commerce-foundry/pull/1396) · [브라우저 시험](../browser-tests/page-builder-operator-publish-workflow.test.mjs) · [공개 렌더러](page-builder-public-renderer.md) |
+| 편집·공개 렌더러 | #1396은 관리자 초안 생성, 지원 블록 편집, 데스크톱·모바일 저장과 재조회, 게시 전 미노출, 익명 국·영문 공개 및 권한 실패를 합성 두 앱으로 검증했다. 고객 렌더러는 문서 배열 순서와 12열 배치를 사용하고 상품·룩을 공개 카탈로그에서 읽는다. 고객 렌더러 파서는 스키마 1·2를 처리하고 이미지 블록은 스키마 2에서만 읽는다. [#1396](https://github.com/8llow8llowMe/commerce-foundry/pull/1396) · [브라우저 시험](../browser-tests/page-builder-operator-publish-workflow.test.mjs) · [공개 렌더러](page-builder-public-renderer.md) |
 | 전시 업로드 | #508·#796의 `CATALOG_MANAGE` 호출자는 업로드를 발급받아 서명된 PUT을 수행한 뒤 같은 사용자로 확정한다. JPEG·PNG·WebP 최대 10 MiB, MP4 최대 100 MiB에 대해 크기, 파일 시그니처와 ETag 등을 검증한다. 확정은 `products/media/...`에 익명 읽기가 가능한 사본을 만들고 `publicUrl`을 반환한다. 이 응답은 페이지 게시 여부와 무관하며 공개 사본은 최대 1년 동안 immutable 캐시된다. [업로드와 검증](../../backend/docs/display-media-upload-guide.md#소유권과-검증) · [공개 키](../../backend/docs/display-media-upload-guide.md#공개-키) |
 | 적용 가능한 선례 | 스토어 브랜드 이미지는 비공개 바이트, 관리자 미리보기, 현재 게시본에 연결된 자산만의 공개 조회를 각각 둔다. 페이지의 사용 권한과 캐시 정책은 별도로 결정할 수 있다. [브랜드 이미지 계약](../../backend/docs/store-brand-assets-guide.md) |
 

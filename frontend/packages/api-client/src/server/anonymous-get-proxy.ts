@@ -85,6 +85,8 @@ export function createAnonymousGetProxyHandler(
     }
     const response = relay(upstream, []);
     response.headers.set('cache-control', NO_STORE);
+    // 게이트웨이 · LB 가 HTML 오류 페이지를 줘도 같은 출처에서 내용 추측으로 해석되지 않게 한다
+    response.headers.set('x-content-type-options', 'nosniff');
     return response;
   };
 }

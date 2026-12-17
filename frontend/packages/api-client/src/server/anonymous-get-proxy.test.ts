@@ -136,6 +136,7 @@ describe('createAnonymousGetProxyHandler', () => {
       expect(res.status).toBe(status);
       expect(res.headers.get('cache-control')).toBe('no-store');
       expect(res.headers.get('retry-after')).toBe(retryAfter);
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
       expect(await res.json()).toMatchObject({ dataHeader: { resultCode: code } });
     },
   );
