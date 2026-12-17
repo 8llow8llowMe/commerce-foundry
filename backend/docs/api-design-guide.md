@@ -1928,7 +1928,8 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   정리 방법(`action`, metadata)은 `CANCEL_ORDER`(취소 완료) · `RESUME_ORDER`(취소 요청 → 결제 완료) · `KEEP_ORDER`(그대로) — 셋은 이 취소의 수량을 재고로 되돌린다 —
   과 `CLOSE_WITHOUT_RESTOCK`(출고된 주문, 재고 복원 없이 `COMPLETED`)이다. `notices` 는 `RETRIEVE_SHIPPED_GOODS` · `REMAINING_QUANTITY_SHIPS` · `OTHER_UNSETTLED_CANCELLATION` 이다.
   `refundCheck` 는 저장된 값만 본 돈 대조(결제 총액 `paid`, 기록된 환불 합 `settledRefund`, 주문서 총액 − 남은 수량 금액 `expectedSettledRefund`, 셋 다 `MoneyItem` · 계산할 수
-  없으면 null)이고 `matched` 가 false 면 `REFUND_TOTAL_MISMATCH` 다. 미리보기는 표시용이다 — 실행이 같은 판정을 다시 한다.
+  없으면 null)이다. `blocker` 가 `REFUND_TOTAL_MISMATCH` 면 `matched` 는 false 지만 반대는 성립하지 않는다 — 다른 이유로 먼저 막혔거나 계산할 수 없어도
+  false 다. 막힌 이유는 `blocker` 로만 판단한다. 미리보기는 표시용이다 — 실행이 같은 판정을 다시 한다.
   실행은 한 커밋에서 클레임 · 누적 결정 이력(`ORDER_SETTLEMENT`) · 주문 이력(주문이 바뀌면 `ADMIN` · 사유)을 남기고, 재고를 되돌리는 정리면 커밋 뒤 다시 시도와 같은 재고 복원을
   잇는다(복원이 끊겨도 200 — 클레임은 `REFUNDED` + lease 로 남아 스케줄러가 잇는다). 헤더 멱등 키는 없다 — 같은 화면으로 다시 보내면 409 `ORDER_037` 이다.
   감사 `CLAIM_ORDER_SETTLEMENT_VIEW`(미리보기) · `CLAIM_ORDER_SETTLE`(실행), 둘 다 성공 · 실패이고 사유 원문 · 판정 결과는 넣지 않는다.

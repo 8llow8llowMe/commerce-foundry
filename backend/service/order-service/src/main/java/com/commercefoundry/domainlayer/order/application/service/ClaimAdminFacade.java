@@ -238,18 +238,22 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
         }
     }
 
-    /** 주문 정리 미리보기(tx, 읽기 전용 · 잠금 없음) — 원격 호출 없음 (#695 PR-3). 돈 대조 금액을 보는 조회라 실패도 감사에 남긴다. */
+    /**
+     * 주문 정리 미리보기(tx, 읽기 전용 · 잠금 없음) — 원격 호출 없음 (#695 PR-3). 돈 대조 금액을 보는 조회라 실패도 감사에 남긴다. 응답 변환까지 끝난 뒤에만
+     * 성공으로 남긴다 — 변환이 실패한 500 이 금액을 본 성공 열람으로 기록되지 않게 한다.
+     */
     @Override
     public ClaimOrderSettlementPreviewResponse previewOrderSettlement(long claimId, long adminId) {
-        ClaimOrderSettlementPreviewInfo preview;
+        ClaimOrderSettlementPreviewResponse response;
         try {
-            preview = orderSettlementProcessor.preview(claimId);
+            ClaimOrderSettlementPreviewInfo preview = orderSettlementProcessor.preview(claimId);
+            response = presenter.toOrderSettlementPreviewResponse(preview);
         } catch (RuntimeException exception) {
             audit.orderSettlementViewed(adminId, claimId, false);
             throw exception;
         }
         audit.orderSettlementViewed(adminId, claimId, true);
-        return presenter.toOrderSettlementPreviewResponse(preview);
+        return response;
     }
 
     /**

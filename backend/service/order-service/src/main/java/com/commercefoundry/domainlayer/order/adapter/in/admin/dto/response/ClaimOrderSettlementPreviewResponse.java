@@ -21,7 +21,8 @@ public record ClaimOrderSettlementPreviewResponse(
     long version,
 
     @Schema(description = "서버가 판정한 정리 방법 — CANCEL_ORDER(주문 취소 완료) · RESUME_ORDER(결제 완료로 복귀) · KEEP_ORDER(주문 상태 유지) · "
-        + "CLOSE_WITHOUT_RESTOCK(출고된 주문, 재고 복원 없이 종결). 실행 요청의 expectedAction 으로 code 를 그대로 보낸다. 데이터 이유로 막혔으면 null", nullable = true)
+        + "CLOSE_WITHOUT_RESTOCK(출고된 주문, 재고 복원 없이 종결). 실행 요청의 expectedAction 으로 code 를 그대로 보낸다. 판정이 정리 방법을 정하지 못했으면 null(blocker 가 FEATURE_OFF 여도, 주문이 없어도 "
+        + "그럴 수 있다)", nullable = true)
     CodeNameDescriptionMetadata action,
 
     @Schema(description = "지금 정리할 수 없는 이유 — FEATURE_OFF(기능 꺼짐, 실행 503 ORDER_077) · NOT_TARGET(정리 대상 아님, 409 ORDER_041) · "
@@ -59,7 +60,8 @@ public record ClaimOrderSettlementPreviewResponse(
         @Schema(description = "주문서 총액 − 남은 수량 금액 — 기록된 환불 합이 이 값이어야 한다. 수량이 맞지 않으면 null", nullable = true)
         MoneyItem expectedSettledRefund,
 
-        @Schema(description = "결제 기록 · 통화 · 금액이 모두 맞는가")
+        @Schema(description = "결제 기록 · 통화 · 금액이 모두 맞는가. blocker 가 REFUND_TOTAL_MISMATCH 면 false 지만 반대는 성립하지 않는다 — 다른 이유로 먼저 "
+            + "막혔거나 계산할 수 없어도 false 다. 막힌 이유는 blocker 로 판단한다")
         boolean matched
     ) {
     }

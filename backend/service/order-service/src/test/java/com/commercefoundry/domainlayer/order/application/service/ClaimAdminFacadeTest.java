@@ -671,7 +671,8 @@ class ClaimAdminFacadeTest {
     }
 
     @Test
-    @DisplayName("주문 정리 — 커밋 뒤 단계의 기록 미확정(503 ORDER_036)만 그대로 전달한다. 정리는 이미 커밋돼 성공 감사는 남아 있다 (#695 PR-3)")
+    @DisplayName("주문 정리 — (방어) 커밋 뒤 단계의 기록 미확정(503 ORDER_036)만 그대로 전달한다. REFUNDED 는 실제로 환불 기록 단계를 지나지 않는다. "
+        + "정리는 이미 커밋돼 성공 감사는 남아 있다 (#695 PR-3)")
     void settleOrderPropagatesOnlyUnrecordedRefund() {
         settles(Claim.Status.REFUNDED);
         OrderException unrecorded = new OrderException(OrderErrorCode.CANCELLATION_REFUND_RECORDING_UNAVAILABLE);

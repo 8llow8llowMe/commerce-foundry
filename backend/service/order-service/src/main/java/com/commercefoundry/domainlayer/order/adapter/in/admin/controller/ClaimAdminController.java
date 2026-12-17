@@ -211,8 +211,8 @@ public class ClaimAdminController {
         + "action.code 그대로다. CANCEL_ORDER(취소 완료) · RESUME_ORDER(결제 완료로 복귀) · KEEP_ORDER(그대로)는 같은 처리에서 재고 복원을 이어 status 가 COMPLETED · "
         + "RESTORATION_FAILED · REFUNDED(복원 미확인, 자동 처리 중) 중 하나이고, CLOSE_WITHOUT_RESTOCK(출고된 주문)은 재고 복원 없이 COMPLETED 다. "
         + "버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) 409(ORDER_037), 정리 대상이 아님 409(ORDER_041), 정리 방법을 정할 수 없음 · 다른 취소 진행 중 409(ORDER_074), "
-        + "환불 합계 불일치 409(ORDER_075), 정리 방법 · 주문 상태가 미리보기와 다름 409(ORDER_076 — 미리보기를 다시 본다), 자동 처리 꺼짐 503(ORDER_040), "
-        + "주문 정리 꺼짐 503(ORDER_077), 없는 접수 404(ORDER_032), 본문 검증 400(expectedVersion ORDER_169 · expectedOrderStatus ORDER_176 · "
+        + "환불 합계 불일치 409(ORDER_075), 정리 방법 · 주문 상태가 미리보기와 다름 409(ORDER_076 — 미리보기를 다시 본다), 재시도 스케줄러(자동 처리) 꺼짐 503(ORDER_040), "
+        + "주문 정리 꺼짐 · 운영 DDL 미적용 503(ORDER_077), 없는 접수 404(ORDER_032), 본문 검증 400(expectedVersion ORDER_169 · expectedOrderStatus ORDER_176 · "
         + "expectedAction ORDER_177 · 사유 ORDER_170 · 148 · 151), 양수가 아닌 아이디 400(ORDER_166).")
     @PreAuthorize(AdminAuthority.SETTLEMENT_MANAGE)
     @AdminAudited(action = "CLAIM_ORDER_SETTLE")
