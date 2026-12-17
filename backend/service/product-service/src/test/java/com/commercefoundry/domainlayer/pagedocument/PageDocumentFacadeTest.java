@@ -52,10 +52,12 @@ class PageDocumentFacadeTest {
     private static final UUID ASSET = UUID.fromString("0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64");
     private static final UUID OTHER_ASSET = UUID.fromString("9a1f2e3d-4c5b-4a69-8877-665544332211");
     private static final Set<UUID> BOTH_ASSETS = Set.of(ASSET, OTHER_ASSET);
-    private static final String V1 = "{\"schemaVersion\":1,\"blocks\":[]}";
+    private static final String ALT = "\"alt\":{\"ko\":\"겨울 생활한복 앞모습\",\"en\":\"Front view of a winter hanbok\"}";
+    private static final String V1 ="{\"schemaVersion\":1,\"blocks\":[]}";
     private static final String V2_EMPTY = "{\"schemaVersion\":2,\"blocks\":[]}";
+    // 장식 이미지와 국 · 영문 대체 텍스트를 가진 의미 있는 이미지를 함께 담는다
     private static final String V2_IMAGES = "{\"schemaVersion\":2,\"blocks\":[" + image(ASSET) + ","
-        + "{\"type\":\"group\",\"desktopSpan\":12,\"mobileSpan\":12,\"children\":[" + image(OTHER_ASSET) + "]}]}";
+        + "{\"type\":\"group\",\"desktopSpan\":12,\"mobileSpan\":12,\"children\":[" + meaningfulImage(OTHER_ASSET) + "]}]}";
 
     @Mock
     private PageDocumentRepositoryPort repository;
@@ -143,6 +145,23 @@ class PageDocumentFacadeTest {
         failsWith(() -> facade.append(SLUG.value(), 1, "제목", V2_IMAGES, ACTOR), Reason.NOT_FOUND);
         then(repository).should(never()).findImageAssetIds(anyLong(), any());
         assertNoWrites();
+    }
+
+    @Test
+    void restoringASchemaTwoPublicationKeepsAltTextAsStoredAndClosedSchemaTwoStillRejectsIt() {
+        given(repository.findByIdForUpdate(PAGE_ID)).willReturn(Optional.of(new Page(PAGE_ID, SLUG, 2)));
+        given(repository.findPublication(PAGE_ID, 1)).willReturn(Optional.of(publication(1)));
+        given(repository.findVersion(PAGE_ID, 1)).willReturn(Optional.of(version(1, 2, V2_IMAGES)));
+        failsWith(() -> facade(false).restorePublication(PAGE_ID, 1, 2, ACTOR), Reason.SCHEMA_VERSION);
+        assertNoWrites();
+
+        given(repository.findImageAssetIds(PAGE_ID, BOTH_ASSETS)).willReturn(BOTH_ASSETS);
+        var restored = facade(true).restorePublication(PAGE_ID, 1, 2, ACTOR).version();
+        assertThat(restored.version()).isEqualTo(3);
+        assertThat(restored.schemaVersion()).isEqualTo(2);
+        assertThat(restored.authoredBy()).isEqualTo(ACTOR);
+        // 복원은 게시본 원문을 그대로 새 초안으로 쓴다 — 대체 텍스트를 다시 직렬화하거나 다듬지 않는다
+        assertThat(restored.documentJson()).isEqualTo(V2_IMAGES).contains(ALT);
     }
 
     @Test
@@ -246,6 +265,10 @@ class PageDocumentFacadeTest {
 
     private static String image(UUID assetId) {
         return "{\"type\":\"image\",\"desktopSpan\":6,\"mobileSpan\":12,\"assetId\":\"" + assetId + "\",\"decorative\":true}";
+    }
+
+    private static String meaningfulImage(UUID assetId) {
+        return "{\"type\":\"image\",\"desktopSpan\":6,\"mobileSpan\":12,\"assetId\":\"" + assetId + "\",\"decorative\":false," + ALT + "}";
     }
 
     private static void failsWith(Runnable action, Reason reason) {

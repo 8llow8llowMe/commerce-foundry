@@ -194,7 +194,9 @@ class PageDocumentAdminFlowTest {
 
     @Test
     void readsStoredLegacyPublicationEvenWhenRestorationRejectsItsSchema() throws Exception {
-        String stored = " {\"schemaVersion\":2,\"blocks\":[]}\n";
+        // 국 · 영문 대체 텍스트를 가진 이미지가 있어도 조회는 원문 그대로이고, 닫힌 쓰기 게이트는 복원을 블록 검사 전에 105 로 거절한다
+        String stored = " {\"schemaVersion\":2,\"blocks\":[{\"type\":\"image\",\"desktopSpan\":12,\"mobileSpan\":12,"
+            + "\"assetId\":\"0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64\",\"decorative\":false,\"alt\":{\"ko\":\"한복 앞모습\",\"en\":\"Hanbok front\"}}]}\n";
         long pageId = 9007199254741011L;
         // 현행 초안 쓰기 규칙으로 만들 수 없는 저장 버전과 게시 기록을 재현한다.
         jdbc.update("insert into product.page_document (id, slug, latest_version) values (?, ?, 1)", pageId, "sample");

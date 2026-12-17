@@ -114,10 +114,107 @@ class PageDocumentDomainTest {
     }
 
     @Test
-    void schemaTwoImageRequiresExactlyItsFieldsAndOnlyDecorativeTrue() {
+    void schemaTwoAcceptsMeaningfulImagesWithKoreanAndEnglishAltBesideDecorativeOnes() {
+        String json = documentV2(image(ASSET) + "," + group(meaningful(OTHER_ASSET, "\"ko\":\"겨울 생활한복 앞모습\",\"en\":\"Front view of a winter hanbok\"")));
+        var draft = PageDraft.parse("이미지 Page", json, true);
+        assertThat(draft.schemaVersion()).isEqualTo(2);
+        // 원문을 그대로 저장한다 — 대체 텍스트도 다시 직렬화하지 않는다
+        assertThat(draft.documentJson()).isEqualTo(json);
+        assertThat(draft.assetIds()).containsExactlyInAnyOrder(UUID.fromString(ASSET), UUID.fromString(OTHER_ASSET));
+
+        // 키 순서는 자유이고, 안쪽 공백과 다국어 · 보조 평면 문자 · 꺾쇠가 아닌 기호는 받는다
+        for (String alt : new String[] {
+            "\"en\":\"Hanbok\",\"ko\":\"한복\"",
+            "\"ko\":\"앞 모습\\u3000뒷 모습\",\"en\":\"a & b \\\"quoted\\\"\"",
+            "\"ko\":\"日本語・中文 😀\",\"en\":\"Ünïcödé — façade\"",
+            "\"ko\":\"가\",\"en\":\"A\""
+        }) {
+            assertThat(PageDraft.parse("Example", documentV2(meaningful(ASSET, alt)), true).assetIds()).containsExactly(UUID.fromString(ASSET));
+        }
+    }
+
+    @Test
+    void altTextAllowsOneToOneHundredSixtyUtf16UnitsInEachLanguage() {
+        for (String max : new String[] {"가".repeat(160), "a".repeat(160), "😀".repeat(80)}) {
+            assertThat(PageDraft.parse("Example", documentV2(meaningful(ASSET, alt(max, "en"))), true).schemaVersion()).isEqualTo(2);
+            assertThat(PageDraft.parse("Example", documentV2(meaningful(ASSET, alt("국문", max))), true).schemaVersion()).isEqualTo(2);
+        }
+        for (String over : new String[] {"가".repeat(161), "a".repeat(161), "😀".repeat(80) + "a"}) {
+            failsWith(() -> PageDraft.parse("Example", documentV2(meaningful(ASSET, alt(over, "en"))), true), Reason.DOCUMENT_STRUCTURE);
+            failsWith(() -> PageDraft.parse("Example", documentV2(meaningful(ASSET, alt("국문", over))), true), Reason.DOCUMENT_STRUCTURE);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "",
+        " ",
+        "   ",
+        "\\u3000",
+        "\\u00A0",
+        " 앞 공백",
+        "뒤 공백 ",
+        "\\u3000전각 공백",
+        "줄 바꿈 없는 공백\\u00A0",
+        "줄\\n바꿈",
+        "\\t탭",
+        "<script>",
+        "\\u003cb\\u003e",
+        "a > b",
+        "\\u202E뒤집기",
+        "보이지 않는\\u200B문자",
+        "\\uD800",
+        "끝\\u0000"
+    })
+    void altTextRejectsBlankPaddedAndUnsafeValuesInEitherLanguage(String value) {
+        failsWith(() -> PageDraft.parse("Example", documentV2(meaningful(ASSET, alt(value, "en"))), true), Reason.DOCUMENT_STRUCTURE);
+        failsWith(() -> PageDraft.parse("Example", documentV2(meaningful(ASSET, alt("국문", value))), true), Reason.DOCUMENT_STRUCTURE);
+    }
+
+    @Test
+    void imageAcceptsOnlyDecorativeWithoutAltOrMeaningfulWithBothLanguages() {
+        String asset = "\"assetId\":\"" + ASSET + "\"";
+        String bilingual = "\"alt\":{\"ko\":\"설명\",\"en\":\"Description\"}";
+        for (String invalid : new String[] {
+            // 장식 여부는 명시해야 하고, 장식 이미지는 대체 텍스트를 두지 않는다
+            block("image", asset + "," + bilingual),
+            block("image", asset + ",\"decorative\":true," + bilingual),
+            block("image", asset + ",\"decorative\":true,\"alt\":null"),
+            block("image", asset + ",\"decorative\":true,\"alt\":{}"),
+            // 의미 있는 이미지는 국문 · 영문 대체 텍스트 객체가 반드시 있어야 한다
+            block("image", asset + ",\"decorative\":false"),
+            block("image", asset + ",\"decorative\":false,\"alt\":null"),
+            block("image", asset + ",\"decorative\":false,\"alt\":\"설명\""),
+            block("image", asset + ",\"decorative\":false,\"alt\":[\"설명\",\"Description\"]"),
+            block("image", asset + ",\"decorative\":false,\"alt\":{}"),
+            block("image", asset + ",\"decorative\":false,\"alt\":{\"ko\":\"설명\"}"),
+            block("image", asset + ",\"decorative\":false,\"alt\":{\"en\":\"Description\"}"),
+            block("image", asset + ",\"decorative\":false,\"alt\":{\"ko\":\"설명\",\"en\":null}"),
+            block("image", asset + ",\"decorative\":false,\"alt\":{\"ko\":\"설명\",\"en\":1}"),
+            block("image", asset + ",\"decorative\":false,\"alt\":{\"ko\":\"설명\",\"en\":[\"Description\"]}"),
+            block("image", asset + ",\"decorative\":false,\"alt\":{\"ko\":\"설명\",\"en\":{\"text\":\"Description\"}}"),
+            block("image", asset + ",\"decorative\":false,\"alt\":{\"ko\":\"설명\",\"en\":\"Description\",\"ja\":\"説明\"}"),
+            block("image", asset + ",\"decorative\":false,\"alt\":{\"ko\":\"설명\",\"EN\":\"Description\"}"),
+            block("image", asset + ",\"decorative\":false,\"alt\":{\"ko\":\"설명\",\"ko\":\"설명\",\"en\":\"Description\"}"),
+            block("image", asset + ",\"decorative\":false," + bilingual + ",\"title\":\"설명\""),
+            block("image", asset + ",\"decorative\":false," + bilingual + "," + bilingual),
+            block("image", "\"decorative\":false," + bilingual),
+            block("image", asset + ",\"decorative\":\"false\"," + bilingual),
+            block("image", asset + ",\"decorative\":0," + bilingual),
+            block("image", asset + ",\"decorative\":null," + bilingual),
+            meaningful(ASSET, "\"ko\":\"설명\",\"en\":\"Description\"").replace("\"mobileSpan\":12", "\"mobileSpan\":0")
+        }) {
+            failsWith(() -> PageDraft.parse("Example", documentV2(invalid), true), Reason.DOCUMENT_STRUCTURE);
+        }
+        // 스키마 1은 대체 텍스트가 있어도 이미지 블록을 받지 않는다
+        failsWith(() -> PageDraft.parse("Example", document(meaningful(ASSET, "\"ko\":\"설명\",\"en\":\"Description\"")), true),
+            Reason.DOCUMENT_STRUCTURE);
+    }
+
+    @Test
+    void schemaTwoImageRequiresExactlyItsFields() {
         String asset = "\"assetId\":\"" + ASSET + "\"";
         for (String invalid : new String[] {
-            block("image", asset + ",\"decorative\":false"),
             block("image", asset),
             block("image", asset + ",\"decorative\":null"),
             block("image", asset + ",\"decorative\":\"true\""),
@@ -230,6 +327,15 @@ class PageDocumentDomainTest {
 
     private static String image(String assetId) {
         return block("image", "\"assetId\":\"" + assetId + "\",\"decorative\":true");
+    }
+
+    private static String meaningful(String assetId, String altFields) {
+        return block("image", "\"assetId\":\"" + assetId + "\",\"decorative\":false,\"alt\":{" + altFields + "}");
+    }
+
+    /** JSON 문자열 리터럴 안에 그대로 넣는 값. 테스트 값의 {@code \\uXXXX} 이스케이프는 JSON 이 해석한다. */
+    private static String alt(String ko, String en) {
+        return "\"ko\":\"" + ko + "\",\"en\":\"" + en + "\"";
     }
 
     private static String document(String blocks) {
