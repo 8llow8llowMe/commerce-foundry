@@ -237,7 +237,8 @@ Info → Presenter → Response
   호출을 정하는 쪽은 여전히 Facade 이고, 자기 Processor 는 다른 컨텍스트 타입을 모른 채 자기 트랜잭션 안에서 그 함수만 부른다
   (support 어드민 지표 Facade → `ConversationRecontactObservationProcessor.read` ← `GuestSessionProcessor::observationUntil`, #472).
   조건 셋을 모두 지킨다 — ① 넘기는 메서드는 읽기 전용 `@Transactional(readOnly = true, propagation = MANDATORY)` 라 받는 Processor 의 트랜잭션 밖에서는 돌지 않는다
-  ② 받는 Processor 는 그 호출 안에서만 쓰고 필드 · 컬렉션에 저장하지 않는다 ③ 날짜 반복처럼 트랜잭션을 여러 번 여는 반복은 Facade 가 하고, 함수를 받는 메서드는 트랜잭션 하나를 연다.
+  ② 받는 Processor 는 그 호출 안에서만 쓰고 필드 · 컬렉션에 저장하지 않는다 ③ 날짜 반복처럼 트랜잭션을 여러 번 여는 반복은 Facade 가 하고, 함수를 받는 호출 하나는 트랜잭션 하나 안에서 끝난다 —
+  받는 메서드가 `REQUIRES_NEW` 로 열거나(`read`), 그 트랜잭션을 연 Facade 에 `MANDATORY` 로 합류한다(`observeInSnapshot`).
   한 번에 다 받을 수 있는 조회는 이렇게 하지 않고 반환값을 인자로 넘긴다.
 - 다른 컨텍스트 Processor 가 던진 도메인 예외는 같은 서비스 · 같은 코드 접두어(예: auth 의 `AUTH_`)면 번역하지 않고 그대로 올린다 —
   예: auth 배송지 Facade 가 부르는 `MemberLockProcessor` 의 `AUTH_003`(회원 없음)은 그 컨텍스트의 advice 가 봉투로 만든다 (#7).
