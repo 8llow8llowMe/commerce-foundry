@@ -184,7 +184,9 @@ PR-A는 권한 이름과 역할표를 도입하고 `auth.member.role`의 check �
 역할 목록을 문자열로 따로 적지 않는다. URL 층은 고객·익명을 끊는 1차 방어이고, 기능 단위 판정은 컨트롤러 메서드의 `@PreAuthorize`가 한다.
 게이트웨이의 관리자 컷오프(로그아웃·비활성화, #193)도 `role.isOperator()`인 토큰 전체에 적용한다 — `ADMIN`만 보면 새 역할 토큰이 컷오프를 우회한다.
 시스템 알림 수신자(#477 `AdminNotificationRecipientQueryAdapter`)·"마지막 관리자" 가드(`AdminAccountProcessor#deactivate`)는 `OWNER_ROLES`만 센다
-(#236 PR-A2). 매니저·스태프에게 운영 경보를 넓히지 않고, 대표 관리자(`ADMIN`·`OWNER`)가 한 명 남으면 그 사람은 끌 수 없다 — 매니저·스태프만 남으면
+(#236 PR-A2). 시스템 경보(DLT · 결제 아웃박스 등)는 매니저·스태프에게 넓히지 않는다. 업무 할 일 알림(#224 운영 비서 탐지 요약)은 전용 internal GET
+(`/internal/v1/operator-notification-recipients`)으로 그 조회 권한(`AdminPermission.grantedTo`)을 가진 활성 운영자 전체(매니저·스태프 포함)에게 보낸다.
+대표 관리자(`ADMIN`·`OWNER`)가 한 명 남으면 그 사람은 끌 수 없다 — 매니저·스태프만 남으면
 운영자 계정을 관리할 사람이 없다. 매니저·스태프는 대표 관리자 수와 무관하게 끌 수 있다. 비활성화는 활성 운영자 전체를 한 번에 잠가 읽어 동시 요청도 줄을 세운다.
 판정은 도메인(`Member.isLastActiveOwner` · `Member#canBeManagedBy` · `Member.canAssignRole`)에 있고, 대표 관리자 계정의 역할 · 상태는 활성 대표 관리자만 바꾼다
 (403 `AUTH_046`, 메서드 보안 뒤의 이중 방어). 마지막 활성 대표 관리자를 매니저 · 스태프로 내리는 것도 같은 잠금 안에서 막는다(409 `AUTH_048`, PR-B1 — 판정 순서는 아래).
@@ -359,7 +361,9 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 - **배송비 정책 교체는 대표만(`SETTINGS_MANAGE`)** 이다 — 배송비는 고객 결제 금액을 바꾸는 상점 설정이다. 조회는 출고 업무에 필요해 `FULFILLMENT_READ` 로 연다.
 - **지식 승인 · 게시 · 보관은 대표만(`SETTINGS_MANAGE`)** 이다 — 게시본이 고객 AI 응답에 그대로 나간다. 매니저가 초안을 쓰고(`CS_MANAGE`) 대표가 승인 · 게시한다.
 - **알림 · 온보딩은 `OPERATOR`(본인)** 다. 수신자 · 운영자는 언제나 access 토큰의 memberId 이고 저장소가 그 아이디로 거른다 — 남의 알림 아이디는 404(`NOTIFICATION_001`).
-  시스템 경보(DLT · 결제 아웃박스)는 발행 쪽이 대표 관리자(ADMIN · OWNER)에게만 만든다(auth `AdminNotificationRecipientQueryAdapter`). 작업 완료 알림은 요청자에게 간다.
+  시스템 경보(DLT · 결제 아웃박스)는 발행 쪽이 대표 관리자(ADMIN · OWNER)에게만 만든다(auth `GET /internal/v1/admin-notification-recipients`). 작업 완료 알림은 요청자에게 간다.
+  업무 할 일 알림(#224)은 auth `GET /internal/v1/operator-notification-recipients?authority=` 로 그 조회 권한을 가진 활성 운영자(매니저 · 스태프 포함)에게 만든다 —
+  알림 링크는 그 권한으로 열 수 있는 목록 화면이다.
   알림은 받은 시점의 역할로 만들어진다 — 대표가 매니저 · 스태프로 바뀌어도 이미 받은 경보는 본인 수신함에 남는다(읽을 때 현재 역할로 다시 거르지 않는다).
 - **캠페인 수신 대상 미리보기는 `CS_READ`** — 회원 아이디별 마케팅 동의 여부만 보이고(회원 목록과 같은 노출 수준) 저장 · 발송하지 않는다.
   응답 차이(없는 아이디가 섞이면 503 `CAMPAIGN_001`)로 아이디 존재 여부를 알 수 있고 운영자 아이디도 거르지 않는다 — 동의 여부만 보이고 호출은 감사에 남아 받아들인다.
@@ -1013,6 +1017,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | 엔드포인트 | 허용 호출자 | 비고 |
   |------------|-------------|------|
   | `GET /internal/v1/admin-notification-recipients` | `SERVICE_operations-service` | 읽기, 활성 대표 관리자 ID만 반환. 선택 `authority`는 `AdminPermission` 이름으로 같은 계정 집합을 필터링한다 (#860). |
+  | `GET /internal/v1/operator-notification-recipients` | `SERVICE_operations-service` | 읽기, 필수 `authority`(`AdminPermission` 이름)를 역할표에서 가진 활성 운영자(ADMIN · OWNER · MANAGER · STAFF 중) ID만 반환. 역할 · 개인정보 없음 (#224) |
 
   `authority`는 수신자 조건이다. 요청의 호출 권한은 서비스 토큰과 메서드 허용 목록에서 확인한다.
   계정의 활성 여부는 `deactivatedAt`으로 판단한다. 이슈의 잠금 표현과 달리 현재 계정 모델에 별도 잠금 상태는 없으며, 일시적인 Redis 로그인 시도 제한은 수신자 조건에 포함하지 않는다.
