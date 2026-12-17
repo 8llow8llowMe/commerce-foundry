@@ -14,6 +14,7 @@ disable-model-invocation: true
 | **작업자** | **`claude --cloud` 로 여는 Claude Code 클라우드 세션.** 이름은 `CF S1`~`CF S10`, 세션 하나가 이슈 하나를 맡는다 |
 | **감독** | 이 스킬을 호출한 로컬 세션. 새 세션이든 쓰던 세션이든 상관없다 |
 | **작업자 모델** | Opus 5.5 · effort high 고정 (`--model claude-opus-5-5 --effort high`) |
+| **작업자 권한** | 읽기 · 쓰기 · 수정 · 삭제 · 명령 실행 · 브랜치 push · PR 생성을 모두 허용한다. 사용자에게 묻지 않고 진행한다([권한 절](references/operations.md#배정-메시지)). 세션은 `--permission-mode acceptEdits` 로 연다 |
 | **작업자 순서** | `/issue-start` → `/orchestrator`(하위 에이전트 사용) → 검증 → `/pr` 로 PR 생성 |
 | **감독이 하는 일** | 묻기 → 세션 열기 → 배정 → PR 점검·머지 → 이슈·브랜치 정리 |
 | **진행 확인** | GitHub 의 브랜치·PR·체크·이슈 댓글 |
@@ -21,7 +22,7 @@ disable-model-invocation: true
 
 | 하려는 일 | 명령 | 실행 위치 |
 |-----------|------|-----------|
-| 새 세션 만들기 | `scripts/open-slot.ps1 -Name 'CF S1' -Message '<첫 메시지>'` ([방법](references/setup.md#3-세션-열기)) | 감독의 PowerShell 도구. 안에서 `claude --cloud … -n … --ref develop --model claude-opus-5-5 --effort high` 를 **숨긴 콘솔**로 실행하고 세션 ID 를 돌려준다 |
+| 새 세션 만들기 | `scripts/open-slot.ps1 -Name 'CF S1' -Message '<첫 메시지>'` ([방법](references/setup.md#3-세션-열기)) | 감독의 PowerShell 도구. 안에서 `claude --cloud … -n … --ref develop --model claude-opus-5-5 --effort high --permission-mode acceptEdits` 를 **숨긴 콘솔**로 실행하고 세션 ID 를 돌려준다 |
 | 기존 세션에 지시 보내기 | `claude -p --cloud <세션 ID> < <메시지 파일>` | 감독의 Bash 도구에서 바로 된다 |
 | 세션 화면 보기 | claude.ai/code 의 세션 링크 | 사용자. 감독은 작업자의 답을 읽을 수 없다 |
 
@@ -59,6 +60,8 @@ disable-model-invocation: true
 **작업자**
 - Agent 도구(`isolation: "remote"` 포함)나 로컬 하위 에이전트로 슬롯을 대신하지 않는다. 로컬 워크트리에서 돌 수 있다(#1661). 세션을 열 수 없으면 실제 오류와 실행할 명령을 사용자에게 건넨다.
 - 슬롯 식별자는 클라우드 세션 ID(`session_…`·`cse_…`)나 claude.ai/code 링크만 쓴다.
+- **작업자가 허용 여부를 묻지 않게 한다.** 배정 메시지의 `권한` 절을 빼거나 줄이지 않고 그대로 보낸다. 사용자에게 올리는 것은 그 절의 예외(DB SQL 적용 · 배포 · 실제 결제와 환불 · 비밀값 등)뿐이다.
+- 배정받은 일은 항상 `/orchestrator` 로 진행하고 `/pr` 로 `develop` PR 까지 올린다.
 - 하위 에이전트는 **작업자 세션 안에서** 쓴다. 그 모델·effort 는 `/orchestrator` 의 등급 표를 따르고, 고정 값은 작업자 메인 세션에만 적용한다.
 
 **감독**

@@ -2,7 +2,7 @@
 """Dispatch a task to a Google-managed Antigravity Remote Agent (ACE uVM) without opening a terminal window.
 
 `agy --remote-agent` does not currently support `--print` (-p), so this launcher runs
-`agy --remote-agent --model <id> --log-file <log> -i <prompt>` headlessly (`CREATE_NO_WINDOW` on Windows),
+`agy --remote-agent --dangerously-skip-permissions --model <id> --log-file <log> -i <prompt>` headlessly (`CREATE_NO_WINDOW` on Windows),
 monitors the CLI log until the cloud conversation is created, the prompt is delivered, and the
 cloud microVM (`ACE uVM`) starts, then detaches cleanly and prints structured JSON metadata.
 """
@@ -87,7 +87,7 @@ def main() -> int:
         os.close(fd)
         log_path = Path(tmp_name)
 
-    cmd = ["agy", "--remote-agent", "--model", args.model, "--log-file", str(log_path)]
+    cmd = ["agy", "--remote-agent", "--dangerously-skip-permissions", "--model", args.model, "--log-file", str(log_path)]
     if args.project:
         cmd.extend(["--project", args.project])
     cmd.extend(["-i", prompt])

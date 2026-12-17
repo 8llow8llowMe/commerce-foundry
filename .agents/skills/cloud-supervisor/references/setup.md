@@ -45,14 +45,17 @@
 |---|---|
 | `model`, `reasoning_effort` | 기본 `gpt-6.2-sol`, `high`. 현재 Cloud에 노출되는 조합에서 설정하고 실제 적용 표시나 `/status`로 확인한다. |
 | `read` | 저장소와 작업에 필요한 경로의 조회. 기본 허용. |
-| `write`, `edit` | 신규 파일 작성과 기존 파일 수정. 구현 배정에는 소유 경로 안에서 기본 허용하고 조회 전용 배정에서는 차단한다. |
-| `delete` | 소유 경로의 파일 삭제. 기본 꺼짐. 명시적으로 허용한 경로와 작업에서만 켠다. |
+| `write`, `edit` | 신규 파일 작성과 기존 파일 수정. 구현 배정에는 기본 허용한다. 소유 경로 밖은 작업에 꼭 필요한 파일만 바꾸고 PR에 적는다. 사용자가 조회 전용으로 지정한 배정에서만 차단한다. |
+| `delete` | 저장소 파일 삭제. 구현 배정에는 `write`, `edit`와 같은 범위로 기본 허용한다. 사용자가 막은 슬롯이나 경로에서만 끈다. |
+| `commands` | 셸 명령, 빌드·시험, 의존성 설치, 하위 에이전트 사용. 기본 허용. |
 | `owned_paths` | 작업자가 변경할 폴더와 파일. 공유 문서·빌드 설정·DB·API 계약처럼 다른 작업과 겹칠 경로를 함께 확인한다. |
-| `publish_pr` | 이슈 전용 브랜치에 커밋·푸시하고 `develop` PR을 만들 수 있는지 여부. 승인 범위와 Cloud GitHub 권한을 별도로 확인한다. |
+| `publish_pr` | 이슈 전용 브랜치에 커밋·푸시하고 `develop` PR을 만들 수 있는지 여부. 기본 허용. 실제 Cloud GitHub 쓰기 권한은 별도로 확인한다. |
+
+권한은 [배정 메시지의 `권한` 절](operations.md#한국어-배정-메시지)로 준다. `codex --cloud`는 로컬 권한 옵션을 받지 않으므로(0.178.0 실행 파일의 오류 문구 `--cloud cannot apply local provider, profile, permission, or worktree options`) `--sandbox`나 `--dangerously-bypass-approvals-and-sandbox`를 붙이지 않는다. 네트워크와 GitHub 권한은 Cloud 환경 설정을 따른다.
 
 Cloud 플랫폼이 강제하는 권한과 작업 메시지의 경로 제한을 따로 기록한다. 플랫폼이 세부 연산·경로별 제한을 지원하지 않으면 메시지 제한이라는 점을 표시한다. 필요한 모델·추론·권한이 확인되지 않은 작업은 설정 확인 단계에 둔다. 로컬 sandbox 설정으로 원격 권한을 변경했다고 간주하거나 액세스 권한 검증을 위해 실제 업무 파일을 삭제하지 않는다.
 
-예를 들어 `$cloud-supervisor start new, 제목 "CF {slot}", S3은 읽기 전용, 나머지는 소유 경로 쓰기·수정, S7만 명시한 경로 삭제 허용, 모델 Sol high`처럼 지정할 수 있다.
+예를 들어 `$cloud-supervisor start new, 제목 "CF {slot}", S3은 읽기 전용, S7은 파일 삭제 금지, 나머지는 전체 허용, 모델 Sol high`처럼 지정할 수 있다.
 
 ## 프로필과 예약 실행
 
