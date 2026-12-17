@@ -13,6 +13,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationSta
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffNoticeCode;
 import com.commercefoundry.global.properties.SupportBusinessHoursProperties;
 import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -29,14 +30,15 @@ class ConversationHandoffNoticeProcessorTest {
 
     @Test
     void waitingConversationWithinHoursGetsTheClosingTime() {
-        var notice = processor(enabled(30), WEDNESDAY_NOON).noticeFor(conversation(ConversationStatus.WAITING_AGENT));
+        var notice = processor(enabled("30"), WEDNESDAY_NOON).noticeFor(conversation(ConversationStatus.WAITING_AGENT));
 
         assertThat(notice).contains(new HandoffNoticeInfo(HandoffNoticeCode.RECEIVED_WITHIN_HOURS, null, Instant.parse("2026-12-16T18:00:00Z"), 30));
     }
 
+    /** 영업시간 밖에서는 예상 응답 시간을 싣지 않는다 — 다음 영업 시작 시각과 같이 나가면 고객이 헷갈린다. */
     @Test
-    void waitingConversationOutsideHoursGetsTheNextOpening() {
-        var notice = processor(enabled(null), WEDNESDAY_NIGHT).noticeFor(conversation(ConversationStatus.WAITING_AGENT));
+    void waitingConversationOutsideHoursGetsTheNextOpeningWithoutExpectedMinutes() {
+        var notice = processor(enabled("30"), WEDNESDAY_NIGHT).noticeFor(conversation(ConversationStatus.WAITING_AGENT));
 
         assertThat(notice).contains(new HandoffNoticeInfo(HandoffNoticeCode.RECEIVED_OUTSIDE_HOURS, Instant.parse("2026-12-23T09:00:00Z"), null, null));
     }
@@ -44,7 +46,7 @@ class ConversationHandoffNoticeProcessorTest {
     @ParameterizedTest
     @EnumSource(value = ConversationStatus.class, names = "WAITING_AGENT", mode = EnumSource.Mode.EXCLUDE)
     void otherStatesGetNoNotice(ConversationStatus status) {
-        assertThat(processor(enabled(30), WEDNESDAY_NIGHT).noticeFor(conversation(status))).isEmpty();
+        assertThat(processor(enabled("30"), WEDNESDAY_NIGHT).noticeFor(conversation(status))).isEmpty();
     }
 
     @Test
@@ -59,12 +61,15 @@ class ConversationHandoffNoticeProcessorTest {
     @Test
     void calculationFailureOnlyDropsTheNotice() {
         Clock clock = mock(Clock.class);
-        when(clock.instant()).thenThrow(new IllegalStateException("clock unavailable"));
+        when(clock.instant()).thenThrow(new DateTimeException("instant out of range"), new IllegalStateException("unexpected"));
+        var processor = new ConversationHandoffNoticeProcessor(enabled("30"), clock);
 
-        assertThat(new ConversationHandoffNoticeProcessor(enabled(30), clock).noticeFor(conversation(ConversationStatus.WAITING_AGENT))).isEmpty();
+        // 시각 계산 한계(WARN)도, 그 밖의 버그(ERROR)도 이관 · 조회를 실패시키지 않고 안내만 뺀다
+        assertThat(processor.noticeFor(conversation(ConversationStatus.WAITING_AGENT))).isEmpty();
+        assertThat(processor.noticeFor(conversation(ConversationStatus.WAITING_AGENT))).isEmpty();
     }
 
-    private static SupportBusinessHoursProperties enabled(Integer expectedResponseMinutes) {
+    private static SupportBusinessHoursProperties enabled(String expectedResponseMinutes) {
         return new SupportBusinessHoursProperties(true, "UTC", Map.of(DayOfWeek.WEDNESDAY, "09:00-18:00"), "", expectedResponseMinutes);
     }
 

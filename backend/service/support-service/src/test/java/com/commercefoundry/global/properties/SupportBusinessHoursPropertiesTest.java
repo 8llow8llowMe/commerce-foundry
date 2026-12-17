@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -78,13 +77,12 @@ class SupportBusinessHoursPropertiesTest {
         withShippedYaml(env).run(context -> {
             assertThat(context).hasNotFailed();
             var properties = context.getBean(SupportBusinessHoursProperties.class);
-            assertThat(properties.weekly()).containsEntry(DayOfWeek.MONDAY, "09:00-12:00, 13:00-18:00")
-                .containsEntry(DayOfWeek.SATURDAY, "22:00-02:00").containsEntry(DayOfWeek.TUESDAY, "");
             assertThat(properties.expectedResponseMinutes()).isEqualTo(30);
             var hours = properties.businessHours().orElseThrow();
             assertThat(hours.zone()).isEqualTo(SEOUL);
             assertThat(hours.isOpen(seoul("2026-12-21T10:00"))).isTrue();
             assertThat(hours.isOpen(seoul("2026-12-21T12:30"))).isFalse();
+            assertThat(hours.isOpen(seoul("2026-12-22T10:00"))).isFalse();
             assertThat(hours.isOpen(seoul("2026-12-27T01:00"))).isTrue();
             assertThat(hours.isOpen(seoul("2026-12-28T10:00"))).isFalse();
         });
@@ -104,6 +102,11 @@ class SupportBusinessHoursPropertiesTest {
     void disabledIgnoresMalformedValues() {
         runner.withPropertyValues(PREFIX + "zone=Not/AZone", PREFIX + "weekly.monday=nine-to-six", PREFIX + "expected-response-minutes=0")
             .run(context -> assertThat(context).hasNotFailed());
+        // 숫자 칸도 문자열로 받아 켜졌을 때만 읽는다 — 꺼진 채 잘못 넣은 값이 기동을 막지 않는다
+        runner.withPropertyValues(PREFIX + "expected-response-minutes=thirty").run(context -> {
+            assertThat(context).hasNotFailed();
+            assertThat(context.getBean(SupportBusinessHoursProperties.class).expectedResponseMinutes()).isNull();
+        });
     }
 
     @ParameterizedTest
@@ -119,7 +122,8 @@ class SupportBusinessHoursPropertiesTest {
         "weekly.monday=22:00-02:00,23:00-23:30",
         "closed-dates=2026-13-01",
         "expected-response-minutes=0",
-        "expected-response-minutes=1441"
+        "expected-response-minutes=1441",
+        "expected-response-minutes=thirty"
     })
     void refusesToStartWhenEnabledWithAnInvalidSchedule(String override) {
         Map<String, String> values = new HashMap<>(Map.of("enabled", "true", "zone", "Asia/Seoul", "weekly.monday", "09:00-18:00"));

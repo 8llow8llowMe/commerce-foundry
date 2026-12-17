@@ -175,7 +175,7 @@ class ConversationStreamWebSocketHandlerTest {
     void resubscribeReplacesCursorAndPingAnswersPong() throws Exception {
         when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
         when(useCase.snapshot(GRANT, 0)).thenReturn(new ConversationWebResponses.StreamSnapshot(
-            new ConversationWebResponses.Detail("11", "KO", "WEB", "HUMAN_ACTIVE", 0), List.of(), false));
+            new ConversationWebResponses.Detail("11", "KO", "WEB", "HUMAN_ACTIVE", 0, null), List.of(), false));
         WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
         handler.afterConnectionEstablished(session);
 
@@ -328,7 +328,7 @@ class ConversationStreamWebSocketHandlerTest {
     }
 
     private static ConversationWebResponses.Detail detail(long lastSeq) {
-        return new ConversationWebResponses.Detail("11", "KO", "WEB", "HUMAN_ACTIVE", lastSeq);
+        return new ConversationWebResponses.Detail("11", "KO", "WEB", "HUMAN_ACTIVE", lastSeq, null);
     }
 
     private static ConversationWebResponses.Message message(long seq) {

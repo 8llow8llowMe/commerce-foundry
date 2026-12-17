@@ -37,7 +37,7 @@ class ConversationWebContractTest {
     void presenterRetainsStringIdentifiersAndControlCodesWithoutMetadata() {
         var presenter = new ConversationWebPresenter();
         for (ConversationStatus state : ConversationStatus.values()) {
-            var detail = presenter.detail(new ConversationInfo(123, ConversationLocale.KO, ConversationChannel.WEB, state, 1));
+            var detail = presenter.detail(new ConversationInfo(123, ConversationLocale.KO, ConversationChannel.WEB, state, 1), null);
             assertThat(detail.id()).isEqualTo("123");
             assertThat(detail.locale()).isEqualTo("KO");
             assertThat(detail.channel()).isEqualTo("WEB");
@@ -53,7 +53,7 @@ class ConversationWebContractTest {
     /** 영업시간이 꺼져 있거나 상담원 대기가 아니면(안내 없음) 상세는 기존 다섯 키 그대로다 (#471). */
     @Test
     void detailWithoutNoticeKeepsTheExistingShape() {
-        var detail = new ConversationWebPresenter().detail(new ConversationInfo(123, ConversationLocale.KO, ConversationChannel.WEB, ConversationStatus.WAITING_AGENT, 1));
+        var detail = new ConversationWebPresenter().detail(new ConversationInfo(123, ConversationLocale.KO, ConversationChannel.WEB, ConversationStatus.WAITING_AGENT, 1), null);
 
         assertThat(detail.handoffNotice()).isNull();
         var json = JSON.readTree(JSON.writeValueAsString(detail));
@@ -65,7 +65,7 @@ class ConversationWebContractTest {
         var presenter = new ConversationWebPresenter();
         var info = new ConversationInfo(123, ConversationLocale.EN, ConversationChannel.WEB, ConversationStatus.WAITING_AGENT, 1);
 
-        var outside = JSON.readTree(JSON.writeValueAsString(presenter.detail(info, HandoffNoticeInfo.outside(Instant.parse("2026-12-17T00:00:00Z"), null))));
+        var outside = JSON.readTree(JSON.writeValueAsString(presenter.detail(info, HandoffNoticeInfo.outside(Instant.parse("2026-12-17T00:00:00Z")))));
         var notice = outside.path("handoffNotice");
         assertThat(notice.propertyNames()).containsExactlyInAnyOrder("code", "nextOpenAt");
         assertThat(notice.path("code").path("code").asString()).isEqualTo("RECEIVED_OUTSIDE_HOURS");
@@ -80,7 +80,7 @@ class ConversationWebContractTest {
         assertThat(notice.path("closesAt").asString()).isEqualTo("2026-12-16T09:00:00Z");
         assertThat(notice.path("expectedResponseMinutes").asInt()).isEqualTo(30);
 
-        var unknownOpening = JSON.readTree(JSON.writeValueAsString(presenter.detail(info, HandoffNoticeInfo.outside(null, null)))).path("handoffNotice");
+        var unknownOpening = JSON.readTree(JSON.writeValueAsString(presenter.detail(info, HandoffNoticeInfo.outside(null)))).path("handoffNotice");
         assertThat(unknownOpening.propertyNames()).containsExactly("code");
     }
 
