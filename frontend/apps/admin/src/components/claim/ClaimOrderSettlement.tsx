@@ -10,6 +10,7 @@ import {
   ORDER_SETTLEMENT_DONE,
   ORDER_SETTLEMENT_DONE_RESTOCK,
   ORDER_SETTLEMENT_LABEL,
+  ORDER_SETTLEMENT_MATCH_UNCONFIRMED,
   ORDER_SETTLEMENT_NO_PG_REFUND,
   ORDER_SETTLEMENT_OWNER_ONLY,
   ORDER_SETTLEMENT_RECORDED,
@@ -65,8 +66,6 @@ export function ClaimOrderSettlement({
   /** 확인 단계 전체 오류(쓰기 401) — 사유가 틀린 것이 아니라 칸에 붙이지 않는다 */
   const [formError, setFormError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
-  /** 서버가 같은 판정으로는 막는다고 답했다(074 · 075 · 040 · 077) — 미리보기를 다시 불러올 때까지 실행 버튼을 닫는다 */
-  const [blocked, setBlocked] = useState(false);
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [denied, setDenied] = useState<'forbidden' | null>(null);
@@ -74,7 +73,15 @@ export function ClaimOrderSettlement({
   /** 마지막으로 보낸 미리보기 읽기 — 늦게 온 이전 응답이 최신을 덮지 않게 */
   const latestPreview = useRef(0);
   const pendingFocus = useRef<string | null>(null);
+  /**
+   * 포커스 요청 번호 — 같은 오류가 되풀이돼 다른 상태가 바뀌지 않아도(빈 사유 두 번) 다시 그려 포커스를 옮기게 한다.
+   */
+  const [focusRequest, setFocusRequest] = useState(0);
   const rootRef = useRef<HTMLElement>(null);
+  const requestFocus = (key: string) => {
+    pendingFocus.current = key;
+    setFocusRequest((count) => count + 1);
+  };
 
   useEffect(() => {
     const key = pendingFocus.current;
@@ -85,17 +92,14 @@ export function ClaimOrderSettlement({
       root?.querySelector<HTMLElement>(`[data-focus="${key}"]`) ??
       root?.querySelector<HTMLElement>('[data-focus="settlement-notice"]')
     )?.focus();
-  });
+  }, [focusRequest]);
 
   const panel = orderSettlementPanel(claim, canSettle);
   const preview = state.kind === 'ready' ? state.preview : null;
+  /** 미리보기와 상세의 버전이 다르다 — 어느 쪽이 새로운지 모르니 다시 불러올 때 상세부터 읽는다 */
   const stale = preview !== null && preview.version !== claim.recovery.version;
   const executable =
-    panel === 'panel' &&
-    preview !== null &&
-    !stale &&
-    !blocked &&
-    orderSettlementExecutable(preview);
+    panel === 'panel' && preview !== null && !stale && orderSettlementExecutable(preview);
   if (confirming && !executable && !sending) setConfirming(false);
   if (panel === 'hidden' && !notice && !denied) return null;
 
@@ -106,7 +110,6 @@ export function ClaimOrderSettlement({
   const loadPreview = (focus: boolean) => {
     const request = ++latestPreview.current;
     setState({ kind: 'loading' });
-    setBlocked(false);
     setConfirming(false);
     return apiFetch<ClaimOrderSettlementPreview>(adminClaimOrderSettlementPath(claim.claimId), {
       cache: 'no-store',
@@ -114,7 +117,7 @@ export function ClaimOrderSettlement({
       (loaded) => {
         if (request !== latestPreview.current) return;
         setState({ kind: 'ready', preview: loaded });
-        if (focus) pendingFocus.current = 'settlement-preview';
+        if (focus) requestFocus('settlement-preview');
       },
       (cause: unknown) => {
         if (request !== latestPreview.current) return;
@@ -124,7 +127,7 @@ export function ClaimOrderSettlement({
             ? { kind: 'denied', denied: failure.denied }
             : { kind: 'failed', message: failure.message },
         );
-        if (focus) pendingFocus.current = 'settlement-preview-error';
+        if (focus) requestFocus('settlement-preview-error');
       },
     );
   };
@@ -135,7 +138,21 @@ export function ClaimOrderSettlement({
     setDenied(null);
     setReasonError(null);
     setFormError(null);
-    void loadPreview(true);
+    if (!stale) {
+      void loadPreview(true);
+      return;
+    }
+    // 미리보기가 상세보다 새로우면 미리보기만 다시 읽어서는 버전이 맞지 않는다 — 실패 뒤 다시 읽기와 같이 상세 → 미리보기 순서로, 잠금을 쥔 채 읽는다
+    if (!mutation.start()) return;
+    void (async () => {
+      try {
+        const latest = await onReload();
+        if (!latest || latest.claimId !== claim.claimId) return;
+        if (latest.recovery.situation.code === ORDER_SETTLEMENT_SITUATION) await loadPreview(true);
+      } finally {
+        mutation.finish();
+      }
+    })();
   };
 
   const openConfirm = () => {
@@ -143,7 +160,7 @@ export function ClaimOrderSettlement({
     const invalid = decisionReasonError(draft);
     if (invalid) {
       setReasonError(invalid);
-      pendingFocus.current = 'settlement-reason';
+      requestFocus('settlement-reason');
       return;
     }
     setReasonError(null);
@@ -151,7 +168,7 @@ export function ClaimOrderSettlement({
     setNotice(null);
     setDenied(null);
     setConfirming(true);
-    pendingFocus.current = 'settlement-confirm';
+    requestFocus('settlement-confirm');
   };
 
   const send = () => {
@@ -180,7 +197,7 @@ export function ClaimOrderSettlement({
           setDraft('');
           setConfirming(false);
           setState({ kind: 'closed' });
-          pendingFocus.current = 'settlement-notice';
+          requestFocus('settlement-notice');
           onUpdated(updated);
         },
         async (cause: unknown) => {
@@ -188,24 +205,25 @@ export function ClaimOrderSettlement({
           if (failure.kind === 'form') {
             // 다시 로그인한 뒤 같은 확인 단계에서 다시 누른다
             setFormError(failure.message);
-            pendingFocus.current = 'settlement-form-error';
+            requestFocus('settlement-form-error');
             return;
           }
           setConfirming(false);
           if (failure.kind === 'reason') {
             setReasonError(failure.message);
-            pendingFocus.current = 'settlement-reason';
+            requestFocus('settlement-reason');
             return;
           }
           if (failure.kind === 'access') {
             setDenied(failure.denied);
-            pendingFocus.current = 'settlement-open';
+            requestFocus('settlement-denied');
             return;
           }
           setNotice({ tone: 'error', message: failure.message });
-          pendingFocus.current = 'settlement-notice';
+          requestFocus('settlement-notice');
           if (failure.kind === 'blocked') {
-            setBlocked(true);
+            // 낡은 미리보기("막힌 이유 없음")를 남기지 않는다 — 실행 버튼은 새 미리보기의 막힌 이유를 따른다
+            await loadPreview(false);
             return;
           }
           // 다시 읽는 동안에도 잠금을 쥔다 — 낡은 미리보기로 다시 보내지 않게
@@ -329,7 +347,13 @@ export function ClaimOrderSettlement({
                 <dd>{refundLabel(preview.refundCheck.expectedSettledRefund)}</dd>
                 <dt className="text-muted-fg">돈 대조</dt>
                 <dd>
-                  {preview.refundCheck.matched ? '맞습니다' : '맞지 않거나 계산할 수 없습니다'}
+                  <p>
+                    {preview.refundCheck.matched ? '맞습니다' : '맞지 않거나 계산할 수 없습니다'}
+                  </p>
+                  {/* 막힌 이유는 blocker 로만 본다 — 대조가 false 여도 막힌 이유가 없으면 정리할 수 있다 */}
+                  {!preview.refundCheck.matched && executable && (
+                    <p className="text-muted-fg">{ORDER_SETTLEMENT_MATCH_UNCONFIRMED}</p>
+                  )}
                 </dd>
               </dl>
               {preview.notices.length > 0 && (
@@ -461,7 +485,11 @@ export function ClaimOrderSettlement({
           {notice.message}
         </p>
       )}
-      {denied && <AccessNotice denied={denied} />}
+      {denied && (
+        <div tabIndex={-1} data-focus="settlement-denied">
+          <AccessNotice denied={denied} />
+        </div>
+      )}
     </section>
   );
 }

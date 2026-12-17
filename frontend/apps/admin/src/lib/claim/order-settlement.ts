@@ -19,6 +19,9 @@ export const ORDER_SETTLEMENT_OWNER_ONLY =
   '주문 정리는 대표 관리자만 할 수 있습니다. 필요하면 대표 관리자에게 요청해 주세요.';
 export const ORDER_SETTLEMENT_NO_PG_REFUND =
   '결제사에 환불을 요청하지 않습니다 — 결제 관리 화면에서 환불을 확인한 뒤 누르세요.';
+/** 돈 대조가 맞지 않거나 계산할 수 없지만 막힌 이유가 없을 때의 보조 문구 — 막힌 이유는 `blocker` 로만 본다 */
+export const ORDER_SETTLEMENT_MATCH_UNCONFIRMED =
+  '막힌 이유가 없으면 정리할 수 있습니다. 결제 관리 화면에서 금액을 확인하세요.';
 
 /**
  * 주문 정리 칸을 어떻게 그릴지. 처리 상황이 `ORDER_STATUS_MISMATCH` 일 때만이다.
@@ -111,7 +114,7 @@ const RELOAD_CODES = new Set([
   'ORDER_166',
 ]);
 
-/** 서버 문구를 보이고 실행 버튼을 닫는 거절 — 같은 판정으로 다시 눌러도 막힌다. 미리보기를 다시 불러오면 다시 판단한다 */
+/** 서버 문구를 보이고 미리보기만 다시 읽는 거절 — 같은 판정으로 다시 눌러도 막힌다. 실행 버튼은 새 미리보기의 막힌 이유를 따른다 */
 const BLOCKED_CODES = new Set([
   /** 정리 방법을 정할 수 없음 · 다른 취소 진행 중 */
   'ORDER_074',
@@ -130,7 +133,7 @@ export type OrderSettlementFailure =
   | { kind: 'reason'; message: string }
   /** 쓰기 401 — 확인 단계와 입력을 그대로 두고 확인 단계 전체 오류로 보인다 */
   | { kind: 'form'; message: string }
-  /** 서버 문구를 보이고 실행 버튼을 닫는다. 상세 · 미리보기는 그대로 둔다 */
+  /** 서버 문구를 보이고 미리보기만 다시 읽어 실제 막힌 이유를 보인다(상세는 바뀌지 않았다) */
   | { kind: 'blocked'; message: string }
   /** 문구를 보이고 상세를 다시 읽은 뒤(아직 정리 대상이면) 미리보기도 다시 읽는다 */
   | { kind: 'reload'; message: string };
