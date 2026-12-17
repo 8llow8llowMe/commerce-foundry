@@ -1001,7 +1001,9 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(preview).bodyJson().extractingPath("$.dataBody.orderStatus.code").isEqualTo("DELIVERED");
         assertThat(preview).bodyJson().extractingPath("$.dataBody.nextOrderStatus.code").isEqualTo("RETURNED");
         assertThat(preview).bodyJson().extractingPath("$.dataBody.restoresStock").isEqualTo(true);
-        assertThat(preview).bodyJson().extractingPath("$.dataBody.notices.length()").isEqualTo(0);
+        // 재고로 되돌리는 반품은 손으로 이미 넣은 수량이 없는지 확인하라는 안내 하나뿐이다 — 표시 전용이라 실행 요청에 싣지 않는다
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.notices.length()").isEqualTo(1);
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.notices[0].code").isEqualTo("MANUAL_RESTOCK_CHECK");
         assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.paid.amount").isEqualTo(23_000);
         assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.settledRefund.amount").isEqualTo(22_000);
         assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.returnDeduction.amount").isEqualTo(1_000);

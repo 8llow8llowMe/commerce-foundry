@@ -48,6 +48,11 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -68,6 +73,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>반품(#695 PR-4)은 실제 파이프라인으로 정리 불가를 만든다 — 반품 요청 주문에서 승인한 반품의 환불을 기록하기 전에 주문을 다른 상태로 옮기면 환불 기록 단계가
  * {@code RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)} 로 닫는다(결제 취소는 목이 성공으로 답한다). 정리는 결제 취소 · 재고 복원을 한 번도 부르지 않는다.
+ * 반품 클레임의 주문 잠금(NOWAIT) 경합 409 {@code ORDER_037} 도 여기서 본다.
  */
 public abstract class ClaimOrderSettlementContract {
     private static final AtomicLong IDS = new AtomicLong(996_000);
@@ -486,6 +492,7 @@ public abstract class ClaimOrderSettlementContract {
         assertThat(preview.refundCheck().returnDeduction()).isEqualTo(krw(1_000));
         assertThat(preview.refundCheck().expectedSettledRefund()).isEqualTo(krw(27_000));
         assertThat(preview.refundCheck().matched()).isTrue();
+        assertThat(preview.notices()).as("재고로 되돌리는 반품은 수동 재고 조정 확인 안내").containsExactly(Notice.MANUAL_RESTOCK_CHECK);
 
         Claim saved = settlement.settle(unsettled.id(), preview.version(), OrderStatus.DELIVERED, Action.COMPLETE_RETURN, REASON, ADMIN);
 
@@ -547,7 +554,7 @@ public abstract class ClaimOrderSettlementContract {
 
         ClaimOrderSettlementPreviewInfo preview = settlement.preview(unsettled.id());
         assertThat(preview.action()).isEqualTo(Action.KEEP_ORDER);
-        assertThat(preview.notices()).containsExactly(Notice.PURCHASE_CONFIRMED_KEPT);
+        assertThat(preview.notices()).containsExactly(Notice.MANUAL_RESTOCK_CHECK, Notice.PURCHASE_CONFIRMED_KEPT);
 
         Claim saved = settlement.settle(unsettled.id(), preview.version(), OrderStatus.PURCHASE_CONFIRMED, Action.KEEP_ORDER, REASON, ADMIN);
 
@@ -555,6 +562,55 @@ public abstract class ClaimOrderSettlementContract {
         assertSettlementDecision(unsettled.id());
         assertThat(orderRow(unsettled.orderId())).isEqualTo(orderBefore);
         assertThat(adminHistories(unsettled.orderId())).isEmpty();
+        verifyNoInteractions(paymentCancelPort, stockRestorationPort);
+    }
+
+    /**
+     * 반품도 다른 트랜잭션(고객 요청 · 환불 기록 · 다른 운영자)이 주문을 쥔 동안 정리하면 기다리지 않고 409 ORDER_037 이고 아무것도 바뀌지 않는다 — 풀린 뒤 같은 화면으로
+     * 다시 보내면 끝난다(취소의 주문 잠금 경합과 같은 방식).
+     */
+    @Test
+    void returnSettlementLosesToConcurrentOrderLockWithoutChangesThenSucceeds() throws Exception {
+        Claim unsettled = unsettledReturn(OrderStatus.DELIVERED, Map.of(0, 2, 1, 1), 28_000, 1_000, true).claim();
+        Map<String, Object> claimBefore = claimRow(unsettled.id());
+        Map<String, Object> orderBefore = orderRow(unsettled.orderId());
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<?> holder = executor.submit(() -> tx().executeWithoutResult(status -> {
+                orders.findByIdForUpdate(unsettled.orderId()).orElseThrow();
+                locked.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+            assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
+
+            long startedAt = System.nanoTime();
+            assertCode(() -> settlement.settle(unsettled.id(), unsettled.version(), OrderStatus.DELIVERED, Action.COMPLETE_RETURN, REASON, ADMIN),
+                OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
+            // NOWAIT 이면 곧바로 진다 — 기다렸다면 트랜잭션 제한 시간(5초) 뒤에야 실패한다
+            assertThat(Duration.ofNanos(System.nanoTime() - startedAt)).as("주문 잠금은 기다리지 않는다").isLessThan(Duration.ofSeconds(2));
+            // 미리보기는 잠그지 않아 잠금 중에도 판정한다
+            assertThat(settlement.preview(unsettled.id()).action()).isEqualTo(Action.COMPLETE_RETURN);
+            assertThat(claimRow(unsettled.id())).isEqualTo(claimBefore);
+            assertThat(orderRow(unsettled.orderId())).isEqualTo(orderBefore);
+            assertThat(decisions(unsettled.id())).isEmpty();
+            assertThat(adminHistories(unsettled.orderId())).isEmpty();
+
+            release.countDown();
+            holder.get(10, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            executor.shutdownNow();
+        }
+
+        settlement.settle(unsettled.id(), unsettled.version(), OrderStatus.DELIVERED, Action.COMPLETE_RETURN, REASON, ADMIN);
+        assertThat(read(unsettled.orderId()).status()).isEqualTo(OrderStatus.RETURNED);
+        assertSettlementDecision(unsettled.id());
         verifyNoInteractions(paymentCancelPort, stockRestorationPort);
     }
 

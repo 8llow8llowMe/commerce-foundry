@@ -209,12 +209,12 @@ public class ClaimAdminController {
         + "않는다 — 환불은 이미 기록돼 있다. 결제 관리 화면에서 환불을 확인한 뒤에만 누른다. 재고를 손으로 조정 · 보정한 건에는 쓰지 않는다(이 취소 · 반품의 수량을 재고로 "
         + "한 번 더 되돌린다). "
         + "대표 관리자만(SETTLEMENT_MANAGE). 본문 {expectedVersion, expectedOrderStatus, expectedAction, reason} — 앞의 셋은 미리보기의 version · orderStatus.code · "
-        + "action.code 그대로다. CANCEL_ORDER(취소 완료) · RESUME_ORDER(결제 완료로 복귀) · KEEP_ORDER(그대로)는 같은 처리에서 재고 복원을 이어 status 가 COMPLETED · "
-        + "RESTORATION_FAILED · REFUNDED(복원 미확인, 자동 처리 중) 중 하나이고, CLOSE_WITHOUT_RESTOCK(출고된 주문)은 재고 복원 없이 COMPLETED 다. "
+        + "action.code 그대로다. 취소의 CANCEL_ORDER(취소 완료) · RESUME_ORDER(결제 완료로 복귀) · KEEP_ORDER(그대로)는 같은 처리에서 재고 복원을 이어 status 가 "
+        + "COMPLETED · RESTORATION_FAILED · REFUNDED(복원 미확인, 자동 처리 중) 중 하나이고, CLOSE_WITHOUT_RESTOCK(출고된 주문)은 재고 복원 없이 COMPLETED 다. "
         + "반품의 COMPLETE_RETURN(반품 완료) · RESUME_DELIVERED(배송 완료로 복귀) · KEEP_ORDER 는 승인 때 고른 재고 복원 여부를 따른다 — 되돌리면 취소와 같이 재고 복원을 "
         + "잇고, 아니면 COMPLETED 다. "
-        + "버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) 409(ORDER_037), 정리 대상이 아님 409(ORDER_041), 정리 방법을 정할 수 없음 · 다른 취소 진행 중 409(ORDER_074), "
-        + "환불 합계 불일치 409(ORDER_075), 정리 방법 · 주문 상태가 미리보기와 다름 409(ORDER_076 — 미리보기를 다시 본다), 재시도 스케줄러(자동 처리) 꺼짐 503(ORDER_040), "
+        + "버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) 409(ORDER_037), 정리 대상이 아님 409(ORDER_041), 정리 방법을 정할 수 없음 · 다른 취소 진행 중 · "
+        + "배송 완료 주문의 다른 반품 진행 중 409(ORDER_074), 환불 합계 불일치 409(ORDER_075), 정리 방법 · 주문 상태가 미리보기와 다름 409(ORDER_076 — 미리보기를 다시 본다), 재시도 스케줄러(자동 처리) 꺼짐 503(ORDER_040), "
         + "주문 정리 꺼짐 · 운영 DDL 미적용 503(ORDER_077), 없는 접수 404(ORDER_032), 본문 검증 400(expectedVersion ORDER_169 · expectedOrderStatus ORDER_176 · "
         + "expectedAction ORDER_177 · 사유 ORDER_170 · 148 · 151), 양수가 아닌 아이디 400(ORDER_166).")
     @PreAuthorize(AdminAuthority.SETTLEMENT_MANAGE)

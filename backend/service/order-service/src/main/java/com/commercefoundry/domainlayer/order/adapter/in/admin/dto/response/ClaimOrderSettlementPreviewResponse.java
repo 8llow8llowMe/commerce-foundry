@@ -49,7 +49,8 @@ public record ClaimOrderSettlementPreviewResponse(
 
     @Schema(description = "운영자 안내 — RETRIEVE_SHIPPED_GOODS(출고 상품 회수 확인) · REMAINING_QUANTITY_SHIPS(남은 수량 출고) · "
         + "OTHER_UNSETTLED_CANCELLATION(정리할 취소 더 있음) · RETURN_NOT_RESTOCKED(재고 미복원 반품) · OTHER_RETURN_OPEN(다른 반품 진행 중) · "
-        + "PURCHASE_CONFIRMED_KEPT(구매 확정 주문 상태 유지) · OTHER_UNSETTLED_RETURN(정리할 반품 더 있음). 없으면 빈 배열")
+        + "PURCHASE_CONFIRMED_KEPT(구매 확정 주문 상태 유지) · OTHER_UNSETTLED_RETURN(정리할 반품 더 있음) · MANUAL_RESTOCK_CHECK(수동 재고 조정 확인 — "
+        + "재고로 되돌리는 반품). 정리할 취소 · 반품 더 있음은 대상 유형과 무관하게 붙는다. 표시 전용이라 실행 요청에 보내지 않는다. 없으면 빈 배열")
     List<CodeNameDescriptionMetadata> notices
 ) {
     @Schema(description = "주문 정리 돈 대조 — paid = 주문서 총액이고 settledRefund = expectedSettledRefund 여야 matched 다. 반품이 있으면 settledRefund + "

@@ -40,6 +40,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * {@code ORDER_SETTLEMENT} 가 스냅숏의 이름 없는 enum check({@code claim_decision_kind_check}) · {@code ck_claim_decision_fields} 를, 정리된 클레임이
  * {@code ck_claim_admin_decision} · {@code ck_claim_cancellation_next_attempt} 를 통과하는지, 주문 · 클레임 행 잠금 경합, 두 운영자의 동시 정리,
  * 운영 DDL 미적용(옛 종류 check)의 503 은 H2 로 대신할 수 없다.
+ *
+ * <p>반품(#695 PR-4)은 계약의 반품 시험이 이 DB 에서 정리된 반품 행이 {@code ck_claim_return_next_attempt}(REFUNDED 면 다음 시각 있음 · COMPLETED 면 없음) ·
+ * {@code ck_claim_return_approval}(승인 기록 칸 보존) · {@code ck_claim_admin_decision} 을 통과하는지 본다. 반품 시드는 실제 파이프라인이 만든다 — 반품 요청 주문에서
+ * 승인한 반품의 환불 기록 전에 주문을 옮겨 {@code RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)} 로 닫게 한다({@code ClaimOrderSettlementContract#unsettledReturn}).
  */
 @DataJpaTest
 @Testcontainers

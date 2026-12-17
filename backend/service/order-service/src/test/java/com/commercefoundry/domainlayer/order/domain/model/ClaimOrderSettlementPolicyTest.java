@@ -194,7 +194,7 @@ class ClaimOrderSettlementPolicyTest {
         Plan plan = plan(unsettled(7_000, REMAINDER), order(OrderStatus.PAID), List.of(earlier), PAID);
 
         assertThat(plan.action()).isEqualTo(Action.CANCEL_ORDER);
-        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(8_000), krw(8_000), true));
+        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(8_000), null, krw(8_000), true));
     }
 
     @Test
@@ -205,7 +205,7 @@ class ClaimOrderSettlementPolicyTest {
         Plan plan = plan(unsettled(1_000, PARTIAL), order(OrderStatus.CANCEL_REQUESTED), List.of(rejected), PAID);
 
         assertThat(plan.action()).isEqualTo(Action.RESUME_ORDER);
-        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(1_000), krw(1_000), true));
+        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(1_000), null, krw(1_000), true));
     }
 
     @ParameterizedTest
@@ -302,7 +302,8 @@ class ClaimOrderSettlementPolicyTest {
         if (plan.action() != null) {
             assertThat(plan.returnOutcome()).isEqualTo(ReturnRefundPolicy.ReturnOutcome.RETURNED);
             assertThat(plan.nextOrderStatus()).isEqualTo(status == OrderStatus.PURCHASE_CONFIRMED ? status : OrderStatus.RETURNED);
-            assertThat(plan.notices()).isEqualTo(status == OrderStatus.PURCHASE_CONFIRMED ? List.of(Notice.PURCHASE_CONFIRMED_KEPT) : List.of());
+            assertThat(plan.notices()).as("재고로 되돌리는 반품은 수동 재고 조정 확인 안내가 먼저다")
+                .isEqualTo(status == OrderStatus.PURCHASE_CONFIRMED ? List.of(Notice.MANUAL_RESTOCK_CHECK, Notice.PURCHASE_CONFIRMED_KEPT) : List.of(Notice.MANUAL_RESTOCK_CHECK));
         }
     }
 
@@ -323,7 +324,7 @@ class ClaimOrderSettlementPolicyTest {
         if (plan.action() != null) {
             assertThat(plan.returnOutcome()).isEqualTo(ReturnRefundPolicy.ReturnOutcome.DELIVERED);
             assertThat(plan.nextOrderStatus()).isEqualTo(status == OrderStatus.PURCHASE_CONFIRMED ? status : OrderStatus.DELIVERED);
-            assertThat(plan.notices()).isEmpty();
+            assertThat(plan.notices()).containsExactly(Notice.MANUAL_RESTOCK_CHECK);
         }
     }
 
@@ -342,7 +343,7 @@ class ClaimOrderSettlementPolicyTest {
                 assertThat(plan.returnOutcome()).isEqualTo(ReturnRefundPolicy.ReturnOutcome.STILL_REQUESTED);
                 assertThat(plan.nextOrderStatus()).isEqualTo(OrderStatus.RETURN_REQUESTED);
                 assertThat(plan.restoresStock()).isTrue();
-                assertThat(plan.notices()).containsExactly(Notice.OTHER_RETURN_OPEN);
+                assertThat(plan.notices()).containsExactly(Notice.MANUAL_RESTOCK_CHECK, Notice.OTHER_RETURN_OPEN);
             } else {
                 assertThat(plan.blocker()).as(row).isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
             }
@@ -392,10 +393,49 @@ class ClaimOrderSettlementPolicyTest {
         Plan afterFirst = plan(otherUnsettled, order(OrderStatus.RETURNED), List.of(returnClaim(2, Claim.Status.COMPLETED, 1_000, 0, RETURN_PARTIAL)), PAID);
 
         assertThat(first.action()).isEqualTo(Action.COMPLETE_RETURN);
-        assertThat(first.notices()).containsExactly(Notice.OTHER_UNSETTLED_RETURN);
+        assertThat(first.notices()).containsExactly(Notice.MANUAL_RESTOCK_CHECK, Notice.OTHER_UNSETTLED_RETURN);
         assertThat(first.refundCheck()).isEqualTo(check(8_000, 7_500, 500, 7_500L, true));
         assertThat(afterFirst.action()).isEqualTo(Action.KEEP_ORDER);
-        assertThat(afterFirst.notices()).isEmpty();
+        assertThat(afterFirst.notices()).containsExactly(Notice.MANUAL_RESTOCK_CHECK);
+    }
+
+    @Test
+    @DisplayName("정리할 클레임 더 있음 안내는 대상 유형과 무관하다 — 반품을 정리할 때 정리 불가 취소, 취소를 정리할 때 정리 불가 반품이 남아 있으면 그 유형의 안내를 붙인다")
+    void otherUnsettledNoticeAcrossTypes() {
+        // A 취소(1,000)와 B 반품(환불 6,500 + 차감 500)이 함께 정리 불가 — 합 8,000 = 결제 총액
+        Claim cancellationA = unsettled(1_000, PARTIAL);
+        Claim returnB = returnClaim(3, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, 6_500, 500, false, PAYMENT_ID, RETURN_REMAINDER);
+
+        Plan settleReturn = plan(returnB, order(OrderStatus.DELIVERED), List.of(cancellationA), PAID);
+        Plan settleCancellation = plan(cancellationA, order(OrderStatus.DELIVERED), List.of(returnB), PAID);
+
+        assertThat(settleReturn.action()).isEqualTo(Action.COMPLETE_RETURN);
+        assertThat(settleReturn.notices()).containsExactly(Notice.RETURN_NOT_RESTOCKED, Notice.OTHER_UNSETTLED_CANCELLATION);
+        assertThat(settleCancellation.action()).isEqualTo(Action.CLOSE_WITHOUT_RESTOCK);
+        assertThat(settleCancellation.notices()).containsExactly(Notice.RETRIEVE_SHIPPED_GOODS, Notice.OTHER_UNSETTLED_RETURN);
+        assertThat(plan(cancellationA, order(OrderStatus.DELIVERED), List.of(returnClaim(3, Claim.Status.COMPLETED, 6_500, 500, RETURN_REMAINDER)), PAID)
+            .notices()).as("정산이 끝난 반품은 세지 않는다 — 기존 결과와 같다").containsExactly(Notice.RETRIEVE_SHIPPED_GOODS);
+        assertThat(plan(returnB, order(OrderStatus.DELIVERED), List.of(cancellation(4, Claim.Status.COMPLETED, null, 1_000, PARTIAL)), PAID).notices())
+            .as("정산이 끝난 취소는 세지 않는다 — 기존 결과와 같다").containsExactly(Notice.RETURN_NOT_RESTOCKED);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"DELIVERED", "RETURNED"})
+    @DisplayName("취소 정리도 같은 주문에 정산된 반품이 있으면 Sc + Sr + D 를 대조한다 (#695 PR-4, 의도한 강화) — 맞으면 통과, 넘치면 환불 합계 불일치다")
+    void cancellationWithSettledReturnChecksWholeSum(OrderStatus status) {
+        // 남은 수량 B 전부 반품 — 취소 1,000 + 반품 6,500 + 차감 500 = 8,000
+        Claim settledReturn = returnClaim(3, Claim.Status.COMPLETED, 6_500, 500, RETURN_REMAINDER);
+        Plan matched = plan(unsettled(1_000, PARTIAL), order(status), List.of(settledReturn), PAID);
+
+        assertThat(matched.action()).isEqualTo(Action.CLOSE_WITHOUT_RESTOCK);
+        assertThat(matched.refundCheck()).isEqualTo(check(8_000, 7_500, 500, 7_500L, true));
+
+        // 취소 환불만 보면(PR-3) 맞지만 반품 환불이 500 넘친다 — 합 8,500 > 결제 총액
+        Claim overReturn = returnClaim(3, Claim.Status.COMPLETED, 7_000, 500, RETURN_REMAINDER);
+        Plan mismatched = plan(unsettled(1_000, PARTIAL), order(status), List.of(overReturn), PAID);
+
+        assertThat(mismatched.blocker()).isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(mismatched.refundCheck()).isEqualTo(check(8_000, 8_000, 500, 7_500L, false));
     }
 
     @ParameterizedTest
@@ -457,7 +497,7 @@ class ClaimOrderSettlementPolicyTest {
         Claim rejectedReturn = returnClaim(3, Claim.Status.REJECTED, 0, 0, RETURN_PARTIAL);
         Claim requestedReturn = returnClaim(4, Claim.Status.REQUESTED, 0, 0, RETURN_PARTIAL);
         assertThat(plan(unsettled(8_000, WHOLE), order(OrderStatus.DELIVERED), List.of(rejectedReturn, requestedReturn), PAID).refundCheck())
-            .as("거절 · 승인 전 반품은 돈 대조에 들지 않는다").isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(8_000), krw(8_000), true));
+            .as("거절 · 승인 전 반품은 돈 대조에 들지 않는다").isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(8_000), null, krw(8_000), true));
     }
 
     /** 무료배송 경계 — 상품 합계가 기준 이상이라 무료배송이고, 첫 취소가 기준 아래로 내려 배송비를 다시 받는다. 금액은 모두 가짜다. */
@@ -511,7 +551,7 @@ class ClaimOrderSettlementPolicyTest {
         Money settled = step1Refund.plus(step2Refund);
         Plan keep = plan(step2, order, List.of(step1), payment);
         assertThat(keep.action()).isEqualTo(Action.KEEP_ORDER);
-        assertThat(keep.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(total, settled, settled, true));
+        assertThat(keep.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(total, settled, null, settled, true));
 
         // 재부과를 빠뜨린 1단계 환불(상품 금액 그대로)이면 정산 합이 남은 수량 기준보다 크다
         Claim withoutRecharge = cancellation(3, Claim.Status.COMPLETED, null, Money.of(crossing.itemsAmount(), total.currency()), PAYMENT_ID,
@@ -527,7 +567,7 @@ class ClaimOrderSettlementPolicyTest {
         Claim step3 = cancellation(4, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, rest.refund(), PAYMENT_ID, restItems);
         Plan cancel = plan(step3, order, List.of(step1, step2Done), payment);
         assertThat(cancel.action()).isEqualTo(Action.CANCEL_ORDER);
-        assertThat(cancel.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(total, total, total, true));
+        assertThat(cancel.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(total, total, null, total, true));
     }
 
     @Test
@@ -542,7 +582,7 @@ class ClaimOrderSettlementPolicyTest {
         assertThat(plan(unsettled(7_000, REMAINDER), order(OrderStatus.CANCEL_REQUESTED), List.of(otherPayment), PAID).blocker()).as("정산된 취소의 결제")
             .isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
         assertThat(plan(target, order(OrderStatus.CANCEL_REQUESTED), List.of(), null).refundCheck())
-            .isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(null, krw(8_000), krw(8_000), false));
+            .isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(null, krw(8_000), null, krw(8_000), false));
     }
 
     @Test
@@ -564,7 +604,7 @@ class ClaimOrderSettlementPolicyTest {
         Plan plan = plan(unsettled(8_000, WHOLE), order(OrderStatus.CANCEL_REQUESTED), List.of(), paid(krw(9_000), PAYMENT_ID));
 
         assertThat(plan.blocker()).isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
-        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(9_000), krw(8_000), krw(8_000), false));
+        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(9_000), krw(8_000), null, krw(8_000), false));
     }
 
     @ParameterizedTest
@@ -574,7 +614,7 @@ class ClaimOrderSettlementPolicyTest {
         Plan plan = plan(unsettled(1_500, PARTIAL), order(status), List.of(), PAID);
 
         assertThat(plan.blocker()).isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
-        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(1_500), krw(1_000), false));
+        assertThat(plan.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(1_500), null, krw(1_000), false));
     }
 
     @Test
@@ -591,12 +631,12 @@ class ClaimOrderSettlementPolicyTest {
     @Test
     @DisplayName("막힌 판정에는 정리 결과가 없고, 정리 방법은 맞는 돈 대조 · 유형에 맞는 판정 · 재고 복원 짝과만 있다")
     void planInvariants() {
-        ClaimOrderSettlementPolicy.RefundCheck matched = new ClaimOrderSettlementPolicy.RefundCheck(krw(1), krw(1), krw(1), true);
-        ClaimOrderSettlementPolicy.RefundCheck mismatched = new ClaimOrderSettlementPolicy.RefundCheck(null, null, null, false);
+        ClaimOrderSettlementPolicy.RefundCheck matched = new ClaimOrderSettlementPolicy.RefundCheck(krw(1), krw(1), null, krw(1), true);
+        ClaimOrderSettlementPolicy.RefundCheck mismatched = ClaimOrderSettlementPolicy.RefundCheck.notChecked();
         CancellationRefundPolicy.CancellationOutcome canceled = CancellationRefundPolicy.CancellationOutcome.CANCELED;
         ReturnRefundPolicy.ReturnOutcome returned = ReturnRefundPolicy.ReturnOutcome.RETURNED;
 
-        assertThat(matched.returnDeduction()).as("반품 없는 대조 생성자").isNull();
+        assertThat(mismatched).as("대조하지 못함은 모든 칸이 비고 어긋남이다").isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(null, null, null, null, false));
         assertThatThrownBy(() -> new Plan(null, null, null, null, null, false, matched, List.of())).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Plan(Action.KEEP_ORDER, Blocker.NOT_TARGET, null, null, OrderStatus.PAID, false, matched, List.of()))
             .isInstanceOf(IllegalArgumentException.class);
