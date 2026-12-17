@@ -250,9 +250,10 @@ Feign 클라이언트는 `cartAbandonmentEligibilityClient`, 서킷 인스턴스
 - **설정** — `operations.marketing-delivery.frequency-cap.max-count`(`MARKETING_FREQUENCY_CAP_MAX_COUNT`, 1~100) ·
   `.window`(`MARKETING_FREQUENCY_CAP_WINDOW`, `PT1H` 이상 `P90D` 이하, 예 `P7D`). 둘 다 비우면 꺼진다(yml 기본값이 빈 문자열이고 null 로 바인딩된다).
   하나만 넣거나 범위를 벗어나면 기동하지 않는다(`MarketingDeliveryProperties.FrequencyCap`). 비밀이 아니다.
-- **동작** — `MarketingDeliveryJobProcessor` 가 동의 확인 · 장바구니 판정을 통과한 예약에 대해서만, 두 번째 야간 창 확인 뒤 · `OUTCOME_UNKNOWN` 선점 전에
-  같은 회원이 `[실행 시각 - window, …)` 안에 채널 호출을 시작한 예약 수를 센다. `max-count` 이상이면 채널을 부르지 않는다.
-  미동의 · 장바구니 무효는 빈도 제한과 무관하게 기존대로 `SKIPPED_NO_CONSENT` · `SKIPPED_CART_INACTIVE` 로 끝나고 집계도 하지 않는다. 꺼져 있으면 집계 쿼리를 부르지 않는다.
+- **동작** — 동의 확인 · 장바구니 판정을 통과한 예약에만 PostgreSQL 트랜잭션 범위의 회원별 advisory 락을 건다. 락을 얻은 뒤 야간 창을 다시 확인하고,
+  그 시각부터 `window` 만큼 거슬러 채널 호출을 시작한 같은 회원의 예약 수를 센다. `max-count` 미만이면 같은 트랜잭션에서 `OUTCOME_UNKNOWN` 을 저장하고
+  커밋 뒤 채널을 호출한다. 같은 회원의 다음 실행은 먼저 커밋된 상태와 시각으로 집계한다.
+  미동의 · 장바구니 무효 예약은 `SKIPPED_NO_CONSENT` · `SKIPPED_CART_INACTIVE` 로 끝난다. 이 두 경로와 빈도 제한이 꺼진 경로에서는 락 · 집계 쿼리를 부르지 않는다.
 - **세는 상태** — `STUB_ACCEPTED` · `TEST_ACCEPTED` · `OUTCOME_UNKNOWN`(결과 미확정도 고객에게 닿았을 수 있어 보수적으로 포함)이다.
   `CHANNEL_REJECTED` · `SKIPPED_*` · `SCHEDULED` 는 세지 않는다. 시나리오와 무관하고 기준 시각은 `finished_at`(경계 포함 — 미확정이면 선점 시각, 확정이면 응답 기록 시각)이다.
   상태 집합의 정본은 `MarketingDeliveryStatus.countsTowardFrequencyCap()` 이다 — 새 상태를 더하면 컴파일이 멈춰 셀지 정하게 된다.
@@ -260,12 +261,13 @@ Feign 클라이언트는 `cartAbandonmentEligibilityClient`, 서킷 인스턴스
   시도(3회)가 다하면 예약은 보내지 않은 채 남는다. 새 상태 · CHECK 변경은 없다.
   작업 재시도 간격(분 단위)은 `window`(최소 1시간)보다 훨씬 짧아, 실제로는 대개 몇 분 안에 작업 `FAILED` · 예약 미발송으로 끝난다(야간 창처럼 풀리기를 기다리지 않는다).
   배포 설정(`docker-compose-operations-service.yml`)이 두 키를 컨테이너에 넘긴다.
-- **soft 상한** — 같은 회원의 예약 두 건이 동시에 실행되면 둘 다 상한 미만을 보고 함께 통과할 수 있다. 엄격한 회원 단위 직렬화는 하지 않는다.
+- **워커 배포** — 모든 실행 워커에 이 직렬화가 적용된 버전과 동일한 빈도 제한 설정을 적용한다.
+  같은 PostgreSQL 데이터베이스에서 음수 단일 bigint advisory 키는 마케팅 회원별 선점에 사용한다.
 - **운영 인덱스** — 집계는 `idx_marketing_delivery_member_id_finished_at (member_id, finished_at)` 를 탄다(스냅숏 `ddl/operations-schema.sql`).
   **켜기 전에** 운영에 `CREATE INDEX CONCURRENTLY IF NOT EXISTS` 로 트랜잭션 밖에서 먼저 적용한다. 실패해 INVALID 인덱스가 남으면
   `DROP INDEX CONCURRENTLY` 뒤 다시 만든다. 꺼져 있는 동안은 인덱스가 없어도 동작에 영향이 없다.
 - **사용자 결정 항목** — ① 상한 · 기간 값 ② 상한 초과 시 지금처럼 보류(재시도 뒤 `SCHEDULED` 로 남음)할지, 건너뜀 상태(예: `SKIPPED_FREQUENCY_CAP`)를 신설해 끝낼지
-  ③ 시나리오별 상한 · 정보성 안내(재입고 등) 제외 여부 ④ 엄격한 회원 단위 직렬화(회원 행 잠금 등) 도입 여부.
+  ③ 시나리오별 상한 · 정보성 안내(재입고 등) 제외 여부.
 
 ## 수신 동의 · 철회 관리 (#230 C2)
 

@@ -381,9 +381,10 @@ class MarketingDeliveryFlowTest {
         verify(sender, times(stillAgreed ? 1 : 0)).send(any());
     }
 
-    @Test
-    @DisplayName("작업 진행 상태를 저장하는 동안 21:00이 되면 발송을 선점하지 않는다")
-    void checkpointCrossingQuietHoursStartDoesNotClaimDelivery() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @DisplayName("작업 진행 확인 또는 회원별 락 대기 중 21:00이 되면 발송을 선점하지 않는다")
+    void checkpointCrossingQuietHoursStartDoesNotClaimDelivery(boolean afterMemberLock) {
         MarketingDelivery scheduled = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
         AtomicReference<Instant> now = new AtomicReference<>(QUIET_START.minusSeconds(1));
         Clock clock = mock(Clock.class);
@@ -391,13 +392,19 @@ class MarketingDeliveryFlowTest {
         consent(true);
         JobExecution job = run(scheduled.id());
         doAnswer(invocation -> {
-            now.set(QUIET_START);
+            if (!afterMemberLock || deliveries.lockCalls == 1) {
+                now.set(QUIET_START);
+            }
             return null;
         }).when(job).checkpoint(anyInt(), anyString());
+        MarketingDeliveryProperties.FrequencyCap cap = afterMemberLock ? new MarketingDeliveryProperties.FrequencyCap(2, CAP_WINDOW) : null;
+        var properties = new MarketingDeliveryProperties(true, SEOUL, null, null, cap);
 
-        assertQuietHoursRetry(new MarketingDeliveryJobProcessor(processor(), sender, properties(true), clock), job);
+        assertQuietHoursRetry(new MarketingDeliveryJobProcessor(processor(), sender, properties, clock), job);
 
         assertThat(deliveries.findById(scheduled.id())).contains(scheduled);
+        assertThat(deliveries.lockCalls).isEqualTo(afterMemberLock ? 1 : 0);
+        assertThat(deliveries.countCalls).isZero();
         verifyNoInteractions(sender);
     }
 
@@ -487,6 +494,7 @@ class MarketingDeliveryFlowTest {
 
         assertThat(deliveries.findById(pending.id()).orElseThrow().status()).isEqualTo(MarketingDeliveryStatus.STUB_ACCEPTED);
         assertThat(deliveries.countCalls).isZero();
+        assertThat(deliveries.lockCalls).isZero();
         verify(sender).send(any());
     }
 
@@ -552,6 +560,7 @@ class MarketingDeliveryFlowTest {
 
         assertThat(deliveries.findById(inactive.id()).orElseThrow().status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_CART_INACTIVE);
         assertThat(deliveries.countCalls).isZero();
+        assertThat(deliveries.lockCalls).isZero();
         verifyNoInteractions(sender);
     }
 
@@ -570,6 +579,7 @@ class MarketingDeliveryFlowTest {
     private static final class InMemoryDeliveries implements MarketingDeliveryRepositoryPort {
         private final java.util.Map<Long, MarketingDelivery> rows = new java.util.HashMap<>();
         private int countCalls;
+        private int lockCalls;
         private Long lastMemberId;
         private Instant lastSince;
 
@@ -603,6 +613,12 @@ class MarketingDeliveryFlowTest {
             MarketingDelivery saved = withVersion(delivery, delivery.version() + 1);
             rows.put(saved.id(), saved);
             return saved;
+        }
+
+        @Override
+        public boolean lockMemberForFrequencyCap(long deliveryId) {
+            lockCalls++;
+            return rows.containsKey(deliveryId);
         }
 
         @Override

@@ -19,6 +19,9 @@ public interface MarketingDeliveryRepositoryPort {
     /** 상태 · 예약 시각을 바꾼다. 다른 실행이 먼저 바꿨으면 낙관적 락 예외가 올라간다. */
     MarketingDelivery update(MarketingDelivery delivery);
 
+    /** 현재 트랜잭션에서 빈도 제한 판정을 회원별로 직렬화한다. 예약이 없으면 false 다. */
+    boolean lockMemberForFrequencyCap(long deliveryId);
+
     /**
      * 같은 회원이 {@code since} 이후(포함) 채널 호출을 시작한 예약 수 — 회원별 발송 빈도 제한 (#230). 시나리오와 무관하다.
      * 세는 상태는 {@link com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliveryStatus#countsTowardFrequencyCap()}, 기준 시각은 {@code finished_at} 이다.
