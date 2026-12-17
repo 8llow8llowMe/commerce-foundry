@@ -4,7 +4,7 @@ import { referenceProblem } from '@/app/grid-preview-prototype/grid-preview-draf
 import {
   REFERENCE_NAMES,
   isReferenceType,
-  type Block,
+  type AddableBlockType,
   type ReferenceType,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { ReferenceCatalogPicker } from '@/app/grid-preview-prototype/ReferenceCatalogPicker';
@@ -23,7 +23,7 @@ type AddBlockControlsProps = {
   allowSampleReferences: boolean;
   fetchImpl: typeof fetch;
   group?: { label: string; canAddGroup: boolean };
-  onAdd: (type: Block['type'], referenceId?: string) => string | null;
+  onAdd: (type: AddableBlockType, referenceId?: string) => string | null;
 };
 
 export function AddBlockControls({
@@ -72,7 +72,7 @@ export function AddBlockControls({
     cancel();
   }
 
-  function add(type: Block['type'], referenceId?: string) {
+  function add(type: AddableBlockType, referenceId?: string) {
     const error = onAdd(type, referenceId);
     if (error) {
       setProblem(error);

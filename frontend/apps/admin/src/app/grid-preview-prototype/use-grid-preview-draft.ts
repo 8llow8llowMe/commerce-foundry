@@ -2,7 +2,7 @@ import { ApiError, type PageResponse } from '@cf/api-client';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DRAFT_PAGE_ID,
-  decodeDocument,
+  decodeVersionDocument,
   draftContentProblem,
   draftWriteProblem,
   isDraftConflict,
@@ -15,8 +15,8 @@ import {
   REFERENCE_NAMES,
   toDocument,
   toEditorBlocks,
-  type DocumentV1,
   type EditorBlock,
+  type PageDocument,
   type ReferenceType,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
@@ -27,6 +27,7 @@ import {
   restoreDraft,
   type PublicationRecord,
 } from './grid-publication';
+import { pageDocumentWriteRejection } from './page-document-write-errors';
 
 type DraftView =
   | { kind: 'unopened'; message: string; denied?: AccessDenied | null }
@@ -45,7 +46,7 @@ type Operation =
 export type RestorationPreview = {
   version: number;
   title: string;
-  document: DocumentV1;
+  document: PageDocument;
   documentJson: string;
   baseVersion: number;
 };
@@ -138,7 +139,10 @@ export function useGridPreviewDraft(
     };
   }, [fetchImpl, pageId, sampleReferences, complete]);
 
-  const documentJson = view.kind === 'unopened' ? '' : JSON.stringify(toDocument(view.items));
+  // 연 문서의 스키마 버전을 그대로 유지한다(스키마 2 문서도 배치·문구 편집과 저장을 허용한다)
+  const schemaVersion = view.kind === 'unopened' ? 1 : view.base.document.schemaVersion;
+  const documentJson =
+    view.kind === 'unopened' ? '' : JSON.stringify(toDocument(view.items, schemaVersion));
   const dirty = view.kind !== 'unopened' && documentJson !== JSON.stringify(view.base.document);
   const writeProblem =
     view.kind === 'ready'
@@ -220,6 +224,12 @@ export function useGridPreviewDraft(
           ...view,
           message: `참조한 ${name}을 찾을 수 없습니다. ${name} ID를 확인한 뒤 다시 저장해 주세요.`,
         });
+        return;
+      }
+      // 서버가 확정 거절한 문서 구조·스키마 2 게이트·이미지 자산 오류는 열린 상태와 입력을 지킨다
+      const rejection = pageDocumentWriteRejection(cause, '저장');
+      if (rejection) {
+        complete(controller, { ...view, message: rejection });
         return;
       }
       let message = '저장 결과를 확인하지 못했습니다. 최신 초안을 조회해 주세요.';
@@ -335,7 +345,7 @@ export function useGridPreviewDraft(
         pageId,
       );
       if (pending.current !== controller) return;
-      const document = detail.schemaVersion === 1 ? decodeDocument(detail.documentJson) : null;
+      const document = decodeVersionDocument(detail);
       if (!document) {
         complete(controller, { ...view, message: '이 게시본은 현재 빌더에서 미리볼 수 없습니다.' });
         return;
@@ -421,6 +431,12 @@ export function useGridPreviewDraft(
         });
         return;
       }
+      // 게시·복원 거절은 직전 공개본과 현재 초안이 그대로다. 게시 이력은 남겨 다른 게시본을 고를 수 있게 한다
+      const rejection = pageDocumentWriteRejection(cause, action);
+      if (rejection) {
+        complete(controller, { ...view, message: rejection });
+        return;
+      }
       const denied = accessDeniedOf(cause);
       if (!preview || denied || (cause instanceof ApiError && cause.status === 404)) {
         setPublications(null);
@@ -444,6 +460,7 @@ export function useGridPreviewDraft(
   return {
     view,
     operation,
+    schemaVersion,
     dirty,
     writeProblem,
     cooldownMessage,

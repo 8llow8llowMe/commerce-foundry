@@ -7,13 +7,29 @@ export type SpanField = 'desktopSpan' | 'mobileSpan';
 export type TextMark = 'bold' | 'italic';
 type TextRun = { text: string; marks: TextMark[] };
 
+/** 의미 있는 이미지의 국문·영문 대체 텍스트(스키마 2, `backend/docs/page-document-guide.md` 문서 스키마 2) */
+export type ImageAlt = { ko: string; en: string };
+
+/**
+ * 스키마 2 이미지 블록의 두 형태. 장식 이미지는 `alt` 키가 없고, 의미 있는 이미지는 국·영문 `alt`가 둘 다 있다.
+ * 이 편집기(FE-1b)는 서버가 저장한 값을 그대로 보존하고 칸 수·순서만 바꾼다.
+ */
+type ImageContent = { type: 'image'; assetId: string } & (
+  { decorative: true } | { decorative: false; alt: ImageAlt }
+);
+
 export type Block = Record<SpanField, number> &
   (
     | { type: 'group'; children: Block[] }
     | { type: 'text'; runs: TextRun[] }
     | { type: 'product'; productId: string }
     | { type: 'look'; lookId: string }
+    | ImageContent
   );
+
+export type ImageBlock = Extract<Block, { type: 'image' }>;
+/** 편집기에서 새로 추가할 수 있는 유형. 이미지 추가는 업로드와 함께 후속(FE-2)이다 */
+export type AddableBlockType = Exclude<Block['type'], 'image'>;
 
 type ReferenceBlock = Extract<Block, { type: 'product' | 'look' }>;
 export type ReferenceType = ReferenceBlock['type'];
@@ -31,7 +47,9 @@ export function referenceIdOf(block: ReferenceBlock): string {
   return block.type === 'product' ? block.productId : block.lookId;
 }
 
-export type DocumentV1 = { schemaVersion: 1; blocks: Block[] };
+/** 편집기가 읽는 문서 스키마 버전. 이미지 블록은 2에서만 판독한다 */
+export type SchemaVersion = 1 | 2;
+export type PageDocument = { schemaVersion: SchemaVersion; blocks: Block[] };
 
 export type EditorBlock = {
   key: string;
@@ -102,6 +120,7 @@ const BLOCK_NAMES = {
   product: { key: 'product', label: '상품 참조' },
   look: { key: 'look', label: '룩 참조', sampleLabel: '샘플 룩' },
   group: { key: 'group', label: '그룹', sampleLabel: '샘플 그룹' },
+  image: { key: 'image', label: '이미지' },
 };
 
 const NEW_TEXT: Block = {
@@ -116,7 +135,7 @@ const NEW_BLOCKS = {
   product: { type: 'product', desktopSpan: 6, mobileSpan: 12, productId },
   look: { type: 'look', desktopSpan: 6, mobileSpan: 12, lookId },
   group: { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [NEW_TEXT] },
-} satisfies Record<Block['type'], Block>;
+} satisfies Record<AddableBlockType, Block>;
 
 function toEditorBlock(block: Block, count: number, sampleLabels: boolean): EditorBlock {
   const name = BLOCK_NAMES[block.type];
@@ -127,14 +146,14 @@ function toEditorBlock(block: Block, count: number, sampleLabels: boolean): Edit
     : { key: `${key}-${count}`, label: `${label} ${count}`, block };
 }
 
-export function toEditorBlocks({ blocks }: DocumentV1, sampleLabels = false): EditorBlock[] {
-  const counts = { text: 0, product: 0, look: 0, group: 0 };
+export function toEditorBlocks({ blocks }: PageDocument, sampleLabels = false): EditorBlock[] {
+  const counts = { text: 0, product: 0, look: 0, group: 0, image: 0 };
   return blocks.map((block) => toEditorBlock(block, ++counts[block.type], sampleLabels));
 }
 
 export function createTopLevelBlock(
   items: EditorBlock[],
-  type: Block['type'],
+  type: AddableBlockType,
   referenceId: string | undefined,
   sampleLabels: boolean,
 ): EditorBlock {
@@ -142,7 +161,7 @@ export function createTopLevelBlock(
   return toEditorBlock(createBlock(type, referenceId), count + 1, sampleLabels);
 }
 
-function createBlock(type: Block['type'], referenceId?: string): Block {
+function createBlock(type: AddableBlockType, referenceId?: string): Block {
   if (referenceId !== undefined) {
     if (type === 'product') return { ...NEW_BLOCKS.product, productId: referenceId };
     if (type === 'look') return { ...NEW_BLOCKS.look, lookId: referenceId };
@@ -230,7 +249,7 @@ export function appendGroupBlock(
   items: EditorBlock[],
   key: string,
   path: readonly number[],
-  type: Block['type'],
+  type: AddableBlockType,
   referenceId?: string,
 ): EditorBlock[] {
   const childDepth = path.length + 2;
@@ -298,6 +317,10 @@ export function updateReference(
   );
 }
 
-export function toDocument(items: EditorBlock[]): DocumentV1 {
-  return { schemaVersion: 1, blocks: items.map(({ block }) => block) };
+/**
+ * 편집 목록을 저장 문서로. 스키마 버전은 연 문서의 것을 그대로 쓴다(기존 2면 2, 1이면 1).
+ * 스키마 1 문서에 이미지가 생길 때 2로 올리는 것은 이미지 추가(FE-2)의 몫이다.
+ */
+export function toDocument(items: EditorBlock[], schemaVersion: SchemaVersion = 1): PageDocument {
+  return { schemaVersion, blocks: items.map(({ block }) => block) };
 }

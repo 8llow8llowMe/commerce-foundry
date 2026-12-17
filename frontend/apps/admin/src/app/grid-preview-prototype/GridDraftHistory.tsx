@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
 import {
   DRAFT_PAGE_ID,
-  decodeDocument,
+  decodeVersionDocument,
   readDraftVersion,
   readDraftVersions,
   type DraftVersion,
@@ -34,7 +34,8 @@ export function GridDraftHistory({
   const [detail, setDetail] = useState<DraftVersion | null>(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState('');
-  const document = detail?.schemaVersion === 1 ? decodeDocument(detail.documentJson) : null;
+  // 스키마 1·2를 그리드로 보여 준다. 이미지는 편집기의 미리보기 저장소를 함께 쓴다
+  const document = detail ? decodeVersionDocument(detail) : null;
   const firstPage = !history || history.page === 0;
   const lastPage = !history || history.page + 1 >= history.totalPages;
 

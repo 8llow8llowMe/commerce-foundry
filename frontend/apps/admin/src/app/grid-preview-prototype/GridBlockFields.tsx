@@ -6,8 +6,10 @@ import {
   MAX_BLOCK_DEPTH,
   referenceIdOf,
   SPANS,
+  type AddableBlockType,
   type Block,
   type EditorBlock,
+  type ImageBlock,
   type SpanField,
   type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
@@ -28,6 +30,7 @@ const BLOCK_TYPES = {
   product: '상품 참조',
   look: '룩 참조',
   group: '그룹',
+  image: '이미지',
 } satisfies Record<Block['type'], string>;
 
 export function BlockSpanFields({
@@ -78,7 +81,7 @@ type GroupLayoutProps = {
   disabled: boolean;
   allowSampleReferences: boolean;
   fetchImpl: typeof fetch;
-  onAdd: (path: BlockPath, type: Block['type'], referenceId?: string) => string | null;
+  onAdd: (path: BlockPath, type: AddableBlockType, referenceId?: string) => string | null;
   onSpanChange: (path: BlockPath, field: SpanField, span: number) => void;
   onTextChange: (path: BlockPath, run: number, text: string) => void;
   onMarkChange: (path: BlockPath, run: number, mark: TextMark, checked: boolean) => void;
@@ -104,7 +107,7 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
     (row?.querySelector<HTMLElement>('textarea, input') ?? row?.querySelector('select'))?.focus();
   }, [blocks.length]);
 
-  function add(type: Block['type'], referenceId?: string) {
+  function add(type: AddableBlockType, referenceId?: string) {
     const error = onAdd(path, type, referenceId);
     focusNewChild.current = !error;
     return error;
@@ -150,6 +153,7 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
                   onChange={(referenceId) => props.onReferenceChange(childPath, referenceId)}
                 />
               )}
+              {block.type === 'image' && <ImageBlockFields label={childLabel} block={block} />}
               {block.type === 'group' && (
                 <GroupLayoutFields
                   {...props}
@@ -250,5 +254,45 @@ export function TextRunFields({
         );
       })}
     </fieldset>
+  );
+}
+
+/**
+ * 이미지 블록의 읽기 전용 정보(FE-1b). 서버가 저장한 장식 여부와 대체 텍스트를 보여 주기만 한다.
+ * 칸 수와 순서는 다른 블록처럼 바꿀 수 있고, 이미지 교체·대체 텍스트 편집은 후속(FE-2)이다.
+ */
+export function ImageBlockFields({ label, block }: { label: string; block: ImageBlock }) {
+  return (
+    <section aria-label={`${label} 정보`} className="grid min-w-0 gap-2 bg-muted p-3 text-sm">
+      <dl className="grid min-w-0 gap-1">
+        <div className="flex flex-wrap gap-x-2">
+          <dt className="font-medium">종류</dt>
+          <dd>{block.decorative ? '장식 이미지(대체 텍스트 없음)' : '의미 있는 이미지'}</dd>
+        </div>
+        {!block.decorative && (
+          <>
+            <div className="flex min-w-0 flex-wrap gap-x-2">
+              <dt className="font-medium">국문 대체 텍스트</dt>
+              <dd lang="ko" className="min-w-0">
+                {block.alt.ko}
+              </dd>
+            </div>
+            <div className="flex min-w-0 flex-wrap gap-x-2">
+              <dt className="font-medium">영문 대체 텍스트</dt>
+              <dd lang="en" className="min-w-0">
+                {block.alt.en}
+              </dd>
+            </div>
+          </>
+        )}
+        <div className="flex min-w-0 flex-wrap gap-x-2">
+          <dt className="font-medium">자산 ID</dt>
+          <dd className="min-w-0 font-mono text-xs">{block.assetId}</dd>
+        </div>
+      </dl>
+      <p className="text-muted-fg">
+        이 화면에서는 이미지와 대체 텍스트를 바꿀 수 없습니다. 칸 수와 순서는 바꿀 수 있습니다.
+      </p>
+    </section>
   );
 }
