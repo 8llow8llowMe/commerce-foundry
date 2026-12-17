@@ -15,6 +15,7 @@ import {
   ORDER_SETTLEMENT_OWNER_ONLY,
   ORDER_SETTLEMENT_PARTIAL_RETURN_CAP,
   ORDER_SETTLEMENT_RECORDED,
+  ORDER_SETTLEMENT_RESTOCK_UNDECIDED,
   ORDER_SETTLEMENT_SITUATION,
   orderSettlementBody,
   orderSettlementCount,
@@ -341,15 +342,19 @@ export function ClaimOrderSettlement({
                 <dt className="text-muted-fg">정리 뒤 주문 상태</dt>
                 <dd>{preview.nextOrderStatus?.name ?? '정할 수 없습니다'}</dd>
                 <dt className="text-muted-fg">재고 복원</dt>
-                <dd>{orderSettlementRestockLabel(subject, preview.restoresStock)}</dd>
+                <dd>
+                  {preview.action
+                    ? orderSettlementRestockLabel(subject, preview.restoresStock)
+                    : ORDER_SETTLEMENT_RESTOCK_UNDECIDED}
+                </dd>
                 <dt className="text-muted-fg">결제 총액</dt>
                 <dd>{refundLabel(preview.refundCheck.paid)}</dd>
                 <dt className="text-muted-fg">기록된 환불 합</dt>
                 <dd>{refundLabel(preview.refundCheck.settledRefund)}</dd>
-                {/* 정산된 반품이 있을 때만 온다 — 반품 차감은 환불 합에 들지 않고 결제 총액 대조에 더해진다 */}
+                {/* 이 주문에서 환불이 기록된 반품 전부의 차감 합(이 클레임 한 건의 차감이 아니다) — 환불 합에 들지 않고 결제 총액 대조에 더해진다 */}
                 {preview.refundCheck.returnDeduction && (
                   <>
-                    <dt className="text-muted-fg">반품 차감</dt>
+                    <dt className="text-muted-fg">반품 차감 합</dt>
                     <dd>{refundLabel(preview.refundCheck.returnDeduction)}</dd>
                   </>
                 )}

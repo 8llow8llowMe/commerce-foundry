@@ -56,13 +56,16 @@ export const orderSettlementRestockConfirm = (subject: string, restoresStock: bo
     ? `정리하면 이 ${subject}의 수량을 재고로 되돌립니다. 재고를 손으로 조정했거나 보정한 건이면 정리하지 마세요 — 재고가 두 번 늘어납니다.`
     : '재고는 되돌리지 않습니다.';
 
+/** 정리 방법이 정해지지 않은 미리보기(막힌 판정)의 재고 복원 행 — 서버의 `restoresStock` 은 이때 늘 false 라 따르지 않는다 */
+export const ORDER_SETTLEMENT_RESTOCK_UNDECIDED = '정리 방법이 정해지지 않아 판단하지 않았습니다';
+
 /** 일부 반품이라 있어야 할 환불 합을 정하지 않고 상한만 대조해 맞았을 때 "미산정" 대신 보인다 */
 export const ORDER_SETTLEMENT_PARTIAL_RETURN_CAP =
-  '일부 반품 — 기록된 환불 합과 반품 차감이 결제 총액 이하인지만 확인합니다';
+  '일부 반품 — 반품 몫은 기록된 환불 합과 반품 차감 합을 더한 값이 결제 총액을 넘지 않는지만 확인했습니다';
 
 /**
  * 있어야 할 환불 합이 없는 이유가 "일부 반품이라 상한만 대조" 인가 — `expectedSettledRefund` null · `returnDeduction` 있음 · `matched` true.
- * 반품 차감이 없으면(반품 없음) null 은 계산할 수 없음(기존 "미산정")이다. 대조가 맞지 않았으면 상한도 확인하지 못했으니 "미산정" 그대로다
+ * 반품 차감이 없으면(반품 없음) null 은 계산할 수 없음(기존 "미산정")이다. 대조가 맞지 않으면 상한을 넘었거나 계산할 수 없다 — "미산정" 그대로다
  */
 export function orderSettlementPartialReturnCap({
   expectedSettledRefund,
@@ -165,7 +168,7 @@ const RELOAD_CODES = new Set([
 
 /** 서버 문구를 보이고 미리보기만 다시 읽는 거절 — 같은 판정으로 다시 눌러도 막힌다. 실행 버튼은 새 미리보기의 막힌 이유를 따른다 */
 const BLOCKED_CODES = new Set([
-  /** 정리 방법을 정할 수 없음 · 다른 취소 진행 중 */
+  /** 정리 방법을 정할 수 없음 · 다른 취소 진행 중 · 배송 완료 주문의 다른 반품 진행 중 */
   'ORDER_074',
   /** 환불 합계 불일치 */
   'ORDER_075',
