@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   appendGroupBlock,
+  childKeysOf,
   createTopLevelBlock,
+  descendantCount,
   documentSchemaVersion,
+  findChildPath,
+  removeBlock,
   reorderBlocks,
   sampleBlocks,
   toDocument,
@@ -167,5 +171,53 @@ describe('이미지 블록 편집(FE-2)', () => {
       'look',
       'group',
     ]);
+  });
+
+  it('위쪽 블록을 지우고, 그룹을 지우면 하위 블록도 함께 사라진다', () => {
+    expect(descendantCount(sampleBlocks[3]!.block)).toBe(4);
+    expect(descendantCount(sampleBlocks[0]!.block)).toBe(0);
+    const removed = removeBlock(sampleBlocks, 'product');
+    expect(removed.map(({ key }) => key)).toEqual(['intro', 'look', 'group']);
+    expect(removeBlock(sampleBlocks, 'missing')).toBe(sampleBlocks);
+    const empty = sampleBlocks.reduce((items, { key }) => removeBlock(items, key), sampleBlocks);
+    // 빈 루트 배열은 서버가 받는 빈 초안이다
+    expect(toDocument(empty)).toEqual({ schemaVersion: 1, blocks: [] });
+  });
+
+  it('지운 뒤 같은 유형을 더해도 키와 이름이 겹치지 않는다', () => {
+    const items = [...sampleBlocks, createTopLevelBlock(sampleBlocks, 'product', '1', false)];
+    expect(items.at(-1)).toMatchObject({ key: 'product-2', label: '상품 참조 2' });
+    const removed = removeBlock(items, 'product');
+    const added = createTopLevelBlock(removed, 'product', '2', false);
+    expect(added).toMatchObject({ key: 'product-3', label: '상품 참조 3' });
+  });
+
+  it('하위 블록을 지워도 남은 형제의 고정 키는 그대로이고, 그룹의 마지막 하위 블록은 지우지 않는다', () => {
+    const appended = appendGroupBlock(sampleBlocks, 'group', [], 'image', ASSET_ID);
+    const before = childKeysOf(appended[3]!).map(({ key }) => key);
+    expect(before).toHaveLength(3);
+    expect(before.slice(0, 2)).toEqual(['c0', 'c1']);
+    expect(findChildPath(appended, 'group', [before[2]!])).toEqual([2]);
+
+    const removed = removeBlock(appended, 'group', [0]);
+    const group = removed[3]!.block as Extract<Block, { type: 'group' }>;
+    expect(group.children.map(({ type }) => type)).toEqual(['group', 'image']);
+    expect(childKeysOf(removed[3]!).map(({ key }) => key)).toEqual(before.slice(1));
+    // 앞 형제가 사라져도 같은 키는 같은 이미지를 가리킨다
+    expect(findChildPath(removed, 'group', [before[2]!])).toEqual([1]);
+    expect(findChildPath(removed, 'group', [before[0]!])).toBeNull();
+    expect(findChildPath(removed, 'group', ['c1', 'c1'])).toEqual([0, 1]);
+    expect(findChildPath(removed, 'missing')).toBeNull();
+    expect(findChildPath(removed, 'group')).toEqual([]);
+
+    // 중첩 그룹의 하위 블록을 지우고, 하나 남으면 더 지우지 않는다
+    const nested = removeBlock(removed, 'group', [0, 1]);
+    const nestedGroup = (nested[3]!.block as Extract<Block, { type: 'group' }>).children[0];
+    expect(nestedGroup).toMatchObject({ children: [{ type: 'product' }] });
+    expect(childKeysOf(nested[3]!)[0]?.children.map(({ key }) => key)).toEqual(['c0']);
+    expect(removeBlock(nested, 'group', [0, 0])).toBe(nested);
+    expect(removeBlock(nested, 'group', [5])).toBe(nested);
+    // 문서에는 키가 없다
+    expect(JSON.stringify(toDocument(nested))).not.toContain('childKeys');
   });
 });

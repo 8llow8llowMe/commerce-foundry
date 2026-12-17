@@ -1,7 +1,12 @@
 import { cx, PageDocumentText } from '@cf/ui';
 import type { CSSProperties } from 'react';
 import { isPositiveLong } from '@/app/grid-preview-prototype/grid-preview-draft';
-import type { Block, EditorBlock } from '@/app/grid-preview-prototype/grid-preview-model';
+import {
+  childKeysOf,
+  type Block,
+  type ChildKey,
+  type EditorBlock,
+} from '@/app/grid-preview-prototype/grid-preview-model';
 import { PageImagePreview } from '@/app/grid-preview-prototype/PageImagePreview';
 import styles from './grid-preview.module.css';
 
@@ -22,15 +27,29 @@ export function GridPreview({
       data-testid="grid-preview-viewport"
     >
       <div className={styles.grid} data-testid="grid-preview-grid">
-        {items.map(({ key, block }) => (
-          <PreviewBlock key={key} block={block} blockKey={key} />
+        {items.map((item) => (
+          <PreviewBlock
+            key={item.key}
+            block={item.block}
+            blockKey={item.key}
+            childKeys={childKeysOf(item)}
+          />
         ))}
       </div>
     </div>
   );
 }
 
-function PreviewBlock({ block, blockKey }: { block: Block; blockKey?: string }) {
+/** `childKeys`는 하위 블록의 고정 키다. 앞 형제를 지워도 이미지 미리보기를 다시 부르지 않게 위치 대신 키로 그린다 */
+function PreviewBlock({
+  block,
+  blockKey,
+  childKeys,
+}: {
+  block: Block;
+  blockKey?: string;
+  childKeys: readonly ChildKey[];
+}) {
   const spanStyle = {
     '--desktop-span': block.desktopSpan,
     '--mobile-span': block.mobileSpan,
@@ -47,12 +66,12 @@ function PreviewBlock({ block, blockKey }: { block: Block; blockKey?: string }) 
         block.type === 'group' ? 'bg-accent text-accent-fg' : 'bg-bg',
       )}
     >
-      <BlockContent block={block} />
+      <BlockContent block={block} childKeys={childKeys} />
     </div>
   );
 }
 
-function BlockContent({ block }: { block: Block }) {
+function BlockContent({ block, childKeys }: { block: Block; childKeys: readonly ChildKey[] }) {
   switch (block.type) {
     case 'group':
       return (
@@ -60,7 +79,11 @@ function BlockContent({ block }: { block: Block }) {
           <p className="sr-only">그룹</p>
           <div className={styles.grid} data-testid="grid-preview-group-grid">
             {block.children.map((child, index) => (
-              <PreviewBlock key={index} block={child} />
+              <PreviewBlock
+                key={childKeys[index]?.key ?? index}
+                block={child}
+                childKeys={childKeys[index]?.children ?? []}
+              />
             ))}
           </div>
         </>

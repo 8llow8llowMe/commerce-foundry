@@ -1,13 +1,22 @@
 import { Button, Checkbox, cx } from '@cf/ui';
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
 import { textRunProblem } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
+  descendantCount,
   MAX_BLOCK_DEPTH,
   referenceIdOf,
   SPANS,
   type AddableBlockType,
   type Block,
+  type ChildKey,
   type EditorBlock,
   type ImageBlock,
   type SpanField,
@@ -72,17 +81,127 @@ export function BlockSpanFields({
   );
 }
 
+const SOLE_CHILD =
+  '그룹에는 하위 블록이 하나 이상 있어야 해 지울 수 없습니다. 그룹째 지우려면 그룹을 삭제해 주세요.';
+
+/**
+ * 블록 삭제 버튼(FE-3). 하위 블록이 있는 그룹은 함께 사라질 개수를 보이는 확인 단계를 한 번 거친다(Esc·삭제 취소로 돌아간다).
+ * 지운 편집은 저장 전까지 초안에만 있고, 저장한 뒤에는 버전 이력·게시본 복원으로 되돌린다.
+ * `blockedReason`이 있으면 누를 수 없고 이유를 버튼 설명으로 잇는다(그룹의 마지막 하위 블록).
+ */
+export function DeleteBlockButton({
+  label,
+  block,
+  disabled,
+  blockedReason,
+  onDelete,
+}: {
+  label: string;
+  block: Block;
+  disabled: boolean;
+  blockedReason?: string;
+  onDelete: () => void;
+}) {
+  const id = useId();
+  const box = useRef<HTMLDivElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  const moveFocus = useRef<'confirm' | 'trigger' | null>(null);
+  const descendants = descendantCount(block);
+
+  useLayoutEffect(() => {
+    const target = moveFocus.current;
+    if (!target) return;
+    moveFocus.current = null;
+    box.current?.querySelector<HTMLButtonElement>(`[data-delete-control="${target}"]`)?.focus();
+  }, [confirming]);
+
+  function cancel(event?: KeyboardEvent) {
+    if (event && (event.key !== 'Escape' || event.defaultPrevented)) return;
+    event?.preventDefault();
+    event?.stopPropagation();
+    moveFocus.current = 'trigger';
+    setConfirming(false);
+  }
+
+  return (
+    <div
+      ref={box}
+      className="flex flex-wrap items-center gap-2"
+      onKeyDown={confirming ? cancel : undefined}
+    >
+      {confirming ? (
+        <>
+          <p id={`${id}-warning`} className="text-sm font-medium text-danger">
+            {label}의 하위 블록 {descendants}개도 함께 삭제됩니다.
+          </p>
+          <Button
+            data-delete-control="confirm"
+            aria-describedby={`${id}-warning`}
+            className="h-11! rounded-none!"
+            disabled={disabled}
+            onClick={() => {
+              setConfirming(false);
+              onDelete();
+            }}
+          >
+            {label} 삭제 확인
+          </Button>
+          <Button variant="secondary" className="h-11! rounded-none!" onClick={() => cancel()}>
+            삭제 취소
+          </Button>
+        </>
+      ) : (
+        <>
+          <Button
+            data-delete-control="trigger"
+            aria-label={`${label} 삭제`}
+            aria-disabled={blockedReason ? true : undefined}
+            aria-describedby={blockedReason ? `${id}-reason` : undefined}
+            variant="secondary"
+            className="h-11! rounded-none! aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+            disabled={disabled}
+            onClick={() => {
+              if (blockedReason) return;
+              if (descendants > 0) {
+                moveFocus.current = 'confirm';
+                setConfirming(true);
+              } else {
+                onDelete();
+              }
+            }}
+          >
+            삭제
+          </Button>
+          {blockedReason && (
+            <p id={`${id}-reason`} className="text-sm text-muted-fg">
+              {blockedReason}
+            </p>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 type BlockPath = readonly number[];
+/** 하위 블록의 고정 키 경로(`ChildKey`). 위치와 달리 앞 형제를 지워도 바뀌지 않는다 */
+type BlockKeyPath = readonly string[];
 type GroupLayoutProps = {
   label: string;
   blocks: Block[];
   path?: BlockPath;
+  /** 이 그룹의 하위 키(`blocks`와 같은 순서) */
+  childKeys: readonly ChildKey[];
+  keyPath?: BlockKeyPath;
   draftItems: readonly EditorBlock[];
   draftVersion: number;
   disabled: boolean;
   allowSampleReferences: boolean;
   fetchImpl: typeof fetch;
-  onAdd: (path: BlockPath, type: AddableBlockType, referenceId?: string) => string | null;
+  /** 이미지는 업로드가 끝날 때 더하므로, 그 사이 앞 형제가 지워져도 같은 그룹을 찾게 키 경로를 함께 준다 */
+  onAdd: (keyPath: BlockKeyPath, type: AddableBlockType, referenceId?: string) => string | null;
+  /** 하위 블록 삭제. `groupLabel`·`position`(그룹 안 1부터)은 알림용이다. 잠겨서 지우지 않았으면 `false` */
+  onDelete: (path: BlockPath, groupLabel: string, position: number) => boolean;
   onSpanChange: (path: BlockPath, field: SpanField, span: number) => void;
   onTextChange: (path: BlockPath, run: number, text: string) => void;
   onMarkChange: (path: BlockPath, run: number, mark: TextMark, checked: boolean) => void;
@@ -90,11 +209,18 @@ type GroupLayoutProps = {
   /** 이미지 편집(FE-2)을 켠 실제 페이지만 준다. 없으면 하위 이미지는 읽기 전용이고 이미지 추가가 없다 */
   imageUpload?: PageImageUploadTarget | null;
   /** "이미지 추가"를 누를 때(업로드 전) 그 그룹에 더할 수 있는지 본다 */
-  onCheckImage?: (path: BlockPath) => string | null;
-  renderImage?: (path: BlockPath, label: string, block: ImageBlock) => ReactNode;
+  onCheckImage?: (keyPath: BlockKeyPath) => string | null;
+  renderImage?: (keyPath: BlockKeyPath, label: string, block: ImageBlock) => ReactNode;
 };
 
-export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupLayoutProps) {
+export function GroupLayoutFields({
+  label,
+  blocks,
+  path = [],
+  childKeys,
+  keyPath = [],
+  ...props
+}: GroupLayoutProps) {
   const {
     draftItems,
     disabled,
@@ -113,8 +239,19 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
   const errorId = `${id}-error`;
   const list = useRef<HTMLOListElement>(null);
   const focusNewChild = useRef(false);
+  /** 하위 블록을 지운 뒤 포커스를 둘 형제의 키(다음, 없으면 이전) */
+  const focusAfterDelete = useRef<string | null>(null);
 
   useLayoutEffect(() => {
+    const deletedNear = focusAfterDelete.current;
+    if (deletedNear !== null) {
+      focusAfterDelete.current = null;
+      [...(list.current?.children ?? [])]
+        .find((row) => row.getAttribute('data-child-key') === deletedNear)
+        ?.querySelector('select')
+        ?.focus();
+      return;
+    }
     if (!focusNewChild.current) return;
     focusNewChild.current = false;
     const row = list.current?.lastElementChild;
@@ -122,7 +259,7 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
   }, [blocks.length]);
 
   function add(type: AddableBlockType, referenceId?: string) {
-    const error = onAdd(path, type, referenceId);
+    const error = onAdd(keyPath, type, referenceId);
     // 끌기 중에 업로드를 마친 이미지가 들어오면(잠긴 동안) 포커스를 옮기지 않는다
     focusNewChild.current = !error && !disabled;
     return error;
@@ -134,13 +271,29 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
       <ol ref={list} role="list" className="space-y-2">
         {blocks.map((block, index) => {
           const childPath = [...path, index];
+          const childKey = childKeys[index]?.key ?? `c${index}`;
+          const childKeyPath = [...keyPath, childKey];
           const childLabel = `${label} 하위 블록 ${index + 1}`;
           const childId = `${id}-child-${index}`;
           return (
-            <li key={index} className="min-w-0 space-y-2 bg-muted p-3">
-              <p id={childId} className="text-sm font-medium">
-                {index + 1}. {BLOCK_TYPES[block.type]}
-              </p>
+            <li key={childKey} data-child-key={childKey} className="min-w-0 space-y-2 bg-muted p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p id={childId} className="text-sm font-medium">
+                  {index + 1}. {BLOCK_TYPES[block.type]}
+                </p>
+                <DeleteBlockButton
+                  label={childLabel}
+                  block={block}
+                  disabled={disabled}
+                  blockedReason={blocks.length === 1 ? SOLE_CHILD : undefined}
+                  onDelete={() => {
+                    if (props.onDelete(childPath, label, index + 1)) {
+                      focusAfterDelete.current =
+                        childKeys[index + 1]?.key ?? childKeys[index - 1]?.key ?? null;
+                    }
+                  }}
+                />
+              </div>
               <BlockSpanFields
                 block={block}
                 label={childLabel}
@@ -170,7 +323,7 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
               )}
               {block.type === 'image' &&
                 (renderImage ? (
-                  renderImage(childPath, childLabel, block)
+                  renderImage(childKeyPath, childLabel, block)
                 ) : (
                   <ImageBlockFields label={childLabel} block={block} />
                 ))}
@@ -180,6 +333,8 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
                   label={childLabel}
                   blocks={block.children}
                   path={childPath}
+                  childKeys={childKeys[index]?.children ?? []}
+                  keyPath={childKeyPath}
                 />
               )}
             </li>
@@ -207,7 +362,7 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
         fetchImpl={fetchImpl}
         group={{ label, canAddGroup: path.length + 2 < MAX_BLOCK_DEPTH }}
         imageUpload={imageUpload}
-        onCheckImage={props.onCheckImage && (() => props.onCheckImage!(path))}
+        onCheckImage={props.onCheckImage && (() => props.onCheckImage!(keyPath))}
         onAdd={add}
       />
       <p id={errorId} role="status" className="text-sm text-danger">
