@@ -448,12 +448,13 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 `@Validated` 설정이라 범위를 벗어나면 support-service가 기동하지 않는다. 7일을 고른 근거는 둘이다.
 
 - 업계의 첫 응대 해결(FCR)·재문의 관측에서 가장 흔한 창이 7일이다. 30일은 다른 문의가 섞이고, 1~3일은 주말을 넘긴 재문의를 놓친다.
-- 비회원 관측 한계를 넘지 않는다. 비회원 세션은 발급 시각에서 정확히 7일(P7D, `GuestSessionProcessor.LIFETIME`) 뒤 만료하고 사용으로 연장하지 않는다
-  ([비회원 세션 기반](support-guest-session-guide.md)). 7일보다 긴 창은 어떤 비회원도 관측할 수 없다.
+- 모집단이 N에 따라 흔들리지 않는 가장 짧은 창이다. 비회원 세션은 발급 시각에서 정확히 7일(P7D, `GuestSessionProcessor.LIFETIME`) 뒤 만료하고
+  사용으로 연장하지 않는다([비회원 세션 기반](support-guest-session-guide.md)). 대화의 종료는 발급 뒤이므로 비회원 종료의 창 끝(종료 + N일)은
+  **N ≥ 7이면 언제나 세션 만료보다 늦고, 비회원 종료는 모두 분모에서 빠진다**(회원 전용 재문의율). N < 7이면 발급 뒤 `7 − N`일 안에 끝난
+  비회원만 분모에 섞여 회원·비회원 구성이 N에 따라 달라진다. 7일은 그 구성이 흔들리지 않는 단일 모집단(회원)을 주며, 7일보다 긴 창은
+  비회원 관측에 아무것도 더하지 않는다(모집단은 같은 회원이다).
 
-다만 세션 수명은 **발급 시각** 기준이고 대화의 종료는 발급 뒤이므로, 비회원 종료의 창 끝(종료 + N일)은 N = 7이면 언제나 세션 만료보다 늦다.
-위 규칙대로 만료가 창 끝보다 이른 비회원 종료는 분모에서 빠지므로, **기본값에서 재문의율은 사실상 회원 종료만으로 계산된다** — 비회원을 "재문의 없음"으로 세지 않는다.
-N을 줄이면 발급 뒤 `7 − N`일 안에 끝난 비회원 대화만 분모에 들어가 회원·비회원 구성이 N에 따라 달라진다. 비교 가능한 하나의 창을 위해 비회원 포함을 포기하고 7일을 택했다.
+비회원을 "재문의 없음"으로 세지 않고 분모에서 뺀 수는 날짜 행의 `recontact.excludedGuestTerminalCount`로 드러낸다 — 기본값에서는 그 날 비회원 종료 전체다.
 비회원을 포함하려면 세션 수명 또는 회원 전환 연결을 먼저 바꿔야 하며 별도 결정이다.
 
 **노출 스위치 — 기본 꺼짐.** `support.metrics.recontact.enabled`(환경 변수 `SUPPORT_METRICS_RECONTACT_ENABLED`, 기본 `false`). 켜면 어드민 일별 지표의
@@ -500,15 +501,19 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 ### support 재문의 관측 읽기
 
-`ConversationRecontactObservationFacade.read(from, to, asOf, observationDays)`는 support 내부 Java 조회 계약이다. 호출자가 `N`에 해당하는 양의 `observationDays`를 제공한다.
-판정 로직은 `ConversationRecontactObservationProcessor`에 있고 이 Facade, [일별 품질 관측 대조](#support-일별-품질-관측-대조), [어드민 일별 지표](#어드민-일별-지표-조회)가 함께 쓴다.
-비회원 세션의 만료·폐기 시각은 guestsession 컨텍스트 소유라 호출한 Facade가 `GuestSessionProcessor::observationUntil`을 함수로 넘기고, Processor는 배치마다 그 함수를 같은 트랜잭션 안에서 부른다. 시간 입력은 위 UTC 시각 범위와 최대 31 × 24시간의 조회 기간을 따른다. 첫 종료가 `[from, to)`에 있고 `asOf` 전에 고객 메시지가 관측되었으며 관측 창 끝이 `asOf` 이하인 대화를 검사한다.
+`ConversationRecontactObservationProcessor.read(from, to, asOf, observationDays, guestObservationUntil)`는 support 내부 Java 조회 계약이다.
+[어드민 일별 지표](#어드민-일별-지표-조회) Facade가 관측이 끝난 날마다 부르며, 호출자가 `N`에 해당하는 양의 `observationDays`를 제공한다.
+같은 판정 로직을 [일별 품질 관측 대조](#support-일별-품질-관측-대조)는 자기 스냅숏 안에서 `observeInSnapshot`(`MANDATORY`)으로 쓴다.
+비회원 세션의 만료·폐기 시각은 guestsession 컨텍스트 소유라 호출한 Facade가 `GuestSessionProcessor::observationUntil`(읽기 전용 `MANDATORY`)을 함수로 넘기고,
+Processor는 그 호출 안에서 배치마다 함수를 같은 트랜잭션으로 부르고 저장하지 않는다. 시간 입력은 위 UTC 시각 범위와 최대 31 × 24시간의 조회 기간을 따르며,
+벗어나면 400 `SUPPORT_123`이다. 첫 종료가 `[from, to)`에 있고 `asOf` 전에 고객 메시지가 관측되었으며 관측 창 끝이 `asOf` 이하인 대화를 검사한다.
 
-분모 `eligibleTerminalCount`는 창 전체에서 소유자를 식별할 수 있었던 종료 대화 수다. 세션 기록이 없는 비회원 종료는 분모에서 제외한다. 분자 `recontactedCount`는 분모 중 같은 유형의 동일 소유자가 관측 창 안에서 접수한 다른 대화가 하나 이상 있는 원 대화 수다. 다른 대화의 접수는 `asOf` 전에 저장된 고객 메시지 중 가장 작은 순번의 저장 시각으로 판정한다. 기간과 관측 창의 경계는 마이크로초로 저장된 시각을 기준으로 판정한다.
+분모 `eligibleTerminalCount`는 창 전체에서 소유자를 식별할 수 있었던 종료 대화 수다. 세션의 만료·폐기가 창 끝보다 이르거나 세션 기록이 없는 비회원 종료는
+분모에서 제외하고 `excludedGuestTerminalCount`로 따로 센다(분자·분모 밖의 표본 범위 표시). 분자 `recontactedCount`는 분모 중 같은 유형의 동일 소유자가 관측 창 안에서 접수한 다른 대화가 하나 이상 있는 원 대화 수다. 다른 대화의 접수는 `asOf` 전에 저장된 고객 메시지 중 가장 작은 순번의 저장 시각으로 판정한다. 기간과 관측 창의 경계는 마이크로초로 저장된 시각을 기준으로 판정한다.
 
-대화와 비회원 세션은 하나의 독립 읽기 트랜잭션에서 읽는다. 호출 결과는 두 집계 건수로 구성되며 조건을 만족하는 원 대화가 없으면 둘 다 0이다.
+대화와 비회원 세션은 하나의 독립 읽기 트랜잭션에서 읽는다. 호출 결과는 세 집계 건수(`ConversationRecontactCounts`)로 구성되며 조건을 만족하는 원 대화가 없으면 셋 다 0이다.
 
-내부에서 `Counts.recontactRate()`로 기간 집계의 재문의율을 구한다. 분모가 0이면 결과가 비어 있고, 양수이면 재문의가 관측된 원 대화 수와 관측 적격 종료 대화 수를 정확한 정수 비율로 돌려준다. 양수 분모의 분자가 0인 경우는 계산된 0이다. 공개 표현은 이관률과 같이 0~1 비율을 소수 넷째 자리로 반올림(HALF_UP)한 값(`ConversationRecontactRate.toDecimal()`)이고,
+내부에서 `ConversationRecontactCounts.recontactRate()`로 기간 집계의 재문의율을 구한다. 분모가 0이면 결과가 비어 있고, 양수이면 재문의가 관측된 원 대화 수와 관측 적격 종료 대화 수를 정확한 정수 비율로 돌려준다. 양수 분모의 분자가 0인 경우는 계산된 0이다. 공개 표현은 이관률과 같이 0~1 비율을 소수 넷째 자리로 반올림(HALF_UP)한 값(`ConversationRecontactRate.toDecimal()`)이고,
 운영 관측 일수는 [설정값](#재문의-기간과-자동-해결률-결정-472)(기본 7)이다.
 
 ### support 일별 품질 관측 대조
@@ -584,18 +589,20 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 | --- | --- | --- |
 | `DISABLED` | 모두 `null` | `support.metrics.recontact.enabled=false`(기본)라 관측하지 않았다. 저장소를 읽지 않는다. |
 | `OBSERVING` | `observationDays`만 값 | 그 날짜의 다음 서울 자정 + `observationDays` × 24시간이 조회 시각보다 늦어 관측 창이 다 끝나지 않았다. 오늘·어제·미래 날짜가 여기에 든다. 저장소를 읽지 않는다. |
-| `NO_ELIGIBLE_TERMINALS` | `observationDays`와 건수 0, `rate = null` | 분모가 0이다. 비율을 0으로 꾸미지 않는다. |
+| `NO_ELIGIBLE_TERMINALS` | `observationDays`, 분모·분자 0, `excludedGuestTerminalCount` 값, `rate = null` | 분모가 0이다. 비율을 0으로 꾸미지 않는다. 기본 N = 7에서 비회원만 종료한 날이 여기에 든다. |
 | `OBSERVED` | 모두 값 | 분모가 양수다. 재문의가 없으면 `rate`는 0이다. |
 
-`eligibleTerminalCount`는 분모, `recontactedCount`는 분자이며 `rate`는 이관률과 같이 0~1 비율을 소수 넷째 자리로 반올림(HALF_UP)한다. 같은 날짜도 이후 조회에서
+`eligibleTerminalCount`는 분모, `recontactedCount`는 분자, `excludedGuestTerminalCount`는 그 날 관측이 끝난 종료 중 비회원이라 관측 창을 덮지 못해
+분모에서 뺀 수다(`DISABLED` · `OBSERVING`이면 `null`). N ≥ 7이면 비회원은 모두 분모에서 빠지므로 `rate`는 회원 기준 재문의율이다. `rate`는 이관률과 같이 0~1 비율을 소수 넷째 자리로 반올림(HALF_UP)한다. 같은 날짜도 이후 조회에서
 늦게 커밋된 원천(컷오프 전 시각의 메시지·전이)이나 비회원 세션 폐기로 값이 바뀔 수 있다.
 
-**비용.** 관측 창이 끝난 날마다 짧은 읽기 전용 `REPEATABLE_READ` 트랜잭션(`REQUIRES_NEW`)을 하나씩 연다 — 요청당 최대 31개이며 순서대로 실행해 커넥션은 한 번에 하나만 잡는다.
+**비용.** `ConversationRecontactProcessor`가 날짜마다 `DISABLED` · `OBSERVING` · 관측 창을 저장소 없이 판정하고, 어드민 지표 Facade가 관측 창이 끝난 날마다
+`ConversationRecontactObservationProcessor.read`의 짧은 읽기 전용 `REPEATABLE_READ` 트랜잭션(`REQUIRES_NEW`)을 하나씩 연다 — 요청당 최대 31개이며 순서대로 실행해 커넥션은 한 번에 하나만 잡는다.
 트랜잭션마다 종료 후보를 500건씩 키셋으로 읽고 배치마다 비회원 세션을 `in` 절 한 번으로 읽는다. 날짜를 한 트랜잭션으로 묶지 않는 것은 31일 전체 스냅숏을 오래 쥐지 않기 위해서다.
 날짜 사이의 스냅숏은 다를 수 있다. 상담 DB 조회는 operations 원장 호출 전에 모두 끝난다.
 
 잘못된 기간은 400 `SUPPORT_124`, 날짜 형식·지원하지 않는 그룹은 400 `SUPPORT_198`, 필수 파라미터 누락은 400 `SUPPORT_199`다. 인증 실패는 401, 권한 부족은 403, 저장소 조회·트랜잭션 실패는 503 `SUPPORT_504`다.
-재문의 관측의 저장소 실패도 스냅숏 조회와 같은 DB라 별도 `UNAVAILABLE` 상태를 두지 않고 503 `SUPPORT_504`로 요청 전체를 실패시킨다 — 원장 장애처럼 칸만 비우지 않는다.
+재문의 관측의 저장소 실패(후보 조회·비회원 세션 조회·트랜잭션 열기 실패)도 스냅숏 조회와 같은 DB라 별도 `UNAVAILABLE` 상태를 두지 않고 503 `SUPPORT_504`로 요청 전체를 실패시킨다 — 원장 장애처럼 칸만 비우지 않는다.
 
 ### 운영자 피드백 개선 목록 읽기
 

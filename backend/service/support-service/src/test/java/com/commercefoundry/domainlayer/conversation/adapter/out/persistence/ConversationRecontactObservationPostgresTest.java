@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiUsage;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Recontact;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
@@ -20,7 +21,6 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyMetricsFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
-import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationResolutionEvidenceFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
@@ -36,7 +36,6 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiU
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationFirstResponseTiming;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
-import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontact;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontactCounts;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontactRate;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationResolutionEvidence;
@@ -54,7 +53,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -91,7 +90,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false",
     "spring.datasource.hikari.connection-init-sql=SET TIME ZONE 'America/New_York'"
 })
-@Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationRecontactObservationFacade.class,
+@Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class,
     ConversationDailyQualityObservationFacade.class, ConversationAgentFirstResponseFacade.class, ConversationResolutionEvidenceFacade.class,
     ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
     ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class, ConversationAiUsageProcessor.class, ConversationAiResponseProcessor.class,
@@ -110,7 +109,6 @@ class ConversationRecontactObservationPostgresTest {
     private static final Instant WINDOW_END = FROM.plus(Duration.ofDays(1));
     private static final Instant AS_OF = FROM.plus(Duration.ofDays(2));
 
-    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final LocalDate SEOUL_DATE = LocalDate.of(2026, 12, 1);
     private static final Instant DAY_START = Instant.parse("2026-11-30T15:00:00Z");
     private static final Instant DAY_END = DAY_START.plus(Duration.ofDays(1));
@@ -122,11 +120,13 @@ class ConversationRecontactObservationPostgresTest {
     @Autowired ConversationDailyMetricsProcessor storedMetrics;
     @Autowired ConversationMetricsAdminFacade adminMetrics;
     @MockitoSpyBean ConversationMetricsReadAdapter metricsReadAdapter;
-    @Autowired ConversationRecontactObservationFacade observations;
     @Autowired ConversationResolutionEvidenceFacade resolutionEvidence;
     @Autowired ConversationMetricsProcessor metrics;
     @Autowired ConversationRecontactObservationProcessor recontactObservation;
     @Autowired GuestSessionProcessor guestSessions;
+    @Autowired ConversationMetricsAdminPresenter presenter;
+    @Autowired ConversationAiUsageProcessor aiUsage;
+    @Autowired ConversationAiResponseProcessor aiResponse;
     @MockitoBean GuestSessionCryptoPort crypto;
     @MockitoBean SnowflakeIdGenerator ids;
     @MockitoBean Clock clock;
@@ -524,18 +524,35 @@ class ConversationRecontactObservationPostgresTest {
         origin(4, Owner.guest(14), DAY_START.plusSeconds(1));
         origin(5, Owner.member(5), DAY_END);
         origin(6, Owner.member(6), DAY_START.minus(1, ChronoUnit.MICROS));
-        var enabled = new ConversationRecontactProcessor(recontactObservation, new SupportRecontactMetricsProperties(true, 1));
 
-        var result = enabled.read(SEOUL_DATE.minusDays(1), SEOUL_DATE.plusDays(2), observedAt.atZone(SEOUL),
-            guestSessions::observationUntil);
+        var days = enabledAdminMetrics(1, observedAt).readDaily(SEOUL_DATE.minusDays(1), SEOUL_DATE.plusDays(2)).days();
 
-        assertThat(result.get(SEOUL_DATE.minusDays(1))).isEqualTo(ConversationRecontact.observed(1, new ConversationRecontactCounts(1, 0)));
-        assertThat(result.get(SEOUL_DATE)).isEqualTo(ConversationRecontact.observed(1, new ConversationRecontactCounts(3, 1)));
-        assertThat(result.get(SEOUL_DATE).rate()).isEqualTo(new BigDecimal("0.3333"));
-        assertThat(result.get(SEOUL_DATE.plusDays(1))).isEqualTo(ConversationRecontact.observing(1));
-        assertThat(enabled.read(SEOUL_DATE, SEOUL_DATE.plusDays(1), observedAt.minusNanos(1).atZone(SEOUL),
-            guestSessions::observationUntil)).containsExactly(Map.entry(SEOUL_DATE, ConversationRecontact.observing(1)));
-        assertThat(observations.read(DAY_START, DAY_END, observedAt, 1)).isEqualTo(new ConversationRecontactCounts(3, 1));
+        assertThat(days.get(0).recontact()).isEqualTo(new Recontact(Recontact.Status.OBSERVED, 1, 1L, 0L, 0L, new BigDecimal("0.0000")));
+        // 14 는 세션이 창 끝 1마이크로초 전에 만료돼 분모에서 빠지고 따로 센다.
+        assertThat(days.get(1).recontact()).isEqualTo(new Recontact(Recontact.Status.OBSERVED, 1, 3L, 1L, 1L, new BigDecimal("0.3333")));
+        assertThat(days.get(1).recontactRate()).isEqualTo(new BigDecimal("0.3333"));
+        assertThat(days.get(2).recontact()).isEqualTo(new Recontact(Recontact.Status.OBSERVING, 1, null, null, null, null));
+        assertThat(enabledAdminMetrics(1, observedAt.minusNanos(1)).readDaily(SEOUL_DATE, SEOUL_DATE.plusDays(1)).days().getFirst().recontact())
+            .isEqualTo(new Recontact(Recontact.Status.OBSERVING, 1, null, null, null, null));
+        assertThat(recontactObservation.read(DAY_START, DAY_END, observedAt, 1, guestSessions::observationUntil))
+            .isEqualTo(new ConversationRecontactCounts(3, 1, 1));
+    }
+
+    @Test
+    void withTheDefaultSevenDayWindowADayOfOnlyGuestTerminalsHasNoEligibleTerminalsAndReportsTheExcludedGuests() {
+        // 비회원 세션은 발급 후 7일(GuestSessionProcessor.LIFETIME)에 만료하고 종료는 발급 뒤라, N = 7 의 창 끝은 언제나 만료보다 늦다.
+        var observedAt = DAY_END.plus(Duration.ofDays(7));
+        for (long id = 21; id <= 23; id++) {
+            var issuedAt = DAY_START.minusSeconds(id);
+            session(id, issuedAt.plus(Duration.ofDays(7)), null);
+            origin(id, Owner.guest(id), DAY_START.plusSeconds(id));
+        }
+        received(121, Owner.guest(21), DAY_START.plus(Duration.ofDays(1)));
+
+        var day = enabledAdminMetrics(7, observedAt).readDaily(SEOUL_DATE, SEOUL_DATE.plusDays(1)).days().getFirst();
+
+        assertThat(day.recontact()).isEqualTo(new Recontact(Recontact.Status.NO_ELIGIBLE_TERMINALS, 7, 0L, 0L, 3L, null));
+        assertThat(day.recontactRate()).isNull();
     }
 
     @Test
@@ -555,10 +572,10 @@ class ConversationRecontactObservationPostgresTest {
         terminal(40, 4, "HUMAN_ACTIVE", "RESOLVED", FROM);
         message(4, notYetObserved, 1, AS_OF);
 
-        assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new ConversationRecontactCounts(1, 1));
-        assertThat(observations.read(FROM.plusNanos(1), TO, AS_OF, 1)).isEqualTo(new ConversationRecontactCounts(0, 0));
-        assertThat(observations.read(FROM, TO.plusNanos(1), AS_OF, 1)).isEqualTo(new ConversationRecontactCounts(2, 1));
-        assertThat(observations.read(FROM, TO, AS_OF.plusNanos(1), 1)).isEqualTo(new ConversationRecontactCounts(2, 1));
+        assertThat(recontactObservation.read(FROM, TO, AS_OF, 1, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(1, 1, 0));
+        assertThat(recontactObservation.read(FROM.plusNanos(1), TO, AS_OF, 1, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(0, 0, 0));
+        assertThat(recontactObservation.read(FROM, TO.plusNanos(1), AS_OF, 1, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(2, 1, 0));
+        assertThat(recontactObservation.read(FROM, TO, AS_OF.plusNanos(1), 1, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(2, 1, 0));
 
         var existingCounts = metrics.read(FROM, TO, AS_OF);
         assertThat(existingCounts.resolvedCount()).isEqualTo(1);
@@ -579,15 +596,15 @@ class ConversationRecontactObservationPostgresTest {
         received(106, Owner.member(6), FROM.minusSeconds(1));
         message(106, Owner.member(6), 2, FROM.plusSeconds(1));
 
-        var pending = observations.read(FROM, TO, WINDOW_END.minusNanos(1), 1);
-        assertThat(pending).isEqualTo(new ConversationRecontactCounts(0, 0));
+        var pending = recontactObservation.read(FROM, TO, WINDOW_END.minusNanos(1), 1, guestSessions::observationUntil);
+        assertThat(pending).isEqualTo(new ConversationRecontactCounts(0, 0, 0));
         assertThat(pending.recontactRate()).isEmpty();
 
-        var complete = observations.read(FROM, TO, WINDOW_END, 1);
-        assertThat(complete).isEqualTo(new ConversationRecontactCounts(6, 1));
+        var complete = recontactObservation.read(FROM, TO, WINDOW_END, 1, guestSessions::observationUntil);
+        assertThat(complete).isEqualTo(new ConversationRecontactCounts(6, 1, 0));
         assertThat(complete.recontactRate()).contains(new ConversationRecontactRate(1, 6));
-        assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new ConversationRecontactCounts(6, 1));
-        assertThat(observations.read(FROM, TO, AS_OF, 2)).isEqualTo(new ConversationRecontactCounts(6, 3));
+        assertThat(recontactObservation.read(FROM, TO, AS_OF, 1, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(6, 1, 0));
+        assertThat(recontactObservation.read(FROM, TO, AS_OF, 2, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(6, 3, 0));
     }
 
     @Test
@@ -597,8 +614,8 @@ class ConversationRecontactObservationPostgresTest {
         received(101, owner, AS_OF);
         message(101, owner, 2, FROM.plusSeconds(1));
 
-        assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new ConversationRecontactCounts(1, 1));
-        assertThat(observations.read(FROM, TO, AS_OF.plusNanos(1), 1)).isEqualTo(new ConversationRecontactCounts(1, 0));
+        assertThat(recontactObservation.read(FROM, TO, AS_OF, 1, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(1, 1, 0));
+        assertThat(recontactObservation.read(FROM, TO, AS_OF.plusNanos(1), 1, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(1, 0, 0));
     }
 
     @Test
@@ -624,7 +641,8 @@ class ConversationRecontactObservationPostgresTest {
         origin(18, Owner.member(18), FROM);
         received(118, Owner.guest(18), FROM.plusSeconds(1));
 
-        assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new ConversationRecontactCounts(4, 2));
+        // 11 · 13 은 창 끝 전 만료 · 폐기, 15 는 세션 기록이 없어 분모에서 빠진다.
+        assertThat(recontactObservation.read(FROM, TO, AS_OF, 1, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(4, 2, 3));
     }
 
     @Test
@@ -650,7 +668,7 @@ class ConversationRecontactObservationPostgresTest {
         received(601, Owner.member(500), FROM.plusSeconds(1));
         received(602, Owner.member(501), FROM.plusSeconds(1));
 
-        assertThat(observations.read(FROM, TO, AS_OF, 1)).isEqualTo(new ConversationRecontactCounts(501, 2));
+        assertThat(recontactObservation.read(FROM, TO, AS_OF, 1, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(501, 2, 0));
     }
 
     @Test
@@ -662,13 +680,20 @@ class ConversationRecontactObservationPostgresTest {
         assertInvalid(FROM, TO, Instant.parse("+10000-01-01T00:00:00Z"), 1);
 
         origin(1, Owner.member(1), FROM);
-        assertThat(observations.read(FROM, TO, AS_OF, Integer.MAX_VALUE)).isEqualTo(new ConversationRecontactCounts(0, 0));
-        assertThat(observations.read(FROM.plusNanos(1), FROM.plusNanos(2), AS_OF, 1)).isEqualTo(new ConversationRecontactCounts(0, 0));
+        assertThat(recontactObservation.read(FROM, TO, AS_OF, Integer.MAX_VALUE, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(0, 0, 0));
+        assertThat(recontactObservation.read(FROM.plusNanos(1), FROM.plusNanos(2), AS_OF, 1, guestSessions::observationUntil)).isEqualTo(new ConversationRecontactCounts(0, 0, 0));
+    }
+
+    /** 기본(꺼짐) 설정의 빈과 같은 구성으로 관측을 켠 어드민 일별 지표 Facade — 날짜 반복 · 판정 · 관측을 실제 경로로 지난다. */
+    private ConversationMetricsAdminFacade enabledAdminMetrics(int observationDays, Instant now) {
+        return new ConversationMetricsAdminFacade(storedMetrics, aiUsage, aiResponse,
+            new ConversationRecontactProcessor(new SupportRecontactMetricsProperties(true, observationDays)), recontactObservation, guestSessions,
+            presenter, Clock.fixed(now, ZoneOffset.UTC));
     }
 
     private void assertInvalid(Instant from, Instant to, Instant asOf, int days) {
         assertThatExceptionOfType(ConversationMetricsException.class)
-            .isThrownBy(() -> observations.read(from, to, asOf, days))
+            .isThrownBy(() -> recontactObservation.read(from, to, asOf, days, guestSessions::observationUntil))
             .satisfies(exception -> assertThat(exception.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.INVALID_WINDOW));
     }
 

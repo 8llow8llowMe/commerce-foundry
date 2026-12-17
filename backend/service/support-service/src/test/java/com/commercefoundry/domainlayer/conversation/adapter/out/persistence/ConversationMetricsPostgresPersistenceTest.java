@@ -636,7 +636,7 @@ class ConversationMetricsPostgresPersistenceTest {
         var unavailableCost = new AiUsage(AiUsage.Status.UNAVAILABLE, null, null);
         var unavailableResponse = new AiResponse(AiResponse.Status.UNAVAILABLE, null, null, null, null, null, null, null, null);
         // 재문의 관측은 기본으로 꺼져 있어 저장소도 비회원 세션도 읽지 않는다.
-        var disabled = new Recontact(Recontact.Status.DISABLED, null, null, null, null);
+        var disabled = new Recontact(Recontact.Status.DISABLED, null, null, null, null, null);
         assertThat(report.zone()).isEqualTo("Asia/Seoul");
         assertThat(report.days()).containsExactly(
             new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null, unavailableCost, unavailableResponse, disabled),

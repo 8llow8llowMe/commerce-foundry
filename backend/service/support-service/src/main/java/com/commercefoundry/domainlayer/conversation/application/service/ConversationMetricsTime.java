@@ -7,7 +7,8 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 
-final class ConversationMetricsTime {
+/** 상담 지표의 시각 경계. 재문의 관측 Processor 도 같은 범위 · 올림을 쓰도록 두 함수만 공개한다. */
+public final class ConversationMetricsTime {
     // 시간대 변경은 저장 키의 데이터 이행과 함께 결정한다.
     static final ZoneId DAILY_ZONE = ZoneId.of("Asia/Seoul");
     private static final Instant MIN_TIMESTAMP = Instant.parse("0001-01-01T00:00:00Z");
@@ -16,7 +17,7 @@ final class ConversationMetricsTime {
     private ConversationMetricsTime() {
     }
 
-    static boolean outsideTimestampRange(Instant timestamp) {
+    public static boolean outsideTimestampRange(Instant timestamp) {
         return timestamp.isBefore(MIN_TIMESTAMP) || timestamp.isAfter(MAX_TIMESTAMP);
     }
 
@@ -35,7 +36,7 @@ final class ConversationMetricsTime {
     }
 
     // PostgreSQL 저장 시각에 대한 반열린 경계를 보존한다.
-    static Instant ceilToMicros(Instant timestamp) {
+    public static Instant ceilToMicros(Instant timestamp) {
         Instant truncated = timestamp.truncatedTo(ChronoUnit.MICROS);
         return timestamp.equals(truncated) ? truncated : truncated.plus(1, ChronoUnit.MICROS);
     }

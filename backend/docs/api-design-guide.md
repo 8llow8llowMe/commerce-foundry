@@ -2783,7 +2783,7 @@ commit;
 
 ## 어드민 상담 일별 지표 (#472)
 
-`GET /api/v1/admin/support/metrics`는 `support-service`에서 기존 `CS_READ` 권한으로 제공한다. 서울 날짜 범위 `[from, to)`와 `groupBy=DAY`를 받아 저장된 일별 스냅숏을 보여준다. 날짜 행의 AI 응답 실패율 `aiResponse`는 스냅숏과 별개로 조회 시점에 operations 원장에서 읽으며 계약은 같은 절을 따른다. 재문의율 `recontact`(`DISABLED` · `OBSERVING` · `NO_ELIGIBLE_TERMINALS` · `OBSERVED`)도 스냅숏과 별개로 조회 시점에 관측 창이 끝난 날만 읽고, `recontactRate`는 `OBSERVED`일 때만 값이다. 기본 설정은 꺼짐(`DISABLED`)이며 자동 해결률 `automaticResolutionRate`는 근거 기록 경로가 없어 항상 `null`이다. 저장된 AI 비용 관측의 확인 시각인 `aiUsage.capturedAt`과 미집계·0건의 표시는 [어드민 일별 지표 조회 계약](support-conversation-guide.md#어드민-일별-지표-조회)을 따른다.
+`GET /api/v1/admin/support/metrics`는 `support-service`에서 기존 `CS_READ` 권한으로 제공한다. 서울 날짜 범위 `[from, to)`와 `groupBy=DAY`를 받아 저장된 일별 스냅숏을 보여준다. 날짜 행의 AI 응답 실패율 `aiResponse`는 스냅숏과 별개로 조회 시점에 operations 원장에서 읽으며 계약은 같은 절을 따른다. 재문의율 `recontact`(`DISABLED` · `OBSERVING` · `NO_ELIGIBLE_TERMINALS` · `OBSERVED`)도 스냅숏과 별개로 조회 시점에 관측 창이 끝난 날만 읽고, `recontactRate`는 `OBSERVED`일 때만 값이다. 비회원이라 관측 창을 덮지 못해 분모에서 뺀 수는 `recontact.excludedGuestTerminalCount`다. 기본 설정은 꺼짐(`DISABLED`)이며 자동 해결률 `automaticResolutionRate`는 근거 기록 경로가 없어 항상 `null`이다. 저장된 AI 비용 관측의 확인 시각인 `aiUsage.capturedAt`과 미집계·0건의 표시는 [어드민 일별 지표 조회 계약](support-conversation-guide.md#어드민-일별-지표-조회)을 따른다.
 
 ## 소셜 로그인 계약 (#5)
 

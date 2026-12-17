@@ -235,7 +235,10 @@ Info → Presenter → Response
 - 트랜잭션은 호출한 Facade 가 건다.
 - 다른 컨텍스트 조회가 자기 Processor 의 **배치 루프 사이마다 같은 스냅숏에서** 필요하면, Facade 가 그 Processor 의 메서드 참조를 `java.util.function` 함수로 넘긴다.
   호출을 정하는 쪽은 여전히 Facade 이고, 자기 Processor 는 다른 컨텍스트 타입을 모른 채 자기 트랜잭션 안에서 그 함수만 부른다
-  (support `ConversationRecontactObservationProcessor` ← `GuestSessionProcessor::observationUntil`, #472). 한 번에 다 받을 수 있는 조회는 이렇게 하지 않고 반환값을 인자로 넘긴다.
+  (support 어드민 지표 Facade → `ConversationRecontactObservationProcessor.read` ← `GuestSessionProcessor::observationUntil`, #472).
+  조건 셋을 모두 지킨다 — ① 넘기는 메서드는 읽기 전용 `@Transactional(readOnly = true, propagation = MANDATORY)` 라 받는 Processor 의 트랜잭션 밖에서는 돌지 않는다
+  ② 받는 Processor 는 그 호출 안에서만 쓰고 필드 · 컬렉션에 저장하지 않는다 ③ 날짜 반복처럼 트랜잭션을 여러 번 여는 반복은 Facade 가 하고, 함수를 받는 메서드는 트랜잭션 하나를 연다.
+  한 번에 다 받을 수 있는 조회는 이렇게 하지 않고 반환값을 인자로 넘긴다.
 - 다른 컨텍스트 Processor 가 던진 도메인 예외는 같은 서비스 · 같은 코드 접두어(예: auth 의 `AUTH_`)면 번역하지 않고 그대로 올린다 —
   예: auth 배송지 Facade 가 부르는 `MemberLockProcessor` 의 `AUTH_003`(회원 없음)은 그 컨텍스트의 advice 가 봉투로 만든다 (#7).
 - 숨김 같은 조회 규칙은 그 컨텍스트가 정한다 — 다른 컨텍스트는 용도별 Processor 메서드만 부른다.

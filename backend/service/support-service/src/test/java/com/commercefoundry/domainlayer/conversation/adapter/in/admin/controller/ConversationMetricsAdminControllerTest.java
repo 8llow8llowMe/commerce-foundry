@@ -166,7 +166,7 @@ class ConversationMetricsAdminControllerTest {
         body.extractingPath("$.dataBody.days[*].automaticResolutionRate").asArray().containsExactly(null, null, null, null);
         body.extractingPath("$.dataBody.days[*].recontact.status").asArray().containsExactly("DISABLED", "DISABLED", "DISABLED", "DISABLED");
         body.extractingPath("$.dataBody.days[0].recontact").asMap()
-            .containsOnlyKeys("status", "observationDays", "eligibleTerminalCount", "recontactedCount", "rate")
+            .containsOnlyKeys("status", "observationDays", "eligibleTerminalCount", "recontactedCount", "excludedGuestTerminalCount", "rate")
             .allSatisfy((key, value) -> {
                 if (!key.equals("status")) {
                     assertThat(value).as(key).isNull();
