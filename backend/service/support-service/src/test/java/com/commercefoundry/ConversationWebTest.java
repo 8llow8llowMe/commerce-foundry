@@ -213,8 +213,13 @@ class ConversationWebTest {
         for (int attempt = 0; attempt < 2; attempt++) {
             mvc.perform(post(path(id) + "/handoff").header("Authorization", auth))
                 .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
-                .andExpect(jsonPath("$.dataBody.id").value(String.valueOf(id))).andExpect(jsonPath("$.dataBody.status").value("WAITING_AGENT"));
+                .andExpect(jsonPath("$.dataBody.id").value(String.valueOf(id))).andExpect(jsonPath("$.dataBody.status").value("WAITING_AGENT"))
+                // 상담 영업시간은 기본 꺼짐(#471) — 상담원 대기여도 안내 키가 없는 기존 모양이다
+                .andExpect(jsonPath("$.dataBody.handoffNotice").doesNotHaveJsonPath());
         }
+        mvc.perform(get(path(id)).header("Authorization", auth))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.status").value("WAITING_AGENT"))
+            .andExpect(jsonPath("$.dataBody.handoffNotice").doesNotHaveJsonPath());
         String other = bearer(TestTokens.MEMBER_ID + 1, MemberRole.CUSTOMER);
         mvc.perform(post(path(id) + "/handoff").header("Authorization", other))
             .andExpect(status().isNotFound()).andExpect(jsonPath("$.dataHeader.resultCode").value("SUPPORT_010"));

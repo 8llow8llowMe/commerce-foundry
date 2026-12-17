@@ -3149,6 +3149,11 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 프레임 · 재연결 복원 · 상한은 support-conversation-guide.md "실시간 연결"을 따른다.
 상담원 연결 요청 `POST .../{id}/handoff` 와 취소 `POST .../{id}/handoff/cancel`(#471)은 본문 · 멱등 키 없이 200 + 대화 Detail 을 돌려준다.
 이미 목표 쪽 상태면 무변경 200, 종료 · 수락된 대화는 409 SUPPORT_020, 비회원 연결이 꺼져 있으면 409 SUPPORT_022다. 판정 순서는 support-conversation-guide.md "상담원 이관 상태 머신".
+대화 Detail(열기 · 조회 · 연결 요청 · 취소 응답과 WS `snapshot` 의 `conversation`)에는 선택 필드 `handoffNotice`(#471)가 있다. 상담 영업시간 설정이 켜져 있고
+`status=WAITING_AGENT` 일 때만 키가 생기고, 꺼져 있거나 다른 상태면 키가 없다(기존 다섯 키 그대로). 모양은
+`{code:{code, name, description}, nextOpenAt?, closesAt?, expectedResponseMinutes?}` — `code` 는 `RECEIVED_WITHIN_HOURS`(영업시간 안, `closesAt`) ·
+`RECEIVED_OUTSIDE_HOURS`(영업시간 밖, `nextOpenAt`)이고 name · description 은 대화 언어(KO · EN)다. 시각은 UTC ISO-8601 이며 31일 안에 없으면 그 키를 뺀다.
+`expectedResponseMinutes` 는 설정했을 때만 있다. 조회 시점 계산값이라 같은 대화도 시각에 따라 바뀐다. 규칙 정본은 support-conversation-guide.md "상담 영업시간 (#471)".
 어드민 상담 큐(#471 A2)는 `GET /api/v1/admin/support/conversations?status=&assignee=ME&page=&size=`(CS_READ, PageResponse, 기본 상담원 대기 · 요청 오래된 순) ·
 `GET .../{id}`(CS_READ, 요약 + 처리 이력, 메시지 본문 없음) · `POST .../{id}/assign`(CS_MANAGE, 본문을 생략하면 본인 수락, 본문을 보내면 지정 배정 · 재배정) ·
 `PATCH .../{id}/status {status: RESOLVED|CLOSED}`(CS_MANAGE, 같은 상태면 무변경 200, 표 밖 409 SUPPORT_020)다. 쓰기 응답은 다시 읽은 상세이고 상태 · 사유는 `{code, name, description}` 이다.

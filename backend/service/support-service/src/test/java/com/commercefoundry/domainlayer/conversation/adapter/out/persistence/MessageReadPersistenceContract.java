@@ -23,6 +23,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Convers
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMessageInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationStreamFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffNoticeProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
@@ -39,6 +40,7 @@ import com.commercefoundry.domainlayer.guestsession.application.exception.GuestS
 import com.commercefoundry.domainlayer.guestsession.application.mapper.GuestSessionMapperImpl;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
+import com.commercefoundry.global.properties.SupportBusinessHoursProperties;
 import com.commercefoundry.global.properties.SupportStreamProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import jakarta.persistence.EntityManager;
@@ -103,6 +105,10 @@ abstract class MessageReadPersistenceContract {
         @Bean ConversationStreamTicketPort streamTickets() { return mock(ConversationStreamTicketPort.class); }
         @Bean ConversationEventPublishPort streamEvents() { return mock(ConversationEventPublishPort.class); }
         @Bean SupportStreamProperties streamProperties() { return new SupportStreamProperties(null, null, null, null, null, null, null); }
+        // 상담 영업시간(#471)은 기본 꺼짐 — 안내 없이 기존 응답 모양이다
+        @Bean ConversationHandoffNoticeProcessor streamHandoffNotices(Clock clock) {
+            return new ConversationHandoffNoticeProcessor(new SupportBusinessHoursProperties(false, null, null, null, null), clock);
+        }
     }
 
     @BeforeEach

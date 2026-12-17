@@ -660,6 +660,17 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - **롤백** — 앱만 되돌리면 새 칸 · 테이블은 남아도 옛 앱이 읽지 않는다(옛 매퍼는 새 칸을 모른다). 다만 그사이 WAITING_AGENT 가 된 대화는 옛 앱에서 비회원 쓰기가 다시 막힌다.
   DDL 은 되돌리지 않는다.
 
+### 상담 영업시간 (#471)
+
+- **DDL 없음 · Vault 비밀 없음** — 설정값만 더한다. 환경 변수는 `STORE_SUPPORT_BUSINESS_HOURS_ENABLED`(기본 `false`) · `_ZONE`(IANA, 예: `Asia/Seoul`) ·
+  `_MONDAY` ~ `_SUNDAY`(`HH:mm-HH:mm` 콤마, 비면 휴무, 끝 ≤ 시작이면 자정 넘김) · `_CLOSED_DATES`(`yyyy-MM-dd` 콤마) · `STORE_SUPPORT_EXPECTED_RESPONSE_MINUTES`(1~1440, 비면 생략).
+  키 목록은 `.env.example`, compose 는 `docker-compose-support-service.yml` 이 넘긴다. 쇼핑몰 실제 영업시간은 배포 설정에만 넣고 저장소에 쓰지 않는다.
+- **켜는 순서** — ① 고객 위젯 FE(#223)가 대화 상세의 `handoffNotice` 를 읽고 문구를 보이도록 배포한다(모르는 키는 무시하므로 FE 를 먼저 내도 된다).
+  ② 시간대 · 요일 구간 · 휴무일을 넣고 `STORE_SUPPORT_BUSINESS_HOURS_ENABLED=true` 로 support-service 를 다시 띄운다.
+  켰는데 시간대 · 구간이 없거나 형식이 틀리거나 같은 날 구간이 겹치면 **기동하지 않는다** — 기동 로그의 `store.support.business-hours.*` 문구로 고친다.
+- **동작** — 판정은 응답 안내에만 쓴다. 영업시간 밖 이관도 상담원 대기로 가고 운영자 알림(#471-B · B2)도 바로 나간다. 휴무일 추가 · 일정 변경은 값 수정 후 재기동이다.
+- **롤백** — `STORE_SUPPORT_BUSINESS_HOURS_ENABLED=false` 로 재기동하면 안내 키가 사라지고 기존 응답 모양으로 돌아간다. 저장 데이터가 없어 정리할 것이 없다.
+
 ### 게시 FAQ 응답 배포 (#222)
 
 - 기존 `support.support_message`가 있는 환경은 support-service 기동 전에
