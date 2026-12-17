@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { orderItem } from '@/lib/order/test-fixtures';
 import { pickingBatch } from '@/lib/picking/test-fixtures';
-import { HOLDINGS_FAILED, NO_OPEN_HOLDING } from '@/lib/picking/workbench';
+import { HOLDINGS_FAILED, HOLDINGS_RETRY, NO_OPEN_HOLDING } from '@/lib/picking/workbench';
 import { DisplacedOrdersNote } from './DisplacedOrdersNote';
 import type { HeldBatch } from './HeldBatchLink';
 import { OrderCheckCard } from './OrderCheckCard';
@@ -130,6 +130,8 @@ describe('OrderCheckCard — 닫힘 · 점유(#742)', () => {
     const failed = card(displaced(), { kind: 'failed' });
     expect(failed).toContain(HOLDINGS_FAILED);
     expect(failed).not.toContain('href=');
+    // 다시 읽을 방법(onRetryHeld)을 주지 않으면 버튼 없이 사유만
+    expect(failed).not.toContain(HOLDINGS_RETRY);
   });
 
   it('닫는 중(busy 이지만 검수가 아님)이면 버튼을 막되 "검수 중…" 으로 바꾸지 않는다', () => {

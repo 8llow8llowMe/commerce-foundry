@@ -45,6 +45,7 @@ export function OrderCheckCard({
   onAddExtra,
   onCheck,
   held = { kind: 'loading' },
+  onRetryHeld,
 }: {
   batch: PickingBatch;
   order: PickingOrder;
@@ -64,6 +65,8 @@ export function OrderCheckCard({
   onCheck: () => void;
   /** 점유하지 않는 주문이 지금 담긴 묶음 — 담긴 묶음 조회 결과 */
   held?: HeldBatch;
+  /** 담긴 묶음 조회 실패 때 "다시 확인" — 없으면 버튼 없이 사유만 */
+  onRetryHeld?: () => void;
 }) {
   const id = useId();
   const closed = isClosed(batch);
@@ -106,7 +109,7 @@ export function OrderCheckCard({
       ) : displaced ? (
         <p className="text-sm">
           이 묶음에서는 검수할 수 없습니다 — 새 출고 묶음에서 작업해 주세요.{' '}
-          <HeldBatchLink held={held} />
+          <HeldBatchLink held={held} onRetry={onRetryHeld} />
         </p>
       ) : (
         <>

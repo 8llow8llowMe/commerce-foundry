@@ -128,6 +128,20 @@ export function checkSummary(batch: PickingBatch): Record<OrderCheckState, numbe
 }
 
 /**
+ * 닫기 확인 대화상자의 경고 한 줄 — 미검수 · 실패 주문이 남아 있으면 그 수를 알린다(`checkSummary` 그대로, 밀린 주문도 미검수로 센다).
+ * 둘 다 0 이면 null
+ */
+export function unfinishedChecksWarning(batch: PickingBatch): string | null {
+  const { pending, failed } = checkSummary(batch);
+  const parts = [
+    ...(pending > 0 ? [`검수하지 않은 주문 ${pending}건`] : []),
+    ...(failed > 0 ? [`검수 실패 ${failed}건`] : []),
+  ];
+  if (parts.length === 0) return null;
+  return `${parts.join(' · ')}이 남아 있습니다. 닫으면 이 묶음에서는 더 검수할 수 없습니다.`;
+}
+
+/**
  * 묶음 상세에는 옵션 ID 만 있다. 대상 주문 상세(ORDER_READ)의 항목에서 "상품 · 옵션" 이름을 모은다.
  * 상세를 못 읽은 주문의 옵션은 이름 없이 ID 로 보인다(피킹은 ID 로도 할 수 있다).
  */
@@ -172,6 +186,8 @@ export const ALL_HELD_ELSEWHERE_NOTICE =
 export const CREATE_RACE_NOTICE =
   '다른 곳에서 같은 주문으로 출고 묶음을 만들고 있습니다. 잠시 후 다시 시도해 주세요.';
 export const HOLDINGS_FAILED = '담긴 묶음을 불러오지 못했습니다.';
+/** 담긴 묶음 조회만 다시 하는 버튼 — 누를 때만 보낸다(자동 재시도 없음) */
+export const HOLDINGS_RETRY = '다시 확인';
 /** 점유가 없다 — 그사이 닫혔거나 담긴 적 없거나(상태로 빠짐) 없는 주문이라 다시 만들 수 있다고 단정하지 않는다 */
 export const NO_OPEN_HOLDING = '지금 담긴 열린 묶음 없음 — 주문 상태를 확인해 주세요';
 export const CHECK_CONFLICT_NOTICE =

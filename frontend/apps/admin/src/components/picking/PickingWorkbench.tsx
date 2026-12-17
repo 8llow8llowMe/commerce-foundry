@@ -85,8 +85,10 @@ export function PickingWorkbench({
   /** 보내는 중인 쓰기 — 버튼 비활성은 함께 쓰고, 문구는 그 쓰기의 버튼만 바꾼다 */
   const [pending, setPending] = useState<'check' | 'close' | null>(null);
   const busy = pending !== null;
-  /** 상세를 다시 읽은 횟수 — 담긴 묶음도 그때마다 다시 읽는다 */
-  const [loadCount, setLoadCount] = useState(0);
+  /** 담긴 묶음을 다시 읽을 차례 — 상세를 다시 읽거나 "다시 확인" 을 누르면 늘린다(대상이 같아도 다시 읽는다) */
+  const [holdingsRevision, setHoldingsRevision] = useState(0);
+  /** 상세는 다시 읽었지만 담긴 묶음은 아직 — 이어지는 다시 읽기에 맡겼다(충돌 건 다시 보내기) */
+  const holdingsDeferred = useRef(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [bulk, setBulk] = useState<BulkOutcome | null>(null);
   const [downloading, setDownloading] = useState(false);
@@ -98,18 +100,28 @@ export function PickingWorkbench({
   // 같은 렌더의 두 번째 클릭은 상태가 아직 false 다 — 보내는 중은 ref 로 막는다
   const inFlight = useRef(false);
 
-  /** 검수 · 실패 뒤 다시 읽기. 읽은 상세를 돌려주고, 실패하면 화면을 안내로 바꾸고 null */
-  const load = useCallback(async (): Promise<PickingBatch | null> => {
-    try {
-      const batch = await apiFetch<PickingBatch>(pickingBatchPath(batchId), { cache: 'no-store' });
-      setLoaded({ kind: 'ok', batch });
-      setLoadCount((count) => count + 1);
-      return batch;
-    } catch (cause) {
-      setLoaded(loadedFromFailure(cause));
-      return null;
-    }
-  }, [batchId]);
+  /**
+   * 검수 · 실패 뒤 다시 읽기. 읽은 상세를 돌려주고, 실패하면 화면을 안내로 바꾸고 null.
+   * 담긴 묶음도 다시 읽는다(다른 화면에서 담긴 묶음이 닫혔을 수 있다). 곧바로 다시 읽을 것이 확실하면
+   * `refreshHoldings=false` 로 미루고, 미룬 쪽이 끝에 `flushDeferredHoldings` 로 한 번만 읽게 한다
+   */
+  const load = useCallback(
+    async (refreshHoldings = true): Promise<PickingBatch | null> => {
+      try {
+        const batch = await apiFetch<PickingBatch>(pickingBatchPath(batchId), {
+          cache: 'no-store',
+        });
+        setLoaded({ kind: 'ok', batch });
+        holdingsDeferred.current = !refreshHoldings;
+        if (refreshHoldings) setHoldingsRevision((revision) => revision + 1);
+        return batch;
+      } catch (cause) {
+        setLoaded(loadedFromFailure(cause));
+        return null;
+      }
+    },
+    [batchId],
+  );
 
   // 처음 읽기 — 상태는 응답 콜백에서만 바꾼다(늦게 온 이전 응답은 버린다)
   useEffect(() => {
@@ -145,7 +157,8 @@ export function PickingWorkbench({
   }, [labelKey]);
 
   // 다른 묶음에 있어 빠진 주문 · 점유하지 않는 주문이 담긴 열린 묶음 — 묶음 하나에 20건 이하라 한 번에 읽는다(#742).
-  // 상세를 다시 읽으면(`loadCount`) 대상이 같아도 다시 읽는다 — 새 결과가 올 때까지 앞선 결과를 보인다
+  // 상세를 다시 읽으면(`holdingsRevision`) 대상이 같아도 다시 읽는다 — 새 결과가 올 때까지 앞선 결과를 보인다.
+  // "다시 확인" 은 앞선 실패를 비워 읽는 중으로 보인다. 자동으로 다시 읽지 않는다
   const holdingKey = loaded?.kind === 'ok' ? holdingTargetsOf(loaded.batch).join(',') : '';
   useEffect(() => {
     if (holdingKey === '') return;
@@ -160,7 +173,7 @@ export function PickingWorkbench({
     return () => {
       alive = false;
     };
-  }, [holdingKey, loadCount]);
+  }, [holdingKey, holdingsRevision]);
 
   if (!loaded) return <p className="text-sm text-muted-fg">불러오는 중…</p>;
   if (loaded.kind === 'denied') return <AccessNotice denied={loaded.denied} />;
@@ -191,6 +204,22 @@ export function PickingWorkbench({
     if (holdings?.key !== holdingKey) return { kind: 'loading' };
     if (holdings.kind === 'failed') return { kind: 'failed' };
     return { kind: 'ok', batchId: holdings.byOrder[orderId] ?? null };
+  };
+
+  /**
+   * 담긴 묶음 조회만 다시(상세는 그대로). 실패를 비워 읽는 중으로 보이고 effect 가 한 번 읽는다 —
+   * 여러 행(빠진 주문 · 밀린 주문 카드)의 버튼을 연달아 눌러도 같은 렌더면 요청은 하나다(누른 뒤에는 버튼이 사라진다)
+   */
+  const retryHoldings = () => {
+    setHoldings(null);
+    setHoldingsRevision((revision) => revision + 1);
+  };
+
+  /** `load(false)` 로 미룬 담긴 묶음 읽기를 이어지는 다시 읽기가 없었을 때만 한다 */
+  const flushDeferredHoldings = () => {
+    if (!holdingsDeferred.current) return;
+    holdingsDeferred.current = false;
+    setHoldingsRevision((revision) => revision + 1);
   };
 
   const setOrderErrors = (orderId: string, next: Record<string, string>) =>
@@ -301,9 +330,11 @@ export function PickingWorkbench({
       const retry = new Set(retryableOrderIds(bulk.response));
       const items = bulk.request.items.filter((item) => retry.has(item.orderId));
       if (items.length === 0) return;
-      // 상세를 다시 읽지 못하면 보내지 않는다(화면이 오류 안내로 바뀐다)
-      if (!(await load())) return;
+      // 상세를 다시 읽지 못하면 보내지 않는다(화면이 오류 안내로 바뀐다). 보낸 뒤 곧 다시 읽으니 담긴 묶음은 그때 한 번만 읽는다
+      if (!(await load(false))) return;
       await sendBulk({ items }, bulk);
+      // 보낸 뒤 상세를 다시 읽지 않은 거절(400 · 403 · 세션 만료)이면 미룬 담긴 묶음을 여기서 읽는다
+      flushDeferredHoldings();
     });
 
   /** 묶음 닫기(#742). 결과를 모르면 자동으로 다시 보내지 않고 상세를 다시 읽어 닫혔는지 보인다 */
@@ -391,7 +422,7 @@ export function PickingWorkbench({
 
       {confirmingClose && (
         <CloseBatchConfirmation
-          batchId={batch.batchId}
+          batch={batch}
           onCancel={() => {
             setConfirmingClose(false);
             setTimeout(
@@ -515,7 +546,7 @@ export function PickingWorkbench({
                 {exclusion.reason.code === IN_ANOTHER_BATCH && (
                   <>
                     {' · '}
-                    <HeldBatchLink held={heldBatchOf(exclusion.orderId)} />
+                    <HeldBatchLink held={heldBatchOf(exclusion.orderId)} onRetry={retryHoldings} />
                   </>
                 )}
               </li>
@@ -606,6 +637,7 @@ export function PickingWorkbench({
               }
               onCheck={() => void checkOne(order.orderId)}
               held={heldBatchOf(order.orderId)}
+              onRetryHeld={retryHoldings}
             />
           ))}
         </ul>

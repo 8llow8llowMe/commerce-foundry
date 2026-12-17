@@ -17,8 +17,13 @@ import {
 import { createFailure } from '@/lib/picking/workbench';
 import { HeldBatchLink, type HeldBatch } from './HeldBatchLink';
 
-/** 409 `DELIVERY_041` 뒤 담긴 묶음 조회 — 주문별 담긴 열린 묶음, 또는 조회 실패 */
-type HeldOrders = { kind: 'ok'; rows: { orderId: string; held: HeldBatch }[] } | { kind: 'failed' };
+/** 409 `DELIVERY_041` 뒤 담긴 묶음 조회 — 읽는 중 · 주문별 담긴 열린 묶음 · 조회 실패 */
+type HeldOrders =
+  | { kind: 'loading' }
+  | { kind: 'ok'; rows: { orderId: string; held: HeldBatch }[] }
+  | { kind: 'failed' };
+
+type Outcome = { key: string; error: string; held: HeldOrders | null };
 
 /**
  * 고른 주문으로 출고 묶음을 만들고 작업대로 간다(#364, `POST .../picking-batches`).
@@ -37,12 +42,10 @@ export function PickingBatchPanel({
   const router = useRouter();
   const [sending, setSending] = useState(false);
   /** 마지막 만들기의 실패 안내 · 담긴 묶음 — 어느 선택(`key`)으로 보냈는지 함께 둔다 */
-  const [outcome, setOutcome] = useState<{
-    key: string;
-    error: string;
-    held: HeldOrders | null;
-  } | null>(null);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
   const inFlight = useRef(false);
+  // 담긴 묶음 "다시 확인" 이 보내는 중 — 같은 렌더의 두 번째 클릭을 막는다
+  const retryInFlight = useRef(false);
   const tooMany = selected.length > BATCH_ORDER_MAX;
   const selectionKey = selected.map((order) => order.orderId).join(',');
   // 고른 주문이 바뀌면 앞선 안내 · 담긴 묶음 링크를 비운다(렌더 중 조정 — 다른 선택의 결과를 보이지 않게)
@@ -73,7 +76,7 @@ export function PickingBatchPanel({
       const failure = createFailure(cause);
       if (failure.kind === 'access') onDenied(failure.denied);
       else if (failure.kind === 'heldElsewhere') {
-        setOutcome({ key, error: failure.message, held: null });
+        setOutcome({ key, error: failure.message, held: { kind: 'loading' } });
         const held = await heldOrdersOf(orderIds);
         setOutcome((current) => (current?.key === key ? { ...current, held } : current));
       } else if (failure.kind === 'message' || failure.kind === 'reload')
@@ -81,6 +84,20 @@ export function PickingBatchPanel({
     }
     inFlight.current = false;
     setSending(false);
+  };
+
+  /**
+   * 041 뒤 담긴 묶음 조회가 실패했을 때 그 조회만 다시 한다(묶음은 다시 만들지 않는다 · 자동 재시도 없음).
+   * 결과는 보낸 때의 안내가 그대로일 때만 붙인다 — 선택이 바뀌어(`key`) 안내를 비웠거나 다시 만들었으면 버린다
+   */
+  const retryHeld = async () => {
+    if (retryInFlight.current || shown?.held?.kind !== 'failed') return;
+    retryInFlight.current = true;
+    const waiting: Outcome = { ...shown, held: { kind: 'loading' } };
+    setOutcome(waiting);
+    const held = await heldOrdersOf(selected.map((order) => order.orderId));
+    setOutcome((current) => (current === waiting ? { ...current, held } : current));
+    retryInFlight.current = false;
   };
 
   return (
@@ -124,7 +141,11 @@ export function PickingBatchPanel({
           ))}
         </ul>
       )}
-      {shown?.held?.kind === 'failed' && <HeldBatchLink held={shown.held} />}
+      {(shown?.held?.kind === 'failed' || shown?.held?.kind === 'loading') && (
+        <p className="text-sm">
+          <HeldBatchLink held={shown.held} onRetry={() => void retryHeld()} />
+        </p>
+      )}
     </section>
   );
 }
