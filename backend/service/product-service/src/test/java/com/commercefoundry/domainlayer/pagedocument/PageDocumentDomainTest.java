@@ -127,7 +127,10 @@ class PageDocumentDomainTest {
             "\"en\":\"Hanbok\",\"ko\":\"한복\"",
             "\"ko\":\"앞 모습\\u3000뒷 모습\",\"en\":\"a & b \\\"quoted\\\"\"",
             "\"ko\":\"日本語・中文 😀\",\"en\":\"Ünïcödé — façade\"",
-            "\"ko\":\"가\",\"en\":\"A\""
+            "\"ko\":\"가\",\"en\":\"A\"",
+            // 보이는 글자가 있으면 채움 문자 · 결합 기호가 섞여도 받는다. 안쪽 U+2028 은 제목 · 텍스트와 같이 받는다
+            "\"ko\":\"한\\u3164복\",\"en\":\"e\\u0301\"",
+            "\"ko\":\"앞\\u2028뒤\",\"en\":\"front\\u2029back\""
         }) {
             assertThat(PageDraft.parse("Example", documentV2(meaningful(ASSET, alt)), true).assetIds()).containsExactly(UUID.fromString(ASSET));
         }
@@ -164,7 +167,14 @@ class PageDocumentDomainTest {
         "\\u202E뒤집기",
         "보이지 않는\\u200B문자",
         "\\uD800",
-        "끝\\u0000"
+        "끝\\u0000",
+        // 빈칸으로 그려지는 문자 · 결합 기호만으로 된 값 — 필수 대체 텍스트를 사실상 비운다
+        "\\u3164",
+        "\\u115F\\u1160",
+        "\\uFFA0",
+        "\\u2800\\u2800",
+        "\\u0301",
+        "\\u3164\\u0301"
     })
     void altTextRejectsBlankPaddedAndUnsafeValuesInEitherLanguage(String value) {
         failsWith(() -> PageDraft.parse("Example", documentV2(meaningful(ASSET, alt(value, "en"))), true), Reason.DOCUMENT_STRUCTURE);
