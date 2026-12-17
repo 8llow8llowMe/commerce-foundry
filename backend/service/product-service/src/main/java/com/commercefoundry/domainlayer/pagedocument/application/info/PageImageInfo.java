@@ -4,7 +4,7 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** 페이지 이미지 업로드 발급과 관리자 미리보기 Info. 서명 URL · 헤더 · 키 · 바이트를 toString 에 싣지 않는다. */
+/** 페이지 이미지 업로드 발급과 관리자 미리보기 · 익명 게시 이미지 조회 Info. 서명 URL · 헤더 · 키 · 바이트를 toString 에 싣지 않는다. */
 public final class PageImageInfo {
     private PageImageInfo() {
     }
@@ -21,7 +21,7 @@ public final class PageImageInfo {
     }
 
     /**
-     * 미리보기 임대. 바이트(최대 10 MiB)를 쥔 동안 동시 읽기 자리 하나를 잡고 있고, 응답을 다 쓴 쪽이 {@link #close()} 로 돌려준다.
+     * 읽기 임대(관리자 미리보기 · 익명 조회 공용). 바이트(최대 10 MiB)를 쥔 동안 동시 읽기 자리를 잡고 있고, 응답을 다 쓴 쪽이 {@link #close()} 로 돌려준다.
      * 닫기는 한 번만 자리를 돌려준다.
      */
     public static final class Preview implements AutoCloseable {

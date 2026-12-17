@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence;
 
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentAssetEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentEntity;
+import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentVersionAssetEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PageDocumentVersionEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.entity.PagePublicationEntity;
 import com.commercefoundry.domainlayer.pagedocument.adapter.out.persistence.repository.PageDocumentAssetRepository;
@@ -88,9 +89,12 @@ public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort
         entityManager.flush();
     }
 
+    /** 참조 행은 정렬해 넣는다 — 같은 문서는 같은 순서의 배치가 된다. 버전 · 참조를 한 번의 flush 로 내보낸다(jdbc batch_size 50). */
     @Override
-    public void insertVersion(PageVersion version) {
+    public void insertVersion(PageVersion version, Set<UUID> imageAssetIds) {
         entityManager.persist(PageDocumentVersionEntity.create(version));
+        imageAssetIds.stream().sorted()
+            .forEach(assetId -> entityManager.persist(PageDocumentVersionAssetEntity.create(version.pageId(), version.version(), assetId)));
         entityManager.flush();
     }
 
@@ -175,5 +179,10 @@ public class PageDocumentRepositoryAdapter implements PageDocumentRepositoryPort
     @Override
     public Optional<PageImageAsset> findImageAsset(long pageId, UUID assetId) {
         return assets.findByAssetIdAndPageIdAndMediaType(assetId, pageId, PageAssetMediaType.IMAGE).map(PageDocumentAssetEntity::toDomain);
+    }
+
+    @Override
+    public Optional<PageImageAsset> findPublishedImageAsset(PageSlug slug, UUID assetId) {
+        return assets.findPublishedBySlug(slug.value(), assetId, PageAssetMediaType.IMAGE).map(PageDocumentAssetEntity::toDomain);
     }
 }

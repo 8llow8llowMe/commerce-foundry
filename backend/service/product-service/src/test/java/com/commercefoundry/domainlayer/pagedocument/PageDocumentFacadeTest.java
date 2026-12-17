@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.never;
@@ -125,7 +126,8 @@ class PageDocumentFacadeTest {
 
         var saved = facade.append(PAGE_ID, 1, "제목", V2_IMAGES, ACTOR).version();
         var inserted = ArgumentCaptor.forClass(PageVersion.class);
-        then(repository).should().insertVersion(inserted.capture());
+        // 버전과 함께 그 버전이 참조한 자산(그룹 안 포함, 중복 없이)을 기록한다 — 익명 조회는 현재 게시본의 이 기록만 본다
+        then(repository).should().insertVersion(inserted.capture(), eq(BOTH_ASSETS));
         assertThat(inserted.getValue()).isEqualTo(saved);
         assertThat(saved.version()).isEqualTo(2);
         assertThat(saved.schemaVersion()).isEqualTo(2);
@@ -153,7 +155,7 @@ class PageDocumentFacadeTest {
         assertThat(created.schemaVersion()).isEqualTo(2);
         assertThat(created.version()).isOne();
         then(repository).should().insert(any());
-        then(repository).should().insertVersion(created);
+        then(repository).should().insertVersion(created, Set.of());
         then(repository).should(never()).findImageAssetIds(anyLong(), any());
     }
 
@@ -190,6 +192,13 @@ class PageDocumentFacadeTest {
         var published = facade.publish(PAGE_ID, 2, ACTOR);
         assertThat(published).isEqualTo(new PagePublication(PAGE_ID, 2, ACTOR, Instant.parse("2026-12-16T00:00:00.123456Z")));
         then(repository).should().insertPublication(published);
+        // 게시는 버전을 만들지 않으므로 참조를 새로 기록하지 않는다
+        then(repository).should(never()).insertVersion(any(), any());
+
+        // 복원은 새 버전 번호로 같은 참조를 다시 기록한다
+        var restored = facade.restorePublication(PAGE_ID, 1, 2, ACTOR).version();
+        assertThat(restored.version()).isEqualTo(3);
+        then(repository).should().insertVersion(restored, BOTH_ASSETS);
     }
 
     @Test
@@ -223,7 +232,7 @@ class PageDocumentFacadeTest {
     private void assertNoWrites() {
         then(repository).should(never()).insert(any());
         then(repository).should(never()).updateLatestVersion(any());
-        then(repository).should(never()).insertVersion(any());
+        then(repository).should(never()).insertVersion(any(), any());
         then(repository).should(never()).insertPublication(any());
     }
 

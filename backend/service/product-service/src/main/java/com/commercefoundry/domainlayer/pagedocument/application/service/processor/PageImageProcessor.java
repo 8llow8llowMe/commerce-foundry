@@ -8,6 +8,7 @@ import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentExc
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageImageAsset;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageImageFormat;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageImageUploadKey;
+import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
@@ -15,14 +16,16 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.ToIntFunction;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 페이지 이미지 업로드 발급 · 확정과 관리자 미리보기 (#75). 스토리지 I/O 는 트랜잭션 밖에서 하고, 원장 읽기 · 쓰기만 메서드별 짧은 트랜잭션이다 —
- * Facade 가 단계마다 이 빈을 불러 프록시를 거친다.
+ * 페이지 이미지 업로드 발급 · 확정, 관리자 미리보기와 익명 게시 이미지 조회 (#75). 스토리지 I/O 는 트랜잭션 밖에서 하고, 원장 읽기 · 쓰기만 메서드별
+ * 짧은 트랜잭션이다 — Facade 가 단계마다 이 빈을 불러 프록시를 거친다.
  */
 @Slf4j
 @Component
@@ -34,26 +37,44 @@ public class PageImageProcessor {
     static final int PREVIEW_CONCURRENCY = 4;
     static final Duration PREVIEW_WAIT = Duration.ofSeconds(2);
 
+    /**
+     * 익명 게시 이미지 조회는 미리보기와 자리를 나눠 익명 트래픽이 운영자 미리보기를 굶기지 않게 한다. 바이트 가중 공정 세마포어로
+     * 동시에 메모리에 올리는 크기 합을 80 MiB(1 MiB 단위 자리 80개, 미리보기 40 MiB 와 합쳐 prod 힙 약 17% · dev 약 22%)로 묶는다 —
+     * 대부분인 1 MiB 이하 이미지는 자리 하나라 건수 상한(8건)보다 처리량이 크다. 원장이 크기를 미리 알아 읽기 전에 자리 수를 정한다.
+     */
+    static final int PUBLIC_READ_BUDGET_MIB = 80;
+    static final long PUBLIC_READ_PERMIT_BYTES = 1024L * 1024L;
+    /** 블록 상한 60장인 한 화면의 동시 요청이 빠지는 대기. 넘으면 {@code Retry-After} 를 붙인 503 이다. */
+    static final Duration PUBLIC_READ_WAIT = Duration.ofSeconds(2);
+    /** 기다리는 요청 상한. 같은 Tomcat 풀이 주문용 internal 재고 API 도 처리하므로 이 경로가 잡아 두는 스레드를 묶는다. 넘으면 기다리지 않고 503 이다. */
+    static final int PUBLIC_READ_MAX_WAITERS = 64;
+
     private final PageDocumentRepositoryPort repository;
     private final PageImageStoragePort storage;
     private final Clock clock;
-    private final Semaphore previewPermits;
-    private final Duration previewWait;
+    private final ReadGate previewGate;
+    private final ReadGate publicGate;
 
     @Autowired
     public PageImageProcessor(PageDocumentRepositoryPort repository, PageImageStoragePort storage, Clock clock) {
-        this(repository, storage, clock, new Semaphore(PREVIEW_CONCURRENCY), PREVIEW_WAIT);
+        this(repository, storage, clock, ReadGate.preview(new Semaphore(PREVIEW_CONCURRENCY), PREVIEW_WAIT),
+            ReadGate.publicRead(new Semaphore(PUBLIC_READ_BUDGET_MIB, true), PUBLIC_READ_WAIT, PUBLIC_READ_MAX_WAITERS));
     }
 
     PageImageProcessor(
         PageDocumentRepositoryPort repository, PageImageStoragePort storage, Clock clock,
         Semaphore previewPermits, Duration previewWait
     ) {
+        this(repository, storage, clock, ReadGate.preview(previewPermits, previewWait),
+            ReadGate.publicRead(new Semaphore(PUBLIC_READ_BUDGET_MIB, true), PUBLIC_READ_WAIT, PUBLIC_READ_MAX_WAITERS));
+    }
+
+    PageImageProcessor(PageDocumentRepositoryPort repository, PageImageStoragePort storage, Clock clock, ReadGate previewGate, ReadGate publicGate) {
         this.repository = repository;
         this.storage = storage;
         this.clock = clock;
-        this.previewPermits = previewPermits;
-        this.previewWait = previewWait;
+        this.previewGate = previewGate;
+        this.publicGate = publicGate;
     }
 
     public PageImageUploadKey parseKey(String value) {
@@ -111,11 +132,32 @@ public class PageImageProcessor {
     }
 
     /**
-     * 동시 읽기 자리를 잡고 객체를 읽어 임대로 돌려준다. 자리는 바이트가 응답에 다 쓰일 때까지 쥐고 있어야 힙 상한(자리 수 × 10 MiB)이 지켜지므로
+     * 현재 게시본이 참조하는 자산 (익명 조회). 형식이 틀린 아이디는 DB 를 묻지 않는다. 미게시 · 이전 게시본에만 있음 · 다른 페이지 · 없는 자산은
+     * 모두 같은 {@code ASSET_NOT_FOUND} 다 — 게시 여부를 따로 알려 주지 않는다.
+     */
+    @Transactional(readOnly = true)
+    public PageImageAsset requirePublishedAsset(PageSlug slug, String assetId) {
+        return PageImageAsset.parseId(assetId)
+            .flatMap(id -> repository.findPublishedImageAsset(slug, id))
+            .orElseThrow(() -> new PageDocumentException(Reason.ASSET_NOT_FOUND));
+    }
+
+    /** 관리자 미리보기의 읽기. 자리 · 임대 규칙은 {@link #read(PageImageAsset, ReadGate)} 와 같다. */
+    public PageImageInfo.Preview read(PageImageAsset asset) {
+        return read(asset, previewGate);
+    }
+
+    /** 익명 게시 이미지의 읽기. 미리보기와 나눈 바이트 가중 자리를 쓴다. */
+    public PageImageInfo.Preview readPublished(PageImageAsset asset) {
+        return read(asset, publicGate);
+    }
+
+    /**
+     * 동시 읽기 자리를 잡고 객체를 읽어 임대로 돌려준다. 자리는 바이트가 응답에 다 쓰일 때까지 쥐고 있어야 힙 상한이 지켜지므로
      * 성공하면 돌려주지 않고 임대의 {@code close} 에 맡긴다. 읽기가 실패하면 여기서 돌려준다.
      */
-    public PageImageInfo.Preview read(PageImageAsset asset) {
-        acquirePreviewPermit(asset);
+    private PageImageInfo.Preview read(PageImageAsset asset, ReadGate gate) {
+        int permits = gate.acquire(asset);
         boolean leased = false;
         try {
             byte[] bytes = storage.read(asset.objectKey(), asset.contentLength()).orElseThrow(() -> {
@@ -123,12 +165,12 @@ public class PageImageProcessor {
                 log.error("page image object missing or altered. pageId={}, assetId={}", asset.pageId(), asset.assetId());
                 return new PageDocumentException(Reason.IMAGE_STORAGE);
             });
-            var preview = new PageImageInfo.Preview(asset.format().contentType(), bytes, previewPermits::release);
+            var preview = new PageImageInfo.Preview(asset.format().contentType(), bytes, () -> gate.release(permits));
             leased = true;
             return preview;
         } finally {
             if (!leased) {
-                previewPermits.release();
+                gate.release(permits);
             }
         }
     }
@@ -151,18 +193,67 @@ public class PageImageProcessor {
         return found;
     }
 
-    private void acquirePreviewPermit(PageImageAsset asset) {
-        boolean acquired;
-        try {
-            acquired = previewPermits.tryAcquire(previewWait.toMillis(), TimeUnit.MILLISECONDS);
-        } catch (InterruptedException exception) {
-            Thread.currentThread().interrupt();
-            throw new PageDocumentException(Reason.IMAGE_STORAGE);
+    /** 익명 조회가 잡는 자리 수 — 원장 크기를 1 MiB 단위로 올림한다(최소 1, 최대 10 MiB 면 10). */
+    static int publicReadPermits(long contentLength) {
+        return (int) Math.max(1, (contentLength + PUBLIC_READ_PERMIT_BYTES - 1) / PUBLIC_READ_PERMIT_BYTES);
+    }
+
+    /**
+     * 동시 읽기 자리. 자산마다 잡을 자리 수와 대기 시간 · 대기자 상한을 정한다. 대기자 상한을 넘거나 기다려도 자리가 나지 않으면
+     * {@code PREVIEW_BUSY}(503 030 + {@code Retry-After}) 다. 포화는 장애가 아니라 혼잡이라 WARN 한 줄(페이지 · 자산 아이디만)을 남긴다.
+     */
+    static final class ReadGate {
+        private final String name;
+        private final Semaphore permits;
+        private final Duration wait;
+        private final ToIntFunction<PageImageAsset> weight;
+        private final int maxWaiters;
+        private final AtomicInteger waiters = new AtomicInteger();
+
+        private ReadGate(String name, Semaphore permits, Duration wait, ToIntFunction<PageImageAsset> weight, int maxWaiters) {
+            this.name = name;
+            this.permits = permits;
+            this.wait = wait;
+            this.weight = weight;
+            this.maxWaiters = maxWaiters;
         }
-        if (!acquired) {
-            // 포화는 장애가 아니라 혼잡이다. 객체 키는 남기지 않는다
-            log.warn("page image preview saturated. pageId={}, assetId={}", asset.pageId(), asset.assetId());
-            throw new PageDocumentException(Reason.PREVIEW_BUSY);
+
+        /** 미리보기 — 건당 자리 하나, 대기자 상한 없음(운영자 화면이라 동시 요청이 적다). */
+        static ReadGate preview(Semaphore permits, Duration wait) {
+            return new ReadGate("preview", permits, wait, asset -> 1, Integer.MAX_VALUE);
+        }
+
+        /** 익명 조회 — 원장 크기만큼(1 MiB 단위) 자리를 잡는다. 공정 세마포어여야 큰 이미지가 작은 이미지에 밀려 계속 굶지 않는다. */
+        static ReadGate publicRead(Semaphore permits, Duration wait, int maxWaiters) {
+            return new ReadGate("public read", permits, wait, asset -> publicReadPermits(asset.contentLength()), maxWaiters);
+        }
+
+        int acquire(PageImageAsset asset) {
+            int count = weight.applyAsInt(asset);
+            if (waiters.incrementAndGet() > maxWaiters) {
+                waiters.decrementAndGet();
+                log.warn("page image {} waiters exceeded. pageId={}, assetId={}", name, asset.pageId(), asset.assetId());
+                throw new PageDocumentException(Reason.PREVIEW_BUSY);
+            }
+            boolean acquired;
+            try {
+                acquired = permits.tryAcquire(count, wait.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new PageDocumentException(Reason.IMAGE_STORAGE);
+            } finally {
+                waiters.decrementAndGet();
+            }
+            if (!acquired) {
+                // 객체 키는 남기지 않는다
+                log.warn("page image {} saturated. pageId={}, assetId={}", name, asset.pageId(), asset.assetId());
+                throw new PageDocumentException(Reason.PREVIEW_BUSY);
+            }
+            return count;
+        }
+
+        void release(int count) {
+            permits.release(count);
         }
     }
 }
