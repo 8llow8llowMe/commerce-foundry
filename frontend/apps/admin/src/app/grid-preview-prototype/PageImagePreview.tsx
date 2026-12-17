@@ -64,7 +64,9 @@ function StoredImage({
   }
   return (
     <div className={BOX} data-image-state="error">
-      <p className="text-danger">{state.message}</p>
+      <p className="text-danger" role="status">
+        {state.message}
+      </p>
       <ImageCaption block={block} />
       <Button
         variant="secondary"
