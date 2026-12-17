@@ -21,6 +21,9 @@ public final class PickingValidationMessage {
 
     public static final String BARCODE_SINGLE_CHECK_ONLY = "DELIVERY_160:스캔 수량은 주문별 포장 검수에서만 보낼 수 있습니다.";
 
+    // 161~163 은 송장(ShipmentValidationMessage)이 쓴다
+    public static final String HOLDING_ORDERS = "DELIVERY_164:담긴 묶음을 조회할 주문(orderIds)은 1건 이상 20건 이하여야 합니다.";
+
     private PickingValidationMessage() {
     }
 }

@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.picking.application.service;
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.DeliveryAdminAuditProcessor;
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBatchAdminResponse;
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBulkCheckAdminResponse;
+import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingHoldingsAdminResponse;
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.presenter.PickingBatchAdminPresenter;
 import com.commercefoundry.domainlayer.picking.application.command.PickingOrderCheckCommand;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingErrorCode;
@@ -90,6 +91,12 @@ public class PickingBatchAdminFacade implements PickingBatchAdminUseCase {
     @Override
     public PickingBatchAdminResponse detail(long batchId) {
         return presenter.present(new PickingBatchInfo(batches.detail(batchId)));
+    }
+
+    /** 조회만 한다 — 감사를 남기지 않고, 트랜잭션은 Processor 의 읽기 전용 한 번이다. */
+    @Override
+    public PickingHoldingsAdminResponse holdings(List<Long> orderIds) {
+        return presenter.presentHoldings(batches.holdings(orderIds));
     }
 
     @Override

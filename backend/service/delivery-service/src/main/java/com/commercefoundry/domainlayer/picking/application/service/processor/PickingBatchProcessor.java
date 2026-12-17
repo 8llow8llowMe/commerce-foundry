@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.picking.application.service.processor;
 
 import com.commercefoundry.domainlayer.picking.application.exception.PickingErrorCode;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingException;
+import com.commercefoundry.domainlayer.picking.application.info.PickingHoldingsInfo;
 import com.commercefoundry.domainlayer.picking.application.port.out.PickingBatchRepositoryPort;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingBatch;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingCheckBlockedException;
@@ -9,6 +10,7 @@ import com.commercefoundry.domainlayer.picking.domain.model.PickingCheckSubmissi
 import com.commercefoundry.domainlayer.picking.domain.model.PickingSelection;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -54,6 +56,19 @@ public class PickingBatchProcessor {
     @Transactional(readOnly = true, timeout = 5)
     public PickingBatch detail(long batchId) {
         return load(batchId);
+    }
+
+    /**
+     * 주문마다 그 주문을 담은 열린 묶음을 한 번의 벌크 조회로 읽는다(#742). 같은 주문은 처음 나온 자리에 한 번만 남기고, 점유가 없는 주문도 빼지 않고
+     * 묶음 아이디 null 로 답한다 — 주문이 있는지는 보지 않는다(원격 조회 없음). 읽는 동안 다른 생성 · 닫기가 커밋되면 응답은 그 앞이나 뒤 어느 한쪽이다.
+     *
+     * @param orderIds 주문 아이디 1~20건(컨트롤러가 개수 · 형식을 검증했다)
+     */
+    @Transactional(readOnly = true, timeout = 5)
+    public PickingHoldingsInfo holdings(List<Long> orderIds) {
+        List<Long> distinct = orderIds.stream().distinct().toList();
+        Map<Long, Long> holding = pickingBatchRepositoryPort.findHoldingBatchIds(distinct);
+        return new PickingHoldingsInfo(distinct.stream().map(orderId -> new PickingHoldingsInfo.Holding(orderId, holding.get(orderId))).toList());
     }
 
     /**

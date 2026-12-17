@@ -17,10 +17,12 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.DeliveryAdminAuditProcessor;
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBulkCheckAdminResponse;
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBulkCheckAdminResponse.OrderResult;
+import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingHoldingsAdminResponse;
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.presenter.PickingBatchAdminPresenter;
 import com.commercefoundry.domainlayer.picking.application.command.PickingOrderCheckCommand;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingErrorCode;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingException;
+import com.commercefoundry.domainlayer.picking.application.info.PickingHoldingsInfo;
 import com.commercefoundry.domainlayer.picking.application.service.processor.OrderPickingSnapshotProcessor;
 import com.commercefoundry.domainlayer.picking.application.service.processor.PickingBarcodeProcessor;
 import com.commercefoundry.domainlayer.picking.application.service.processor.PickingBatchProcessor;
@@ -222,6 +224,19 @@ class PickingBatchAdminFacadeTest {
         verify(batches, never()).check(78, 2, Map.of(10L, 2L));
         verify(audit).pickingBulkChecked(ACTOR, 78L, false);
         verifyNoMoreInteractions(audit);
+    }
+
+    @Test
+    @DisplayName("담긴 묶음 조회는 Processor 결과를 그대로 문자열 아이디로 옮기고 감사 · 원격 조회를 하지 않는다")
+    void holdingsAreReadOnlyAndNotAudited() {
+        given(batches.holdings(List.of(2L, 1L, 2L))).willReturn(new PickingHoldingsInfo(List.of(
+            new PickingHoldingsInfo.Holding(2, 77L), new PickingHoldingsInfo.Holding(1, null))));
+
+        var response = facade.holdings(List.of(2L, 1L, 2L));
+
+        assertThat(response.holdings()).extracting(PickingHoldingsAdminResponse.Holding::orderId, PickingHoldingsAdminResponse.Holding::batchId)
+            .containsExactly(tuple("2", "77"), tuple("1", null));
+        verifyNoInteractions(audit, snapshots);
     }
 
     private static PickingBatch twoOrderBatch() {

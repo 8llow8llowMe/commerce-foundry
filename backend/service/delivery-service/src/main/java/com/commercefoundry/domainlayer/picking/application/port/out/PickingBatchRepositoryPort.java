@@ -9,7 +9,7 @@ import java.util.Optional;
  * 출고 묶음 저장소. 묶음 행(버전) · 담은 주문 · 제외 주문 · 상품 옵션별 수량 · 검수 기록을 한 단위로 읽고 쓴다.
  *
  * <p>새 묶음은 대상 주문을 점유한다 — 주문당 점유 1개(#742). 점유를 정하는 것은 {@link #insert} 의 원자적 저장이고, {@link #findHoldingBatchIds} 의
- * 사전 조회는 제외 사유를 붙이는 안내에만 쓴다. 점유는 {@link #close} 로 풀린다.
+ * 사전 조회는 제외 사유를 붙이는 안내와 담긴 묶음 조회(holdings)에만 쓴다. 점유는 {@link #close} 로 풀린다.
  */
 public interface PickingBatchRepositoryPort {
 
@@ -19,7 +19,7 @@ public interface PickingBatchRepositoryPort {
     /**
      * 주문마다 그 주문을 점유한 열린 묶음 아이디를 한 번에 읽는다. 점유되지 않은 주문은 맵에 없다. 빈 입력은 질의하지 않고 빈 맵이다.
      *
-     * @param orderIds 주문 아이디 — 묶음 하나의 대상(20건 이하)
+     * @param orderIds 주문 아이디 — 묶음 하나의 대상 또는 담긴 묶음 조회 요청(20건 이하)
      * @return 주문 아이디 → 점유한 열린 묶음 아이디
      */
     Map<Long, Long> findHoldingBatchIds(Collection<Long> orderIds);

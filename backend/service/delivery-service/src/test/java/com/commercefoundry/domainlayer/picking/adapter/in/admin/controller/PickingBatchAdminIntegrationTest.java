@@ -437,6 +437,51 @@ class PickingBatchAdminIntegrationTest {
         assertThat(fetched).bodyJson().extractingPath("$.dataBody.inspectionComplete").isEqualTo(false);
     }
 
+    @Test
+    void holdingsFollowCreationClosureAndRecreationWithoutAudit() {
+        String holdings = PickingBatchAdminController.PATH + "/holdings?orderIds=701,702,701";
+        Logger auditLogger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        ListAppender<ILoggingEvent> audit = new ListAppender<>();
+        audit.start();
+        auditLogger.addAppender(audit);
+        try {
+            String detail = createForScan(701);
+            String batchId = detail.substring(detail.lastIndexOf('/') + 1);
+
+            // 담긴 주문은 그 묶음, 담긴 적 없는 주문은 null — 같은 주문은 처음 나온 자리에 한 번이다
+            var held = get(holdings, MemberRole.STAFF);
+            assertThat(held).hasStatusOk();
+            assertThat(held).bodyJson().extractingPath("$.dataBody.holdings[*].orderId").isEqualTo(List.of("701", "702"));
+            assertThat(held).bodyJson().extractingPath("$.dataBody.holdings[0].batchId").isEqualTo(batchId);
+            assertThat(held).bodyJson().extractingPath("$.dataBody.holdings[1].batchId").isNull();
+
+            assertThat(post(detail + "/closure")).hasStatusOk();
+            var released = get(holdings, MemberRole.STAFF);
+            assertThat(released).bodyJson().extractingPath("$.dataBody.holdings[0].batchId").isNull();
+
+            String recreated = createForScan(701);
+            String newBatchId = recreated.substring(recreated.lastIndexOf('/') + 1);
+            assertThat(newBatchId).isNotEqualTo(batchId);
+            var reheld = get(holdings, MemberRole.MANAGER);
+            assertThat(reheld).bodyJson().extractingPath("$.dataBody.holdings[0].batchId").isEqualTo(newBatchId);
+
+            // 조회라 감사를 남기지 않는다 — 생성 · 닫기 · 재생성만 남는다
+            String actor = " actorMemberId=" + TestTokens.MEMBER_ID + " target=picking-batch:";
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage).containsExactly(
+                "action=PICKING_BATCH_CREATE" + actor + batchId + " result=SUCCESS",
+                "action=PICKING_BATCH_CLOSE" + actor + batchId + " result=SUCCESS",
+                "action=PICKING_BATCH_CREATE" + actor + newBatchId + " result=SUCCESS"
+            );
+        } finally {
+            auditLogger.detachAppender(audit);
+            audit.stop();
+        }
+    }
+
+    private MvcTestResult get(String path, MemberRole role) {
+        return mvc.get().uri(path).header(HttpHeaders.AUTHORIZATION, bearer(role)).exchange();
+    }
+
     /** 같은 H2 를 시험끼리 공유하고 열린 묶음이 주문을 점유하므로(#742) 시험마다 다른 주문으로 만든다. */
     private String createForScan(long orderId) {
         given(snapshots.findAll(List.of(orderId))).willReturn(List.of(new PickingSnapshot(

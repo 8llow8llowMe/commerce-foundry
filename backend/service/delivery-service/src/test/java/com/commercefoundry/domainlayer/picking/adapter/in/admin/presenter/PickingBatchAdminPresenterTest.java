@@ -6,9 +6,11 @@ import static org.assertj.core.api.Assertions.tuple;
 
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBatchAdminResponse;
 import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingBulkCheckAdminResponse;
+import com.commercefoundry.domainlayer.picking.adapter.in.admin.dto.response.PickingHoldingsAdminResponse;
 import com.commercefoundry.domainlayer.picking.application.exception.PickingErrorCode;
 import com.commercefoundry.domainlayer.picking.application.info.PickingBatchInfo;
 import com.commercefoundry.domainlayer.picking.application.info.PickingBulkCheckInfo;
+import com.commercefoundry.domainlayer.picking.application.info.PickingHoldingsInfo;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingBatch;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingCheck;
 import com.commercefoundry.domainlayer.picking.domain.model.PickingSelection;
@@ -71,6 +73,15 @@ class PickingBatchAdminPresenterTest {
             PickingBulkCheckAdminResponse.OrderResult::retryable)
             .containsExactly(tuple("NONE", true, false), tuple("DELIVERY_037", false, true), tuple("DELIVERY_044", false, false));
         assertThat(response.results().getLast().reason().description()).isEqualTo(PickingErrorCode.ORDER_NOT_HELD.getMessage());
+    }
+
+    @Test
+    void showsHoldingsAsStringIdentifiersInOrderWithNullForUnheldOrders() {
+        var response = new PickingBatchAdminPresenter().presentHoldings(new PickingHoldingsInfo(List.of(
+            new PickingHoldingsInfo.Holding(4611686018427387905L, 4611686018427387904L), new PickingHoldingsInfo.Holding(3, null))));
+
+        assertThat(response.holdings()).containsExactly(
+            new PickingHoldingsAdminResponse.Holding("4611686018427387905", "4611686018427387904"), new PickingHoldingsAdminResponse.Holding("3", null));
     }
 
     @Test

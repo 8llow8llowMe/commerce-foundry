@@ -41,6 +41,7 @@ class DeliveryAdminAuthorizationMappingTest {
         Map.entry("PATCH /api/v1/admin/deliveries/{deliveryId}/status", AdminAuthority.FULFILLMENT_MANAGE),
         // 출고 묶음 · 포장 검수
         Map.entry("POST /api/v1/admin/deliveries/picking-batches", AdminAuthority.FULFILLMENT_MANAGE),
+        Map.entry("GET /api/v1/admin/deliveries/picking-batches/holdings", AdminAuthority.FULFILLMENT_READ),
         Map.entry("GET /api/v1/admin/deliveries/picking-batches/{batchId}", AdminAuthority.FULFILLMENT_READ),
         Map.entry("GET /api/v1/admin/deliveries/picking-batches/{batchId}/picking-list", AdminAuthority.FULFILLMENT_READ),
         Map.entry("POST /api/v1/admin/deliveries/picking-batches/{batchId}/checks", AdminAuthority.FULFILLMENT_MANAGE),

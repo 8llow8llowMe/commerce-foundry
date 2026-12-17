@@ -103,7 +103,7 @@ SKU 는 해외 배송비 · 통관용 배송 무게 · HS 코드(둘 다 nullabl
 배송 상태 변경(`PATCH /api/v1/admin/deliveries/{deliveryId}/status` — `IN_TRANSIT` 은 delivery 안, `DELIVERED` 는 order 배송 완료 반영) · 어드민 송장 상세(`GET .../{deliveryId}`) ·
 목록(`GET /api/v1/admin/deliveries?orderId=&status=&synced=`) · 고객 배송 조회(`GET /api/v1/deliveries?orderId=`, 송장 회원 스냅숏으로 로컬 소유 판정)가 있다 (#18 PR-B2). 택배사 추적은 후속 이슈다
 (`order-flow-guide.md` §4, `api-design-guide.md` §2-19).
-"출고 묶음(피킹 · 포장 검수)"은 어드민 생성·상세·주문별 검수·닫기·피킹 리스트 CSV 다운로드 API(`/api/v1/admin/deliveries/picking-batches/**`,
+"출고 묶음(피킹 · 포장 검수)"은 어드민 생성·상세·주문별 검수·닫기·담긴 묶음 조회(holdings)·피킹 리스트 CSV 다운로드 API(`/api/v1/admin/deliveries/picking-batches/**`,
 `api-design-guide.md` §2-20)를 제공한다. 요청 주문 1~20건을 order 피킹 스냅숏(Feign, 서킷 `order-service` 공유)으로 판정해
 상품 준비 중 · 국내 · 일반 상품 주문만 묶음에 담고 나머지는 제외 사유와 함께 남긴다. 주문 하나는 열린 묶음 하나에만 담긴다(`picking_order.open_order_id` 유일 키,
 이미 담긴 주문은 `IN_ANOTHER_BATCH` 제외, 닫으면 점유를 풀고 검수는 막는다, #742) — `delivery.picking_batch`(낙관적 락 · 검수 수 · 닫은 시각 `closed_at`) ·
