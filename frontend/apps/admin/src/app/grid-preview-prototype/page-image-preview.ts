@@ -156,7 +156,9 @@ export function createPageImagePreviewStore({
     entries.delete(keyOf(entry.pageId, entry.assetId));
     const position = waiting.indexOf(entry);
     if (position >= 0) waiting.splice(position, 1);
-    // 취소한 요청의 자리는 바로 비운다(취소가 fetch에 전달되기를 기다리지 않고 다음 칸을 시작한다)
+    // 취소한 요청의 자리는 바로 비운다. 브라우저 fetch는 취소 즉시 끝나지만 BFF 프록시는 취소를 게이트웨이로 넘기지
+    // 않으므로 서버 쪽 요청은 끝까지 돈다. 그래서 칸을 빠르게 붙였다 떼면 서버 전체 한도(4건)에 걸려 503이 날 수 있고,
+    // 그 칸은 다시 불러오기로 회복한다(`page-builder-grid-preview-prototype.md`).
     running.delete(entry);
     entry.controller?.abort();
     entry.controller = null;

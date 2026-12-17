@@ -28,12 +28,20 @@ it.each(['저장', '게시', '복원'] as const)(
   },
 );
 
-it('구조 오류는 대체 텍스트·장식 입력을, 게이트는 스키마 1 게시본 경로를, 자산은 다시 올리기를 안내한다', () => {
+it('구조·자산 오류는 이 화면에서 할 수 있는 게시본 복원을, 게이트는 스키마 1 게시본 경로를 안내한다', () => {
   const save = PAGE_DOCUMENT_WRITE_REJECTIONS.저장;
-  expect(save[PAGE_DOCUMENT_STRUCTURE]).toContain('대체 텍스트');
-  expect(save[PAGE_DOCUMENT_STRUCTURE]).toContain('장식 여부');
+  for (const action of ['저장', '게시'] as const) {
+    const messages = PAGE_DOCUMENT_WRITE_REJECTIONS[action];
+    expect(messages[PAGE_DOCUMENT_STRUCTURE]).toContain('게시 이력에서 다른 게시본을 복원');
+    expect(messages[PAGE_DOCUMENT_ASSET_REFERENCE]).toContain('게시 이력에서 다른 게시본을 복원');
+  }
   expect(save[PAGE_DOCUMENT_SCHEMA_CLOSED]).toContain('스키마 1 게시본을 복원해 다시 게시');
-  expect(save[PAGE_DOCUMENT_ASSET_REFERENCE]).toContain('이미지를 다시 올려');
+  // 이미지 편집 전이라 할 수 없는 행동(다시 올리기)은 권하지 않는다
+  for (const action of ['저장', '게시', '복원'] as const) {
+    for (const message of Object.values(PAGE_DOCUMENT_WRITE_REJECTIONS[action])) {
+      expect(message).not.toContain('다시 올려');
+    }
+  }
   for (const message of Object.values(save)) expect(message).toContain('편집 내용은 그대로');
   for (const action of ['게시', '복원'] as const) {
     for (const message of Object.values(PAGE_DOCUMENT_WRITE_REJECTIONS[action])) {
