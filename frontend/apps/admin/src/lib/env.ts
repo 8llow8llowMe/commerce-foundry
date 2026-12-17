@@ -6,6 +6,12 @@ export const legalDraftGenerationEnabled =
   process.env.ADMIN_LEGAL_DRAFT_GENERATION_ENABLED === 'true';
 
 /**
+ * 페이지 편집기의 이미지 블록 추가·교체·대체 텍스트 편집 UI(#75 FE-2) 런타임 플래그. 정확히 `true`일 때만 켠다.
+ * 꺼져 있어도 스키마 2 문서 열기·이미지 미리보기는 동작한다. 저장 허용은 BE 스키마 2 쓰기 게이트가 따로 정한다.
+ */
+export const pageImageBlockEnabled = process.env.ADMIN_PAGE_IMAGE_BLOCK_ENABLED === 'true';
+
+/**
  * 서버 전용. 메인 전시 미리보기(#71)가 iframe 으로 여는 스토어프론트 origin(예: https://example.com).
  * 비우면 개발에서는 http://localhost:3000, 운영에서는 미리보기를 끈다. 스토어프론트 `ADMIN_ORIGIN` 과 짝이다.
  */

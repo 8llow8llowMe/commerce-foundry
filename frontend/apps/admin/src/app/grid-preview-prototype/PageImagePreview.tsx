@@ -9,8 +9,12 @@ export type PageImagePreviewSource = { store: PageImagePreviewStore; pageId: str
 export const PageImagePreviewContext = createContext<PageImagePreviewSource | null>(null);
 
 /** 어드민은 한국어 화면이라 의미 있는 이미지는 국문 대체 텍스트를 쓴다. 장식 이미지는 빈 alt다 */
+/** 편집 중 국문 대체 텍스트가 아직 비어 있는 의미 있는 이미지를 가리키는 이름 */
+const UNNAMED_IMAGE = '대체 텍스트 미입력 이미지';
+
 export function previewAltOf(block: ImageBlock): string {
-  return block.decorative ? '' : block.alt.ko;
+  if (block.decorative) return '';
+  return block.alt.ko.trim() === '' ? UNNAMED_IMAGE : block.alt.ko;
 }
 
 const BOX = 'flex min-h-24 flex-col items-start justify-center gap-2 p-3 text-sm';
@@ -71,7 +75,7 @@ function StoredImage({
       <Button
         variant="secondary"
         aria-label={
-          block.decorative ? '장식 이미지 다시 불러오기' : `${block.alt.ko} 다시 불러오기`
+          block.decorative ? '장식 이미지 다시 불러오기' : `${previewAltOf(block)} 다시 불러오기`
         }
         onClick={() => store.reload(pageId, assetId)}
       >
@@ -84,7 +88,11 @@ function StoredImage({
 function ImageCaption({ block }: { block: ImageBlock }) {
   return (
     <p className="text-muted-fg">
-      {block.decorative ? '장식 이미지' : `대체 텍스트: ${block.alt.ko}`}
+      {block.decorative
+        ? '장식 이미지'
+        : block.alt.ko.trim() === ''
+          ? '대체 텍스트: (미입력)'
+          : `대체 텍스트: ${block.alt.ko}`}
     </p>
   );
 }

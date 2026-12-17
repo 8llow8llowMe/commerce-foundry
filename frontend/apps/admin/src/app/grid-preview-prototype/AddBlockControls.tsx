@@ -7,6 +7,10 @@ import {
   type AddableBlockType,
   type ReferenceType,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+import {
+  PageImageUploadField,
+  type PageImageUploadTarget,
+} from '@/app/grid-preview-prototype/PageImageBlockFields';
 import { ReferenceCatalogPicker } from '@/app/grid-preview-prototype/ReferenceCatalogPicker';
 import { ReferenceField } from '@/app/grid-preview-prototype/ReferenceField';
 
@@ -15,6 +19,7 @@ const OPTIONS = [
   { type: 'product', label: '상품 참조 추가', sampleLabel: '샘플 상품 추가' },
   { type: 'look', label: '룩 참조 추가', sampleLabel: '샘플 룩 추가' },
   { type: 'group', label: '그룹 추가', sampleLabel: '샘플 그룹 추가' },
+  { type: 'image', label: '이미지 추가' },
 ] as const;
 
 type AddBlockControlsProps = {
@@ -23,6 +28,9 @@ type AddBlockControlsProps = {
   allowSampleReferences: boolean;
   fetchImpl: typeof fetch;
   group?: { label: string; canAddGroup: boolean };
+  /** 이미지 편집(FE-2)을 켠 실제 페이지만 준다. 없으면 이미지 추가를 보이지 않는다(합성 프로토타입·플래그 꺼짐) */
+  imageUpload?: PageImageUploadTarget | null;
+  /** 이미지는 업로드를 확정한 자산 ID를 `referenceId` 자리로 넘긴다 */
   onAdd: (type: AddableBlockType, referenceId?: string) => string | null;
 };
 
@@ -32,24 +40,30 @@ export function AddBlockControls({
   allowSampleReferences,
   fetchImpl,
   group,
+  imageUpload,
   onAdd,
 }: AddBlockControlsProps) {
-  const blockOptions = group
-    ? OPTIONS.filter(({ type }) => type !== 'text' && (type !== 'group' || group.canAddGroup))
-    : OPTIONS;
+  const blockOptions = OPTIONS.filter(
+    ({ type }) =>
+      (type !== 'image' || !!imageUpload) &&
+      (!group || (type !== 'text' && (type !== 'group' || group.canAddGroup))),
+  );
   const disabled = editLocked || isDragging;
   const id = useId();
   const [open, setOpen] = useState(false);
   const [problem, setProblem] = useState('');
   const [reference, setReference] = useState<{ type: ReferenceType; id: string } | null>(null);
+  const [addingImage, setAddingImage] = useState(false);
   const controls = useRef<HTMLDivElement>(null);
   const options = useRef<HTMLDivElement>(null);
   const referenceForm = useRef<HTMLFormElement>(null);
 
   const addingReference = reference !== null;
   useLayoutEffect(() => {
-    if (open) options.current?.querySelector(addingReference ? 'input' : 'button')?.focus();
-  }, [open, addingReference]);
+    if (open) {
+      options.current?.querySelector(addingReference || addingImage ? 'input' : 'button')?.focus();
+    }
+  }, [open, addingReference, addingImage]);
 
   const referenceError = reference && referenceProblem(reference.type, reference.id);
   const referenceName = reference && REFERENCE_NAMES[reference.type];
@@ -61,6 +75,7 @@ export function AddBlockControls({
   function cancel() {
     setOpen(false);
     setReference(null);
+    setAddingImage(false);
     setProblem('');
     controls.current?.querySelector('button')?.focus();
   }
@@ -80,6 +95,7 @@ export function AddBlockControls({
     }
     setOpen(false);
     setReference(null);
+    setAddingImage(false);
     setProblem('');
   }
 
@@ -100,7 +116,25 @@ export function AddBlockControls({
         {group ? '하위 블록 추가' : '블록 추가'}
       </Button>
       <div ref={options} id={id} hidden={!open} role="group" aria-label="추가할 블록 유형">
-        {!reference ? (
+        {addingImage && imageUpload ? (
+          <div className="grid max-w-sm gap-2">
+            <PageImageUploadField
+              label={group ? `${group.label}에 추가할 이미지 파일` : '추가할 이미지 파일'}
+              target={imageUpload}
+              disabled={disabled}
+              onAsset={(assetId) => add('image', assetId)}
+            />
+            <p className="text-sm text-muted-fg">
+              올리면 이미지 블록이 추가됩니다. 추가한 뒤 대체 텍스트를 입력하거나 장식 이미지로
+              표시해야 저장할 수 있습니다.
+            </p>
+            <div>
+              <Button variant="secondary" className="h-11! rounded-none!" onClick={cancel}>
+                추가 취소
+              </Button>
+            </div>
+          </div>
+        ) : !reference ? (
           <div className="flex flex-wrap gap-2">
             {blockOptions.map((option) => {
               const { type, label } = option;
@@ -112,7 +146,10 @@ export function AddBlockControls({
                   className="h-11! rounded-none!"
                   disabled={disabled}
                   onClick={() => {
-                    if (!allowSampleReferences && isReferenceType(type)) {
+                    if (type === 'image') {
+                      setProblem('');
+                      setAddingImage(true);
+                    } else if (!allowSampleReferences && isReferenceType(type)) {
                       setReference({ type, id: '' });
                     } else {
                       add(type);

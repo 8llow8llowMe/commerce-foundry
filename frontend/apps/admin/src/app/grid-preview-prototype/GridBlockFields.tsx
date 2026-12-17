@@ -1,5 +1,5 @@
 import { Button, Checkbox, cx } from '@cf/ui';
-import { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
 import { textRunProblem } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
@@ -13,6 +13,7 @@ import {
   type SpanField,
   type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+import type { PageImageUploadTarget } from '@/app/grid-preview-prototype/PageImageBlockFields';
 import { ReferenceField } from '@/app/grid-preview-prototype/ReferenceField';
 
 const SPAN_CONTROLS = [
@@ -86,10 +87,21 @@ type GroupLayoutProps = {
   onTextChange: (path: BlockPath, run: number, text: string) => void;
   onMarkChange: (path: BlockPath, run: number, mark: TextMark, checked: boolean) => void;
   onReferenceChange: (path: BlockPath, referenceId: string) => void;
+  /** 이미지 편집(FE-2)을 켠 실제 페이지만 준다. 없으면 하위 이미지는 읽기 전용이고 이미지 추가가 없다 */
+  imageUpload?: PageImageUploadTarget | null;
+  renderImage?: (path: BlockPath, label: string, block: ImageBlock) => ReactNode;
 };
 
 export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupLayoutProps) {
-  const { draftItems, disabled, allowSampleReferences, fetchImpl, onAdd } = props;
+  const {
+    draftItems,
+    disabled,
+    allowSampleReferences,
+    fetchImpl,
+    onAdd,
+    imageUpload,
+    renderImage,
+  } = props;
   const [rejectedAdd, setRejectedAdd] = useState<{
     items: readonly EditorBlock[];
     message: string;
@@ -153,7 +165,12 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
                   onChange={(referenceId) => props.onReferenceChange(childPath, referenceId)}
                 />
               )}
-              {block.type === 'image' && <ImageBlockFields label={childLabel} block={block} />}
+              {block.type === 'image' &&
+                (renderImage ? (
+                  renderImage(childPath, childLabel, block)
+                ) : (
+                  <ImageBlockFields label={childLabel} block={block} />
+                ))}
               {block.type === 'group' && (
                 <GroupLayoutFields
                   {...props}
@@ -186,6 +203,7 @@ export function GroupLayoutFields({ label, blocks, path = [], ...props }: GroupL
         allowSampleReferences={allowSampleReferences}
         fetchImpl={fetchImpl}
         group={{ label, canAddGroup: path.length + 2 < MAX_BLOCK_DEPTH }}
+        imageUpload={imageUpload}
         onAdd={add}
       />
       <p id={errorId} role="status" className="text-sm text-danger">
@@ -259,7 +277,7 @@ export function TextRunFields({
 
 /**
  * 이미지 블록의 읽기 전용 정보(FE-1b). 서버가 저장한 장식 여부와 대체 텍스트를 보여 주기만 한다.
- * 칸 수와 순서는 다른 블록처럼 바꿀 수 있고, 이미지 교체·대체 텍스트 편집은 후속(FE-2)이다.
+ * 칸 수와 순서는 다른 블록처럼 바꿀 수 있다. 이미지 편집 플래그가 켜진 실제 페이지는 `PageImageBlockFields`를 쓴다.
  */
 export function ImageBlockFields({ label, block }: { label: string; block: ImageBlock }) {
   return (

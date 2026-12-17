@@ -16,7 +16,7 @@ import {
   sortableKeyboardCoordinates,
   verticalListSortingStrategy,
 } from '@dnd-kit/sortable';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls';
 import {
@@ -30,6 +30,7 @@ import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
 import {
   DRAFT_PAGE_ID,
   fitsDraftAddLimits,
+  isAssetId,
   referenceProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
@@ -40,15 +41,25 @@ import {
   reorderBlocks,
   toDocument,
   updateBlockSpan,
+  updateImageAlt,
+  updateImageAsset,
+  updateImageDecorative,
   updateReference,
   updateTextMark,
   updateTextRun,
   type AddableBlockType,
   type EditorBlock,
+  type ImageAlt,
+  type ImageAltLocale,
+  type ImageBlock,
   type SpanField,
   type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { createPageImagePreviewStore } from '@/app/grid-preview-prototype/page-image-preview';
+import {
+  PageImageBlockFields,
+  type PageImageUploadTarget,
+} from '@/app/grid-preview-prototype/PageImageBlockFields';
 import {
   PageImagePreviewContext,
   type PageImagePreviewSource,
@@ -72,24 +83,39 @@ const PANEL = 'mx-auto w-full max-w-4xl px-4 sm:px-6';
 
 const EMPTY_ITEMS: EditorBlock[] = [];
 const ADD_LIMIT = '초안의 블록 수 또는 문서 크기 제한에 도달했습니다.';
+const IMAGE_NOT_UPLOADED = '이미지를 올린 뒤 추가해 주세요.';
+const UPLOADING = '이미지를 올리는 중입니다. 다 올린 뒤 저장·조회·게시할 수 있습니다.';
 
 export function GridPreviewPrototype() {
   const [fetchImpl] = useState(createSyntheticDraftFetch);
   return <GridDraftEditor fetchImpl={fetchImpl} />;
 }
 
-export function GridPublicationEditor({ pageId }: { pageId: string }) {
-  return <GridDraftEditor fetchImpl={fetch} publicationPageId={pageId} />;
+/** `imageEditing`은 `ADMIN_PAGE_IMAGE_BLOCK_ENABLED`다. 꺼져 있으면 이미지는 읽기 전용 정보와 미리보기만 보인다 */
+export function GridPublicationEditor({
+  pageId,
+  imageEditing = false,
+}: {
+  pageId: string;
+  imageEditing?: boolean;
+}) {
+  return (
+    <GridDraftEditor fetchImpl={fetch} publicationPageId={pageId} imageEditing={imageEditing} />
+  );
 }
 
 export function GridDraftEditor({
   fetchImpl,
   publicationPageId,
+  imageEditing = false,
 }: {
   fetchImpl: typeof fetch;
   publicationPageId?: string;
+  /** 실제 페이지에서만 쓴다. 합성 프로토타입은 페이지 ID가 없어 업로드를 부르지 않는다 */
+  imageEditing?: boolean;
 }) {
   const dndId = useId();
+  const canEditImages = !!publicationPageId && imageEditing;
   const {
     view,
     operation,
@@ -108,7 +134,12 @@ export function GridDraftEditor({
     reviewRestoration,
     cancelRestoration,
     changePublication,
-  } = useGridPreviewDraft(fetchImpl, publicationPageId ?? DRAFT_PAGE_ID, !publicationPageId);
+  } = useGridPreviewDraft(
+    fetchImpl,
+    publicationPageId ?? DRAFT_PAGE_ID,
+    !publicationPageId,
+    canEditImages,
+  );
   const items = view.kind === 'unopened' ? EMPTY_ITEMS : view.items;
   // 이미지 미리보기는 실제 페이지에서만 부른다. 편집기가 사라지면 진행 중 요청과 Blob URL을 모두 해제한다
   const [imageStore] = useState(() => createPageImagePreviewStore({ fetchImpl }));
@@ -116,6 +147,20 @@ export function GridDraftEditor({
   const imageSource = useMemo<PageImagePreviewSource | null>(
     () => (publicationPageId ? { store: imageStore, pageId: publicationPageId } : null),
     [imageStore, publicationPageId],
+  );
+  // 올리는 칸 수. 업로드가 끝나 자산 ID가 들어올 때 다른 요청이 편집을 잠그고 있지 않게, 그동안 저장·조회·게시를 막는다
+  const [uploadCount, setUploadCount] = useState(0);
+  const uploading = uploadCount > 0;
+  const changeUploading = useCallback(
+    (next: boolean) => setUploadCount((count) => Math.max(0, count + (next ? 1 : -1))),
+    [],
+  );
+  const imageUpload = useMemo<PageImageUploadTarget | null>(
+    () =>
+      canEditImages && publicationPageId
+        ? { pageId: publicationPageId, fetchImpl, onUploadingChange: changeUploading }
+        : null,
+    [canEditImages, publicationPageId, fetchImpl, changeUploading],
   );
   const editLocked = operation !== null || view.kind !== 'ready';
   const [isDragging, setIsDragging] = useState(false);
@@ -163,12 +208,17 @@ export function GridDraftEditor({
     onDragCancel: ({ active }) => `‘${nameOf(active.id)}’ 블록 이동을 취소했습니다.`,
   };
 
+  function addProblem(type: AddableBlockType, referenceId: string | undefined) {
+    if (type === 'image') return imageUpload && isAssetId(referenceId) ? null : IMAGE_NOT_UPLOADED;
+    return publicationPageId && isReferenceType(type)
+      ? referenceProblem(type, referenceId ?? '')
+      : null;
+  }
+
   function addBlock(type: AddableBlockType, referenceId?: string) {
     if (fieldsLocked) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
-    if (publicationPageId && isReferenceType(type)) {
-      const error = referenceProblem(type, referenceId ?? '');
-      if (error) return error;
-    }
+    const error = addProblem(type, referenceId);
+    if (error) return error;
     const item = createTopLevelBlock(items, type, referenceId, !publicationPageId);
     const next = [...items, item];
     if (!fitsDraftAddLimits(toDocument(next, schemaVersion))) {
@@ -201,10 +251,8 @@ export function GridDraftEditor({
     referenceId?: string,
   ) {
     if (fieldsLocked) return '편집을 다시 시작할 수 있을 때 추가해 주세요.';
-    if (publicationPageId && isReferenceType(type)) {
-      const error = referenceProblem(type, referenceId ?? '');
-      if (error) return error;
-    }
+    const error = addProblem(type, referenceId);
+    if (error) return error;
     const next = appendGroupBlock(items, key, path, type, referenceId);
     if (next === items || !fitsDraftAddLimits(toDocument(next, schemaVersion))) return ADD_LIMIT;
     editItems(() => next);
@@ -237,6 +285,53 @@ export function GridDraftEditor({
     editItems((current) => updateReference(current, key, referenceId, path));
   }
 
+  // 확정이 끝난 자산은 끌기 중이어도 넣는다. 업로드 중에는 다른 요청이 시작되지 않아 편집이 잠겨 있지 않다
+  function changeImageAsset(key: string, assetId: string, path?: readonly number[]) {
+    if (!isAssetId(assetId)) return;
+    editItems((current) => updateImageAsset(current, key, assetId, path));
+  }
+
+  function changeImageDecorative(
+    key: string,
+    decorative: boolean,
+    alt?: ImageAlt,
+    path?: readonly number[],
+  ) {
+    if (fieldsLocked) return;
+    editItems((current) => updateImageDecorative(current, key, decorative, alt, path));
+  }
+
+  function changeImageAlt(
+    key: string,
+    locale: ImageAltLocale,
+    text: string,
+    path?: readonly number[],
+  ) {
+    if (fieldsLocked) return;
+    editItems((current) => updateImageAlt(current, key, locale, text, path));
+  }
+
+  function imageFields(
+    target: PageImageUploadTarget,
+    key: string,
+    label: string,
+    block: ImageBlock,
+    path?: readonly number[],
+  ) {
+    return (
+      <PageImageBlockFields
+        key={key}
+        label={label}
+        block={block}
+        target={target}
+        disabled={fieldsLocked}
+        onAssetChange={(assetId) => changeImageAsset(key, assetId, path)}
+        onDecorativeChange={(decorative, alt) => changeImageDecorative(key, decorative, alt, path)}
+        onAltChange={(locale, text) => changeImageAlt(key, locale, text, path)}
+      />
+    );
+  }
+
   if (publicationPageId && view.kind === 'unopened' && view.denied) {
     return <AccessNotice denied={view.denied} />;
   }
@@ -261,12 +356,18 @@ export function GridDraftEditor({
             {dirty && <p>저장되지 않은 편집이 있습니다.</p>}
             {view.kind === 'review' && view.latest && <p>최신 버전 {view.latest.version}</p>}
             {!operation && writeProblem && <p>{writeProblem}</p>}
+            {uploading && <p>{UPLOADING}</p>}
             {!operation && cooldownMessage !== null && <p>{cooldownMessage}</p>}
           </div>
           <div ref={draftActions} className="flex flex-wrap gap-2">
             <Button
               disabled={
-                editLocked || isDragging || !dirty || !!writeProblem || cooldownMessage !== null
+                editLocked ||
+                isDragging ||
+                uploading ||
+                !dirty ||
+                !!writeProblem ||
+                cooldownMessage !== null
               }
               onClick={save}
             >
@@ -275,7 +376,7 @@ export function GridDraftEditor({
             <Button
               data-draft-reread
               variant="secondary"
-              disabled={operation !== null || isDragging}
+              disabled={operation !== null || isDragging || uploading}
               onClick={reread}
             >
               최신 초안 조회
@@ -283,7 +384,7 @@ export function GridDraftEditor({
             {view.kind === 'review' && view.latest && (
               <Button
                 variant="secondary"
-                disabled={operation !== null}
+                disabled={operation !== null || uploading}
                 onClick={() => {
                   draftActions.current
                     ?.querySelector<HTMLButtonElement>('[data-draft-reread]')
@@ -305,9 +406,11 @@ export function GridDraftEditor({
             preview={restorationPreview}
             history={publications}
             latest={latestPublication}
-            loading={operation !== null || isDragging}
-            reviewBlocked={editLocked || isDragging}
-            writeBlocked={editLocked || isDragging || dirty || cooldownMessage !== null}
+            loading={operation !== null || isDragging || uploading}
+            reviewBlocked={editLocked || isDragging || uploading}
+            writeBlocked={
+              editLocked || isDragging || uploading || dirty || cooldownMessage !== null
+            }
             onRead={loadPublications}
             onPublish={() => changePublication()}
             onReview={reviewRestoration}
@@ -329,6 +432,7 @@ export function GridDraftEditor({
           isDragging={isDragging}
           allowSampleReferences={!publicationPageId}
           fetchImpl={fetchImpl}
+          imageUpload={imageUpload}
           onAdd={addBlock}
         />
         <DndContext
@@ -407,9 +511,20 @@ export function GridDraftEditor({
                 changeMark(key, index, mark, checked, path)
               }
               onReferenceChange={(path, referenceId) => changeReference(key, referenceId, path)}
+              imageUpload={imageUpload}
+              renderImage={
+                imageUpload
+                  ? (path, childLabel, child) =>
+                      imageFields(imageUpload, key, childLabel, child, path)
+                  : undefined
+              }
             />
           ) : block.type === 'image' ? (
-            <ImageBlockFields key={key} label={label} block={block} />
+            imageUpload ? (
+              imageFields(imageUpload, key, label, block)
+            ) : (
+              <ImageBlockFields key={key} label={label} block={block} />
+            )
           ) : block.type === 'product' || (block.type === 'look' && publicationPageId) ? (
             <div key={key} className="min-w-0 bg-muted p-3">
               <ReferenceField

@@ -26,6 +26,12 @@ import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/syntheti
 
 const replace = vi.hoisted(() => vi.fn());
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace }) }));
+const flags = vi.hoisted(() => ({ pageImageBlock: false }));
+vi.mock('@/lib/env', () => ({
+  get pageImageBlockEnabled() {
+    return flags.pageImageBlock;
+  },
+}));
 
 let host: HTMLDivElement;
 let root: Root;
@@ -41,6 +47,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
+  flags.pageImageBlock = false;
 });
 
 async function render(element: ReactNode) {
@@ -2252,4 +2259,217 @@ it('스키마 2 문서 버전 이력도 이미지와 함께 미리본다', async
     ['blob:page-image-2', ''],
   ]);
   expect(renderedDocument()).toEqual(toDocument(sampleBlocks));
+});
+
+const NEW_ASSET = '3c2b1a09-8f7e-4d6c-9b5a-0123456789ab';
+const UPLOAD_KEY = '0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64.png';
+const SIGNED_URL =
+  'https://storage.example.invalid/uploads/page-media/x.png?X-Amz-Signature=secret';
+
+function imageEditor(fetchImpl: typeof fetch) {
+  return <GridDraftEditor fetchImpl={fetchImpl} publicationPageId={LIVE_PAGE_ID} imageEditing />;
+}
+
+/** 발급·PUT·확정·미리보기는 따로 답하고, 그 밖의 요청은 순서대로 준비한 응답을 쓴다 */
+function withUploads(
+  documentRequests: ReturnType<typeof vi.fn<typeof fetch>>,
+  confirm: () => Promise<Response> | Response = () =>
+    ok({ assetId: NEW_ASSET, contentType: 'image/png', contentLength: 4 }),
+) {
+  const uploadPaths: string[] = [];
+  const { fetchImpl: withPreview, assetPaths } = withImages(documentRequests);
+  const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+    const path = String(input);
+    if (path === `${LIVE_PATH}/image-uploads`) {
+      uploadPaths.push(path);
+      return Response.json(
+        {
+          dataHeader: { success: true, resultCode: null, resultMessage: null, fieldErrors: null },
+          dataBody: {
+            uploadKey: UPLOAD_KEY,
+            uploadUrl: SIGNED_URL,
+            method: 'PUT',
+            headers: { 'Content-Type': 'image/png' },
+            expiresAt: '2026-12-17T03:05:00Z',
+          },
+        },
+        { status: 201 },
+      );
+    }
+    if (path === SIGNED_URL) {
+      uploadPaths.push('PUT');
+      return new Response(null, { status: 200 });
+    }
+    if (path === `${LIVE_PATH}/image-uploads/${UPLOAD_KEY}/confirm`) {
+      uploadPaths.push('confirm');
+      return confirm();
+    }
+    return withPreview(input, init);
+  });
+  return { fetchImpl, assetPaths, uploadPaths };
+}
+
+async function pickFile(label: string) {
+  const input = referenceField(label);
+  const file = new File([new Uint8Array(4)], 'hero.png', { type: 'image/png' });
+  Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+  await act(async () => {
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+}
+
+function hasButton(label: string) {
+  return [...host.querySelectorAll('button')].some(
+    (candidate) =>
+      (candidate.getAttribute('aria-label') ?? candidate.textContent)?.trim() === label,
+  );
+}
+
+it('이미지 편집이 꺼져 있거나 합성 프로토타입이면 이미지 추가가 없다', async () => {
+  stubObjectUrls();
+  const documentRequests = vi.fn<typeof fetch>().mockResolvedValueOnce(ok(imageDraft(2)));
+  const { fetchImpl } = withImages(documentRequests);
+  await render(liveEditor(fetchImpl));
+  await click('블록 추가');
+  expect(hasButton('이미지 추가')).toBe(false);
+  expect(host.querySelector('input[type="file"]')).toBeNull();
+  expect(host.querySelector('[aria-label="이미지 정보"]')).not.toBeNull();
+
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  await render(<GridPreviewPrototype />);
+  await click('블록 추가');
+  expect(hasButton('이미지 추가')).toBe(false);
+});
+
+it('플래그가 켜진 실제 페이지 경로는 이미지 추가와 편집을 보인다', async () => {
+  flags.pageImageBlock = true;
+  stubObjectUrls();
+  const documentRequests = vi.fn<typeof fetch>().mockResolvedValueOnce(ok(imageDraft(2)));
+  const { fetchImpl } = withImages(documentRequests);
+  vi.stubGlobal('fetch', fetchImpl);
+  await render(
+    await AdminPageDocument({
+      params: Promise.resolve({ pageId: LIVE_PAGE_ID }),
+      searchParams: Promise.resolve({}),
+    }),
+  );
+  expect(host.querySelector('[aria-label="이미지 이미지 편집"]')).not.toBeNull();
+  expect(host.querySelector('[aria-label="이미지 정보"]')).toBeNull();
+  expect(host.querySelector('[aria-label="그룹 하위 블록 1 이미지 편집"]')).not.toBeNull();
+  await click('블록 추가');
+  expect(hasButton('이미지 추가')).toBe(true);
+});
+
+it('스키마 1 초안에 이미지를 올려 추가하고 대체 텍스트를 채워 스키마 2로 저장한다', async () => {
+  stubObjectUrls();
+  let finishConfirm!: () => void;
+  const confirmGate = new Promise<void>((resolve) => {
+    finishConfirm = resolve;
+  });
+  const alt = { ko: '봄 기획전 대표 사진', en: 'Spring hero photo' };
+  const saved: PageDocument = {
+    schemaVersion: 2,
+    blocks: [
+      ...toDocument(sampleBlocks).blocks,
+      {
+        type: 'image',
+        desktopSpan: 12,
+        mobileSpan: 12,
+        assetId: NEW_ASSET,
+        decorative: false,
+        alt,
+      },
+    ],
+  };
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(liveDraft(2)))
+    .mockResolvedValueOnce(ok(imageDraft(3, saved)));
+  const { fetchImpl, assetPaths, uploadPaths } = withUploads(documentRequests, async () => {
+    await confirmGate;
+    return ok({ assetId: NEW_ASSET, contentType: 'image/png', contentLength: 4 });
+  });
+  await render(imageEditor(fetchImpl));
+  expect(renderedDocument().schemaVersion).toBe(1);
+
+  await click('블록 추가');
+  await click('이미지 추가');
+  const fileInput = referenceField('추가할 이미지 파일');
+  expect(document.activeElement).toBe(fileInput);
+  await pickFile('추가할 이미지 파일');
+
+  // 올리는 동안에는 저장·조회·게시를 막는다
+  expect(host.textContent).toContain('이미지를 올리는 중입니다.');
+  expect(button('최신 초안 조회').disabled).toBe(true);
+  expect(button('게시 이력 조회').disabled).toBe(true);
+  await act(async () => finishConfirm());
+
+  expect(uploadPaths).toEqual([`${LIVE_PATH}/image-uploads`, 'PUT', 'confirm']);
+  expect(host.textContent).toContain('‘이미지’ 블록을 5번째에 추가했습니다.');
+  expect(host.textContent).not.toContain('이미지를 올리는 중입니다.');
+  expect(renderedDocument()).toEqual({
+    schemaVersion: 2,
+    blocks: [...saved.blocks.slice(0, 4), { ...saved.blocks[4], alt: { ko: '', en: '' } }],
+  });
+  expect(assetPaths).toEqual([`${LIVE_PATH}/assets/${NEW_ASSET}`]);
+  expect(host.textContent).toContain(
+    '이미지의 국문·영문 대체 텍스트를 입력하거나 장식 이미지로 표시한 뒤 초안을 저장해 주세요.',
+  );
+  expect(button('초안 저장').disabled).toBe(true);
+
+  await fillReference('이미지 국문 대체 텍스트', alt.ko);
+  expect(button('초안 저장').disabled).toBe(true);
+  await fillReference('이미지 영문 대체 텍스트', alt.en);
+  expect(button('초안 저장').disabled).toBe(false);
+  await click('초안 저장');
+
+  expect(host.textContent).toContain('초안을 저장했습니다.');
+  expect(host.textContent).toContain('초안 버전 3');
+  expect(documentRequests.mock.calls[1]).toEqual([
+    LIVE_PATH,
+    expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({
+        expectedVersion: 2,
+        title: liveDraft(2).title,
+        documentJson: JSON.stringify(saved),
+      }),
+    }),
+  ]);
+  expect(host.innerHTML).not.toContain(UPLOAD_KEY);
+});
+
+it('이미지 편집이 켜지면 장식 이미지로 바꿔 저장하고, 112 거절에는 다시 올리기를 안내한다', async () => {
+  stubObjectUrls();
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(imageDraft(2)))
+    .mockResolvedValueOnce(
+      Response.json(errorEnvelope('PAGE_DOCUMENT_112', '합성 거절'), { status: 400 }),
+    );
+  const { fetchImpl } = withUploads(documentRequests);
+  await render(imageEditor(fetchImpl));
+
+  const decorative = host.querySelector<HTMLInputElement>(
+    'input[type="checkbox"][aria-label="이미지 장식 이미지"]',
+  );
+  await act(async () => decorative!.click());
+  expect(renderedDocument().blocks[1]).toEqual({
+    type: 'image',
+    desktopSpan: 6,
+    mobileSpan: 12,
+    assetId: MEANINGFUL_ASSET,
+    decorative: true,
+  });
+  expect(host.textContent).not.toContain('국문 대체 텍스트');
+  await click('초안 저장');
+
+  expect(host.textContent).toContain('해당 이미지 블록에서 이미지를 다시 올린 뒤 저장해 주세요.');
+  expect(host.textContent).not.toContain('게시 이력에서 다른 게시본을 복원해 주세요.');
+  expect(host.textContent).toContain('저장되지 않은 편집이 있습니다.');
+
+  // 장식 여부를 되돌리면 직전 대체 텍스트가 되살아난다
+  await act(async () => decorative!.click());
+  expect(renderedDocument().blocks[1]).toEqual(IMAGE_DOCUMENT.blocks[1]);
 });

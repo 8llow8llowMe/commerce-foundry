@@ -100,6 +100,8 @@ export function useGridPreviewDraft(
   fetchImpl: typeof fetch,
   pageId = DRAFT_PAGE_ID,
   sampleReferences = false,
+  /** 이미지 편집(FE-2)이 켜진 실제 페이지인지. 거절 안내를 고른다 */
+  imageEditing = false,
 ) {
   const [view, setView] = useState<DraftView>({ kind: 'unopened', message: '' });
   const [operation, setOperation] = useState<Operation>(READING);
@@ -139,10 +141,11 @@ export function useGridPreviewDraft(
     };
   }, [fetchImpl, pageId, sampleReferences, complete]);
 
-  // 연 문서의 스키마 버전을 그대로 유지한다(스키마 2 문서도 배치·문구 편집과 저장을 허용한다)
-  const schemaVersion = view.kind === 'unopened' ? 1 : view.base.document.schemaVersion;
-  const documentJson =
-    view.kind === 'unopened' ? '' : JSON.stringify(toDocument(view.items, schemaVersion));
+  // 연 문서가 2면 2를 유지하고, 1이면 이미지 블록이 생길 때만 2로 올린다(`documentSchemaVersion`)
+  const edited =
+    view.kind === 'unopened' ? null : toDocument(view.items, view.base.document.schemaVersion);
+  const schemaVersion = edited?.schemaVersion ?? 1;
+  const documentJson = edited ? JSON.stringify(edited) : '';
   const dirty = view.kind !== 'unopened' && documentJson !== JSON.stringify(view.base.document);
   const writeProblem =
     view.kind === 'ready'
@@ -227,7 +230,7 @@ export function useGridPreviewDraft(
         return;
       }
       // 서버가 확정 거절한 문서 구조·스키마 2 게이트·이미지 자산 오류는 열린 상태와 입력을 지킨다
-      const rejection = pageDocumentWriteRejection(cause, '저장');
+      const rejection = pageDocumentWriteRejection(cause, '저장', imageEditing);
       if (rejection) {
         complete(controller, { ...view, message: rejection });
         return;
@@ -432,7 +435,7 @@ export function useGridPreviewDraft(
         return;
       }
       // 게시·복원 거절은 직전 공개본과 현재 초안이 그대로다. 게시 이력은 남겨 다른 게시본을 고를 수 있게 한다
-      const rejection = pageDocumentWriteRejection(cause, action);
+      const rejection = pageDocumentWriteRejection(cause, action, imageEditing);
       if (rejection) {
         complete(controller, { ...view, message: rejection });
         return;

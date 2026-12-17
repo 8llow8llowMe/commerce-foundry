@@ -1,11 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import {
+  appendGroupBlock,
+  createTopLevelBlock,
+  documentSchemaVersion,
   reorderBlocks,
   sampleBlocks,
   toDocument,
+  toEditorBlocks,
   updateBlockSpan,
+  updateImageAlt,
+  updateImageAsset,
+  updateImageDecorative,
   updateTextMark,
+  type Block,
+  type EditorBlock,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+
+const ASSET_ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const NEXT_ASSET_ID = '3c2b1a09-8f7e-4d6c-9b5a-0123456789ab';
 
 describe('그리드 미리보기 문서', () => {
   it('이동한 최상위 순서와 기존 그룹의 하위 문서를 유지한다', () => {
@@ -72,5 +84,88 @@ describe('그리드 미리보기 문서', () => {
 
   it.each([0, 13, 1.5, Number.NaN])('허용 범위 밖 칸 수 %s를 무시한다', (span) => {
     expect(updateBlockSpan(sampleBlocks, 'product', 'desktopSpan', span)).toBe(sampleBlocks);
+  });
+});
+
+describe('이미지 블록 편집(FE-2)', () => {
+  function withImage(): EditorBlock[] {
+    return [...sampleBlocks, createTopLevelBlock(sampleBlocks, 'image', ASSET_ID, false)];
+  }
+
+  it('확정한 자산으로 의미 있는 이미지를 만들고 판독과 같은 키 순서로 직렬화한다', () => {
+    const items = withImage();
+    expect(items.at(-1)).toMatchObject({ key: 'image', label: '이미지' });
+    expect(JSON.stringify(items.at(-1)?.block)).toBe(
+      JSON.stringify({
+        type: 'image',
+        desktopSpan: 12,
+        mobileSpan: 12,
+        assetId: ASSET_ID,
+        decorative: false,
+        alt: { ko: '', en: '' },
+      }),
+    );
+    const again = [...items, createTopLevelBlock(items, 'image', NEXT_ASSET_ID, false)];
+    expect(again.at(-1)).toMatchObject({ key: 'image-2', label: '이미지 2' });
+  });
+
+  it('스키마 1은 이미지가 생길 때만 2로 올리고, 2는 이미지를 모두 빼도 2를 유지한다', () => {
+    expect(toDocument(sampleBlocks, 1).schemaVersion).toBe(1);
+    expect(toDocument(withImage(), 1).schemaVersion).toBe(2);
+    expect(toDocument(sampleBlocks, 2).schemaVersion).toBe(2);
+    const nested = appendGroupBlock(sampleBlocks, 'group', [], 'image', ASSET_ID);
+    expect(toDocument(nested, 1).schemaVersion).toBe(2);
+    expect(documentSchemaVersion([], 1)).toBe(1);
+    expect(documentSchemaVersion([], 2)).toBe(2);
+  });
+
+  it('교체·장식 여부·대체 텍스트를 바꾸고 같은 값이면 목록을 그대로 둔다', () => {
+    const items = withImage();
+    expect(updateImageAsset(items, 'image', ASSET_ID)).toBe(items);
+    expect(updateImageAsset(items, 'intro', NEXT_ASSET_ID)).toBe(items);
+    const replaced = updateImageAsset(items, 'image', NEXT_ASSET_ID);
+    expect(replaced.at(-1)?.block).toMatchObject({ assetId: NEXT_ASSET_ID, decorative: false });
+
+    const typed = updateImageAlt(replaced, 'image', 'ko', '봄 사진');
+    expect(typed.at(-1)?.block).toMatchObject({ alt: { ko: '봄 사진', en: '' } });
+    expect(updateImageAlt(typed, 'image', 'ko', '봄 사진')).toBe(typed);
+
+    const decorative = updateImageDecorative(typed, 'image', true);
+    expect(JSON.stringify(decorative.at(-1)?.block)).toBe(
+      JSON.stringify({
+        type: 'image',
+        desktopSpan: 12,
+        mobileSpan: 12,
+        assetId: NEXT_ASSET_ID,
+        decorative: true,
+      }),
+    );
+    expect(updateImageDecorative(decorative, 'image', true)).toBe(decorative);
+    // 장식 이미지는 대체 텍스트를 받지 않는다
+    expect(updateImageAlt(decorative, 'image', 'en', 'Photo')).toBe(decorative);
+
+    const restored = updateImageDecorative(decorative, 'image', false, { ko: '봄 사진', en: '' });
+    expect(restored.at(-1)?.block).toMatchObject({
+      decorative: false,
+      alt: { ko: '봄 사진', en: '' },
+    });
+    expect(updateImageDecorative(decorative, 'image', false).at(-1)?.block).toMatchObject({
+      alt: { ko: '', en: '' },
+    });
+  });
+
+  it('그룹 안 이미지도 경로로 바꾼다', () => {
+    const nested = appendGroupBlock(sampleBlocks, 'group', [], 'image', ASSET_ID);
+    const group = nested[3]?.block as Extract<Block, { type: 'group' }>;
+    expect(group.children.at(-1)).toMatchObject({ type: 'image', assetId: ASSET_ID });
+    const edited = updateImageAlt(nested, 'group', 'en', 'Photo', [group.children.length - 1]);
+    const editedGroup = edited[3]?.block as Extract<Block, { type: 'group' }>;
+    expect(editedGroup.children.at(-1)).toMatchObject({ alt: { ko: '', en: 'Photo' } });
+    expect(toEditorBlocks(toDocument(edited, 1)).map(({ key }) => key)).toEqual([
+      'intro',
+      'product',
+      'look',
+      'group',
+    ]);
   });
 });
