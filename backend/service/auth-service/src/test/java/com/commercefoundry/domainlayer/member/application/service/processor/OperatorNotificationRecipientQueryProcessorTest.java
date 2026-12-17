@@ -40,24 +40,18 @@ class OperatorNotificationRecipientQueryProcessorTest {
         "ORDER_READ       | ADMIN OWNER MANAGER STAFF",
         "CS_READ          | ADMIN OWNER MANAGER STAFF",
         "CATALOG_READ     | ADMIN OWNER MANAGER STAFF",
-        "FULFILLMENT_MANAGE | ADMIN OWNER MANAGER",
-        "ORDER_MANAGE     | ADMIN OWNER MANAGER",
-        "REPORT_READ      | ADMIN OWNER MANAGER",
         "INVENTORY_READ   | ADMIN OWNER MANAGER",
-        "SETTLEMENT_READ  | ADMIN OWNER",
-        "COST_READ        | ADMIN OWNER",
-        "CATALOG_MANAGE   | ADMIN OWNER",
-        "SETTINGS_MANAGE  | ADMIN OWNER"
+        "REPORT_READ      | ADMIN OWNER MANAGER"
     })
-    @DisplayName("요청 권한을 역할표에서 가진 운영자 역할만 넘기고 afterId · size는 그대로 넘긴다")
+    @DisplayName("허용 목록의 업무 조회 권한은 역할표에서 가진 운영자 역할만 넘기고 afterId · size는 그대로 넘긴다")
     void mapsPermissionToGrantedOperatorRoles(String authority, String roles) {
         Set<MemberRole> expected = Arrays.stream(roles.split(" ")).map(MemberRole::valueOf)
             .collect(Collectors.toCollection(() -> EnumSet.noneOf(MemberRole.class)));
-        when(port.findActiveOwnerIdsAfter(expected, 7L, 30)).thenReturn(List.of(8L, 12L));
+        when(port.findActiveIdsByRolesAfter(expected, 7L, 30)).thenReturn(List.of(8L, 12L));
 
         assertThat(processor.findIds(authority, 7L, 30)).containsExactly(8L, 12L);
 
-        verify(port).findActiveOwnerIdsAfter(expected, 7L, 30);
+        verify(port).findActiveIdsByRolesAfter(expected, 7L, 30);
     }
 
     @ParameterizedTest
@@ -76,15 +70,35 @@ class OperatorNotificationRecipientQueryProcessorTest {
     @Test
     @DisplayName("포트가 넘긴 역할 집합은 수정할 수 없다")
     void passesUnmodifiableRoles() {
-        when(port.findActiveOwnerIdsAfter(anySet(), anyLong(), anyInt())).thenReturn(List.of());
+        when(port.findActiveIdsByRolesAfter(anySet(), anyLong(), anyInt())).thenReturn(List.of());
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Set<MemberRole>> captor = ArgumentCaptor.forClass(Set.class);
 
-        assertThat(processor.findIds("STAFF_READ", 0L, 100)).isEmpty();
+        assertThat(processor.findIds("REPORT_READ", 0L, 100)).isEmpty();
 
-        verify(port).findActiveOwnerIdsAfter(captor.capture(), eq(0L), eq(100));
-        assertThat(captor.getValue()).containsExactlyInAnyOrderElementsOf(MemberRole.OWNER_ROLES);
+        verify(port).findActiveIdsByRolesAfter(captor.capture(), eq(0L), eq(100));
+        assertThat(captor.getValue()).containsExactlyInAnyOrder(MemberRole.ADMIN, MemberRole.OWNER, MemberRole.MANAGER);
         assertThatThrownBy(() -> captor.getValue().add(MemberRole.STAFF)).isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    @Test
+    @DisplayName("허용 목록은 업무 조회 권한 여섯 개이고 각각 대표 관리자를 포함해 빈 역할 집합이 없다")
+    void allowedAuthoritiesAreWorkReadPermissions() {
+        assertThat(OperatorNotificationRecipientQueryProcessor.ALLOWED_AUTHORITIES).containsExactlyInAnyOrder(
+            AdminPermission.FULFILLMENT_READ, AdminPermission.ORDER_READ, AdminPermission.CS_READ,
+            AdminPermission.INVENTORY_READ, AdminPermission.CATALOG_READ, AdminPermission.REPORT_READ);
+        assertThat(OperatorNotificationRecipientQueryProcessor.ALLOWED_AUTHORITIES)
+            .allMatch(permission -> OperatorNotificationRecipientQueryProcessor.eligibleRoles(permission).containsAll(MemberRole.OWNER_ROLES));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = AdminPermission.class, mode = EnumSource.Mode.EXCLUDE,
+        names = {"FULFILLMENT_READ", "ORDER_READ", "CS_READ", "INVENTORY_READ", "CATALOG_READ", "REPORT_READ"})
+    @DisplayName("허용 목록 밖의 정확한 기능 권한(정산 · 보안 · 설정 · 직원 · 원가 · *_MANAGE 등)은 AUTH_198이고 포트를 부르지 않는다")
+    void rejectsPermissionOutsideAllowList(AdminPermission permission) {
+        assertThatThrownBy(() -> processor.findIds(permission.name(), 0L, 100))
+            .isInstanceOfSatisfying(MemberException.class, exception -> assertThat(exception.getErrorCode()).isEqualTo(MemberErrorCode.PARAMETER_TYPE_INVALID));
+        verifyNoInteractions(port);
     }
 
     @ParameterizedTest

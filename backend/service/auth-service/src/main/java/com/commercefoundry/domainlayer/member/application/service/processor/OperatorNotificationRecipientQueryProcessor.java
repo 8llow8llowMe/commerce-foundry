@@ -22,15 +22,25 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class OperatorNotificationRecipientQueryProcessor {
 
+    /**
+     * 수신 조건으로 받는 업무 조회 권한. 이 GET 은 매니저 · 스태프까지 수신자를 넓히므로, 그 밖의 권한
+     * (정산 · 원가 · 보안 · 설정 · 직원 관리 · {@code *_MANAGE} 등)을 받으면 대표 전용 범위의 알림이 이 경로로 새어 나갈 수 있다.
+     * 시스템 경보와 대표 전용 알림은 {@code /internal/v1/admin-notification-recipients} 만 쓴다. 목록 밖 이름은 잘못된 값과 같은 AUTH_198 이다.
+     */
+    static final Set<AdminPermission> ALLOWED_AUTHORITIES = Collections.unmodifiableSet(EnumSet.of(
+        AdminPermission.FULFILLMENT_READ, AdminPermission.ORDER_READ, AdminPermission.CS_READ,
+        AdminPermission.INVENTORY_READ, AdminPermission.CATALOG_READ, AdminPermission.REPORT_READ
+    ));
+
     private final AdminNotificationRecipientQueryPort adminNotificationRecipientQueryPort;
 
     public List<Long> findIds(String authority, long afterId, int size) {
         Set<MemberRole> roles = eligibleRoles(parseAuthority(authority));
         if (roles.isEmpty()) {
-            // 그 권한을 가진 운영자 역할이 없으면 DB 를 읽지 않는다.
+            // 허용 목록 권한은 ADMIN · OWNER 가 늘 가져 현재는 오지 않는 방어 분기다. 역할표가 바뀌어도 DB 를 읽지 않는다.
             return List.of();
         }
-        return adminNotificationRecipientQueryPort.findActiveOwnerIdsAfter(roles, afterId, size);
+        return adminNotificationRecipientQueryPort.findActiveIdsByRolesAfter(roles, afterId, size);
     }
 
     /** 요청 권한을 역할표에서 가진 운영자 역할. 고객은 운영자 역할이 아니라 늘 빠진다. 역할 순서를 고정해 질의 인자를 안정되게 한다. */
@@ -40,15 +50,20 @@ public class OperatorNotificationRecipientQueryProcessor {
             .collect(Collectors.toCollection(() -> EnumSet.noneOf(MemberRole.class))));
     }
 
-    /** 기존 수신자 조회와 같은 규칙 — 정확한 {@code AdminPermission} 이름만 받는다(대소문자 · 앞뒤 공백 · 접두사 불허). */
+    /** 정확한 {@code AdminPermission} 이름(대소문자 · 앞뒤 공백 · 접두사 불허)이면서 업무 조회 허용 목록 안이어야 한다. */
     private static AdminPermission parseAuthority(String authority) {
         if (authority == null) {
             throw new MemberException(MemberErrorCode.PARAMETER_REQUIRED);
         }
+        AdminPermission permission;
         try {
-            return AdminPermission.valueOf(authority);
+            permission = AdminPermission.valueOf(authority);
         } catch (IllegalArgumentException exception) {
             throw new MemberException(MemberErrorCode.PARAMETER_TYPE_INVALID);
         }
+        if (!ALLOWED_AUTHORITIES.contains(permission)) {
+            throw new MemberException(MemberErrorCode.PARAMETER_TYPE_INVALID);
+        }
+        return permission;
     }
 }

@@ -61,42 +61,54 @@ class OperatorNotificationRecipientInternalControllerTest {
     @Test
     @DisplayName("FULFILLMENT_READ는 스태프까지 네 운영자 역할로 기본 0/100 조회하고 Snowflake 문자열 ID만 받는다")
     void defaultsAndIdsOnly() {
-        given(queryPort.findActiveOwnerIdsAfter(ALL_OPERATORS, 0L, 100)).willReturn(List.of(10L, 9007199254740993L));
+        given(queryPort.findActiveIdsByRolesAfter(ALL_OPERATORS, 0L, 100)).willReturn(List.of(10L, 9007199254740993L));
 
         var result = mvc.get().uri(PATH).param("authority", "FULFILLMENT_READ").header(HttpHeaders.AUTHORIZATION, serviceBearer()).exchange();
 
         assertThat(result).hasStatusOk();
         assertThat(result).bodyJson().extractingPath("$.dataBody")
             .isEqualTo(Map.of("memberIds", List.of("10", "9007199254740993")));
-        verify(queryPort).findActiveOwnerIdsAfter(ALL_OPERATORS, 0L, 100);
+        verify(queryPort).findActiveIdsByRolesAfter(ALL_OPERATORS, 0L, 100);
         verifyNoMoreInteractions(queryPort);
     }
 
     @Test
-    @DisplayName("SETTLEMENT_READ는 대표 관리자 역할만, 넘긴 afterId · size 그대로 조회한다")
-    void ownerOnlyPermissionWithCursor() {
-        given(queryPort.findActiveOwnerIdsAfter(MemberRole.OWNER_ROLES, 50L, 2)).willReturn(List.of(51L, 70L));
+    @DisplayName("INVENTORY_READ는 스태프를 빼고, 넘긴 afterId · size 그대로 조회한다")
+    void staffExcludedPermissionWithCursor() {
+        Set<MemberRole> inventoryReaders = Set.of(MemberRole.ADMIN, MemberRole.OWNER, MemberRole.MANAGER);
+        given(queryPort.findActiveIdsByRolesAfter(inventoryReaders, 50L, 2)).willReturn(List.of(51L, 70L));
 
-        var result = mvc.get().uri(PATH).param("authority", "SETTLEMENT_READ").param("afterId", "50").param("size", "2")
+        var result = mvc.get().uri(PATH).param("authority", "INVENTORY_READ").param("afterId", "50").param("size", "2")
             .header(HttpHeaders.AUTHORIZATION, serviceBearer()).exchange();
 
         assertThat(result).hasStatusOk();
         assertThat(result).bodyJson().extractingPath("$.dataBody").isEqualTo(Map.of("memberIds", List.of("51", "70")));
-        verify(queryPort).findActiveOwnerIdsAfter(MemberRole.OWNER_ROLES, 50L, 2);
+        verify(queryPort).findActiveIdsByRolesAfter(inventoryReaders, 50L, 2);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"SETTLEMENT_READ", "SECURITY_READ", "SETTINGS_MANAGE", "STAFF_MANAGE", "COST_READ", "ORDER_MANAGE", "FULFILLMENT_MANAGE"})
+    @DisplayName("업무 조회 허용 목록 밖의 기능 권한은 400 AUTH_198이고 DB 조회가 없다 — 대표 전용 범위를 이 GET 으로 넓히지 않는다")
+    void rejectsPermissionOutsideAllowList(String authority) {
+        var result = mvc.get().uri(PATH).param("authority", authority).header(HttpHeaders.AUTHORIZATION, serviceBearer()).exchange();
+
+        assertThat(result).hasStatus(400);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("AUTH_198");
+        verifyNoInteractions(queryPort);
     }
 
     @Test
     @DisplayName("마지막 ID를 afterId로 넘기는 다음 페이지가 비었으면 200 빈 배열이다")
     void emptyNextPage() {
         Set<MemberRole> reportReaders = Set.of(MemberRole.ADMIN, MemberRole.OWNER, MemberRole.MANAGER);
-        given(queryPort.findActiveOwnerIdsAfter(reportReaders, Long.MAX_VALUE, 1)).willReturn(List.of());
+        given(queryPort.findActiveIdsByRolesAfter(reportReaders, Long.MAX_VALUE, 1)).willReturn(List.of());
 
         var result = mvc.get().uri(PATH).param("authority", "REPORT_READ").param("afterId", String.valueOf(Long.MAX_VALUE)).param("size", "1")
             .header(HttpHeaders.AUTHORIZATION, serviceBearer()).exchange();
 
         assertThat(result).hasStatusOk();
         assertThat(result).bodyJson().extractingPath("$.dataBody").isEqualTo(Map.of("memberIds", List.of()));
-        verify(queryPort).findActiveOwnerIdsAfter(reportReaders, Long.MAX_VALUE, 1);
+        verify(queryPort).findActiveIdsByRolesAfter(reportReaders, Long.MAX_VALUE, 1);
     }
 
     @Test

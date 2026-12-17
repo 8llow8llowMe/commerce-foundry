@@ -28,7 +28,7 @@ public class AdminNotificationRecipientQueryProcessor {
         if (roles.isEmpty()) {
             return List.of();
         }
-        return adminNotificationRecipientQueryPort.findActiveOwnerIdsAfter(roles, afterId, size);
+        return adminNotificationRecipientQueryPort.findActiveIdsByRolesAfter(roles, afterId, size);
     }
 
     private static AdminPermission parseAuthority(String authority) {
