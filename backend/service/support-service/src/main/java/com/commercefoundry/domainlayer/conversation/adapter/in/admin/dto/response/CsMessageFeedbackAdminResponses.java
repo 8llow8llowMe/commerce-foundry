@@ -127,6 +127,12 @@ public final class CsMessageFeedbackAdminResponses {
         @Schema(description = "작성 시각 (UTC, 마이크로초)")
         Instant createdAt
     ) {
+        /** 자유 입력 메모는 문자열 표현에 넣지 않는다. */
+        @Override
+        public String toString() {
+            return "CsMessageFeedbackMine[feedbackId=" + feedbackId + ", reason=" + (reason == null ? null : reason.code()) + ", memoPresent=" + (memo != null)
+                + ", createdAt=" + createdAt + "]";
+        }
     }
 
     @Schema(description = "작성 시각 [from, to) 의 AI 답변 피드백 사유별 집계. 대표값은 flaggedMessageCount(서로 다른 메시지 수)다. "

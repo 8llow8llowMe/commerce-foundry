@@ -156,6 +156,23 @@ abstract class CsMessageFeedbackAdminFlowPersistenceContract {
     }
 
     @Test
+    void aiAnswersExposeOnlyFaqGroundedAndShipmentAnswersNotRawAiRows() {
+        // 허용 목록 — 근거 없는 원문 AI 행(ConversationAiMessageInternalUseCase 경로)은 공개 범위를 다시 판정하기 전까지 나가지 않는다
+        customerMessage(CUSTOMER_MESSAGE + 4, CONVERSATION, 5);
+        rawAiMessage(CUSTOMER_MESSAGE + 5, CONVERSATION, 6, CUSTOMER_MESSAGE + 4, "모델이 자유롭게 쓴 답변");
+        customerMessage(CUSTOMER_MESSAGE + 6, CONVERSATION, 7);
+        rawAiMessage(CUSTOMER_MESSAGE + 7, CONVERSATION, 8, CUSTOMER_MESSAGE + 6, "주문하신 상품이 배송 중입니다.");
+        jdbc.update("update support.support_message set shipment_answer = true where id = ?", CUSTOMER_MESSAGE + 7);
+        jdbc.update("update support.support_conversation set last_seq = 8 where id = ?", CONVERSATION);
+
+        var page = useCase.readAiAnswers(CONVERSATION, REVIEWER, 0, 10);
+
+        assertThat(page.answers()).extracting(answer -> answer.messageId())
+            .containsExactly(String.valueOf(AI_MESSAGE), String.valueOf(SECOND_AI_MESSAGE), String.valueOf(CUSTOMER_MESSAGE + 7));
+        assertThat(page.hasNext()).isFalse();
+    }
+
+    @Test
     void aiAnswersAreOnlyThisConversationsAiMessagesInSequenceWithTheCallersOwnFeedback() {
         customerMessage(CUSTOMER_MESSAGE + 4, CONVERSATION, 5);
         insertMessage(CUSTOMER_MESSAGE + 5, CONVERSATION, 6, "AGENT", 77L, java.util.UUID.nameUUIDFromBytes("agent".getBytes()).toString(), null,
@@ -243,6 +260,12 @@ abstract class CsMessageFeedbackAdminFlowPersistenceContract {
     }
 
     private void aiMessage(long id, long conversationId, long seq, long sourceCustomerMessageId, String content) {
+        insertMessage(id, conversationId, seq, "AI", null, null, sourceCustomerMessageId, content);
+        // FAQ 근거 답변으로 둔다(AI 답변 목록의 허용 목록) — 근거 없는 원문 AI 행은 rawAiMessage 로 따로 만든다
+        jdbc.update("update support.support_message set knowledge_document_id = 1, knowledge_revision_number = 1 where id = ?", id);
+    }
+
+    private void rawAiMessage(long id, long conversationId, long seq, long sourceCustomerMessageId, String content) {
         insertMessage(id, conversationId, seq, "AI", null, null, sourceCustomerMessageId, content);
     }
 
