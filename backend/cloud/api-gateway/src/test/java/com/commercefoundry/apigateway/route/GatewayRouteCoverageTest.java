@@ -75,6 +75,8 @@ class GatewayRouteCoverageTest {
         new Sample("/api/v1/looks/1", "product-service"),
         new Sample("/api/v1/products/1/looks", "product-service"),
         new Sample("/api/v1/pages/sample", "product-service"),
+        // 게시 문서가 참조하는 이미지의 익명 GET (#75)
+        new Sample(HttpMethod.GET, "/api/v1/pages/sample/assets/" + ASSET_ID, "product-service"),
         new Sample("/api/v1/admin/categories/1", "product-service"),
         new Sample("/api/v1/admin/products", "product-service"),
         new Sample("/api/v1/admin/stocks/1", "product-service"),
@@ -258,6 +260,26 @@ class GatewayRouteCoverageTest {
         assertThat(matchingRouteIds(HttpMethod.GET, asset + "/")).isEmpty();
         assertThat(matchingRouteIds(HttpMethod.GET, "/api/v1/admin/pages/1/assets")).isEmpty();
         assertThat(matchingRouteIds(HttpMethod.GET, asset + "/download")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("게시 문서와 게시 이미지는 GET 만 product-service 로 가고, 나머지 메서드 · 끝 슬래시 · 목록 · 하위 경로는 라우트가 없다 (#75)")
+    void routesOnlyThePublicPageAndPageImageReads() {
+        String page = "/api/v1/pages/sample";
+        String asset = page + "/assets/" + ASSET_ID;
+        assertThat(matchingRouteIds(HttpMethod.GET, page)).containsExactly("product-service");
+        assertThat(matchingRouteIds(HttpMethod.GET, asset)).containsExactly("product-service");
+
+        for (HttpMethod other : List.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH, HttpMethod.DELETE)) {
+            assertThat(matchingRouteIds(other, page)).as("%s %s", other, page).isEmpty();
+            assertThat(matchingRouteIds(other, asset)).as("%s %s", other, asset).isEmpty();
+        }
+        assertThat(matchingRouteIds(HttpMethod.GET, asset + "/")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.GET, page + "/assets")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.GET, page + "/assets/")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.GET, asset + "/download")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.GET, page + "/versions")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.GET, "/api/v1/pages")).isEmpty();
     }
 
     /**

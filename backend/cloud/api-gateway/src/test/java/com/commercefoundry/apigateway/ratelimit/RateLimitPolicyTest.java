@@ -115,7 +115,10 @@ class RateLimitPolicyTest {
         "GET,     /api/v1/admin/pages/1/image-uploads",
         "PUT,     /api/v1/admin/pages/1/image-uploads/a.jpg/confirm",
         "POST,    /api/v1/admin/pages/1/image-uploads/",
-        "GET,     /api/v1/admin/pages/1"
+        "GET,     /api/v1/admin/pages/1",
+        // 게시 이미지의 익명 GET 은 세지 않는다 — 동시 읽기 · 메모리 상한은 product-service 가 정하고, 익명 폭주는 LB 몫이다 (#75)
+        "GET,     /api/v1/pages/sample/assets/0b6f2c1e-5d1a-4c7e-9f3a-2b8d4e6f1a3c",
+        "GET,     /api/v1/pages/sample"
     })
     @DisplayName("조회 · preflight · 어드민 · 그 밖의 경로는 세지 않는다 — 로그인 시도 제한은 auth-service 가 맡는다(#66)")
     void ignoresOtherRequests(String method, String path) {
