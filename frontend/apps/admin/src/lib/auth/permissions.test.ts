@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   canAccessPath,
+  canManageFulfillment,
   canManageInventory,
   canManageOrders,
   permissionsOf,
@@ -188,6 +189,18 @@ describe('canManageOrders', () => {
     expect(canManageOrders('MANAGER')).toBe(true);
     expect(canManageOrders('STAFF')).toBe(false);
     expect(canManageOrders(null)).toBeNull();
+  });
+});
+
+describe('canManageFulfillment', () => {
+  it('FULFILLMENT_MANAGE 는 ADMIN · OWNER · MANAGER 가 갖고 STAFF 는 조회만 한다. 역할을 모르면 null', () => {
+    expect(canManageFulfillment('ADMIN')).toBe(true);
+    expect(canManageFulfillment('OWNER')).toBe(true);
+    expect(canManageFulfillment('MANAGER')).toBe(true);
+    expect(canManageFulfillment('STAFF')).toBe(false);
+    expect(canManageFulfillment(null)).toBeNull();
+    // STAFF 도 작업대(조회)에는 들어간다 — 닫기 버튼만 숨긴다
+    expect(canAccessPath(permissionsOf('STAFF'), '/picking/9')).toBe(true);
   });
 });
 

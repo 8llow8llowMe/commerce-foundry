@@ -6,24 +6,34 @@ import Link from 'next/link';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { formatKstDateTime } from '@/lib/home/metrics';
 import { ordersHref, DEFAULT_QUERY } from '@/lib/order/query';
 import { adminOrderPath, type OrderDetail } from '@/lib/order/types';
 import {
+  IN_ANOTHER_BATCH,
   pickingBatchPath,
   pickingBulkCheckPath,
+  pickingClosurePath,
+  pickingHoldingsPath,
   pickingOrderCheckPath,
   type BulkCheckRequest,
   type BulkCheckResponse,
   type CheckRequest,
   type PickingBatch,
+  type PickingHoldings,
 } from '@/lib/picking/types';
 import {
   buildCheck,
   BATCH_NOT_FOUND_NOTICE,
   checkFailure,
   checkSummary,
+  closeFailure,
   fetchPickingList,
   downloadFailure,
+  holdingsByOrder,
+  holdingTargetsOf,
+  isClosed,
+  isDisplaced,
   loadFailure,
   orderCheckState,
   orderHeadingId,
@@ -31,6 +41,8 @@ import {
   retryableOrderIds,
   skuLabelsFrom,
 } from '@/lib/picking/workbench';
+import { CloseBatchConfirmation } from './CloseBatchConfirmation';
+import { HeldBatchLink, type HeldBatch } from './HeldBatchLink';
 import { OrderCheckCard } from './OrderCheckCard';
 
 type Loaded =
@@ -42,12 +54,27 @@ type Loaded =
 /** 보낸 일괄 검수와 그 결과. "충돌한 주문만 다시 보내기" 는 같은 수량을 다시 쓴다 */
 type BulkOutcome = { request: BulkCheckRequest; response: BulkCheckResponse };
 
+/** 담긴 묶음 조회 결과 — 어느 주문 목록(`key`)으로 읽었는지 함께 둔다. 목록이 바뀌면 다시 읽는 중으로 본다 */
+type Holdings =
+  | { key: string; kind: 'ok'; byOrder: Record<string, string | null> }
+  | { key: string; kind: 'failed' };
+
+/** 닫힌 묶음 안내 제목 — 닫은 뒤 닫기 버튼이 사라지므로 초점을 여기로 옮긴다 */
+const closedHeadingId = 'picking-closed';
+
 /**
  * 출고 작업대(#364) — 묶음 상세(`GET .../picking-batches/{batchId}`)를 정본으로 피킹 목록 · 주문별 포장 검수를 한다.
  * 묶음 ID 가 주소에 있어 새로고침 · 다른 화면에서 돌아와도 서버 상태(검수 기록)를 다시 읽는다. 입력한 수량은 메모리에만 둔다.
  * 검수를 모두 마치면 기존 송장 등록(주문 목록 · 상세)으로 보낸다 — 송장 등록이 출고 시점의 주문 상태를 다시 확인한다.
  */
-export function PickingWorkbench({ batchId }: { batchId: string }) {
+export function PickingWorkbench({
+  batchId,
+  canClose = null,
+}: {
+  batchId: string;
+  /** 출고 쓰기 권한(`canManageFulfillment`) — false 면 닫기 버튼을 숨긴다. null 은 역할을 모름(숨기지 않고 서버 403 에 맡긴다) */
+  canClose?: boolean | null;
+}) {
   const id = useId();
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [labels, setLabels] = useState<Record<string, string>>({});
@@ -60,6 +87,9 @@ export function PickingWorkbench({ batchId }: { batchId: string }) {
   const [downloading, setDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const downloadInFlight = useRef(false);
+  const [holdings, setHoldings] = useState<Holdings | null>(null);
+  const [confirmingClose, setConfirmingClose] = useState(false);
+  const [closeNotice, setCloseNotice] = useState<string | null>(null);
   // 같은 렌더의 두 번째 클릭은 상태가 아직 false 다 — 보내는 중은 ref 로 막는다
   const inFlight = useRef(false);
 
@@ -108,6 +138,23 @@ export function PickingWorkbench({ batchId }: { batchId: string }) {
     };
   }, [labelKey]);
 
+  // 다른 묶음에 있어 빠진 주문 · 점유하지 않는 주문이 담긴 열린 묶음 — 묶음 하나에 20건 이하라 한 번에 읽는다(#742)
+  const holdingKey = loaded?.kind === 'ok' ? holdingTargetsOf(loaded.batch).join(',') : '';
+  useEffect(() => {
+    if (holdingKey === '') return;
+    let alive = true;
+    apiFetch<PickingHoldings>(pickingHoldingsPath(holdingKey.split(',')), {
+      cache: 'no-store',
+    }).then(
+      (response) =>
+        alive && setHoldings({ key: holdingKey, kind: 'ok', byOrder: holdingsByOrder(response) }),
+      () => alive && setHoldings({ key: holdingKey, kind: 'failed' }),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [holdingKey]);
+
   if (!loaded) return <p className="text-sm text-muted-fg">불러오는 중…</p>;
   if (loaded.kind === 'denied') return <AccessNotice denied={loaded.denied} />;
   if (loaded.kind === 'notFound')
@@ -131,6 +178,13 @@ export function PickingWorkbench({ batchId }: { batchId: string }) {
 
   const { batch } = loaded;
   const summary = checkSummary(batch);
+  const closed = isClosed(batch);
+
+  const heldBatchOf = (orderId: string): HeldBatch => {
+    if (holdings?.key !== holdingKey) return { kind: 'loading' };
+    if (holdings.kind === 'failed') return { kind: 'failed' };
+    return { kind: 'ok', batchId: holdings.byOrder[orderId] ?? null };
+  };
 
   const setOrderErrors = (orderId: string, next: Record<string, string>) =>
     setErrors((current) => ({ ...current, [orderId]: next }));
@@ -204,6 +258,8 @@ export function PickingWorkbench({ batchId }: { batchId: string }) {
       const nextErrors: Record<string, Record<string, string>> = {};
       for (const order of batch.orders) {
         if (orderCheckState(batch, order.orderId) === 'checked') continue;
+        // 이 묶음이 점유하지 않는 주문은 보내도 409 `DELIVERY_044` 다 — 입력을 막아 두었고 여기서도 뺀다
+        if (isDisplaced(batch, order.orderId)) continue;
         const orderCounts = counts[order.orderId] ?? {};
         // 빈 칸 · 0 만 있는 주문은 센 것이 없다 — 건너뛴다(잘못 넣은 칸은 오류로 잡는다)
         const touched = Object.values(orderCounts).some((text) => {
@@ -237,6 +293,28 @@ export function PickingWorkbench({ batchId }: { batchId: string }) {
       // 상세를 다시 읽지 못하면 보내지 않는다(화면이 오류 안내로 바뀐다)
       if (!(await load())) return;
       await sendBulk({ items }, bulk);
+    });
+
+  /** 묶음 닫기(#742). 결과를 모르면 자동으로 다시 보내지 않고 상세를 다시 읽어 닫혔는지 보인다 */
+  const closeBatch = () =>
+    run(async () => {
+      setCloseNotice(null);
+      try {
+        const next = await apiFetch<PickingBatch>(pickingClosurePath(batch.batchId), {
+          method: 'POST',
+        });
+        setLoaded({ kind: 'ok', batch: next });
+        setBulk(null);
+        setTimeout(() => document.getElementById(closedHeadingId)?.focus(), 0);
+      } catch (cause) {
+        const failure = closeFailure(cause);
+        if (failure.kind === 'notFound') setLoaded({ kind: 'notFound' });
+        else if (failure.kind === 'access') setLoaded({ kind: 'denied', denied: failure.denied });
+        else if (failure.kind === 'reload') {
+          setCloseNotice(failure.message);
+          await load();
+        } else setCloseNotice(failure.message);
+      }
     });
 
   const download = async () => {
@@ -280,9 +358,56 @@ export function PickingWorkbench({ batchId }: { batchId: string }) {
         <p className="text-sm text-muted-fg print:hidden" aria-live="polite">
           검수 완료 {summary.checked}건 · 실패 {summary.failed}건 · 미검수 {summary.pending}건
         </p>
+        {!closed && canClose !== false && (
+          <div className="mt-2 print:hidden">
+            <Button
+              variant="secondary"
+              onClick={() => setConfirmingClose(true)}
+              disabled={busy}
+              data-close-batch
+            >
+              출고 묶음 닫기
+            </Button>
+          </div>
+        )}
+        {closeNotice && (
+          <p role="alert" className="text-sm text-danger print:hidden">
+            {closeNotice}
+          </p>
+        )}
       </div>
 
-      {batch.inspectionComplete && (
+      {confirmingClose && (
+        <CloseBatchConfirmation
+          batchId={batch.batchId}
+          onCancel={() => {
+            setConfirmingClose(false);
+            setTimeout(
+              () => document.querySelector<HTMLButtonElement>('[data-close-batch]')?.focus(),
+              0,
+            );
+          }}
+          onConfirm={() => {
+            setConfirmingClose(false);
+            void closeBatch();
+          }}
+        />
+      )}
+
+      {closed && batch.closedAt && (
+        <div role="status" className="rounded-md bg-muted px-5 py-4 print:hidden">
+          <h2 id={closedHeadingId} tabIndex={-1} className="font-medium">
+            닫힌 출고 묶음 (
+            <time dateTime={batch.closedAt}>{formatKstDateTime(batch.closedAt)}</time> 닫음)
+          </h2>
+          <p className="mt-1 text-sm text-muted-fg">
+            조회와 피킹 목록(인쇄 · CSV)만 됩니다. 검수는 기록되지 않고, 이 묶음의 주문은 새 출고
+            묶음에 다시 담을 수 있습니다.
+          </p>
+        </div>
+      )}
+
+      {!closed && batch.inspectionComplete && (
         <div role="status" className="rounded-md bg-muted px-5 py-4 print:hidden">
           <p className="font-medium">모든 주문의 포장 검수를 마쳤습니다.</p>
           <p className="mt-1 text-sm text-muted-fg">
@@ -374,6 +499,12 @@ export function PickingWorkbench({ batchId }: { batchId: string }) {
                 </Link>{' '}
                 — {exclusion.reason.name}
                 {exclusion.reason.description ? ` (${exclusion.reason.description})` : ''}
+                {exclusion.reason.code === IN_ANOTHER_BATCH && (
+                  <>
+                    {' · '}
+                    <HeldBatchLink held={heldBatchOf(exclusion.orderId)} />
+                  </>
+                )}
               </li>
             ))}
           </ul>
@@ -394,7 +525,11 @@ export function PickingWorkbench({ batchId }: { batchId: string }) {
               포장한 상품을 옵션별로 세어 넣습니다. 비워 둔 옵션은 부족으로 기록됩니다.
             </p>
           </div>
-          <Button onClick={() => void checkAll()} disabled={busy} data-tour="picking-check-all">
+          <Button
+            onClick={() => void checkAll()}
+            disabled={busy || closed}
+            data-tour="picking-check-all"
+          >
             {busy ? '검수 중…' : '수량 넣은 주문 모두 검수'}
           </Button>
         </div>
@@ -421,7 +556,11 @@ export function PickingWorkbench({ batchId }: { batchId: string }) {
             </ul>
             {conflicts.length > 0 && (
               <div>
-                <Button variant="secondary" onClick={() => void retryConflicts()} disabled={busy}>
+                <Button
+                  variant="secondary"
+                  onClick={() => void retryConflicts()}
+                  disabled={busy || closed}
+                >
                   저장이 겹친 {conflicts.length}건만 다시 보내기
                 </Button>
               </div>
@@ -452,6 +591,7 @@ export function PickingWorkbench({ batchId }: { batchId: string }) {
                 }))
               }
               onCheck={() => void checkOne(order.orderId)}
+              held={heldBatchOf(order.orderId)}
             />
           ))}
         </ul>
