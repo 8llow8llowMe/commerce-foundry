@@ -46,6 +46,20 @@ function published(...blocks: unknown[]) {
   return { documentJson: JSON.stringify({ schemaVersion: 1, blocks }) };
 }
 
+function publishedV2(...blocks: unknown[]) {
+  return { documentJson: JSON.stringify({ schemaVersion: 2, blocks }) };
+}
+
+const ASSET_ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const DECORATIVE = { ...BLOCK_SPANS, type: 'image', assetId: ASSET_ID, decorative: true };
+const MEANINGFUL = {
+  ...BLOCK_SPANS,
+  type: 'image',
+  assetId: ASSET_ID,
+  decorative: false,
+  alt: { ko: '국문 대체 텍스트', en: 'English alternative text' },
+};
+
 describe('public page route', () => {
   beforeEach(() => {
     vi.stubEnv(FLAG, 'true');
@@ -165,6 +179,38 @@ describe('public page route', () => {
     expect(markup).toContain('alt="게시 룩"');
     expect(markup).toContain(`<link rel="canonical" href="http://localhost/pages/${SLUG}"`);
     expect(markup).not.toMatch(/hreflang|noindex/);
+  });
+
+  it.each([
+    ['ko', '국문 대체 텍스트'],
+    ['en', 'English alternative text'],
+  ])(
+    'renders a %s schema 2 image through the same-origin BFF path and indexes it',
+    async (locale, alt) => {
+      serverFetch.mockResolvedValueOnce(publishedV2(MEANINGFUL));
+      const markup = await renderPage(SLUG, locale);
+      expect(markup).toContain(`src="/api/v1/pages/${SLUG}/assets/${ASSET_ID}"`);
+      expect(markup).toContain(`alt="${alt}"`);
+      expect(markup).toContain('loading="eager"');
+      expect(markup).toContain('<link rel="canonical"');
+      expect(markup).not.toContain(NO_INDEX);
+      expect(serverFetch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('keeps a document with only decorative images out of the index', async () => {
+    serverFetch.mockResolvedValueOnce(publishedV2(group(DECORATIVE), DECORATIVE));
+    const markup = await renderPage();
+    expect(markup).toContain('alt=""');
+    expect(markup).toContain(NO_INDEX);
+    expect(markup).not.toMatch(/canonical|hreflang/);
+  });
+
+  it('skips an image block in a schema 1 document', async () => {
+    serverFetch.mockResolvedValueOnce(published(MEANINGFUL));
+    const markup = await renderPage();
+    expect(markup).toMatch(/<main\b[^>]*><\/main>/);
+    expect(markup).toContain(NO_INDEX);
   });
 
   it('uses the framework 404 for an unpublished page', async () => {

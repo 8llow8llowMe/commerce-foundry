@@ -285,4 +285,20 @@ describe('CatalogPageDocumentGrid', () => {
     ).toContain('Only text');
     expect(fetch).not.toHaveBeenCalled();
   });
+
+  it('slug 없이 단독으로 그리면 스키마 2 이미지 블록을 조회 · 표시하지 않는다', async () => {
+    const image = {
+      ...spans,
+      type: 'image',
+      assetId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+      decorative: false,
+      alt: { ko: '국문', en: 'Synthetic alt' },
+    };
+    const html = await renderDocument(
+      JSON.stringify({ schemaVersion: 2, blocks: [image, text('Text after image')] }),
+    );
+    expect(html).toContain('Text after image');
+    expect(html).not.toMatch(/<img\b|data-block-type="image"|Synthetic alt/);
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });

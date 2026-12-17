@@ -41,6 +41,14 @@ export function isFlagOn(value: string | undefined): boolean {
  */
 export const visitAnalyticsEnabled = isFlagOn(process.env.VISIT_ANALYTICS_ENABLED);
 
+/**
+ * 서버 런타임 플래그. 게시 페이지 공개 렌더러(#75) — `/pages/{slug}` 화면과 그 이미지 BFF 경로를 함께 연다. 기본 꺼짐.
+ * 요청마다 읽는다(테스트가 env 를 바꿔 끼운다).
+ */
+export function publicPageRendererEnabled(): boolean {
+  return isFlagOn(process.env.STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED);
+}
+
 /** 서버 런타임 플래그. 회원 고객 상담 위젯의 기본값은 꺼짐이다. */
 export const supportWidgetEnabled = isFlagOn(process.env.STOREFRONT_SUPPORT_WIDGET_ENABLED);
 

@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import { en } from '@/lib/i18n/dictionaries/en';
+import { ko } from '@/lib/i18n/dictionaries/ko';
 import { PageDocumentGrid } from './PageDocumentGrid';
 import {
   fixtureLongWord,
@@ -159,7 +160,8 @@ describe('PageDocumentGrid', () => {
   it.each([
     '',
     '{"schemaVersion":1,',
-    JSON.stringify({ schemaVersion: 2, blocks: [textBlock('미지원 버전 문구')] }),
+    JSON.stringify({ schemaVersion: 3, blocks: [textBlock('미지원 버전 문구')] }),
+    JSON.stringify({ schemaVersion: 2.5, blocks: [textBlock('분수 버전 문구')] }),
     JSON.stringify({ schemaVersion: '1', blocks: [textBlock('문자열 버전 문구')] }),
     '{"schemaVersion":1,"blocks":{}}',
     '{"schemaVersion":1,"blocks":[]}',
@@ -201,5 +203,144 @@ describe('PageDocumentGrid', () => {
     ]);
     expect(html).toContain('60번째 블록');
     expect(html).not.toContain('61번째 블록');
+  });
+
+  describe('스키마 2 이미지 블록', () => {
+    const slug = 'sample-page';
+    const assetA = '0f8fad5b-d9cb-469f-a165-70867728950e';
+    const assetB = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+    const assetC = '16fd2706-8baf-433b-82eb-8c7fada847da';
+    const src = (assetId: string) => `/api/v1/pages/${slug}/assets/${assetId}`;
+    const meaningful = (
+      assetId: string,
+      alt: unknown = { ko: '국문 설명', en: 'English alt' },
+    ) => ({
+      type: 'image',
+      ...spans,
+      assetId,
+      decorative: false,
+      alt,
+    });
+    const decorative = (assetId: string) => ({
+      type: 'image',
+      ...spans,
+      assetId,
+      decorative: true,
+    });
+    const v2 = (blocks: unknown[]) => JSON.stringify({ schemaVersion: 2, blocks });
+    const renderV2 = (blocks: unknown[], locale: 'ko' | 'en' = 'ko', withSlug = true) =>
+      renderToStaticMarkup(
+        <LocaleProvider
+          locale={locale}
+          prefix={locale === 'en' ? '/en' : ''}
+          dict={locale === 'en' ? en : ko}
+        >
+          <PageDocumentGrid
+            documentJson={v2(blocks)}
+            locale={locale}
+            slug={withSlug ? slug : undefined}
+          />
+        </LocaleProvider>,
+      );
+    const images = (html: string) => Array.from(html.matchAll(/<img\b[^>]*>/g), ([tag]) => tag);
+
+    it.each([
+      ['ko', '국문 설명'],
+      ['en', 'English alt'],
+    ] as const)('%s 화면은 같은 출처 상대 경로와 그 언어의 대체 텍스트로 그린다', (locale, alt) => {
+      const html = renderV2([textBlock('앞 문구'), meaningful(assetA)], locale);
+      const [tag] = images(html);
+      expect(tag).toContain(`src="${src(assetA)}"`);
+      expect(tag).toContain(`alt="${alt}"`);
+      expect(tag).toContain('class="block h-auto w-full"');
+      expect(html).not.toContain(locale === 'ko' ? 'English alt' : '국문 설명');
+      expect(html).toContain('data-block-type="image"');
+      expect(html).toMatch(/앞 문구.*data-block-type="image"/);
+    });
+
+    it('장식 이미지는 alt="" 이고 상태 문구 자리를 두지 않는다', () => {
+      const html = renderV2([decorative(assetA)]);
+      const [tag] = images(html);
+      expect(tag).toContain('alt=""');
+      expect(html).not.toContain('role="status"');
+    });
+
+    it('문서 순서의 첫 이미지만 eager, 나머지는 lazy', () => {
+      const html = renderV2([
+        textBlock('문구'),
+        group([decorative(assetA), meaningful(assetB)]),
+        meaningful(assetC),
+      ]);
+      const tags = images(html);
+      expect(tags.map((tag) => /src="[^"]*\/([^/"]+)"/.exec(tag)![1])).toEqual([
+        assetA,
+        assetB,
+        assetC,
+      ]);
+      expect(tags[0]).toContain('loading="eager"');
+      expect(tags[0]).toContain('fetchPriority="high"');
+      expect(tags.slice(1).every((tag) => tag.includes('loading="lazy"'))).toBe(true);
+      expect(tags.slice(1).some((tag) => tag.includes('fetchPriority'))).toBe(false);
+    });
+
+    it('스키마 1 의 image 블록은 모르는 블록으로 건너뛴다', () => {
+      const html = renderToStaticMarkup(
+        <PageDocumentGrid
+          documentJson={documentJson([meaningful(assetA), textBlock('스키마 1 문구')])}
+          slug={slug}
+          locale="ko"
+        />,
+      );
+      expect(html).toContain('스키마 1 문구');
+      expect(html).not.toMatch(/<img\b|data-block-type="image"/);
+    });
+
+    it('계약과 다른 이미지 블록만 건너뛰고 형제 순서를 지킨다', () => {
+      const html = renderV2([
+        textBlock('첫 문구'),
+        meaningful(assetA.toUpperCase()),
+        meaningful('not-a-uuid'),
+        { ...decorative(assetA), alt: { ko: '장식', en: 'decor' } },
+        { ...decorative(assetA), decorative: 'true' },
+        { type: 'image', ...spans, assetId: assetA },
+        { type: 'image', ...spans, assetId: assetA, decorative: false },
+        meaningful(assetA, null),
+        meaningful(assetA, { ko: '국문만' }),
+        meaningful(assetA, { ko: ' ', en: 'blank ko' }),
+        meaningful(assetA, { ko: 1, en: 'number ko' }),
+        meaningful(assetA, ['국문', 'English']),
+        { ...meaningful(assetB), desktopSpan: 13 },
+        meaningful(assetC, { ko: '유효 국문', en: 'valid', ja: '무시' }),
+        textBlock('끝 문구'),
+      ]);
+      expect(html.match(/data-block-type=/g)).toHaveLength(3);
+      expect(images(html)).toHaveLength(1);
+      expect(html).toContain(`src="${src(assetC)}"`);
+      expect(html).toContain('alt="유효 국문"');
+      expect(html).toMatch(/첫 문구.*유효 국문.*끝 문구/);
+      expect(html).not.toMatch(/장식|국문만|blank ko|number ko|무시/);
+    });
+
+    it('slug 나 locale 이 없으면(단독 미리보기) 이미지 블록을 생략한다', () => {
+      expect(renderV2([meaningful(assetA), textBlock('문구')], 'ko', false)).not.toMatch(
+        /<img\b|data-block-type="image"/,
+      );
+      const noLocale = renderToStaticMarkup(
+        <PageDocumentGrid documentJson={v2([meaningful(assetA)])} slug={slug} />,
+      );
+      expect(noLocale).toBe('');
+    });
+
+    it('slug 형식이 틀리면 이미지 주소를 만들지 않는다', () => {
+      const html = renderToStaticMarkup(
+        <PageDocumentGrid documentJson={v2([meaningful(assetA)])} slug="../admin" locale="ko" />,
+      );
+      expect(html).toBe('');
+    });
+
+    it('스키마 2 문서의 스키마 1 블록도 그대로 그린다', () => {
+      const html = renderV2([group([textBlock('그룹 안 문구')]), textBlock('뒤 문구')]);
+      expect(html).toMatch(/그룹 안 문구.*뒤 문구/);
+    });
   });
 });
