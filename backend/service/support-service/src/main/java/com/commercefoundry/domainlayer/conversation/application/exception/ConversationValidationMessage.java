@@ -22,6 +22,9 @@ public final class ConversationValidationMessage {
     // 장기 미수락 관측 internal API(#471). 누락 · 형식 오류도 같은 필드 코드다
     public static final String HANDOFF_OBSERVATION_MIN_WAIT = "SUPPORT_130:최소 대기 시간(분)은 1부터 1440입니다.";
     public static final String HANDOFF_OBSERVATION_SIZE = "SUPPORT_131:조회 크기는 1부터 100입니다.";
+    // 커서 쌍 누락 · 시각 형식 · 아이디 형식이 모두 같은 코드다
+    public static final String HANDOFF_OBSERVATION_CURSOR =
+        "SUPPORT_132:다음 페이지 커서는 afterHandoffRequestedAt(ISO-8601 시각)과 afterConversationId(양의 정수 문자열)를 함께 보내야 합니다.";
 
     private ConversationValidationMessage() {
     }

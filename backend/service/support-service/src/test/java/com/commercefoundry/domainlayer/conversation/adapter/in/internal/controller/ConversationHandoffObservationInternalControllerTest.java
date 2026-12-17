@@ -2,9 +2,11 @@ package com.commercefoundry.domainlayer.conversation.adapter.in.internal.control
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.presenter.ConversationHandoffObservationInternalPresenter;
+import com.commercefoundry.domainlayer.conversation.application.model.HandoffObservationCursor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationHandoffObservationReadPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.WaitingHandoffQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationHandoffObservationInternalFacade;
@@ -69,7 +71,7 @@ class ConversationHandoffObservationInternalControllerTest {
 
     @Test
     void returnsWaitingConversationsForOperations() {
-        given(readPort.findWaitingRequestedAtOrBefore(NOW.minusSeconds(30 * 60), 2)).willReturn(List.of(
+        given(readPort.findWaitingRequestedAtOrBefore(NOW.minusSeconds(30 * 60), null, 2)).willReturn(List.of(
             new WaitingHandoffQueryResult(9_007_199_254_740_993L, Instant.parse("2026-12-16T10:00:00Z")),
             new WaitingHandoffQueryResult(42L, Instant.parse("2026-12-16T11:00:00Z"))));
 
@@ -92,7 +94,7 @@ class ConversationHandoffObservationInternalControllerTest {
 
     @Test
     void sizeDefaultsToFiftyAndAnEmptyResultIsSuccess() {
-        given(readPort.findWaitingRequestedAtOrBefore(NOW.minusSeconds(60), 51)).willReturn(List.of());
+        given(readPort.findWaitingRequestedAtOrBefore(NOW.minusSeconds(60), null, 51)).willReturn(List.of());
 
         var result = getAs(TestServiceTokens.bearer(OPERATIONS, SUPPORT), "1", null);
 
@@ -118,6 +120,69 @@ class ConversationHandoffObservationInternalControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].field").isEqualTo(field);
         assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+        verifyNoInteractions(readPort);
+    }
+
+    /** 직전 응답 마지막 item 의 값을 그대로 넘긴다 — 시각은 저장 정밀도(마이크로초)로 버리고 오프셋은 UTC 로 바꾼다. */
+    @ParameterizedTest
+    @CsvSource(value = {
+        "2026-12-16T10:00:00.123456789Z|9007199254740993|2026-12-16T10:00:00.123456Z|9007199254740993",
+        "2026-12-16T19:00:00+09:00|42|2026-12-16T10:00:00Z|42",
+        "2026-12-16T10:00:00Z|9223372036854775807|2026-12-16T10:00:00Z|9223372036854775807"
+    }, delimiter = '|')
+    void passesTheCursorToTheReadPort(String afterRequestedAt, String afterId, String expectedRequestedAt, long expectedId) {
+        var cursor = new HandoffObservationCursor(Instant.parse(expectedRequestedAt), expectedId);
+        given(readPort.findWaitingRequestedAtOrBefore(NOW.minusSeconds(30 * 60), cursor, 11))
+            .willReturn(List.of(new WaitingHandoffQueryResult(7L, Instant.parse("2026-12-16T11:00:00Z"))));
+
+        var result = getAs(TestServiceTokens.bearer(OPERATIONS, SUPPORT), "30", "10", afterRequestedAt, afterId);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.items").asArray().hasSize(1);
+        verify(readPort).findWaitingRequestedAtOrBefore(NOW.minusSeconds(30 * 60), cursor, 11);
+    }
+
+    /** 둘 다 주거나 둘 다 뺀다. 한쪽만 · 시각 형식(오프셋 필수) · 양의 long 이 아닌 아이디는 모두 SUPPORT_132 다. */
+    @ParameterizedTest
+    @CsvSource(value = {
+        "2026-12-16T10:00:00Z|NULL",
+        "NULL|42",
+        "''|42",
+        "2026-12-16T10:00:00Z|''",
+        "yesterday|42",
+        "2026-12-16T10:00:00|42",
+        "2026-12-16|42",
+        "+10000-01-01T00:00:00Z|42",
+        "2026-12-16T10:00:00Z|0",
+        "2026-12-16T10:00:00Z|-1",
+        "2026-12-16T10:00:00Z|+42",
+        "2026-12-16T10:00:00Z|042",
+        "2026-12-16T10:00:00Z|4.2",
+        "2026-12-16T10:00:00Z|9223372036854775808",
+        "2026-12-16T10:00:00Z|abc"
+    }, delimiter = '|', nullValues = "NULL")
+    void reportsAnInvalidCursor(String afterRequestedAt, String afterId) {
+        var result = getAs(TestServiceTokens.bearer(OPERATIONS, SUPPORT), "30", "10", afterRequestedAt, afterId);
+
+        assertThat(result).hasStatus(HttpStatus.BAD_REQUEST).hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("SUPPORT_132");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].field").isEqualTo("cursor");
+        assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+        verifyNoInteractions(readPort);
+    }
+
+    /** 파라미터 검증(400)이 권한 판정(403)보다 먼저다 — 메서드 검증이 {@code @PreAuthorize} 프록시 호출 앞이다(metrics 와 같은 순서). */
+    @ParameterizedTest
+    @CsvSource(value = {
+        "0|10|NULL|NULL|SUPPORT_130",
+        "30|many|NULL|NULL|SUPPORT_131",
+        "30|10|2026-12-16T10:00:00Z|NULL|SUPPORT_132"
+    }, delimiter = '|', nullValues = "NULL")
+    void validatesParametersBeforeTheCallerAuthority(String minWaitMinutes, String size, String afterRequestedAt, String afterId, String code) {
+        var result = getAs(TestServiceTokens.bearer("order-service", SUPPORT), minWaitMinutes, size, afterRequestedAt, afterId);
+
+        assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
         verifyNoInteractions(readPort);
     }
 
@@ -153,7 +218,17 @@ class ConversationHandoffObservationInternalControllerTest {
     }
 
     private MvcTestResult getAs(String authorization, String minWaitMinutes, String size) {
+        return getAs(authorization, minWaitMinutes, size, null, null);
+    }
+
+    private MvcTestResult getAs(String authorization, String minWaitMinutes, String size, String afterRequestedAt, String afterId) {
         var request = mvc.get().uri(PATH);
+        if (afterRequestedAt != null) {
+            request.param("afterHandoffRequestedAt", afterRequestedAt);
+        }
+        if (afterId != null) {
+            request.param("afterConversationId", afterId);
+        }
         if (authorization != null) {
             request.header(HttpHeaders.AUTHORIZATION, authorization);
         }

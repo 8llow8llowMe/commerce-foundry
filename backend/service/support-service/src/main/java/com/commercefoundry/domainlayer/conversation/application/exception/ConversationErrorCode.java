@@ -41,7 +41,10 @@ public enum ConversationErrorCode {
     INVALID_FEEDBACK_CURSOR("SUPPORT_129", "다음 페이지 커서가 올바르지 않습니다. 같은 기간으로 처음부터 다시 조회해 주세요.", HttpStatus.BAD_REQUEST),
     // 장기 미수락 관측 internal API(#471) — 파라미터 누락 · 형식 오류의 필드 코드. 범위 오류는 ConversationValidationMessage 의 같은 번호다
     INVALID_HANDOFF_OBSERVATION_MIN_WAIT("SUPPORT_130", "최소 대기 시간(분)은 1부터 1440입니다.", HttpStatus.BAD_REQUEST),
-    INVALID_HANDOFF_OBSERVATION_SIZE("SUPPORT_131", "조회 크기는 1부터 100입니다.", HttpStatus.BAD_REQUEST);
+    INVALID_HANDOFF_OBSERVATION_SIZE("SUPPORT_131", "조회 크기는 1부터 100입니다.", HttpStatus.BAD_REQUEST),
+    // 커서 쌍은 바인딩이 실패하지 않는 문자열이라 ConversationValidationMessage 의 같은 번호로만 나간다 — 코드 목록을 맞추려 둔다
+    INVALID_HANDOFF_OBSERVATION_CURSOR("SUPPORT_132",
+        "다음 페이지 커서는 afterHandoffRequestedAt(ISO-8601 시각)과 afterConversationId(양의 정수 문자열)를 함께 보내야 합니다.", HttpStatus.BAD_REQUEST);
 
     private final String code;
     private final String message;

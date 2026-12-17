@@ -83,6 +83,7 @@ com.commercefoundry
   |  |  |- in/internal          서비스 간 전용 — /internal/v1/** (게이트웨이가 라우팅하지 않는다)
   |  |  |  |- controller
   |  |  |  |- dto/{request,response,item}
+  |  |  |  |- exception         (*ExceptionHandler — 그 internal API 의 파라미터 오류를 필드 코드로. 예: support handoff-observations)
   |  |  |  \- presenter
   |  |  |- in/support           진입 adapter 들이 같이 쓰는 변환 함수 (예: Money → MoneyItem). DTO 는 두지 않는다
   |  |  |- in/webhook           외부 시스템 콜백 — PG 웹훅 등 (payment-service)

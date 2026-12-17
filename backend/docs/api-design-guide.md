@@ -227,10 +227,16 @@ ID projection + limit 한 번이며 count/잠금/개인정보 로딩이 없다. 
 
 ### 1-4c. 장기 미수락 상담 관측 (support-service, #471)
 
-`GET /internal/v1/support/handoff-observations?minWaitMinutes=&size=`는 읽기 전용이며 `SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`).
+`GET /internal/v1/support/handoff-observations?minWaitMinutes=&size=&afterHandoffRequestedAt=&afterConversationId=`는 읽기 전용이며
+`SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`).
 `minWaitMinutes`는 필수 1~1440, `size`는 기본 50 · 1~100이다. 범위 · 누락 · 형식 오류는 필드별 400 `SUPPORT_130`(minWaitMinutes) · `SUPPORT_131`(size)이다.
+keyset 커서 `afterHandoffRequestedAt`(ISO-8601 시각, 오프셋 포함) · `afterConversationId`(양의 long 문자열)는 둘 다 주거나 둘 다 뺀다.
+첫 페이지는 커서 없이, 다음 페이지는 직전 응답 마지막 item 의 `handoffRequestedAt` · `conversationId`를 그대로 넘기고 `hasMore=false`면 끝이다.
+한쪽만 · 형식 오류는 400 `SUPPORT_132`(field `cursor`)다.
 다른 서비스 토큰은 403 `SECURITY_005`, 무토큰 · 사용자 access 토큰 · 다른 대상의 서비스 토큰은 401 `SECURITY_007`이다.
+파라미터 검증(400)이 권한 판정보다 먼저다(metrics 와 같은 순서) — 인자 바인딩 · 메서드 검증 단계라 허용되지 않은 서비스 토큰도 잘못된 파라미터면 400 을 받는다.
 성공은 공통 봉투의 `{observedAt, businessHours{code,name,description}, items:[{conversationId(문자열), handoffRequestedAt, waitingSince}], hasMore}`다.
+조회 장애는 전역 처리기의 5xx(`COMMON_000`)이고 성공 봉투로 바꾸지 않는다 — 호출자는 다음 주기에 다시 조회한다.
 대기 시작점 · 영업시간 밖 처리 · 정렬 규칙은 [상담 가이드](support-conversation-guide.md#장기-미수락-관측-internal-api-471)가 정본이다. 재알림 판정 · 알림 생성은 operations(PR-2b) 몫이다.
 
 ### 1-5. 서비스 outbox 원천 관측 (payment-service · order-service, #477)
