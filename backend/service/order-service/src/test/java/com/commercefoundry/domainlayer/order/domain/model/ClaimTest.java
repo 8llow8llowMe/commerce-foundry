@@ -418,7 +418,7 @@ class ClaimTest {
     }
 
     @Test
-    @DisplayName("주문 정리는 정리 불가 취소가 아닌 클레임(다른 복원 실패 · 환불 실패 · 대기 · 끝 · 반품) · 저장 전 · 실패 코드가 다른 결정 · 결정 없음을 거부한다")
+    @DisplayName("주문 정리는 정리 불가 취소 · 반품이 아닌 클레임(다른 복원 실패 · 환불 실패 · 대기 · 끝 · 승인 전 반품) · 저장 전 · 실패 코드가 다른 결정 · 결정 없음을 거부한다")
     void adminOrderSettlementRejections() {
         Claim unsettled = requested().markRefunded(NOW).failRestoration(Claim.ORDER_STATUS_UNEXPECTED);
         Claim.Decision decision = new Claim.Decision("주문 정리", 9, NOW, Claim.ORDER_STATUS_UNEXPECTED);
@@ -428,7 +428,8 @@ class ClaimTest {
             unsettled.expectedRefund(), unsettled.paymentId(), 0, null, Claim.ORDER_STATUS_UNEXPECTED, unsettled.items(), null, null);
         List<Claim> notTargets = List.of(requested(), requested().markRefunded(NOW), requested().markRefunded(NOW).complete(),
             requested().failRefund(Claim.REFUND_UNCONFIRMED), requested().markRefunded(NOW).failRestoration("PRODUCT_028"),
-            requested().markRefunded(NOW).failRestoration(Claim.RESTORATION_UNCONFIRMED), returned, unsaved);
+            requested().markRefunded(NOW).failRestoration(Claim.RESTORATION_UNCONFIRMED), returned, unsaved, approvedReturn(true),
+            approvedReturn(true).markRefunded(NOW), approvedReturn(true).markRefunded(NOW).failRestoration("PRODUCT_028"));
 
         for (Claim claim : notTargets) {
             Claim.Decision sameCode = new Claim.Decision("주문 정리", 9, NOW, claim.failureCode() == null ? "PRODUCT_028" : claim.failureCode());
@@ -444,6 +445,48 @@ class ClaimTest {
         assertThatThrownBy(() -> unsettled.settleOrderByAdmin(decision, null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> unsettled.closeUnsettledByAdmin(null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> unsettled.settleOrderByAdmin(decision, NOW).closeUnsettledByAdmin(decision)).as("이미 정리").isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("반품 주문 정리 (#695 PR-4) — 정리 불가 반품은 승인 기록의 재고로 되돌림을 따른다: 되돌림이면 REFUNDED(lease), 아니면 COMPLETED. 반대 전이는 거부하고 출고 보류는 없다")
+    void adminReturnOrderSettlement() {
+        Claim.Decision decision = new Claim.Decision("반품 주문 정리", 9, NOW, Claim.ORDER_STATUS_UNEXPECTED);
+        Claim restock = approvedReturn(true).markRefunded(NOW).failRestoration(Claim.ORDER_STATUS_UNEXPECTED);
+        Claim noRestock = approvedReturn(false).markRefunded(NOW).failRestoration(Claim.ORDER_STATUS_UNEXPECTED);
+
+        for (Claim unsettled : List.of(restock, noRestock)) {
+            assertThat(unsettled.isUnsettledReturn()).isTrue();
+            assertThat(unsettled.isUnsettled()).isTrue();
+            assertThat(unsettled.isUnsettledCancellation()).isFalse();
+            assertThat(unsettled.holdsFulfillment()).as("반품은 출고 보류가 아니다").isFalse();
+            assertThat(unsettled.isSettledReturn()).as("환불 기록은 반품 수량 · 금액에 이미 들어 있다").isTrue();
+        }
+        Claim reopened = restock.settleOrderByAdmin(decision, NOW.plus(LEASE));
+        assertThat(reopened.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(reopened.attemptCount()).isZero();
+        assertThat(reopened.nextAttemptAt()).isEqualTo(Instant.parse("2026-11-06T00:02:00.123456Z"));
+        assertThat(reopened.failureCode()).isNull();
+        assertThat(reopened.decision()).isEqualTo(decision);
+        assertThat(reopened.approval()).isEqualTo(restock.approval());
+        assertThat(reopened.requiresRestoration()).isTrue();
+        Claim closed = noRestock.closeUnsettledByAdmin(decision);
+        assertThat(closed.status()).isEqualTo(Claim.Status.COMPLETED);
+        assertThat(closed.nextAttemptAt()).isNull();
+        assertThat(closed.failureCode()).isNull();
+        assertThat(closed.decision()).isEqualTo(decision);
+        assertThat(closed.approval()).isEqualTo(noRestock.approval());
+        for (Claim settled : List.of(reopened, closed)) {
+            assertThat(settled.isUnsettled()).isFalse();
+            assertThat(settled.isSettledReturn()).isTrue();
+        }
+        assertThatThrownBy(() -> noRestock.settleOrderByAdmin(decision, NOW)).as("재고로 되돌리지 않는 반품은 복원으로 잇지 않는다")
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> restock.closeUnsettledByAdmin(decision)).as("재고로 되돌리기로 한 반품은 복원 없이 닫지 않는다")
+            .isInstanceOf(IllegalStateException.class);
+        Claim unsettledCancellation = requested().markRefunded(NOW).failRestoration(Claim.ORDER_STATUS_UNEXPECTED);
+        assertThat(unsettledCancellation.isUnsettled()).isTrue();
+        assertThat(unsettledCancellation.isUnsettledReturn()).isFalse();
+        assertThat(unsettledCancellation.closeUnsettledByAdmin(decision).status()).as("출고 뒤 취소는 복원 없이 닫는다").isEqualTo(Claim.Status.COMPLETED);
     }
 
     @ParameterizedTest
@@ -998,7 +1041,7 @@ class ClaimTest {
 
     @ParameterizedTest
     @EnumSource(Claim.Status.class)
-    @DisplayName("출고 보류 판정 (#695 PR-1) — 취소는 환불 대기 · 환불 실패 · 정리 불가 복원 실패(ORDER_STATUS_UNEXPECTED)만 막는다. 다른 복원 실패 코드 · 반품은 막지 않는다")
+    @DisplayName("출고 보류 판정 (#695 PR-1) — 취소는 환불 대기 · 환불 실패 · 정리 불가 복원 실패(ORDER_STATUS_UNEXPECTED)만 막는다. 다른 복원 실패 코드 · 반품(정리 불가 포함)은 막지 않는다")
     void holdsFulfillmentTable(Claim.Status status) {
         if (status != Claim.Status.APPROVED) {
             Instant next = Claim.Type.CANCELLATION.isAwaitingAttempt(status) ? NOW : null;
@@ -1011,7 +1054,8 @@ class ClaimTest {
                 boolean unsettled = status == Claim.Status.RESTORATION_FAILED && Claim.ORDER_STATUS_UNEXPECTED.equals(failureCode);
                 boolean open = status == Claim.Status.REQUESTED || status == Claim.Status.REFUND_FAILED;
 
-                assertThat(claim.isUnsettledCancellation()).as("%s / %s", status, failureCode).isEqualTo(unsettled);
+                assertThat(claim.isUnsettledCancellation()).as("%s / %s", status, failureCode).isEqualTo(unsettled).isEqualTo(claim.isUnsettled());
+                assertThat(claim.isUnsettledReturn()).isFalse();
                 assertThat(claim.holdsFulfillment()).as("%s / %s", status, failureCode).isEqualTo(open || unsettled)
                     .isEqualTo(claim.isOpenCancellation() || claim.isUnsettledCancellation());
                 assertThat(Claim.openCancellationStatuses().contains(status)).as("질의 상태 집합 = 열린 취소 판정").isEqualTo(claim.isOpenCancellation());
@@ -1021,8 +1065,9 @@ class ClaimTest {
         Claim returnClaim = returnClaim(status, approvedOrLater ? krw(1_000) : null, approvedOrLater ? 77L : null,
             Claim.Type.RETURN.isAwaitingAttempt(status) ? NOW : null, status.isFailed() ? Claim.ORDER_STATUS_UNEXPECTED : null,
             approvedOrLater ? new Claim.ReturnApproval(CUSTOMER, true, krw(0), 9, NOW) : null);
-        assertThat(returnClaim.holdsFulfillment()).as("반품의 같은 실패는 별도 이슈다").isFalse();
+        assertThat(returnClaim.holdsFulfillment()).as("반품은 정리 불가여도 출고 보류가 아니다 — 이미 출고 · 배송됐다 (#695 PR-4)").isFalse();
         assertThat(returnClaim.isUnsettledCancellation()).isFalse();
+        assertThat(returnClaim.isUnsettledReturn()).as("반품 정리 불가 판정").isEqualTo(status == Claim.Status.RESTORATION_FAILED).isEqualTo(returnClaim.isUnsettled());
     }
 
     @Test

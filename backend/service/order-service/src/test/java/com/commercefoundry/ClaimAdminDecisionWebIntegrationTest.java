@@ -971,6 +971,61 @@ class ClaimAdminDecisionWebIntegrationTest {
         }
     }
 
+    @Test
+    @DisplayName("주문 정리 — 반품 승인의 환불이 나가는 사이 주문이 배송 완료로 바뀌어 멈춘 전 수량 반품을 미리보기 값 그대로 보내면 결제사를 다시 부르지 않고 "
+        + "반품 완료(ADMIN 이력 · 사유) → 승인 기록대로 재고 복원까지 이어 COMPLETED 다 (#695 PR-4)")
+    void orderSettlementCompletesReturn() {
+        Order order = paidOrder();
+        jdbc.update("update orders.orders set status = 'RETURN_REQUESTED', delivered_at = ?, version = version + 1 where id = ?",
+            java.sql.Timestamp.from(Instant.now().minusSeconds(3_600)), order.id());
+        Claim requested = new TransactionTemplate(transactionManager).execute(status -> claimRepository.insert(new Claim(ids.generateId(), order.id(),
+            UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null,
+            List.of(new ClaimItem(ids.generateId(), order.itemIds().getFirst(), 2, ClaimItem.Reason.CHANGE_OF_MIND)), null, null)));
+        // 전 수량 반품은 결제 총액(23,000)을 모두 돌려준다 — 차감 1,000 을 뺀 22,000 이 환불액이다
+        assertThat(detail(requested.id())).bodyJson().extractingPath("$.dataBody.returnDecision.refundByFault[0].amount.amount").isEqualTo(23_000);
+        // 환불이 나가는 사이 엔진 밖 변경(운영 SQL)으로 주문이 배송 완료가 됐다 — 환불 기록이 주문을 정리하지 못하고 RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED) 로 닫는다
+        doAnswer(invocation -> {
+            jdbc.update("update orders.orders set status = 'DELIVERED', version = version + 1 where id = ?", order.id());
+            return PaymentCancelQueryResult.succeeded();
+        }).when(paymentCancelPort).cancel(anyLong(), anyLong(), any());
+        assertThat(approveReturn(requested.id(), 0, 22_000, MemberRole.MANAGER)).hasStatus(200);
+        assertThat(jdbc.queryForMap("select status, failure_code from orders.claim where id = ?", requested.id()))
+            .containsEntry("status", "RESTORATION_FAILED").containsEntry("failure_code", "ORDER_STATUS_UNEXPECTED");
+        verify(stockRestorationPort, never()).restoreReturn(anyLong(), anyLong(), any());
+        long seen = ((Number) claimRow(requested.id()).get("version")).longValue();
+
+        MvcTestResult preview = previewSettlement(requested.id(), MemberRole.OWNER);
+        assertThat(preview).hasStatus(200);
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.settleable").isEqualTo(true);
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.action.code").isEqualTo("COMPLETE_RETURN");
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.orderStatus.code").isEqualTo("DELIVERED");
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.nextOrderStatus.code").isEqualTo("RETURNED");
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.restoresStock").isEqualTo(true);
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.notices.length()").isEqualTo(0);
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.paid.amount").isEqualTo(23_000);
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.settledRefund.amount").isEqualTo(22_000);
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.returnDeduction.amount").isEqualTo(1_000);
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.expectedSettledRefund.amount").isEqualTo(22_000);
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.refundCheck.matched").isEqualTo(true);
+
+        MvcTestResult settled = settleOrder(requested.id(), seen, jsonString(preview, "$.dataBody.orderStatus.code"),
+            jsonString(preview, "$.dataBody.action.code"), MemberRole.OWNER);
+
+        assertThat(settled).hasStatus(200);
+        assertThat(settled).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("COMPLETED");
+        assertThat(settled).bodyJson().extractingPath("$.dataBody.recovery.situation.code").isEqualTo("NO_ACTION");
+        assertThat(settled).bodyJson().extractingPath("$.dataBody.decisionHistory[0].kind").isEqualTo("ORDER_SETTLEMENT");
+        assertThat(orderStatus(order.id())).isEqualTo("RETURNED");
+        assertThat(jdbc.queryForMap("select from_status, changed_by_type, reason from orders.order_status_history where order_id = ? and to_status = 'RETURNED'",
+            order.id())).containsEntry("from_status", "DELIVERED").containsEntry("changed_by_type", "ADMIN").containsEntry("reason", REASON);
+        assertThat(claimRow(requested.id())).containsEntry("status", "COMPLETED").containsEntry("decision_reason", REASON);
+        // 새 환불은 없다 — 결제 취소는 처음 반품 승인의 한 번뿐이다. 재고는 커밋 뒤 승인 기록(restock)대로 한 번 되돌린다
+        verify(paymentCancelPort, times(1)).cancel(anyLong(), anyLong(), any());
+        neverRecordsExternalRefund();
+        verify(stockRestorationPort, times(1)).restoreReturn(eq(requested.id()), anyLong(), any());
+        verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
+    }
+
     private static String jsonString(MvcTestResult result, String path) {
         try {
             return com.jayway.jsonpath.JsonPath.read(result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8), path);

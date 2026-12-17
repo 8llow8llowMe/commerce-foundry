@@ -6,6 +6,12 @@ import static com.commercefoundry.domainlayer.order.support.OrderFixtures.krw;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.order.application.command.OrderOverdueFulfillmentQuery;
 import com.commercefoundry.domainlayer.order.application.exception.OrderErrorCode;
@@ -15,9 +21,14 @@ import com.commercefoundry.domainlayer.order.application.port.out.ClaimRepositor
 import com.commercefoundry.domainlayer.order.application.port.out.OrderOverdueFulfillmentQueryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderPaymentRepositoryPort;
 import com.commercefoundry.domainlayer.order.application.port.out.OrderRepositoryPort;
+import com.commercefoundry.domainlayer.order.application.port.out.PaymentCancelPort;
+import com.commercefoundry.domainlayer.order.application.port.out.StockRestorationPort;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelQueryResult;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimOrderSettlementProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.CancellationRefundPolicy;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
+import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Action;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Notice;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
@@ -25,11 +36,15 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderCancelReason;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
+import com.commercefoundry.domainlayer.order.domain.model.ReturnRefundPolicy;
 import com.commercefoundry.global.properties.ClaimOrderSettlementProperties;
+import com.commercefoundry.global.properties.OrderAutoConfirmationProperties;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -50,6 +65,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>주문 항목은 SKU 101 × 2(10,000) · SKU 102 × 1(5,000), 배송비 3,000 — 결제 총액 28,000. 클레임 환불액은 정상 접수와 같은 산식
  * ({@link CancellationRefundPolicy#breakdown})으로 만든다. 테스트 값은 모두 가짜다.
+ *
+ * <p>반품(#695 PR-4)은 실제 파이프라인으로 정리 불가를 만든다 — 반품 요청 주문에서 승인한 반품의 환불을 기록하기 전에 주문을 다른 상태로 옮기면 환불 기록 단계가
+ * {@code RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)} 로 닫는다(결제 취소는 목이 성공으로 답한다). 정리는 결제 취소 · 재고 복원을 한 번도 부르지 않는다.
  */
 public abstract class ClaimOrderSettlementContract {
     private static final AtomicLong IDS = new AtomicLong(996_000);
@@ -64,6 +82,10 @@ public abstract class ClaimOrderSettlementContract {
     @Autowired protected JdbcTemplate jdbc;
     @Autowired protected PlatformTransactionManager transactionManager;
     @Autowired protected ClaimOrderSettlementProcessor settlement;
+    @Autowired protected OrderCancellationPipelineProcessor pipeline;
+    @Autowired protected PaymentCancelPort paymentCancelPort;
+    @Autowired protected StockRestorationPort stockRestorationPort;
+    @Autowired protected OrderAutoConfirmationProperties autoConfirmation;
 
     /** 주문 정리 기능을 켠다 — 기본값(꺼짐)은 Processor 단위 시험이 본다. */
     @TestConfiguration
@@ -403,5 +425,154 @@ public abstract class ClaimOrderSettlementContract {
         assertThat(readClaim(unsettled.id())).isEqualTo(saved);
         assertThat(decisions(unsettled.id())).hasSize(1);
         assertThat(adminHistories(unsettled.orderId())).hasSize(1);
+    }
+
+    // ---- 반품 (#695 PR-4) ----
+
+    /** 정리 불가 반품 한 건 — 주문 · 결제 아이디 · 배송 완료 시각. */
+    protected record SeededReturn(Claim claim, PaidOrder order, Instant deliveredAt) {
+    }
+
+    /**
+     * 반품 요청 주문(출고 · 배송 완료 시각 있음)에서 반품을 승인하고, 환불 기록 전에 주문을 {@code whileRefunding} 으로 옮겨 실제 파이프라인이 정리 불가로 닫게 한다.
+     * 결제 취소는 목이 성공으로 답한다. 끝나면 목 호출 기록을 비운다 — 정리가 원격을 부르지 않는지 본다.
+     *
+     * @param quantities 줄 번호(0 · 1) → 반품 수량
+     * @param policyAmount 정책 금액 — 환불액은 {@code policyAmount − deduction} 이다
+     */
+    protected SeededReturn unsettledReturn(OrderStatus whileRefunding, Map<Integer, Integer> quantities, long policyAmount, long deduction, boolean restock,
+        Claim.Status... others) {
+        PaidOrder order = paidOrder();
+        Instant deliveredAt = Instant.now().minus(Duration.ofDays(10)).truncatedTo(ChronoUnit.MICROS);
+        jdbc.update("update orders.orders set status = 'RETURN_REQUESTED', shipped_at = ?, delivered_at = ?, version = version + 1 where id = ?",
+            Timestamp.from(deliveredAt.minus(Duration.ofDays(2))), Timestamp.from(deliveredAt), order.id());
+        List<ClaimItem> items = new ArrayList<>();
+        quantities.forEach((line, quantity) -> items.add(new ClaimItem(IDS.incrementAndGet(), order.itemId(line), quantity, ClaimItem.Reason.CHANGE_OF_MIND)));
+        Claim requested = tx().execute(s -> claims.insert(new Claim(IDS.incrementAndGet(), order.id(), UUID.randomUUID(), Claim.Type.RETURN,
+            Claim.Status.REQUESTED, null, items, null, null)));
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        Claim approved = tx().execute(s -> claims.update(requested.approveReturn(read(order.id()), order.paymentId(),
+            new ReturnRefundPolicy.Refund(policyAmount, deduction, CurrencyCode.KRW, ReturnRefundPolicy.Fault.CUSTOMER), restock, ADMIN, now, Duration.ofMinutes(2))));
+        jdbc.update("update orders.orders set status = ?, version = version + 1 where id = ?", whileRefunding.name(), order.id());
+        when(paymentCancelPort.cancel(eq(order.paymentId()), anyLong(), any())).thenReturn(PaymentCancelQueryResult.succeeded());
+        Claim failed = pipeline.progress(approved);
+        assertThat(List.<Object>of(failed.status(), failed.failureCode())).as("시드 — 실제 파이프라인의 정리 불가")
+            .containsExactly(Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED);
+        for (Claim.Status other : others) {
+            // 같은 주문의 다른 반품(승인 전) — 다른 줄 1개
+            tx().executeWithoutResult(s -> claims.insert(new Claim(IDS.incrementAndGet(), order.id(), UUID.randomUUID(), Claim.Type.RETURN, other, null,
+                List.of(new ClaimItem(IDS.incrementAndGet(), order.itemId(1), 1, ClaimItem.Reason.CHANGE_OF_MIND)), null, null)));
+        }
+        reset(paymentCancelPort, stockRestorationPort);
+        return new SeededReturn(readClaim(failed.id()), order, deliveredAt);
+    }
+
+    private Map<String, Object> orderDueRow(long orderId) {
+        return jdbc.queryForMap("select status, auto_confirm_due_at from orders.orders where id = ?", orderId);
+    }
+
+    /** 배송 완료 · 전 수량 · 재고로 되돌림 — 표의 두 전이를 이어 반품 완료(ADMIN 이력 한 줄), 클레임 REFUNDED + lease(반품 check 제약 통과), 원격 0건. */
+    @Test
+    void returnCompletesDeliveredOrderAndReopensRestoration() {
+        SeededReturn seeded = unsettledReturn(OrderStatus.DELIVERED, Map.of(0, 2, 1, 1), 28_000, 1_000, true);
+        Claim unsettled = seeded.claim();
+        assertThat(unsettled.holdsFulfillment()).as("반품은 출고 보류가 아니다").isFalse();
+        assertThat(holdingCancellationExists(unsettled.orderId())).isFalse();
+
+        ClaimOrderSettlementPreviewInfo preview = settlement.preview(unsettled.id());
+        assertThat(List.<Object>of(preview.action(), preview.orderStatus(), preview.nextOrderStatus(), preview.restoresStock()))
+            .containsExactly(Action.COMPLETE_RETURN, OrderStatus.DELIVERED, OrderStatus.RETURNED, true);
+        assertThat(preview.refundCheck().settledRefund()).isEqualTo(krw(27_000));
+        assertThat(preview.refundCheck().returnDeduction()).isEqualTo(krw(1_000));
+        assertThat(preview.refundCheck().expectedSettledRefund()).isEqualTo(krw(27_000));
+        assertThat(preview.refundCheck().matched()).isTrue();
+
+        Claim saved = settlement.settle(unsettled.id(), preview.version(), OrderStatus.DELIVERED, Action.COMPLETE_RETURN, REASON, ADMIN);
+
+        assertThat(saved.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(readClaim(unsettled.id())).isEqualTo(saved);
+        Map<String, Object> row = claimRow(unsettled.id());
+        // 반품 REFUNDED 는 다음 시각이 있어야 한다 — ck_claim_return_next_attempt · ck_claim_admin_decision · ck_claim_return_approval 을 통과한다
+        assertThat(row).containsEntry("status", "REFUNDED").containsEntry("failure_code", null).containsEntry("decision_failure_code", Claim.ORDER_STATUS_UNEXPECTED);
+        assertThat(row.get("next_attempt_at")).isNotNull();
+        assertSettlementDecision(unsettled.id());
+        assertThat(read(unsettled.orderId()).status()).isEqualTo(OrderStatus.RETURNED);
+        assertAdminHistory(unsettled.orderId(), OrderStatus.DELIVERED, OrderStatus.RETURNED);
+        verifyNoInteractions(paymentCancelPort, stockRestorationPort);
+    }
+
+    /**
+     * 반품 요청 · 일부 수량 · 재고로 되돌리지 않음 — 같은 커밋에서 COMPLETED, 주문은 배송 완료로 돌아가고 저장된 자동 구매 확정 기한(auto_confirm_due_at)이
+     * 정상 반품 정리와 같은 산식이다(상태 변경 저장이 기한 칸을 함께 쓴다).
+     */
+    @Test
+    void returnResumesDeliveredAndStoresAutoConfirmDueAt() {
+        SeededReturn seeded = unsettledReturn(OrderStatus.DELIVERED, Map.of(0, 1), 10_000, 0, false);
+        Claim unsettled = seeded.claim();
+        // 정리 불가로 닫힌 뒤 주문이 다시 반품 요청에 있는 경우(운영 SQL 등) — 열린 반품이 없으니 배송 완료로 돌아간다
+        jdbc.update("update orders.orders set status = 'RETURN_REQUESTED', version = version + 1 where id = ?", unsettled.orderId());
+
+        ClaimOrderSettlementPreviewInfo preview = settlement.preview(unsettled.id());
+        assertThat(List.<Object>of(preview.action(), preview.nextOrderStatus(), preview.restoresStock()))
+            .containsExactly(Action.RESUME_DELIVERED, OrderStatus.DELIVERED, false);
+        assertThat(preview.notices()).containsExactly(Notice.RETURN_NOT_RESTOCKED);
+        assertThat(preview.refundCheck().expectedSettledRefund()).as("일부 반품은 상한만 본다").isNull();
+        assertThat(preview.refundCheck().matched()).isTrue();
+
+        Instant before = Instant.now();
+        Claim saved = settlement.settle(unsettled.id(), preview.version(), OrderStatus.RETURN_REQUESTED, Action.RESUME_DELIVERED, REASON, ADMIN);
+        Instant after = Instant.now();
+
+        assertThat(saved.status()).isEqualTo(Claim.Status.COMPLETED);
+        assertThat(claimRow(unsettled.id())).containsEntry("status", "COMPLETED").containsEntry("next_attempt_at", null)
+            .containsEntry("decision_failure_code", Claim.ORDER_STATUS_UNEXPECTED);
+        assertSettlementDecision(unsettled.id());
+        Order resumed = read(unsettled.orderId());
+        assertThat(resumed.status()).isEqualTo(OrderStatus.DELIVERED);
+        assertThat(resumed.deliveredAt()).isEqualTo(seeded.deliveredAt());
+        assertThat(resumed.autoConfirmDueAt()).as("저장된 기한")
+            .isBetween(autoConfirmation.reapplyGrace().dueAt(seeded.deliveredAt(), before.minus(1, ChronoUnit.MICROS)),
+                autoConfirmation.reapplyGrace().dueAt(seeded.deliveredAt(), after.plus(1, ChronoUnit.MICROS)));
+        assertThat(orderDueRow(unsettled.orderId()).get("auto_confirm_due_at")).as("칸에 저장됐다").isNotNull();
+        assertAdminHistory(unsettled.orderId(), OrderStatus.RETURN_REQUESTED, OrderStatus.DELIVERED);
+        verifyNoInteractions(paymentCancelPort, stockRestorationPort);
+    }
+
+    /** 구매 확정 · 전 수량 — 주문은 그대로(이력 없음) + 안내, 클레임은 승인 기록대로 REFUNDED 다. */
+    @Test
+    void returnKeepsPurchaseConfirmedOrder() {
+        SeededReturn seeded = unsettledReturn(OrderStatus.PURCHASE_CONFIRMED, Map.of(0, 2, 1, 1), 28_000, 1_000, true);
+        Claim unsettled = seeded.claim();
+        Map<String, Object> orderBefore = orderRow(unsettled.orderId());
+
+        ClaimOrderSettlementPreviewInfo preview = settlement.preview(unsettled.id());
+        assertThat(preview.action()).isEqualTo(Action.KEEP_ORDER);
+        assertThat(preview.notices()).containsExactly(Notice.PURCHASE_CONFIRMED_KEPT);
+
+        Claim saved = settlement.settle(unsettled.id(), preview.version(), OrderStatus.PURCHASE_CONFIRMED, Action.KEEP_ORDER, REASON, ADMIN);
+
+        assertThat(saved.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertSettlementDecision(unsettled.id());
+        assertThat(orderRow(unsettled.orderId())).isEqualTo(orderBefore);
+        assertThat(adminHistories(unsettled.orderId())).isEmpty();
+        verifyNoInteractions(paymentCancelPort, stockRestorationPort);
+    }
+
+    /** 배송 완료 + 같은 주문의 열린 반품은 막는다(D4) — 미리보기 판정 불가, 실행 409 ORDER_074, 저장 0건. */
+    @Test
+    void returnWithOpenReturnOnDeliveredOrderIsNotDecidable() {
+        SeededReturn seeded = unsettledReturn(OrderStatus.DELIVERED, Map.of(0, 1), 10_000, 0, true, Claim.Status.REQUESTED);
+        Claim unsettled = seeded.claim();
+        Map<String, Object> claimBefore = claimRow(unsettled.id());
+        Map<String, Object> orderBefore = orderRow(unsettled.orderId());
+
+        assertThat(settlement.preview(unsettled.id()).blocker()).isEqualTo(ClaimOrderSettlementPreviewInfo.Blocker.ORDER_NOT_SETTLEABLE);
+        assertCode(() -> settlement.settle(unsettled.id(), unsettled.version(), OrderStatus.DELIVERED, Action.KEEP_ORDER, REASON, ADMIN),
+            OrderErrorCode.CLAIM_ORDER_SETTLEMENT_NOT_DECIDABLE);
+
+        assertThat(claimRow(unsettled.id())).isEqualTo(claimBefore);
+        assertThat(orderRow(unsettled.orderId())).isEqualTo(orderBefore);
+        assertThat(decisions(unsettled.id())).isEmpty();
+        assertThat(adminHistories(unsettled.orderId())).isEmpty();
     }
 }

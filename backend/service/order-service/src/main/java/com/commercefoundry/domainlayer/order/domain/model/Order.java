@@ -134,7 +134,8 @@ public record Order(
      * 출고(배송 중) · 배송 완료도 이 메서드로 하지 않는다 — 시각을 함께 남겨야 해 {@link #ship(Instant)} · {@link #deliver(Instant)} 를 쓴다(#18).
      * 반품 요청 → 배송 완료 복귀도 마찬가지로 {@link #settleReturn(ReturnRefundPolicy.ReturnOutcome, Instant, ReturnReapplyGrace)} 만 한다(#17 B1).
      * 취소 요청 → 결제 완료 복귀(부분 취소 정리)도 {@link #settleCancellation(CancellationRefundPolicy.CancellationOutcome)} 만 한다(#684) — 정리 불가 취소의
-     * 운영자 주문 정리는 {@link #settleUnsettledCancellation(CancellationRefundPolicy.CancellationOutcome)} 이다(#695).
+     * 운영자 주문 정리는 {@link #settleUnsettledCancellation(CancellationRefundPolicy.CancellationOutcome)} 이다(#695). 정리 불가 반품의 운영자 주문 정리는
+     * {@link #settleUnsettledReturn(ReturnRefundPolicy.ReturnOutcome, Instant, ReturnReapplyGrace)} 다(#695 PR-4).
      * 취소 요청 → 제작 중 · 상품 준비중 복귀(취소 거절)는 {@link #rejectCancellation(OrderStatus)} 만 한다(#17 A4) — 결제 완료 복귀도 그 메서드가 함께 쓴다.
      *
      * @throws OrderStatusTransitionException 표 밖 전이 · 저장 전 주문 · 결제 전 취소 · 출고 · 배송 완료 · 취소 요청에서 결제 완료 · 제작 중 · 상품 준비중
@@ -412,6 +413,70 @@ public record Order(
             return this;
         }
         throw new OrderStatusTransitionException(status, next);
+    }
+
+    /**
+     * 정리 불가 반품의 운영자 주문 정리 (#695 PR-4, {@code order-flow-guide.md} §5 "주문 정리") — 반품 환불은 기록됐는데 주문이 반품 요청이 아니어서 정리되지 못한
+     * 주문을 {@link ReturnRefundPolicy#outcome} 이 클레임 전부로 다시 판정한 결과에 맞춘다. 다음 상태는 {@link #unsettledReturnStatus} 가 정한다.
+     *
+     * <ul>
+     *   <li>반품 요청 — {@link #settleReturn} 에 그대로 위임한다. 정상 반품 정리와 같은 값이고 배송 완료 복귀의 자동 구매 확정 기한(#722)도 같다</li>
+     *   <li>배송 완료 + 전 수량 환불 — 표의 전이를 이어 붙여 {@code 배송 완료 → 반품 요청 → 반품 완료} 를 한 값으로 만든다. 이력은 부르는 쪽이 한 줄로 남긴다</li>
+     *   <li>그 밖 정리 가능한 조합 — 바꾸지 않은 이 값(자동 구매 확정 기한도 그대로)</li>
+     * </ul>
+     *
+     * @param settledAt 정리 시각 — 이 정리를 기록하는 트랜잭션의 현재 시각(반품 요청 → 배송 완료에서만 쓴다)
+     * @param grace 재접수 유예 설정
+     * @throws OrderStatusTransitionException {@link #unsettledReturnStatus} 의 조합 밖
+     */
+    public Order settleUnsettledReturn(ReturnRefundPolicy.ReturnOutcome outcome, Instant settledAt, ReturnReapplyGrace grace) {
+        Objects.requireNonNull(settledAt, "settledAt");
+        Objects.requireNonNull(grace, "grace");
+        OrderStatus next = unsettledReturnStatus(outcome);
+        if (status == OrderStatus.RETURN_REQUESTED) {
+            return settleReturn(outcome, settledAt, grace);
+        }
+        if (next == status) {
+            return this;
+        }
+        // 배송 완료 + 전 수량 환불 — 전이 표는 바꾸지 않고 표에 있는 두 전이를 잇는다
+        return transitionTo(OrderStatus.RETURN_REQUESTED).transitionTo(next);
+    }
+
+    /**
+     * 정리 불가 반품의 주문 다음 상태 (#695 PR-4) — 이 판정이 정본이고 {@link #settleUnsettledReturn} 과 {@link ClaimOrderSettlementPolicy#plan} 이 같이 쓴다.
+     *
+     * <table>
+     *   <caption>주문 상태 × 반품 판정</caption>
+     *   <tr><th>주문</th><th>전 수량 환불(반품 완료)</th><th>일부 · 열린 반품 없음(배송 완료)</th><th>열린 반품 있음(반품 요청 유지)</th></tr>
+     *   <tr><td>반품 요청</td><td>반품 완료</td><td>배송 완료</td><td>그대로</td></tr>
+     *   <tr><td>배송 완료</td><td>반품 완료</td><td>그대로</td><td>불가</td></tr>
+     *   <tr><td>구매 확정</td><td>그대로(구매 확정 → 반품 완료 전이는 표에 없다)</td><td>그대로</td><td>불가</td></tr>
+     *   <tr><td>반품 완료</td><td>그대로</td><td>불가</td><td>불가</td></tr>
+     *   <tr><td>그 밖(결제 대기 · 출고 전 · 배송 중 · 취소 · 만료)</td><td>불가</td><td>불가</td><td>불가</td></tr>
+     * </table>
+     *
+     * <p>배송 완료 + 열린 반품은 막는다 — 열린 반품이 있으면 주문은 반품 요청이어야 하는데, 반품 요청으로 되돌리는 정리 방법은 두지 않는다(자체 결정 D4).
+     *
+     * @throws OrderStatusTransitionException 불가 조합 · 저장 전 주문
+     */
+    OrderStatus unsettledReturnStatus(ReturnRefundPolicy.ReturnOutcome outcome) {
+        Objects.requireNonNull(outcome, "outcome");
+        OrderStatus target = outcome.getOrderStatus();
+        if (isNew()) {
+            throw new OrderStatusTransitionException(status, target);
+        }
+        OrderStatus next = switch (status) {
+            case RETURN_REQUESTED -> target;
+            case DELIVERED -> outcome == ReturnRefundPolicy.ReturnOutcome.STILL_REQUESTED ? null : target;
+            case PURCHASE_CONFIRMED -> outcome == ReturnRefundPolicy.ReturnOutcome.STILL_REQUESTED ? null : status;
+            case RETURNED -> outcome == ReturnRefundPolicy.ReturnOutcome.RETURNED ? status : null;
+            default -> null;
+        };
+        if (next == null) {
+            throw new OrderStatusTransitionException(status, target);
+        }
+        return next;
     }
 
     /**

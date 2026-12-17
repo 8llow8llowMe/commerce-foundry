@@ -17,7 +17,9 @@
 ### 기한을 정하는 때
 
 `Order#settleReturn(outcome, settledAt, grace)` 가 `RETURN_REQUESTED → DELIVERED` 로 실제 전이할 때만 기한을 계산해 넣는다.
-반품 거절(`ClaimReturnDecisionProcessor`), 반품 환불 기록의 일부 환불 정리(`OrderCancellationProcessor`), 운영자 수습(`ClaimAdminRecoveryProcessor`) 세 경로가 모두 이 메서드를 쓴다.
+반품 거절(`ClaimReturnDecisionProcessor`), 반품 환불 기록의 일부 환불 정리(`OrderCancellationProcessor`), 운영자 수습(`ClaimAdminRecoveryProcessor`),
+어드민 주문 정리(`ClaimOrderSettlementProcessor`, #695 PR-4 — `Order#settleUnsettledReturn` 이 주문이 반품 요청이면 이 메서드에 맡긴다) 네 경로가 모두 이 메서드를 쓴다.
+어드민 주문 정리가 배송 완료 주문을 전 수량 반품으로 반품 완료까지 이어 붙일 때(배송 완료 → 반품 요청 → 반품 완료)는 배송 완료로 돌아가지 않으므로 기한 칸을 그대로 둔다.
 정리 시각은 각 프로세서의 `Clock` 이고, 상태 전이와 같은 주문 트랜잭션 · 같은 헤더 저장(`@Version`)으로 기록한다.
 
 - `RETURNED`(전량 반품)로 가거나 상태가 그대로(`STILL_REQUESTED`)면 기한을 바꾸지 않는다.

@@ -458,6 +458,73 @@ class ReturnRefundPolicyTest {
         assertThat(sumOf(order, List.of(Map.of(a, 1), Map.of(b, 1), Map.of(c, 1)), List.of(Fault.SELLER, Fault.CUSTOMER, Fault.SELLER))).isEqualTo(60_000);
     }
 
+    @Test
+    @DisplayName("주문 정리 돈 대조의 불변식 (#695 PR-4) — 취소 뒤 남은 수량을 다 반품하면 기록된 취소 환불 + 반품 환불 + 반품 차감액 합은 결제 총액이고, 그 전에는 넘지 않는다")
+    void settledClaimsOfFullReturnSumToPaymentTotal() {
+        Order paidShipping = order(domesticQuote(quoteLine(1, 10_000, 2), quoteLine(2, 5_000, 1)));
+        long a = item(paidShipping, 0);
+        long b = item(paidShipping, 1);
+        assertThat(settleSteps(paidShipping, List.of(), List.of(new Step(Map.of(a, 1), Fault.CUSTOMER, 0), new Step(Map.of(a, 1, b, 1), Fault.CUSTOMER, 3_000))))
+            .as("고객 귀책 · 차감").isEqualTo(28_000);
+        assertThat(settleSteps(paidShipping, List.of(), List.of(new Step(Map.of(b, 1), Fault.SELLER, 0), new Step(Map.of(a, 2), Fault.SELLER, 1_000))))
+            .as("판매자 귀책 · 차감").isEqualTo(28_000);
+        assertThat(settleSteps(paidShipping, List.of(), List.of(new Step(Map.of(a, 1), Fault.SELLER, 0), new Step(Map.of(b, 1), Fault.CUSTOMER, 2_000),
+            new Step(Map.of(a, 1), Fault.CUSTOMER, 500)))).as("귀책 혼합").isEqualTo(28_000);
+        assertThat(settleSteps(paidShipping, List.of(), List.of(new Step(Map.of(a, 2, b, 1), Fault.CUSTOMER, 6_000)))).as("한 번에 전량").isEqualTo(28_000);
+
+        Order free = order(domesticQuote(quoteLine(1, 40_000, 1), quoteLine(2, 10_000, 2)));
+        long freeA = item(free, 0);
+        long freeB = item(free, 1);
+        long canceledRefund = CancellationRefundPolicy.refund(free, Map.of(), Map.of(freeA, 1)).amount();
+        Claim canceled = cancellation(free, 31, Claim.Status.COMPLETED, Map.of(freeA, 1), canceledRefund);
+        assertThat(settleSteps(free, List.of(canceled), List.of(new Step(Map.of(freeB, 1), Fault.CUSTOMER, 1_000), new Step(Map.of(freeB, 1), Fault.SELLER, 0))))
+            .as("부분 취소 뒤 남은 수량 반품").isEqualTo(60_000);
+        assertThat(settleSteps(free, List.of(), List.of(new Step(Map.of(freeA, 1), Fault.SELLER, 0), new Step(Map.of(freeB, 1), Fault.CUSTOMER, 0),
+            new Step(Map.of(freeB, 1), Fault.CUSTOMER, 2_000)))).as("판매자 귀책이 만든 재부과를 판매자가 진다").isEqualTo(60_000);
+    }
+
+    /** 돈 대조 불변식 시험의 반품 한 단계 — 항목별 수량 · 귀책 · 차감액. */
+    private record Step(Map<Long, Integer> quantities, Fault fault, long deduction) {
+    }
+
+    /**
+     * 반품을 단계마다 실제 클레임 기록(환불액 = 정책 금액 − 차감액, 승인 기록의 차감액)으로 정산하고, 기록된 취소 환불 + 반품 환불 + 반품 차감액 합을 돌려준다. 매 단계
+     * 합은 결제 총액 이하이고 정리 판정은 마지막 단계에서만 반품 완료다.
+     */
+    private static long settleSteps(Order order, List<Claim> cancellations, List<Step> steps) {
+        long total = order.quote().totalAmount().amount();
+        List<Claim> claims = new ArrayList<>(cancellations);
+        for (int index = 0; index < steps.size(); index++) {
+            Step step = steps.get(index);
+            long id = 200 + index;
+            List<ClaimItem> items = new ArrayList<>();
+            step.quantities().forEach((orderItemId, quantity) -> items.add(new ClaimItem(id * 10 + items.size(), orderItemId, quantity, ClaimItem.Reason.DEFECTIVE)));
+            Claim requested = new Claim(id, order.id(), UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null, items, NOW, 0L);
+            List<Claim> withRequested = new ArrayList<>(claims);
+            withRequested.add(requested);
+            Refund refund = ReturnRefundPolicy.refund(order, Settled.of(order, withRequested, requested), requested, step.fault())
+                .withDeduction(krw(step.deduction()));
+            assertThat(refund.isPayable()).as("단계 %d 는 승인할 수 있다", index).isTrue();
+            claims.add(new Claim(id, order.id(), UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.COMPLETED, refund.toMoney(), 77L, 0, null, null, null,
+                new Claim.ReturnApproval(step.fault(), true, refund.deductionMoney(), 9, NOW), items, NOW, 0L));
+            long recorded = 0;
+            for (Claim claim : claims) {
+                if (claim.isSettledCancellation()) {
+                    recorded += claim.expectedRefund().amount();
+                } else if (claim.isSettledReturn()) {
+                    recorded += claim.expectedRefund().amount() + claim.approval().deduction().amount();
+                }
+            }
+            boolean last = index == steps.size() - 1;
+            assertThat(recorded).as("단계 %d 기록 합", index).isLessThanOrEqualTo(total);
+            assertThat(ReturnRefundPolicy.outcome(order, claims)).as("단계 %d 판정", index).isEqualTo(last ? ReturnOutcome.RETURNED : ReturnOutcome.DELIVERED);
+            if (last) {
+                return recorded;
+            }
+        }
+        throw new IllegalArgumentException("단계가 없습니다");
+    }
+
     /** 순서 · 귀책 조합 시험의 주문 — 국내 무료 · 유료 · 무료(두 줄) · 해외 무료배송. */
     private static List<Order> sampleOrders() {
         ShippingFeeQuote international = new ShippingFeeQuote(krw(0), krw(5_000), true, krw(0), null, krw(100_000), 4L, ShippingScope.INTERNATIONAL, "북미",

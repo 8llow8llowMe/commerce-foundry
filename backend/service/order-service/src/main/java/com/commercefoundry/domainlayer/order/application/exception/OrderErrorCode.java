@@ -235,10 +235,12 @@ public enum OrderErrorCode {
         HttpStatus.SERVICE_UNAVAILABLE),
     /**
      * 주문 정리 (#695 PR-2) — 정리 방법을 정할 수 없다. 주문이 결제 대기 · 만료이거나, 상품 준비중 · 취소 완료인데 일부 수량만 취소됐거나, 출고 전 상태에 출고 증거(출고 · 배송 완료 시각)가 있거나,
-     * 취소 수량이 맞지 않거나(데이터 이상), 같은 주문의 다른 취소가 아직 열려 있다. 미리보기의 {@code ORDER_NOT_SETTLEABLE} · {@code OTHER_CANCELLATION_OPEN} 과 짝이다.
+     * 취소 수량이 맞지 않거나(데이터 이상), 같은 주문의 다른 취소가 아직 열려 있다. 반품(#695 PR-4)은 주문이 반품 요청 · 배송 완료 · 구매 확정 · 반품 완료 밖이거나,
+     * 배송 완료 · 구매 확정인데 다른 반품이 열려 있거나, 반품 완료인데 일부 수량만 환불됐거나, 반품 수량이 맞지 않을 때다.
+     * 미리보기의 {@code ORDER_NOT_SETTLEABLE} · {@code OTHER_CANCELLATION_OPEN} 과 짝이다.
      * 개발자 런북({@code deploy-guide.md} "결제 후 취소 정리 불가 수습 (#695)")으로 정리한다.
      */
-    CLAIM_ORDER_SETTLEMENT_NOT_DECIDABLE("ORDER_074", "이 주문은 정리 방법을 정할 수 없습니다. 같은 주문의 다른 취소가 끝났는지 확인하고, 계속되면 시스템 관리자에게 확인을 요청해 주세요.",
+    CLAIM_ORDER_SETTLEMENT_NOT_DECIDABLE("ORDER_074", "이 주문은 정리 방법을 정할 수 없습니다. 같은 주문의 다른 취소 · 반품이 끝났는지 확인하고, 계속되면 시스템 관리자에게 확인을 요청해 주세요.",
         HttpStatus.CONFLICT),
     /**
      * 주문 정리 (#695 PR-2) — 결제 기록 · 주문 금액 · 기록된 환불 합계가 맞지 않는다(결제 기록 없음 · 결제 아이디 · 통화 · 금액 불일치). 저장하지 않는다.
