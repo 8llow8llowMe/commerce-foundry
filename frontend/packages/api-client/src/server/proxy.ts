@@ -10,6 +10,8 @@ export type ProxyOptions = {
   fetch?: typeof fetch;
   /** 클라이언트 IP 를 읽을 헤더. 생략하면 `x-real-ip`, null 이면 넘기지 않는다(`resolveClientIp`) */
   clientIpHeader?: string | null;
+  /** 켜면 게이트웨이 API 요청에 들어온 Request의 취소 신호를 전달한다 */
+  forwardRequestSignal?: boolean;
 };
 
 const API_PREFIX = '/api/v1/';
@@ -81,6 +83,7 @@ export function createProxyHandler(options: ProxyOptions): (request: Request) =>
         body,
         redirect: 'manual',
         cache: 'no-store',
+        ...(options.forwardRequestSignal ? { signal: request.signal } : {}),
       });
 
     let issued: TokenPair | null = null;
