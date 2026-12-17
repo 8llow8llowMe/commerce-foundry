@@ -215,13 +215,15 @@ ID projection + limit 한 번이며 count/잠금/개인정보 로딩이 없다. 
 
 **업무 할 일 알림 수신자 (#224).** `GET /internal/v1/operator-notification-recipients?authority=FULFILLMENT_READ&afterId=0&size=100`은
 위 시스템 경보 GET 과 별개인 읽기 전용 internal API다(`OperatorNotificationRecipientInternalController`, `@Hidden`). 허용 호출자와 401 · 403 규칙은 위와 같다(`SERVICE_operations-service`만).
-`authority`는 **필수**이며 정확한 `AdminPermission` 이름이다 — 누락은 400 `AUTH_199`, 빈 값 · 공백 · 대소문자 · 접두사가 다른 이름은 400 `AUTH_198`이다.
+`authority`는 **필수**이며 업무 조회 허용 목록(`FULFILLMENT_READ` · `ORDER_READ` · `CS_READ` · `INVENTORY_READ` · `CATALOG_READ` · `REPORT_READ`)의 정확한 `AdminPermission` 이름이다 —
+누락은 400 `AUTH_199`, 빈 값 · 공백 · 대소문자 · 접두사가 다른 이름과 허용 목록 밖의 권한(`SETTLEMENT_*` · `COST_*` · `SECURITY_*` · `SETTINGS_*` · `STAFF_*` · `*_MANAGE` 등)은
+400 `AUTH_198`이며 DB 를 읽지 않는다 — 매니저 · 스태프까지 넓히는 이 GET 으로 대표 전용 범위가 새지 않게 한다.
 `afterId` · `size`의 기본값과 오류 코드(`AUTH_157` · `AUTH_158` · `AUTH_198`)는 위와 같다.
 수신 대상은 운영자 역할(`MemberRole.OPERATOR_ROLES`: ADMIN · OWNER · MANAGER · STAFF) 중 `AdminPermission.grantedTo(role)`에 그 권한이 있는 역할의 활성 계정이다 —
-예: `FULFILLMENT_READ` · `ORDER_READ`는 네 역할 모두, `REPORT_READ`는 스태프 제외, `SETTLEMENT_READ`는 대표 관리자(ADMIN · OWNER)만이다.
-그 권한을 가진 역할이 없으면 DB 를 읽지 않고 200 빈 배열이다. 질의 · 정렬 · keyset 규칙 · 응답 `{memberIds:["..."]}`(Presenter가 문자열로 변환)은 위 GET 과 같고
+예: `FULFILLMENT_READ` · `ORDER_READ` · `CS_READ` · `CATALOG_READ`는 네 역할 모두, `INVENTORY_READ` · `REPORT_READ`는 스태프 제외다.
+허용 목록 권한은 대표 관리자(ADMIN · OWNER)가 늘 가지므로 수신 역할이 비지 않는다. 질의 · 정렬 · keyset 규칙 · 응답 `{memberIds:["..."]}`(Presenter가 문자열로 변환)은 위 GET 과 같고
 같은 포트(`AdminNotificationRecipientQueryPort`)를 역할 묶음만 바꿔 재사용한다. 역할 · 계정명 · 이메일은 내리지 않는다.
-시스템 경보(DLT · 결제 아웃박스 등)는 계속 위 GET(대표 관리자만)을 쓰고, 업무 할 일 알림(운영 비서 탐지 요약)만 이 GET 으로 그 조회 권한을 가진 운영자에게 보낸다.
+시스템 경보(DLT · 결제 아웃박스 등)와 대표 전용 알림은 계속 위 대표 전용 GET(대표 관리자만)을 쓰고, 업무 할 일 알림(운영 비서 탐지 요약)만 이 GET 으로 그 조회 권한을 가진 운영자에게 보낸다.
 operations 호출 어댑터 연결은 #224 P1-2 범위다.
 
 ### 1-4a. 상담 배정 자격 조회 (auth-service, #790)

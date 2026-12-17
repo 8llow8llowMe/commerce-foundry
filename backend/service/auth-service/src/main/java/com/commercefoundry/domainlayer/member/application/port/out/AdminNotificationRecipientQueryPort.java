@@ -10,5 +10,6 @@ import java.util.Set;
  */
 public interface AdminNotificationRecipientQueryPort {
 
-    List<Long> findActiveOwnerIdsAfter(Set<MemberRole> eligibleRoles, long afterId, int size);
+    /** 역할 집합 안의 활성 운영자 아이디를 {@code afterId} 초과 숫자 오름차순으로 최대 {@code size}개 읽는다. */
+    List<Long> findActiveIdsByRolesAfter(Set<MemberRole> eligibleRoles, long afterId, int size);
 }

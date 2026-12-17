@@ -16,7 +16,7 @@ public class AdminNotificationRecipientQueryAdapter implements AdminNotification
     private final MemberRepository memberRepository;
 
     @Override
-    public List<Long> findActiveOwnerIdsAfter(Set<MemberRole> eligibleRoles, long afterId, int size) {
+    public List<Long> findActiveIdsByRolesAfter(Set<MemberRole> eligibleRoles, long afterId, int size) {
         // List + limit: count 질의 · 전체 회원/개인정보 로딩 · 운영자별 단건 조회 없이 한 번 읽는다.
         return memberRepository.findByRoleInAndDeactivatedAtIsNullAndIdGreaterThanOrderByIdAsc(eligibleRoles, afterId, PageRequest.of(0, size))
             .stream().map(MemberRepository.AdminRecipientIdView::getId).toList();
