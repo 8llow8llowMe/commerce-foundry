@@ -12,19 +12,27 @@ import java.time.ZoneOffset;
  */
 public class AdjustableClock extends Clock {
 
+    private volatile Clock base = Clock.systemUTC();
     private volatile Duration offset = Duration.ZERO;
+
+    /** 실제 시간이 흘러도 같은 시각을 반환하도록 기준 시계를 고정한다. */
+    public void freezeAt(Instant instant) {
+        base = Clock.fixed(instant, ZoneOffset.UTC);
+        offset = Duration.ZERO;
+    }
 
     public void advance(Duration amount) {
         offset = offset.plus(amount);
     }
 
     public void reset() {
+        base = Clock.systemUTC();
         offset = Duration.ZERO;
     }
 
     @Override
     public Instant instant() {
-        return Instant.now().plus(offset);
+        return base.instant().plus(offset);
     }
 
     @Override
