@@ -22,6 +22,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class ConversationMetricsAdminPresenter {
 
+    /**
+     * 요청 기간의 모든 날짜를 담는다. {@code aiResponse} · {@code recontact} 는 Facade 가 [from, to) 의 모든 날짜를 채워 넘긴다고 가정한다(스냅숏만 빠질 수 있다).
+     */
     public ConversationMetricsAdminResponse toResponse(
         LocalDate from, LocalDate to, ZoneId zone, List<ConversationDailyMetrics> snapshots, Map<LocalDate, ConversationAiUsage> aiUsage,
         Map<LocalDate, ConversationAiResponse> aiResponse, Map<LocalDate, ConversationRecontact> recontact
@@ -51,9 +54,10 @@ public class ConversationMetricsAdminPresenter {
         var status = Recontact.Status.valueOf(recontact.status().name());
         var counts = recontact.counts();
         if (counts == null) {
-            return new Recontact(status, recontact.observationDays(), null, null, null);
+            return new Recontact(status, recontact.observationDays(), null, null, null, null);
         }
-        return new Recontact(status, recontact.observationDays(), counts.eligibleTerminalCount(), counts.recontactedCount(), recontact.rate());
+        return new Recontact(status, recontact.observationDays(), counts.eligibleTerminalCount(), counts.recontactedCount(),
+            counts.excludedGuestTerminalCount(), recontact.rate());
     }
 
     private AiResponse toAiResponse(ConversationAiResponse response) {

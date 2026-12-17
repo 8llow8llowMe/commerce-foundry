@@ -692,8 +692,12 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 
 - **DDL 없음 · Vault 비밀 없음.** 기존 상담 · 비회원 세션 테이블을 조회 시점에 읽는다.
 - **설정** — `SUPPORT_METRICS_RECONTACT_ENABLED`(기본 `false`) · `SUPPORT_METRICS_RECONTACT_OBSERVATION_DAYS`(기본 `7`, 1~30 — 벗어나면 기동하지 않는다). 둘 다 compose 가 넘긴다.
-- **켜는 순서** — 어드민 FE 가 일별 지표의 `recontact` · `recontactRate` 값을 받도록 반영·배포된 **뒤에** `SUPPORT_METRICS_RECONTACT_ENABLED=true` 로 둔다.
-  지금 FE 파서는 `recontactRate` 가 `null` 이 아니면 지표 응답 전체를 거절한다. 꺼져 있으면 `recontact.status=DISABLED` 이고 저장소를 읽지 않는다.
+- **켜는 순서** — 꺼져 있으면 `recontact.status=DISABLED` 이고 저장소를 읽지 않는다. 켜기 전 아래를 순서대로 확인한다.
+  1. **FE 파서가 `recontact` · `recontactRate` 를 받도록 바뀌어 배포된 뒤에 켠다.** 먼저 켜면 지금 FE 파서는 `recontactRate` 가 `null` 이 아닌 날이 하나라도 있으면
+     **일별 지표 응답 전체를 거절**한다(비용 · AI 응답 실패 칸까지 안 보인다).
+  2. **운영 규모 데이터로 31일 조회의 `EXPLAIN ANALYZE` 또는 응답 시간을 확인한다** — 운영 복제본(또는 같은 규모 스테이징)에서 `from`~`to` 31일 · 관측이 끝난 날 최대 31개로
+     `GET /api/v1/admin/support/metrics` 를 불러 응답 시간을 재고, 느리면 재문의 후보 조회(`ConversationMetricsReadAdapter.findRecontactCandidates`)의 `EXPLAIN ANALYZE` 로 인덱스 사용을 본다.
+  3. `SUPPORT_METRICS_RECONTACT_ENABLED=true` 로 두고 재기동한다. 기본 N = 7 에서는 비회원 종료가 모두 `excludedGuestTerminalCount` 로 빠진다(회원 기준 재문의율).
 - **비용** — 켜면 지표 조회 한 번에 관측이 끝난 날마다 짧은 읽기 트랜잭션이 하나씩(최대 31개, 순차) 열린다(`support-conversation-guide.md` "어드민 일별 지표 조회").
 - **롤백** — 설정만 끄면 된다. 저장하는 값이 없다.
 

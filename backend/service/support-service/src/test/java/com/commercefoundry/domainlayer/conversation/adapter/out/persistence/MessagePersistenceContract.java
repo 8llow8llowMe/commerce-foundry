@@ -36,7 +36,6 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationFaqTurnFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMessageInternalFacade;
-import com.commercefoundry.domainlayer.conversation.application.service.ConversationRecontactObservationFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationWebFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
@@ -110,7 +109,7 @@ import org.springframework.transaction.support.TransactionTemplate;
     ConversationWebFacade.class, ConversationWebPresenter.class, FaqDecisionProcessor.class, ConversationFaqTurnFacade.class,
     KnowledgeRepositoryAdapter.class, KnowledgeMapperImpl.class, KnowledgeProcessor.class, KnowledgeSearchFacade.class,
     ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationAgentFirstResponseFacade.class,
-    ConversationDailyQualityObservationFacade.class, ConversationRecontactObservationFacade.class, ConversationRecontactObservationProcessor.class,
+    ConversationDailyQualityObservationFacade.class, ConversationRecontactObservationProcessor.class,
     MessagePersistenceContract.Config.class})
 abstract class MessagePersistenceContract {
     protected static final String KEY = "12345678-1234-1234-1234-123456789abc";

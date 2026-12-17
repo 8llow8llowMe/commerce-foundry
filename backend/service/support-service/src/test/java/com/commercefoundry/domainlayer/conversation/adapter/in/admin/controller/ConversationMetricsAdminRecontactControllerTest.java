@@ -120,20 +120,20 @@ class ConversationMetricsAdminRecontactControllerTest {
         body.extractingPath("$.dataBody.days[*].recontact.status").asArray()
             .containsExactly("OBSERVED", "NO_ELIGIBLE_TERMINALS", "OBSERVING", "OBSERVING");
         body.extractingPath("$.dataBody.days[0].recontact").asMap()
-            .containsOnlyKeys("status", "observationDays", "eligibleTerminalCount", "recontactedCount", "rate")
+            .containsOnlyKeys("status", "observationDays", "eligibleTerminalCount", "recontactedCount", "excludedGuestTerminalCount", "rate")
             .containsEntry("observationDays", 1).containsEntry("eligibleTerminalCount", 3).containsEntry("recontactedCount", 1)
-            .containsEntry("rate", 0.3333);
+            .containsEntry("excludedGuestTerminalCount", 1).containsEntry("rate", 0.3333);
         body.extractingPath("$.dataBody.days[0]").asMap()
             .containsEntry("asOf", null).containsEntry("receivedCount", null).containsEntry("recontactRate", 0.3333)
             .containsEntry("automaticResolutionRate", null);
         body.extractingPath("$.dataBody.days[1].recontact").asMap()
             .containsEntry("observationDays", 1).containsEntry("eligibleTerminalCount", 0).containsEntry("recontactedCount", 0)
-            .containsEntry("rate", null);
+            .containsEntry("excludedGuestTerminalCount", 0).containsEntry("rate", null);
         body.extractingPath("$.dataBody.days[1]").asMap()
             .containsEntry("receivedCount", 2).containsEntry("recontactRate", null);
         body.extractingPath("$.dataBody.days[2].recontact").asMap()
             .containsEntry("observationDays", 1).containsEntry("eligibleTerminalCount", null).containsEntry("recontactedCount", null)
-            .containsEntry("rate", null);
+            .containsEntry("excludedGuestTerminalCount", null).containsEntry("rate", null);
         body.extractingPath("$.dataBody.days[*].recontactRate").asArray().containsExactly(0.3333, null, null, null);
         verify(sourceMetrics).findRecontactCandidates(FIRST_DAY_START, SECOND_DAY_START, AS_OF, AS_OF.minus(Duration.ofDays(1)), WINDOW_SECONDS, 0, 500);
         verify(sourceMetrics).findRecontactCandidates(SECOND_DAY_START, THIRD_DAY_START, AS_OF, AS_OF.minus(Duration.ofDays(1)), WINDOW_SECONDS, 0, 500);

@@ -93,6 +93,11 @@ public record ConversationMetricsAdminResponse(
         @Schema(description = "분자. 분모 중 종료 후 관측 창 안에 같은 고객이 새 대화를 접수한 원 대화 수", nullable = true)
         Long recontactedCount,
 
+        @Schema(description = "그 날 관측이 끝난 최초 종료 중 비회원이라 관측 창을 덮지 못해(세션 만료 · 폐기가 창 끝보다 이르거나 세션 기록 없음) 분모에서 뺀 수. "
+            + "비회원 세션은 발급 후 7일에 만료하므로 observationDays ≥ 7 이면 비회원은 모두 분모에서 빠진다(회원 기준 재문의율). "
+            + "NO_ELIGIBLE_TERMINALS · OBSERVED 에서만 값이고 DISABLED · OBSERVING 이면 null", example = "0", nullable = true)
+        Long excludedGuestTerminalCount,
+
         @Schema(description = "0~1 비율, 소수 넷째 자리 반올림. OBSERVED 밖에서는 null", nullable = true)
         BigDecimal rate
     ) {
