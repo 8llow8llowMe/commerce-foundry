@@ -108,3 +108,27 @@
 합성 PostgreSQL은 접수 트랜잭션의 커밋 전 Job/outbox 비가시성, 동시 유니크 충돌 후 분리된 재호출, 정상 접수 실행 신호 1건을 검증한다.
 완료 알림 링크, 종료 후 동일 키, 질문 쿼터와 보관 정책은 공개 접수 전 별도 확정이 필요하다.
 배포 롤백 중에도 공용 임대 만료 처리는 기존 질문 행을 재예약할 수 있으므로, 이미 대기·실행 중인 질문과 실행 신호의 처리 순서를 함께 정해야 한다.
+
+## 탐지 결과 저장 (P1-2, 미연결)
+
+업무 할 일 탐지(첫 종류 `OVERDUE_FULFILLMENT` — 결제 승인 뒤 오래 출고되지 않은 주문)의 저장 기반이다. **아직 아무 실행 경로도 부르지 않는다** — 스캔 스케줄러 ·
+원천 조회 · 알림 발송 연결은 P1-3 이다. 기능 플래그가 없고 기존 동작은 바뀌지 않는다. 운영 DDL 은 [deploy-guide.md](deploy-guide.md) "운영 비서 탐지 결과 테이블".
+
+| 테이블 | 한 행의 뜻 | 핵심 열 |
+|--------|------------|---------|
+| `operations.assistant_finding` | 종류 · 원천 아이디(`uk_assistant_finding_type_source_id`)마다 한 행 | `status`(OPEN · RESOLVED · EXPIRED), `stage` · `severity`, `alerted_stage`, `observed_count`, `occurred_at`(원천 기준 시각), `first_detected_at` · `last_seen_at` · `resolved_at`, `@Version` |
+| `operations.assistant_finding_scan` | 종류마다 한 행 | `last_scan_at`(마지막 반영 관측 시작), `last_complete_scan_at`, `incomplete_reason`, `last_alert_at`, `@Version` |
+
+- 저장 경계는 `AssistantFindingStateProcessor` 이고 세 메서드 모두 호출자 트랜잭션에 합류한다(MANDATORY). 먼저 그 종류의 스캔 행을 **NOWAIT 비관 락**으로 잡는다 —
+  겹친 스캔은 기다리지 않고 바로 실패해 롤백된다. 첫 스캔의 동시 INSERT 는 PK 충돌로 한쪽만 커밋한다(upsert · 재조회 없음).
+- `record(관측)` — 관측 시작이 로컬 시각보다 미래이거나 마지막 반영보다 늦지 않으면 아무것도 쓰지 않고 거절을 돌려준다. 본 원천은 OPEN 으로 upsert 하고
+  (`stage` · `severity` · `occurred_at` · `last_seen_at` · `observed_count` 갱신), 닫혀 있던 원천이 다시 보이면 같은 행을 **새 회차**로 연다(`alerted_stage` · 횟수 초기화).
+  보이지 않은 OPEN 중 기준 시각이 조회 창 시작보다 이른 것은 더 관측할 수 없어 `EXPIRED`, **완전 스캔**이면 창 안의 나머지를 `RESOLVED` 로 닫는다.
+  잘린 스캔(쪽 수 상한 등, 사유 코드 `[A-Z][A-Z0-9_]{0,31}`)은 보이지 않은 결과를 그대로 둔다. 한 스캔의 원천은 5,000건 이하다.
+- 알림 대상은 OPEN 이고 `alerted_stage` 가 null 이거나 지금 `stage` 보다 낮은 결과다 — 같은 단계는 다시 알리지 않고 단계가 오르면 다시 알린다.
+  `markAlerted(종류, 대상)` 는 같은 트랜잭션의 `record` 가 돌려준 대상(저장 뒤 버전)에만 `alerted_stage = stage` 를 표시하고 스캔 행에 `last_alert_at` 을 남긴다.
+  버전이 다르면 낙관적 락 실패로 상태 반영 · 알림 저장까지 모두 롤백된다.
+- `recordSourceFailure(종류, 관측 시작, 사유)` — 원천을 읽지 못한 스캔은 결과 행을 건드리지 않고 스캔 행의 관측 시각 · 사유만 남긴다.
+- 시각은 주입한 `Clock` 을 마이크로초로 잘라 쓴다(저장 열 정밀도). `type` 열에는 CHECK 가 없어 종류를 더해도 DDL 이 필요 없다.
+  로그에는 종류 · 건수 · 고정 사유만 남기고 원천 아이디(주문 아이디)를 넣지 않는다.
+- 알림은 notification 컨텍스트의 수신자별 요약 알림으로 보낸다([anomaly-notifications.md](anomaly-notifications.md) "운영자 권한별 수신자 · 수신자별 요약 알림").

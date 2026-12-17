@@ -963,6 +963,16 @@ operations 서비스 토큰 허용)를 배포한다 — 없으면 주기마다 4
 `give-up-after`(기본 3일)는 `interval × (max-count + 1)` 이상이어야 기동한다(꺼져 있어도 본다). 이관 요청 뒤 이 시간이 지난 대기 대화는 더 알리지 않으므로 방치 대화는 어드민이 종료한다.
 롤백은 `OPERATIONS_CS_HANDOFF_REMINDER_ENABLED=false` 재기동이다. 스케줄러 · 전용 스레드가 사라지고 이미 남긴 알림 · 억제 행은 그대로 두어도 무해하다.
 
+### 운영 비서 탐지 결과 테이블 (#224 P1-2)
+
+새 operations 배포 **전에** `service/operations-service/src/test/resources/ddl/operations-assistant-finding.sql` 을 UTF-8로 `psql -v ON_ERROR_STOP=1 -f` 실행한다
+(`ddl-auto=none`, dev 는 `update` 가 만든다). 먼저 스크립트의 preflight 조회가 0행인지 본다. 스크립트는 단일 `begin` / `commit` · `lock_timeout 5s` 이며
+신규 `operations.assistant_finding`(PK `id`, 유니크 `uk_assistant_finding_type_source_id`, 인덱스 `idx_assistant_finding_status_type_last_seen_at`, CHECK 4개 + enum CHECK 2개)과
+`operations.assistant_finding_scan`(PK `type`, CHECK 1개)의 `create table` · 인덱스 · 주석만 만든다 — 기존 테이블 · 행은 건드리지 않는다. 정본은
+`AssistantFindingEntity` · `AssistantFindingScanEntity` 와 스냅숏 `ddl/operations-schema.sql` 이다. `type` 열에는 CHECK 가 없어 탐지 종류를 더해도 DDL 이 필요 없다.
+P1-2 에는 두 테이블을 쓰는 실행 경로가 없다(탐지 스캔 연결은 P1-3) — 기능 플래그 · 새 Vault 비밀 · FE 계약 변경은 없다. 롤백은 이전 이미지이며 테이블은 남겨도 무해하다.
+P1-3 이 쓰는 auth `GET /internal/v1/operator-notification-recipients` 는 auth 배포가 먼저다. 규칙은 [operations-assistant.md](operations-assistant.md) "탐지 결과 저장".
+
 ### SKU 재주문 설정 테이블 (#229 ② R1)
 
 product 스키마 스냅숏(`ddl/product-schema.sql`)에서 신규 `product.sku_reorder_setting`(PK `sku_id`, CHECK 4개, 보조 인덱스 없음)의 `create table` · 제약 · 주석만

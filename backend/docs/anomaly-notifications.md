@@ -281,3 +281,25 @@ order 가 기준 횟수(`order.claim-refund-recording-alert.threshold`, 기본 3
 - 실패: 수집 실패 · 비정상/오래된/같거나 이전/미래 관측 · 시계 역행은 상태를 보존하고 WARN(`Refund recording observation ...`)만 남긴다. 정상 · 해소로 추정하지 않는다.
   해소는 기준 이상 연속 실패 클레임이 없다는 뜻뿐이며 주문 반영 완료를 증명하지 않는다.
 - 배포: `deploy-guide.md` "환불 기록 연속 실패 이상 알림 활성화 (#727 PR-B)". 원천 CHECK 확장 운영 DDL 이 필요하다. FE 응답 스키마 변경은 없다.
+
+## 운영자 권한별 수신자 · 수신자별 요약 알림 (#224 P1-2, 미연결)
+
+운영 비서 업무 할 일 알림(첫 종류: 출고 지연 주문)의 notification 쪽 기반이다. **아직 아무 실행 경로도 부르지 않는다** — 탐지 스캔 · 알림 발송 연결은 #224 P1-3 이다.
+기능 플래그 · 새 알림 종류 · DB CHECK 변경 · 새 Vault 비밀 · FE 응답 스키마 변경은 없다. 위의 시스템 경보(대표 관리자 전원, `NotificationRecipientPort`)와 수신자 범위가 다르다.
+
+- 수신자: `OperatorNotificationRecipientProcessor.findRecipients(AdminPermission)` — DB 트랜잭션 안에서 부르면 실패한다(NEVER). auth
+  `GET /internal/v1/operator-notification-recipients?authority=&afterId=&size=100`(서비스 토큰, 응답 `{memberIds:[String]}`) 을 `afterId=0` 부터 마지막 아이디로 keyset 순회해
+  그 권한을 가진 **활성 운영자 전원**(ADMIN · OWNER · MANAGER · STAFF)을 읽는다. 보내는 권한은 auth 허용 목록
+  `FULFILLMENT_READ` · `ORDER_READ` · `CS_READ` · `INVENTORY_READ` · `CATALOG_READ` · `REPORT_READ`(`OperatorNotificationRecipientQueryPort.SUPPORTED_AUTHORITIES`)
+  안이어야 하고, 밖이면 호출 없이 `IllegalArgumentException` 이다(auth 는 400 으로 거절한다).
+  누적 1,000명이 상한이라 1,000명이면 끝 확인 빈 페이지까지 최대 11번 부르고, 넘으면 절삭하지 않고 실패다. 그 권한의 운영자가 없으면 빈 목록이다.
+  페이지마다 성공 봉투 · 100개 이하 · 정규형 양의 long 문자열 · 커서보다 큰 엄격한 오름차순만 받는다. 전송 오류 · 시간 초과 · 열린 `auth-service` 서킷 · 비정상 페이지 ·
+  상한 초과는 모두 원인 · 원격 본문 없이 `NOTIFICATION_050`(`RECIPIENTS_UNAVAILABLE`) 하나이고, 앞서 읽은 페이지로 일부만 돌려주지 않는다.
+  페이지 조회는 auth DB 전체를 묶은 스냅숏이 아니다.
+- 저장: `OperatorSummaryNotificationProcessor.fanOut(수신자, 종류, 심각도, 제목, 링크, 출처 종류)` — 호출자 트랜잭션에 합류한다(MANDATORY).
+  양수 · 중복 없는 수신자 1~1,000명(비면 거절 — 받을 사람이 없으면 부르지 않는다)과 기존 알림 종류(예: `ANOMALY`)를 받는다.
+  수신자마다 새 Snowflake 아이디를 알림 아이디이자 `sourceId` 로 써서(위 결제 이상 알림과 같은 방식) 전역 유니크 `(source_type, source_id, kind)` 를 수신자끼리 다투지 않고,
+  운영자별 읽음은 알림 행이 따로 갖는다. 모든 입력을 검증한 뒤 기존 `NotificationBatchInsertPort` 로 한 번에 저장한다(1,000건 < 배치 상한 5,000).
+  제목 · 링크에는 건수 · 화면 경로만 둔다 — 주문번호 · 고객 정보 · 금액을 넣지 않는다.
+- 커밋 뒤 SSE 전달은 부른 쪽(P1-3 스캔 Facade) 몫이다. 반환 목록은 외부 트랜잭션이 있을 때 커밋 증거가 아니다.
+- 탐지 결과 상태 · 알림 억제는 [operations-assistant.md](operations-assistant.md) "탐지 결과 저장".

@@ -1,0 +1,334 @@
+package com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence;
+
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.entity.AssistantFindingEntity;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingRepository;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingScanRepository;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingRepositoryPort;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding.Severity;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingScan;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.OptimisticLockException;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.function.Supplier;
+import java.util.stream.LongStream;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
+import org.springframework.boot.jdbc.autoconfigure.JdbcTemplateAutoConfiguration;
+import org.springframework.boot.persistence.autoconfigure.EntityScan;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
+import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
+import org.springframework.orm.jpa.SharedEntityManagerCreator;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/** H2 와 PostgreSQL 이 같은 실제 저장 경계(Processor → Adapter → Entity)의 기능 · 원자성 계약을 실행한다 (#224 P1-2). */
+abstract class AssistantFindingPersistenceContract {
+    static final Instant NOW = Instant.parse("2026-12-17T03:00:00Z");
+    static final Duration THRESHOLD = Duration.ofHours(48);
+    static final Duration LOOKBACK = Duration.ofDays(31);
+
+    @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactionManager;
+    @Autowired AssistantFindingRepositoryPort port;
+    @Autowired AssistantFindingStateProcessor processor;
+    @Autowired SampleClock clock;
+
+    @BeforeEach
+    void clear() {
+        jdbc.update("delete from operations.assistant_finding");
+        jdbc.update("delete from operations.assistant_finding_scan");
+        clock.now = NOW;
+    }
+
+    TransactionTemplate transaction() {
+        return new TransactionTemplate(transactionManager);
+    }
+
+    <T> T inTransaction(Supplier<T> work) {
+        return transaction().execute(status -> work.get());
+    }
+
+    static AssistantFindingObservation.Item item(long orderId, long hoursAgo, int stage) {
+        return new AssistantFindingObservation.Item(orderId, NOW.minus(Duration.ofHours(hoursAgo)), stage, stage > 1 ? Severity.CRITICAL : Severity.WARNING);
+    }
+
+    /** 지금 시각에서 시작한 스캔. 창은 [관측 − 기준 − 조회 기간, 관측 − 기준). */
+    AssistantFindingObservation scan(boolean complete, AssistantFindingObservation.Item... items) {
+        var end = clock.now.minus(THRESHOLD);
+        var start = end.minus(LOOKBACK);
+        return complete
+            ? AssistantFindingObservation.complete(OVERDUE_FULFILLMENT, clock.now, start, end, Arrays.asList(items))
+            : AssistantFindingObservation.incomplete(OVERDUE_FULFILLMENT, clock.now, start, end, Arrays.asList(items), "MAX_PAGES");
+    }
+
+    AssistantFindingRecordResult record(AssistantFindingObservation observation) {
+        return inTransaction(() -> processor.record(observation));
+    }
+
+    AssistantFindingRecordResult next(Duration after, boolean complete, AssistantFindingObservation.Item... items) {
+        clock.now = clock.now.plus(after);
+        return record(scan(complete, items));
+    }
+
+    List<Map<String, Object>> findingRows() {
+        return jdbc.queryForList("select * from operations.assistant_finding order by source_id");
+    }
+
+    Map<Long, String> statusBySource() {
+        var result = new TreeMap<Long, String>();
+        jdbc.queryForList("select source_id, status from operations.assistant_finding").forEach(row ->
+            result.put(((Number) row.get("source_id")).longValue(), (String) row.get("status")));
+        return result;
+    }
+
+    Map<String, Object> scanRow() {
+        return jdbc.queryForMap("select * from operations.assistant_finding_scan where type = 'OVERDUE_FULFILLMENT'");
+    }
+
+    @Test
+    void firstScanInsertsOpenFindingsAndTheScanRowInOneTransaction() {
+        var result = record(scan(true, item(7L, 49, 1), item(8L, 80, 2)));
+
+        assertThat(result.opened()).isEqualTo(2);
+        assertThat(result.pendingAlerts()).extracting(AssistantFinding::sourceId).containsExactlyInAnyOrder(7L, 8L);
+        assertThat(result.pendingAlerts()).allSatisfy(finding -> assertThat(finding.version()).isZero());
+        var rows = findingRows();
+        assertThat(rows).hasSize(2);
+        assertThat(rows).allSatisfy(row -> {
+            assertThat(row.get("type")).isEqualTo("OVERDUE_FULFILLMENT");
+            assertThat(row.get("status")).isEqualTo("OPEN");
+            assertThat(row.get("alerted_stage")).isNull();
+            assertThat(((Number) row.get("observed_count")).intValue()).isEqualTo(1);
+            assertThat(row.get("resolved_at")).isNull();
+            assertThat(row.get("created_at")).isNotNull();
+        });
+        assertThat(((Number) rows.get(1).get("stage")).intValue()).isEqualTo(2);
+        assertThat(rows.get(1).get("severity")).isEqualTo("CRITICAL");
+        var scan = scanRow();
+        assertThat(scan.get("incomplete_reason")).isNull();
+        assertThat(scan.get("last_alert_at")).isNull();
+        assertThat(inTransaction(() -> port.findScanLocked(OVERDUE_FULFILLMENT)).orElseThrow())
+            .isEqualTo(new AssistantFindingScan(OVERDUE_FULFILLMENT, NOW, NOW, null, null, 0L));
+    }
+
+    @Test
+    void alertedFindingsStayQuietUntilTheirStageRises() {
+        var first = record(scan(true, item(7L, 49, 1), item(8L, 60, 1)));
+        var marked = inTransaction(() -> processor.markAlerted(OVERDUE_FULFILLMENT, first.pendingAlerts()));
+        assertThat(marked.lastAlertAt()).isEqualTo(NOW);
+
+        var quiet = next(Duration.ofMinutes(10), true, item(7L, 49, 1), item(8L, 60, 1));
+        assertThat(quiet.updated()).isEqualTo(2);
+        assertThat(quiet.pendingAlerts()).isEmpty();
+
+        var raised = next(Duration.ofMinutes(10), true, item(7L, 49, 1), item(8L, 60, 2));
+        assertThat(raised.pendingAlerts()).extracting(AssistantFinding::sourceId).containsExactly(8L);
+        var rows = findingRows();
+        assertThat(rows).extracting(row -> ((Number) row.get("alerted_stage")).intValue()).containsExactly(1, 1);
+        assertThat(rows).extracting(row -> ((Number) row.get("observed_count")).intValue()).containsExactly(3, 3);
+        assertThat(((Number) scanRow().get("version")).longValue()).isEqualTo(3L);
+    }
+
+    @Test
+    void completeScanResolvesTruncatedScanKeepsAndAnythingBeforeTheWindowExpires() {
+        record(scan(true, item(7L, 49, 1), item(8L, 60, 1), item(9L, 70, 1)));
+
+        var truncated = next(Duration.ofMinutes(10), false, item(7L, 49, 1));
+        assertThat(truncated.resolved()).isZero();
+        assertThat(statusBySource()).isEqualTo(Map.of(7L, "OPEN", 8L, "OPEN", 9L, "OPEN"));
+        assertThat(scanRow().get("incomplete_reason")).isEqualTo("MAX_PAGES");
+
+        var complete = next(Duration.ofMinutes(10), true, item(7L, 49, 1));
+        assertThat(complete.resolved()).isEqualTo(2);
+        assertThat(statusBySource()).containsEntry(8L, "RESOLVED").containsEntry(9L, "RESOLVED").containsEntry(7L, "OPEN");
+        assertThat(scanRow().get("incomplete_reason")).isNull();
+
+        // 창 시작이 7 의 기준 시각을 지나가면 잘린 스캔이어도 만료로 닫는다 — 더는 관측할 수 없다.
+        var expired = next(LOOKBACK, false);
+        assertThat(expired.expired()).isEqualTo(1);
+        var row = findingRows().getFirst();
+        assertThat(row.get("status")).isEqualTo("EXPIRED");
+        assertThat(row.get("resolved_at")).isNotNull();
+    }
+
+    @Test
+    void reappearanceReopensTheSameRowAsANewEpisode() {
+        var first = record(scan(true, item(7L, 49, 1)));
+        inTransaction(() -> processor.markAlerted(OVERDUE_FULFILLMENT, first.pendingAlerts()));
+        next(Duration.ofMinutes(10), true);
+        assertThat(statusBySource()).containsEntry(7L, "RESOLVED");
+
+        var again = next(Duration.ofMinutes(10), true, item(7L, 49, 1));
+
+        assertThat(again.reopened()).isEqualTo(1);
+        assertThat(again.pendingAlerts()).extracting(AssistantFinding::id).containsExactly(first.pendingAlerts().getFirst().id());
+        var row = findingRows().getFirst();
+        assertThat(row.get("status")).isEqualTo("OPEN");
+        assertThat(row.get("alerted_stage")).isNull();
+        assertThat(row.get("resolved_at")).isNull();
+        assertThat(((Number) row.get("observed_count")).intValue()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from operations.assistant_finding", Long.class)).isOne();
+    }
+
+    @Test
+    void staleAlertListRollsBackTheWholeTransaction() {
+        var first = record(scan(true, item(7L, 49, 1)));
+        next(Duration.ofMinutes(10), true, item(7L, 49, 2));
+        var before = findingRows();
+        var scanBefore = scanRow();
+
+        // 다른 스캔이 버전을 올린 뒤의 오래된 알림 대기 목록 — 표시하지 않고 스캔 행의 알림 시각까지 롤백한다.
+        // 이 slice 의 저장소는 예외 변환 없이 만든다 — 운영 저장소 프록시는 같은 실패를 ObjectOptimisticLockingFailureException 으로 바꾼다.
+        assertThatThrownBy(() -> inTransaction(() -> processor.markAlerted(OVERDUE_FULFILLMENT, first.pendingAlerts())))
+            .isInstanceOfAny(ObjectOptimisticLockingFailureException.class, OptimisticLockException.class);
+
+        assertThat(findingRows()).isEqualTo(before);
+        assertThat(scanRow()).isEqualTo(scanBefore);
+    }
+
+    @Test
+    void staleOrFutureObservationWritesNothing() {
+        record(scan(true, item(7L, 49, 1)));
+        var before = findingRows();
+        var scanBefore = scanRow();
+
+        var stale = record(scan(true));
+        clock.now = NOW.plusSeconds(30);
+        var future = record(AssistantFindingObservation.complete(OVERDUE_FULFILLMENT, NOW.plusSeconds(60), NOW.minus(LOOKBACK), NOW, List.of()));
+
+        assertThat(stale.rejection()).isEqualTo(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION);
+        assertThat(future.rejection()).isEqualTo(AssistantFindingRecordResult.Rejection.FUTURE_OBSERVATION);
+        assertThat(findingRows()).isEqualTo(before);
+        assertThat(scanRow()).isEqualTo(scanBefore);
+    }
+
+    @Test
+    void sourceFailureOnlyTouchesTheScanRow() {
+        record(scan(true, item(7L, 49, 1)));
+        var before = findingRows();
+        clock.now = NOW.plusSeconds(60);
+
+        assertThat(inTransaction(() -> processor.recordSourceFailure(OVERDUE_FULFILLMENT, clock.now, "SOURCE_UNAVAILABLE"))).isTrue();
+
+        assertThat(findingRows()).isEqualTo(before);
+        var scan = inTransaction(() -> port.findScanLocked(OVERDUE_FULFILLMENT)).orElseThrow();
+        assertThat(scan.incompleteReason()).isEqualTo("SOURCE_UNAVAILABLE");
+        assertThat(scan.lastScanAt()).isEqualTo(NOW.plusSeconds(60));
+        assertThat(scan.lastCompleteScanAt()).isEqualTo(NOW);
+    }
+
+    @Test
+    void moreThanOneChunkOfFindingsIsLoadedAndSavedInBulk() {
+        var items = LongStream.rangeClosed(1, AssistantFindingRepositoryAdapter.CHUNK + 1).mapToObj(id -> item(id, 49, 1))
+            .toArray(AssistantFindingObservation.Item[]::new);
+        assertThat(record(scan(true, items)).opened()).isEqualTo(AssistantFindingRepositoryAdapter.CHUNK + 1);
+
+        assertThat(next(Duration.ofMinutes(10), true).resolved()).isEqualTo(AssistantFindingRepositoryAdapter.CHUNK + 1);
+        var reopened = next(Duration.ofMinutes(10), true, items);
+
+        assertThat(reopened.reopened()).isEqualTo(AssistantFindingRepositoryAdapter.CHUNK + 1);
+        assertThat(jdbc.queryForObject("select count(*) from operations.assistant_finding where status = 'OPEN'", Long.class))
+            .isEqualTo(AssistantFindingRepositoryAdapter.CHUNK + 1L);
+    }
+
+    @Test
+    void scanUpdateRequiresTheLockTakenInTheSameTransaction() {
+        record(scan(true));
+        var scan = inTransaction(() -> port.findScanLocked(OVERDUE_FULFILLMENT)).orElseThrow();
+
+        assertThatThrownBy(() -> inTransaction(() -> port.updateScanLocked(scan.alerted(NOW))))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> inTransaction(() -> port.insertScan(scan)))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void storageBoundaryRequiresTheCallersTransaction() {
+        assertThatThrownBy(() -> processor.record(scan(true))).isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> processor.markAlerted(OVERDUE_FULFILLMENT, List.of())).isInstanceOf(IllegalTransactionStateException.class);
+        assertThatThrownBy(() -> port.findOpen(OVERDUE_FULFILLMENT)).isInstanceOf(IllegalTransactionStateException.class);
+        assertThat(findingRows()).isEmpty();
+    }
+
+    /** 운영 비서 탐지 결과 저장 경계 JPA slice. 스케줄러 · Feign · 애플리케이션 component scan 없음. */
+    @TestConfiguration(proxyBeanMethods = false)
+    @ImportAutoConfiguration({DataSourceAutoConfiguration.class, HibernateJpaAutoConfiguration.class,
+        JdbcTemplateAutoConfiguration.class, TransactionAutoConfiguration.class})
+    @EnableJpaAuditing
+    @EnableTransactionManagement
+    @EntityScan(basePackageClasses = AssistantFindingEntity.class)
+    @Import({AssistantFindingRepositoryAdapter.class, AssistantFindingStateProcessor.class})
+    static class Config {
+        @Bean
+        AssistantFindingRepository assistantFindings(EntityManagerFactory factory) {
+            return repositories(factory).getRepository(AssistantFindingRepository.class);
+        }
+
+        @Bean
+        AssistantFindingScanRepository assistantFindingScans(EntityManagerFactory factory) {
+            return repositories(factory).getRepository(AssistantFindingScanRepository.class);
+        }
+
+        @Bean
+        SnowflakeIdGenerator assistantFindingIds() {
+            return new SnowflakeIdGenerator(3, 11);
+        }
+
+        @Bean
+        SampleClock assistantFindingClock() {
+            return new SampleClock();
+        }
+
+        private static JpaRepositoryFactory repositories(EntityManagerFactory factory) {
+            return new JpaRepositoryFactory(SharedEntityManagerCreator.createSharedEntityManager(factory));
+        }
+    }
+
+    static final class SampleClock extends Clock {
+        volatile Instant now = NOW;
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return Clock.fixed(now, zone);
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+}
