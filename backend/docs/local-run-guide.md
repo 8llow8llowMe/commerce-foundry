@@ -131,6 +131,9 @@ docker compose -f docker-compose-local.yml down -v        # 데이터까지 삭�
   - CI 의 `product-service` 테스트만 JVM fork 2개로 실행한다. 그 외 모듈과 로컬은 기본값인 fork 1개를 쓴다. 테스트 결과는 기존처럼 모듈별 실행 건수로 확인한다.
   - 그룹 결과는 `check` job 이 모은다.
   - Gradle 홈(의존성 · wrapper)은 캐시하지만 빌드 캐시(`caches/build-cache-1`)는 담지 않는다. 캐시는 develop push 실행만 쓰고 PR은 읽기만 한다.
+    캐시는 matrix 의 `cache_group`(그룹 이름, `operations-*` 두 job 은 `rest`)으로 찾는다(#1758). setup-gradle 의 기본 키는 matrix 값 전체의
+    해시라 PR 이 모듈 일부만 고르면 develop 캐시와 해시가 달라 다른 그룹의 캐시를 복원했고, 없는 라이브러리를 Maven Central 에서 받다 429 로 실패했다.
+    PR 로그의 `Restore Gradle state from cache` 에서 요청 키와 적중 키의 `[...]` 가 같은 그룹 이름인지 본다.
   - 설정 캐시는 GitHub Actions secret `GRADLE_ENCRYPTION_KEY`가 있는 실행에서 켠다. 저장소 관리자가 base64 AES 키를 등록하면
     [setup-gradle v4](https://github.com/gradle/actions/blob/v4/docs/setup-gradle.md#saving-configuration-cache-data)가 설정 캐시를 암호화해 저장·복원한다.
     키가 없는 실행과 외부 포크 PR은 기본 빌드 경로를 사용한다.

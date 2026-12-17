@@ -354,9 +354,15 @@ def build_matrix(modules, selected=None, split_operations=False):
     groups = [(REST_GROUP, rest)] + list(GROUPS.items())
     if selected is not None:
         groups = [(group, [module for module in members if module in selected]) for group, members in groups]
+    # cache_group: 이 job 이 복원 · 저장할 Gradle 홈 캐시의 이름(#1758). backend-ci.yml 이 setup-gradle 캐시 키의 job instance 로 넘긴다.
+    # 기본 키는 matrix 값 전체의 해시라, PR 이 모듈 일부만 고르면 develop 이 저장한 같은 그룹의 캐시를 찾지 못하고
+    # 마지막에 저장된 다른 그룹의 캐시를 복원했다(없는 라이브러리를 Maven Central 에서 새로 받다가 429).
+    # 그룹 이름은 모듈 선택과 무관하게 같으므로 develop 과 PR 이 같은 캐시를 쓴다. operations-* 두 job 은 PR 에만 있고
+    # develop 에서는 operations-service 가 rest 에 들어 있으므로 rest 캐시를 읽는다.
     entries = [
         {
             'group': group,
+            'cache_group': group,
             'modules': ' '.join(members),
             'tasks': ' '.join(':%s:check' % module.replace('/', ':') for module in members),
         }
@@ -366,12 +372,14 @@ def build_matrix(modules, selected=None, split_operations=False):
         entries.extend([
             {
                 'group': 'operations-notification-aiusage',
+                'cache_group': REST_GROUP,
                 'modules': OPERATIONS_MODULE,
                 'tasks': ':service:operations-service:test',
                 'operations_partition': 'notification-aiusage',
             },
             {
                 'group': 'operations-remaining',
+                'cache_group': REST_GROUP,
                 'modules': OPERATIONS_MODULE,
                 'tasks': ':service:operations-service:check',
                 'operations_partition': 'remaining',

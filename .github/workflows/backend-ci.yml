@@ -106,6 +106,15 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    # Gradle 홈 캐시를 matrix 해시가 아니라 그룹 이름(cache_group)으로 찾게 한다(#1758). setup-gradle 의 기본 키는
+    # 워크플로 이름과 matrix 값 전체의 해시라, PR 이 모듈 일부만 고르면 develop 이 저장한 같은 그룹의 캐시와 해시가 달라
+    # 마지막에 저장된 다른 그룹의 캐시를 복원했다. 이 변수가 있으면 그 해시 자리를 이 값으로 바꾼다 — 키는
+    # `gradle-home-v1|Linux-X64|test[<cache_group>]-<sha>`. 저장(post 단계)도 같은 job env 를 읽는다.
+    # 공식 문서에는 없고 setup-gradle 소스(gradle/actions v4 `sources/src/caching/cache-key.ts` 의
+    # CACHE_KEY_JOB_INSTANCE_VAR)에서 확인한 변수다. **액션 버전을 올리면 이 변수가 그대로인지 소스에서 다시 확인한다.**
+    # 키에서 워크플로 이름이 빠지므로 다른 workflow 가 job id `test` 로 setup-gradle 을 쓰면 캐시가 섞인다 — 그때는 값에 접두어를 붙인다.
+    env:
+      GRADLE_BUILD_ACTION_CACHE_KEY_JOB_INSTANCE: ${{ matrix.cache_group }}
     steps:
       - uses: actions/checkout@v4
 
