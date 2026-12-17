@@ -5,6 +5,10 @@ export {
   createAnalyticsEventHandler,
   type AnalyticsEventHandlerOptions,
 } from './analytics-event';
+export {
+  createAnonymousGetProxyHandler,
+  type AnonymousGetProxyOptions,
+} from './anonymous-get-proxy';
 export { clientIpHeaderFromEnv, DEFAULT_CLIENT_IP_HEADER, resolveClientIp } from './client-ip';
 export { readCookie, readRefreshCookie, serializeCookie, type AuthCookieConfig } from './cookies';
 export { createEventStreamProxyHandler, type EventStreamProxyOptions } from './event-stream-proxy';
