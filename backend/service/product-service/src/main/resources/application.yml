@@ -165,7 +165,7 @@ product-draft:
   generation-slot-ttl: 30m
 
 page-document:
-  # 스키마 2(이미지 블록) 저장·게시·복원. 대체 텍스트 결정 · 어드민/스토어프론트 읽기 · 운영 DDL 뒤 별도 PR 로 연다 (#75)
+  # 스키마 2(이미지 블록) 저장·게시·복원. 어드민/스토어프론트 읽기 · 운영 DDL 뒤 별도 PR 로 연다 (#75)
   schema-v2-write-enabled: false
 
 # 기준통화 가격행 backfill 기동 실행 (#20 PR-2a, usd-pricing-guide.md §1 B1c-C). OFF · DRY_RUN · APPLY.

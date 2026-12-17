@@ -27,6 +27,9 @@ public final class PageDraft {
     private static final int SCHEMA_V1 = 1;
     private static final int SCHEMA_V2 = 2;
     private static final String[] LAYOUT_FIELDS = {"type", "desktopSpan", "mobileSpan"};
+    /** 의미 있는 이미지의 대체 텍스트 언어. 국문 · 영문 둘 다 필수이고 다른 언어 키는 받지 않는다 (2026-12-16 결정) */
+    private static final String[] ALT_LOCALES = {"ko", "en"};
+    private static final int MAX_ALT_LENGTH = 160;
     private static final Set<String> MARKS = Set.of("bold", "italic");
     private static final Pattern POSITIVE_ID = Pattern.compile("[1-9][0-9]{0,18}");
     // MediaUploadKey 와 같은 lowercase canonical UUID. UUID.fromString 은 대문자 · 짧은 자리도 받아 원문과 다른 문자열이 같은 자산이 된다
@@ -121,6 +124,19 @@ public final class PageDraft {
                 || Character.getType(cp) == Character.FORMAT || Character.getType(cp) == Character.SURROGATE);
     }
 
+    /**
+     * 원문을 고치지 않고 저장하므로 다듬을 공백이 없는 값만 받는다 — 앞뒤 공백을 다듬은 결과가 원문과 같아야 한다.
+     * 공백만 있는 값도 다듬으면 비어 이 조건에서 거절된다. 값 안쪽의 줄 바꿈 · 탭은 {@link #safeText} 가 제어문자로 거절한다.
+     */
+    private static boolean alreadyTrimmed(String text) {
+        return !text.isEmpty() && !space(text.codePointAt(0)) && !space(text.codePointBefore(text.length()));
+    }
+
+    /** {@link String#strip()} 의 공백에 더해 줄 바꿈 없는 공백(U+00A0 · U+2007 · U+202F)도 다듬을 공백으로 본다. */
+    private static boolean space(int codePoint) {
+        return Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint);
+    }
+
     private static void fields(JsonNode object, String... required) {
         require(object != null && object.isObject() && object.size() == required.length);
         for (String field : required) {
@@ -166,13 +182,27 @@ public final class PageDraft {
 
         private void image(JsonNode block) {
             require(schemaVersion == SCHEMA_V2);
-            layout(block, "assetId", "decorative");
-            // 대체 텍스트 구조는 아직 정하지 않았다. 지금은 장식 이미지(true)만 받고 대체 텍스트는 이후 필드를 더해 연다
+            // 장식 이미지는 대체 텍스트 키 자체가 없고, 의미 있는 이미지는 국문 · 영문 대체 텍스트를 반드시 가진다. 누락 · null · 문자열 등 다른 값은 거절한다
             JsonNode decorative = block.get("decorative");
-            require(decorative.isBoolean() && decorative.booleanValue());
+            require(decorative != null && decorative.isBoolean());
+            if (decorative.booleanValue()) {
+                layout(block, "assetId", "decorative");
+            } else {
+                layout(block, "assetId", "decorative", "alt");
+                alt(block.get("alt"));
+            }
             JsonNode assetId = block.get("assetId");
             require(assetId.isString() && ASSET_ID.matcher(assetId.stringValue()).matches());
             assetIds.add(UUID.fromString(assetId.stringValue()));
+        }
+
+        /** {@code alt} 는 {@code ko} · {@code en} 두 키만 가진 객체다. 각 값은 제목 · 텍스트와 같은 안전 문자 규칙으로 1~160 UTF-16 단위다. */
+        private static void alt(JsonNode alt) {
+            fields(alt, ALT_LOCALES);
+            for (String locale : ALT_LOCALES) {
+                JsonNode text = alt.get(locale);
+                require(text.isString() && alreadyTrimmed(text.stringValue()) && safeText(text.stringValue(), MAX_ALT_LENGTH));
+            }
         }
 
         private static JsonNode content(JsonNode block, String field) {
