@@ -76,13 +76,56 @@ type StoredDay = Record<CountKey, number> & {
   partial: boolean;
 };
 
-export type MetricsDay = (StoredDay | { metricDate: string; asOf: null }) & { aiUsage: AiUsage };
+/**
+ * AI 응답 실패율(#472). 원장 사실이라 상담 스냅숏(`asOf`)과 무관하게 날마다 온다.
+ * 계약 위반은 응답 전체를 버리지 않고 이 칸만 `UNAVAILABLE`(조회 불가)로 격리한다.
+ */
+export type AiResponseRate =
+  /** `NOT_PROVIDED` 는 서버 상태가 아니라 칸 자체가 없는 응답(해당 BE 배포 전)이다 */
+  | { status: 'DAY_OPEN' | 'UNAVAILABLE' | 'NOT_PROVIDED' }
+  | {
+      status: 'NO_ELIGIBLE_CALLS' | 'OBSERVED';
+      failureCount: number;
+      eligibleCallCount: number;
+      /** NO_ELIGIBLE_CALLS 면 null(미산출). 0 으로 바꾸지 않는다 */
+      failureRate: number | null;
+      pendingCount: number;
+      notSentCount: number;
+      abandonedCount: number;
+      /** 정산 대기(pendingCount > 0)가 남아 다음 조회에서 바뀔 수 있다 */
+      provisional: boolean;
+      observedAt: string;
+    };
 
+/**
+ * 재문의율(#472). `INVALID` 는 서버 상태가 아니라 화면이 계약 위반을 격리한 값이다(확인 불가).
+ * `NOT_PROVIDED` 는 칸 자체가 없는 응답(해당 BE 배포 전)이다.
+ */
+export type RecontactRate =
+  | { status: 'DISABLED' | 'INVALID' | 'NOT_PROVIDED' }
+  | { status: 'OBSERVING'; observationDays: number }
+  | {
+      status: 'NO_ELIGIBLE_TERMINALS' | 'OBSERVED';
+      observationDays: number;
+      eligibleTerminalCount: number;
+      recontactedCount: number;
+      /** NO_ELIGIBLE_TERMINALS 면 null(미산출) */
+      rate: number | null;
+      /** 관측 창을 덮지 못해 분모에서 뺀 비회원 종료 수. BE 가 아직 주지 않으면 null */
+      excludedGuestTerminalCount: number | null;
+    };
+
+export type MetricsDay = (StoredDay | { metricDate: string; asOf: null }) & {
+  aiUsage: AiUsage;
+  aiResponse: AiResponseRate;
+  recontact: RecontactRate;
+};
+
+/** 근거 데이터가 없어 계속 미산출인 칸. 값이 오면 계약이 바뀐 것이라 응답을 받지 않는다 */
 const uncomputed = [
   'unconfirmedClosureCount',
   'abandonedCount',
   'automaticResolutionRate',
-  'recontactRate',
 ] as const;
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -91,6 +134,10 @@ function record(value: unknown): value is Record<string, unknown> {
 
 function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function ratio(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
 }
 
 function utcInstant(value: unknown): value is string {
@@ -139,6 +186,107 @@ function parseAiUsage(value: unknown, hasSnapshot: boolean): AiUsage {
   return { status, capturedAt, groups: parsed };
 }
 
+const AI_RESPONSE_COUNTS = [
+  'failureCount',
+  'eligibleCallCount',
+  'pendingCount',
+  'notSentCount',
+  'abandonedCount',
+] as const;
+
+export function parseAiResponse(value: unknown): AiResponseRate {
+  const unavailable = { status: 'UNAVAILABLE' } as const;
+  if (value === undefined) return { status: 'NOT_PROVIDED' };
+  if (!record(value)) return unavailable;
+  const { status } = value;
+  if (status === 'DAY_OPEN' || status === 'UNAVAILABLE') {
+    const rest = [...AI_RESPONSE_COUNTS, 'failureRate', 'provisional', 'observedAt'] as const;
+    return rest.every((key) => value[key] === null) ? { status } : unavailable;
+  }
+  if (status !== 'NO_ELIGIBLE_CALLS' && status !== 'OBSERVED') return unavailable;
+  if (
+    AI_RESPONSE_COUNTS.some((key) => !count(value[key])) ||
+    !utcInstant(value.observedAt) ||
+    value.provisional !== (value.pendingCount as number) > 0
+  ) {
+    return unavailable;
+  }
+  const failureCount = value.failureCount as number;
+  const eligibleCallCount = value.eligibleCallCount as number;
+  const valid =
+    status === 'NO_ELIGIBLE_CALLS'
+      ? eligibleCallCount === 0 && failureCount === 0 && value.failureRate === null
+      : eligibleCallCount > 0 && failureCount <= eligibleCallCount && ratio(value.failureRate);
+  if (!valid) return unavailable;
+  return {
+    status,
+    failureCount,
+    eligibleCallCount,
+    failureRate: value.failureRate as number | null,
+    pendingCount: value.pendingCount as number,
+    notSentCount: value.notSentCount as number,
+    abandonedCount: value.abandonedCount as number,
+    provisional: value.provisional as boolean,
+    observedAt: value.observedAt as string,
+  };
+}
+
+const RECONTACT_COUNTS = ['eligibleTerminalCount', 'recontactedCount'] as const;
+
+/**
+ * `recontactRate`(기존 칸)는 OBSERVED 일 때만 `rate` 와 같고 그 밖에는 null 이어야 한다.
+ * 범위를 벗어난 값도 응답 전체가 아니라 이 칸만 확인 불가로 격리한다.
+ */
+export function parseRecontact(value: unknown, recontactRate: unknown): RecontactRate {
+  const invalid = { status: 'INVALID' } as const;
+  if (recontactRate !== null && !ratio(recontactRate)) return invalid;
+  if (value === undefined) return recontactRate === null ? { status: 'NOT_PROVIDED' } : invalid;
+  if (!record(value)) return invalid;
+  const { status, observationDays, rate } = value;
+  // 나중에 더해진 칸이라 없어도(undefined) 받는다
+  const excluded = value.excludedGuestTerminalCount ?? null;
+  if ((status === 'DISABLED' || status === 'OBSERVING') && excluded !== null) return invalid;
+  if (excluded !== null && !count(excluded)) return invalid;
+  if (status === 'DISABLED') {
+    return observationDays === null &&
+      rate === null &&
+      RECONTACT_COUNTS.every((key) => value[key] === null) &&
+      recontactRate === null
+      ? { status }
+      : invalid;
+  }
+  if (!count(observationDays) || observationDays === 0) return invalid;
+  if (status === 'OBSERVING') {
+    return rate === null &&
+      RECONTACT_COUNTS.every((key) => value[key] === null) &&
+      recontactRate === null
+      ? { status, observationDays }
+      : invalid;
+  }
+  if (status !== 'NO_ELIGIBLE_TERMINALS' && status !== 'OBSERVED') return invalid;
+  const { eligibleTerminalCount, recontactedCount } = value;
+  if (!count(eligibleTerminalCount) || !count(recontactedCount)) return invalid;
+  const valid =
+    status === 'NO_ELIGIBLE_TERMINALS'
+      ? eligibleTerminalCount === 0 &&
+        recontactedCount === 0 &&
+        rate === null &&
+        recontactRate === null
+      : eligibleTerminalCount > 0 &&
+        recontactedCount <= eligibleTerminalCount &&
+        ratio(rate) &&
+        recontactRate === rate;
+  if (!valid) return invalid;
+  return {
+    status,
+    observationDays,
+    eligibleTerminalCount,
+    recontactedCount,
+    rate: rate as number | null,
+    excludedGuestTerminalCount: excluded,
+  };
+}
+
 /** 서버가 제공한 날짜만 쓴다. 빠진 행·집계 값을 0이나 미집계로 추정하지 않는다. */
 export function parseMetricsDays(body: unknown, period: Period): MetricsDay[] | null {
   if (
@@ -162,11 +310,16 @@ export function parseMetricsDays(body: unknown, period: Period): MetricsDay[] | 
     ) {
       return null;
     }
+    // 스냅숏과 무관한 원장 · 관측 칸. 스냅숏이 없는 날에도 붙인다.
+    const quality = {
+      aiResponse: parseAiResponse(day.aiResponse),
+      recontact: parseRecontact(day.recontact, day.recontactRate),
+    };
     if (day.asOf === null) {
       if (day.handoffRate !== null || METRIC_COUNTS.some(([key]) => day[key] !== null)) {
         return null;
       }
-      days.push({ metricDate, asOf: null, aiUsage: parseAiUsage(day.aiUsage, false) });
+      days.push({ metricDate, asOf: null, aiUsage: parseAiUsage(day.aiUsage, false), ...quality });
       continue;
     }
     if (
@@ -186,7 +339,70 @@ export function parseMetricsDays(body: unknown, period: Period): MetricsDay[] | 
       ...(day as Omit<StoredDay, 'partial'>),
       partial: Number(asOfInSeoul.replaceAll('-', '')) <= Number(metricDate.replaceAll('-', '')),
       aiUsage: parseAiUsage(day.aiUsage, true),
+      ...quality,
     });
   }
   return days;
+}
+
+const qualityPercent = new Intl.NumberFormat('ko-KR', {
+  style: 'percent',
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 2,
+});
+const qualityNumber = new Intl.NumberFormat('ko-KR');
+
+/** 품질 비율(0~1). null 은 0% 가 아니라 미산출이다 */
+export function formatQualityRate(rate: number | null): string {
+  return rate === null ? '미산출' : qualityPercent.format(rate);
+}
+
+/** 표 한 칸: 대표 값과 그 아래 보조 줄 */
+export type MetricCell = { value: string; notes: string[] };
+
+export function aiResponseCell(aiResponse: AiResponseRate): MetricCell {
+  switch (aiResponse.status) {
+    case 'DAY_OPEN':
+      return { value: '당일 집계 전', notes: [] };
+    case 'UNAVAILABLE':
+      return { value: '조회 불가', notes: [] };
+    case 'NOT_PROVIDED':
+      return { value: '미제공', notes: [] };
+    default: {
+      const notes = [
+        `실패 ${qualityNumber.format(aiResponse.failureCount)} / 대상 ${qualityNumber.format(aiResponse.eligibleCallCount)}`,
+      ];
+      if (aiResponse.provisional) {
+        notes.push(`잠정 (대기 ${qualityNumber.format(aiResponse.pendingCount)}건)`);
+      }
+      return { value: formatQualityRate(aiResponse.failureRate), notes };
+    }
+  }
+}
+
+const MEMBER_BASIS_DAYS = 7;
+
+export function recontactCell(recontact: RecontactRate): MetricCell {
+  switch (recontact.status) {
+    case 'DISABLED':
+      return { value: '미산출', notes: ['관측 꺼짐'] };
+    case 'INVALID':
+      return { value: '확인 불가', notes: [] };
+    case 'NOT_PROVIDED':
+      return { value: '미제공', notes: [] };
+    case 'OBSERVING':
+      return { value: `관측 중(${qualityNumber.format(recontact.observationDays)}일)`, notes: [] };
+    default:
+      return {
+        value: formatQualityRate(recontact.rate),
+        notes: [
+          // 관측 창(N일)을 덮지 못한 비회원 종료는 분모에서 빠진다. 기본 7일 이상이면 비회원이 모두 빠진다.
+          recontact.observationDays >= MEMBER_BASIS_DAYS ? '회원 기준' : '비회원 일부 포함',
+          `재문의 ${qualityNumber.format(recontact.recontactedCount)} / 종료 ${qualityNumber.format(recontact.eligibleTerminalCount)}`,
+          ...(recontact.excludedGuestTerminalCount
+            ? [`비회원 제외 ${qualityNumber.format(recontact.excludedGuestTerminalCount)}건`]
+            : []),
+        ],
+      };
+  }
 }

@@ -140,10 +140,85 @@ describe('상담 일별 지표', () => {
     expect(rows[0]?.querySelector('td')?.textContent).toBe('미집계');
     const cells = (index: number) =>
       [...rows[index]!.querySelectorAll('td')].map((td) => td.textContent);
-    expect(cells(1)).toEqual([asOf, '0', '0', '미산출', '0', '0', '0', '0']);
+    // 품질 칸이 없는 이전 응답(해당 BE 배포 전)은 그 칸만 미제공으로 둔다
+    expect(cells(1)).toEqual([
+      asOf,
+      '0',
+      '0',
+      '미산출',
+      '0',
+      '0',
+      '0',
+      '0',
+      '미제공',
+      '미제공',
+      '미산출',
+    ]);
     expect(cells(2)[0]).toBe(`${partialAsOf}부분 집계`);
     expect(cells(2).slice(1, 4)).toEqual(['5', '0', '0%']);
-    expect(host.querySelector('a')?.getAttribute('href')).toBe('/support/conversations');
+    expect([...host.querySelectorAll('header a')].map((a) => a.getAttribute('href'))).toEqual([
+      '/support/conversations/quality',
+      '/support/conversations',
+    ]);
+  });
+
+  it('AI 응답 실패율 · 재문의율 상태를 스냅숏 없는 날에도 표시하고 null 을 0% 로 보이지 않는다', async () => {
+    const aiResponse = {
+      status: 'OBSERVED',
+      failureCount: 1,
+      eligibleCallCount: 3,
+      failureRate: 0.3333,
+      pendingCount: 2,
+      notSentCount: 0,
+      abandonedCount: 0,
+      provisional: true,
+      observedAt: '2026-12-04T00:00:00Z',
+    };
+    const noCalls = {
+      ...aiResponse,
+      status: 'NO_ELIGIBLE_CALLS',
+      failureCount: 0,
+      eligibleCallCount: 0,
+      failureRate: null,
+      pendingCount: 0,
+      provisional: false,
+    };
+    const observing = {
+      status: 'OBSERVING',
+      observationDays: 7,
+      eligibleTerminalCount: null,
+      recontactedCount: null,
+      rate: null,
+    };
+    const recontact = {
+      status: 'OBSERVED',
+      observationDays: 7,
+      eligibleTerminalCount: 4,
+      recontactedCount: 1,
+      rate: 0.25,
+    };
+    fetchMock.mockResolvedValueOnce(
+      success([
+        { ...days[0], aiResponse, recontact: observing },
+        { ...days[1], aiResponse: noCalls, recontact, recontactRate: 0.25 },
+        days[2],
+      ]),
+    );
+    await render();
+    const rows = [...metrics().querySelectorAll('tbody tr')];
+    const quality = (index: number) =>
+      [...rows[index]!.querySelectorAll('td')].slice(-3).map((td) => td.textContent);
+    expect([...metrics().querySelectorAll('thead th')].map((th) => th.textContent)).toContain(
+      '재문의율',
+    );
+    expect(rows[0]?.querySelector('td')?.textContent).toBe('미집계');
+    expect(quality(0)).toEqual(['33.33%실패 1 / 대상 3잠정 (대기 2건)', '관측 중(7일)', '미산출']);
+    expect(quality(1)).toEqual([
+      '미산출실패 0 / 대상 0',
+      '25.0%회원 기준재문의 1 / 종료 4',
+      '미산출',
+    ]);
+    expect(metrics().textContent).not.toContain('0.0%');
   });
 
   it('비용의 미집계, 관측된 0, 미관측 분류와 저장 시각을 구분한다', async () => {

@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { defaultMetricsPeriod, metricsPeriodError, parseMetricsDays } from './daily-metrics';
+import {
+  aiResponseCell,
+  defaultMetricsPeriod,
+  formatQualityRate,
+  metricsPeriodError,
+  parseAiResponse,
+  parseMetricsDays,
+  parseRecontact,
+  recontactCell,
+} from './daily-metrics';
 
 describe('서울 달력 기간', () => {
   it('UTC 날짜 대신 서울 자정에서 기본 최근 7일의 종료일을 바꾼다', () => {
@@ -133,7 +142,13 @@ describe('날짜별 관측 기준과 비용 상태', () => {
     };
     expect(
       parse({ ...missing, aiUsage: { status: 'NOT_AGGREGATED', groups: null, capturedAt: null } }),
-    ).toEqual({ metricDate: period.from, asOf: null, aiUsage: { status: 'NOT_AGGREGATED' } });
+    ).toEqual({
+      metricDate: period.from,
+      asOf: null,
+      aiUsage: { status: 'NOT_AGGREGATED' },
+      aiResponse: { status: 'NOT_PROVIDED' },
+      recontact: { status: 'NOT_PROVIDED' },
+    });
     expect(parse({ ...missing, aiUsage: observed })?.aiUsage).toEqual({ status: 'UNAVAILABLE' });
   });
 
@@ -155,5 +170,260 @@ describe('날짜별 관측 기준과 비용 상태', () => {
       handoffRate: null,
       aiUsage: { status: 'UNAVAILABLE' },
     });
+  });
+});
+
+const observedAt = '2026-12-02T07:00:00.123456Z';
+const aiObserved = {
+  status: 'OBSERVED',
+  failureCount: 1,
+  eligibleCallCount: 8,
+  failureRate: 0.125,
+  pendingCount: 2,
+  notSentCount: 0,
+  abandonedCount: 1,
+  provisional: true,
+  observedAt,
+};
+const aiClosed = {
+  failureCount: null,
+  eligibleCallCount: null,
+  failureRate: null,
+  pendingCount: null,
+  notSentCount: null,
+  abandonedCount: null,
+  provisional: null,
+  observedAt: null,
+};
+const recontactObserved = {
+  status: 'OBSERVED',
+  observationDays: 7,
+  eligibleTerminalCount: 4,
+  recontactedCount: 1,
+  rate: 0.25,
+  excludedGuestTerminalCount: 3,
+};
+const recontactNull = {
+  observationDays: null,
+  eligibleTerminalCount: null,
+  recontactedCount: null,
+  rate: null,
+  excludedGuestTerminalCount: null,
+};
+
+describe('AI 응답 실패율', () => {
+  it.each(['DAY_OPEN', 'UNAVAILABLE'])('%s 는 나머지 칸이 모두 null 이어야 한다', (status) => {
+    expect(parseAiResponse({ status, ...aiClosed })).toEqual({ status });
+    expect(parseAiResponse({ status, ...aiClosed, failureCount: 0 })).toEqual({
+      status: 'UNAVAILABLE',
+    });
+  });
+
+  it('관측 값과 잠정 표시를 보존하고 대기 건수로 잠정을 보인다', () => {
+    const parsed = parseAiResponse(aiObserved);
+    expect(parsed).toEqual(aiObserved);
+    expect(aiResponseCell(parsed)).toEqual({
+      value: '12.5%',
+      notes: ['실패 1 / 대상 8', '잠정 (대기 2건)'],
+    });
+  });
+
+  it('대상 호출이 0건이면 0% 가 아니라 미산출이다', () => {
+    const none = {
+      ...aiObserved,
+      status: 'NO_ELIGIBLE_CALLS',
+      failureCount: 0,
+      eligibleCallCount: 0,
+      failureRate: null,
+      pendingCount: 0,
+      provisional: false,
+    };
+    const parsed = parseAiResponse(none);
+    expect(parsed).toMatchObject({ status: 'NO_ELIGIBLE_CALLS', failureRate: null });
+    expect(aiResponseCell(parsed)).toEqual({ value: '미산출', notes: ['실패 0 / 대상 0'] });
+  });
+
+  it('실패가 없는 관측은 0.0% 다', () => {
+    const parsed = parseAiResponse({
+      ...aiObserved,
+      failureCount: 0,
+      failureRate: 0,
+      pendingCount: 0,
+      provisional: false,
+    });
+    expect(aiResponseCell(parsed)).toEqual({ value: '0.0%', notes: ['실패 0 / 대상 8'] });
+  });
+
+  it.each([
+    { ...aiObserved, failureRate: 1.5 },
+    { ...aiObserved, failureRate: null },
+    { ...aiObserved, provisional: false },
+    { ...aiObserved, provisional: null },
+    { ...aiObserved, failureCount: 9 },
+    { ...aiObserved, eligibleCallCount: 0 },
+    { ...aiObserved, observedAt: '2026-12-02T07:00:00+09:00' },
+    { ...aiObserved, observedAt: null },
+    { ...aiObserved, pendingCount: -1 },
+    { ...aiObserved, status: 'NO_ELIGIBLE_CALLS' },
+    { ...aiObserved, status: 'UNKNOWN' },
+    null,
+  ])('계약 위반은 이 칸만 조회 불가로 격리한다 (%j)', (value) => {
+    expect(parseAiResponse(value)).toEqual({ status: 'UNAVAILABLE' });
+  });
+
+  it('당일 · 조회 불가 표시', () => {
+    expect(aiResponseCell({ status: 'DAY_OPEN' }).value).toBe('당일 집계 전');
+    expect(aiResponseCell({ status: 'UNAVAILABLE' }).value).toBe('조회 불가');
+  });
+
+  it('칸이 아예 없으면(배포 전) 계약 위반이 아니라 미제공이다', () => {
+    expect(parseAiResponse(undefined)).toEqual({ status: 'NOT_PROVIDED' });
+    expect(aiResponseCell({ status: 'NOT_PROVIDED' })).toEqual({ value: '미제공', notes: [] });
+  });
+});
+
+describe('재문의율', () => {
+  it('꺼짐은 나머지가 모두 null 이고 미산출로 보인다', () => {
+    const parsed = parseRecontact({ status: 'DISABLED', ...recontactNull }, null);
+    expect(parsed).toEqual({ status: 'DISABLED' });
+    expect(recontactCell(parsed).value).toBe('미산출');
+  });
+
+  it('관측 중은 관측 일수만 값이다', () => {
+    const parsed = parseRecontact(
+      { ...recontactNull, status: 'OBSERVING', observationDays: 7 },
+      null,
+    );
+    expect(parsed).toEqual({ status: 'OBSERVING', observationDays: 7 });
+    expect(recontactCell(parsed)).toEqual({ value: '관측 중(7일)', notes: [] });
+  });
+
+  it('관측 값은 기존 recontactRate 와 같아야 하고 비회원 제외 수를 함께 보인다', () => {
+    const parsed = parseRecontact(recontactObserved, 0.25);
+    expect(parsed).toEqual(recontactObserved);
+    expect(recontactCell(parsed)).toEqual({
+      value: '25.0%',
+      notes: ['회원 기준', '재문의 1 / 종료 4', '비회원 제외 3건'],
+    });
+    expect(parseRecontact(recontactObserved, null)).toEqual({ status: 'INVALID' });
+    expect(parseRecontact(recontactObserved, 0.3)).toEqual({ status: 'INVALID' });
+  });
+
+  it('비회원 제외 수가 아직 없거나 null 이어도 받는다', () => {
+    const withoutExcluded: Record<string, unknown> = { ...recontactObserved };
+    delete withoutExcluded.excludedGuestTerminalCount;
+    expect(parseRecontact(withoutExcluded, 0.25)).toMatchObject({
+      status: 'OBSERVED',
+      excludedGuestTerminalCount: null,
+    });
+    expect(
+      parseRecontact({ ...recontactObserved, excludedGuestTerminalCount: null }, 0.25),
+    ).toMatchObject({ excludedGuestTerminalCount: null });
+  });
+
+  it('대상 종료가 0건이면 미산출이다', () => {
+    const parsed = parseRecontact(
+      {
+        status: 'NO_ELIGIBLE_TERMINALS',
+        observationDays: 7,
+        eligibleTerminalCount: 0,
+        recontactedCount: 0,
+        rate: null,
+        excludedGuestTerminalCount: 2,
+      },
+      null,
+    );
+    expect(recontactCell(parsed)).toEqual({
+      value: '미산출',
+      notes: ['회원 기준', '재문의 0 / 종료 0', '비회원 제외 2건'],
+    });
+  });
+
+  it('관측 기간이 7일보다 짧으면 비회원 일부 포함으로 보인다', () => {
+    const parsed = parseRecontact({ ...recontactObserved, observationDays: 3 }, 0.25);
+    expect(recontactCell(parsed).notes[0]).toBe('비회원 일부 포함');
+  });
+
+  it('칸이 아예 없으면(배포 전) 미제공이고, 그때 recontactRate 가 있으면 확인 불가다', () => {
+    expect(parseRecontact(undefined, null)).toEqual({ status: 'NOT_PROVIDED' });
+    expect(parseRecontact(undefined, 0.2)).toEqual({ status: 'INVALID' });
+    expect(recontactCell({ status: 'NOT_PROVIDED' }).value).toBe('미제공');
+  });
+
+  it.each([
+    [{ ...recontactNull, status: 'DISABLED', observationDays: 7 }, null],
+    [{ ...recontactNull, status: 'DISABLED' }, 0.1],
+    [{ ...recontactNull, status: 'OBSERVING', observationDays: 0 }, null],
+    [
+      { ...recontactNull, status: 'OBSERVING', observationDays: 7, excludedGuestTerminalCount: 1 },
+      null,
+    ],
+    [{ ...recontactObserved, rate: 1.2 }, 1.2],
+    [{ ...recontactObserved, recontactedCount: 5 }, 0.25],
+    [{ ...recontactObserved, excludedGuestTerminalCount: -1 }, 0.25],
+    [{ ...recontactObserved, status: 'NO_ELIGIBLE_TERMINALS' }, null],
+    [recontactObserved, 1.5],
+    [recontactObserved, '0.25'],
+    [null, null],
+  ])('계약 위반은 확인 불가로 격리한다 (%j)', (value, legacy) => {
+    expect(parseRecontact(value, legacy)).toEqual({ status: 'INVALID' });
+    expect(recontactCell({ status: 'INVALID' }).value).toBe('확인 불가');
+  });
+});
+
+describe('날짜 행의 품질 칸', () => {
+  it('recontactRate 에 0~1 소수를 받는다', () => {
+    expect(
+      parse({
+        ...stored,
+        recontactRate: 0.25,
+        aiUsage: observed,
+        aiResponse: aiObserved,
+        recontact: recontactObserved,
+      }),
+    ).toMatchObject({ recontact: { status: 'OBSERVED', rate: 0.25 } });
+  });
+
+  it.each([1.5, -0.1, '0.25'])(
+    '범위 밖 recontactRate(%j)는 응답 전체가 아니라 재문의 칸만 격리한다',
+    (rate) => {
+      expect(
+        parse({ ...stored, recontactRate: rate, aiUsage: observed, recontact: recontactObserved }),
+      ).toMatchObject({ receivedCount: 0, recontact: { status: 'INVALID' } });
+    },
+  );
+
+  it('automaticResolutionRate 는 계속 null 이어야 한다', () => {
+    expect(parse({ ...stored, automaticResolutionRate: 0.5, aiUsage: observed })).toBeUndefined();
+  });
+
+  it('스냅숏이 없는 날에도 AI 응답 실패율과 재문의율을 붙인다', () => {
+    const missing = {
+      ...stored,
+      asOf: null,
+      receivedCount: null,
+      handoffRequestedCount: null,
+      terminalCount: null,
+      resolvedCount: null,
+      closedCount: null,
+      unconfirmedAiClosureCandidateCount: null,
+      recontactRate: 0.25,
+      aiUsage: { status: 'NOT_AGGREGATED', groups: null, capturedAt: null },
+      aiResponse: aiObserved,
+      recontact: recontactObserved,
+    };
+    expect(parse(missing)).toEqual({
+      metricDate: period.from,
+      asOf: null,
+      aiUsage: { status: 'NOT_AGGREGATED' },
+      aiResponse: aiObserved,
+      recontact: recontactObserved,
+    });
+  });
+
+  it('비율 표시는 소수 1~2자리이고 null 은 미산출이다', () => {
+    expect(formatQualityRate(null)).toBe('미산출');
+    expect(formatQualityRate(0.1234)).toBe('12.34%');
+    expect(formatQualityRate(1)).toBe('100.0%');
   });
 });

@@ -186,6 +186,7 @@ function detailTitleFor(pathname: string): string | undefined {
   const [, area, screen, id, subpage] = pathname.split('/');
   if (area === 'support' && screen === 'conversations') {
     if (pathname === '/support/conversations/metrics') return '상담 일별 지표';
+    if (pathname === '/support/conversations/quality') return 'AI 답변 품질';
     if (id && /^[1-9]\d{0,18}$/.test(id) && pathname === `/support/conversations/${id}`) {
       return '상담 상세';
     }

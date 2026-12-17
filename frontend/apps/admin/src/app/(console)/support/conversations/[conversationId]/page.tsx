@@ -23,6 +23,7 @@ export default async function ConversationDetailPage({
       ? conversationListHref(parseConversationQuery(search))
       : undefined;
   // STAFF는 CS_READ만 보유한다. 실제 수락 권한과 본인 판정은 API가 확인한다.
+  // AI 답변 피드백 등록은 CS_MANAGE다. 역할을 모르면 숨기지 않고 서버 403 안내에 맡긴다.
   return (
     <ConversationDetailScreen
       key={`${conversationId}:${operatorId ?? ''}`}
@@ -31,6 +32,7 @@ export default async function ConversationDetailPage({
       canManage={role === 'ADMIN' || role === 'OWNER' || role === 'MANAGER'}
       operatorId={operatorId}
       inboxHref={inboxHref}
+      aiAnswers={{ canFeedback: role !== 'STAFF' }}
     />
   );
 }

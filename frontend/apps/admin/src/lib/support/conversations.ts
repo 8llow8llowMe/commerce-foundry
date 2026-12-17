@@ -7,6 +7,8 @@ export function isConversationMutation(method: string, pathname: string): boolea
   const suffix = pathname.slice(API.length);
   return (
     (method === 'POST' && /^\/[^/]+\/messages\/?$/.test(suffix)) ||
+    // AI 답변 피드백(#472) — 화면 계정과 쿠키 계정이 다르면 BFF 가 거절한다
+    (method === 'POST' && /^\/[^/]+\/messages\/[^/]+\/feedback\/?$/.test(suffix)) ||
     (method === 'PATCH' && /^\/[^/]+\/status\/?$/.test(suffix))
   );
 }
@@ -15,7 +17,7 @@ export function isConversationDetailRead(method: string, pathname: string): bool
   return (
     method === 'GET' &&
     pathname.startsWith(API + '/') &&
-    /^\/[^/]+(?:\/messages)?\/?$/.test(pathname.slice(API.length))
+    /^\/[^/]+(?:\/messages|\/ai-answers)?\/?$/.test(pathname.slice(API.length))
   );
 }
 

@@ -139,6 +139,52 @@ describe('상담 요청의 세션 일치 확인', () => {
     expect(forwarded.has(CONVERSATION_OPERATOR_HEADER)).toBe(false);
   });
 
+  it('AI 답변 조회도 화면 계정을 대조하고 개인 캐시로만 둔다', async () => {
+    const { GET } = await import('./route');
+    const suffix = '/ai-answers?cursor=0&size=20';
+    const rejected = await GET(browserRequest('GET', suffix, '200', '100'));
+    expect(rejected.status).toBe(401);
+    expect(await rejected.json()).toMatchObject({
+      dataHeader: { resultCode: CONVERSATION_SESSION_CHANGED },
+    });
+    expect(upstream).not.toHaveBeenCalled();
+
+    const response = await GET(browserRequest('GET', suffix, '100', '100'));
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(String(upstream.mock.calls[0]?.[0])).toContain(PATH + suffix);
+  });
+
+  it('AI 답변 피드백 등록은 화면 계정 헤더가 없거나 다르면 게이트웨이에 닿지 않는다', async () => {
+    const { POST } = await import('./route');
+    const suffix = '/messages/31/feedback';
+    expect((await POST(browserRequest('POST', suffix, '100'))).status).toBe(401);
+    expect((await POST(browserRequest('POST', suffix, '200', '100'))).status).toBe(401);
+    expect(upstream).not.toHaveBeenCalled();
+
+    expect((await POST(browserRequest('POST', suffix, '100', '100'))).status).toBe(200);
+    const forwarded = new Headers(upstream.mock.calls[0]?.[1]?.headers);
+    expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('100')}`);
+    expect(forwarded.has(CONVERSATION_OPERATOR_HEADER)).toBe(false);
+  });
+
+  it.each([
+    '/api/v1/admin/support/message-feedbacks?from=2026-11-01&to=2026-12-01&size=20',
+    '/api/v1/admin/support/feedback/summary?from=2026-11-01&to=2026-12-01',
+  ])('메모 · AI 본문이 담긴 품질 조회 %s 는 개인 캐시로만 둔다', async (path) => {
+    const { GET } = await import('./route');
+    upstream.mockResolvedValueOnce(
+      Response.json(
+        { dataHeader: { success: true } },
+        { headers: { 'Cache-Control': 'public, max-age=60' } },
+      ),
+    );
+    const response = await GET(
+      new Request(BASE + path, { headers: { Cookie: `cf_admin_at=${cookie('100')}` } }),
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+  });
+
   it('화면 계정을 지정한 조회에 어드민 쿠키가 없으면 중계하지 않는다', async () => {
     const { GET } = await import('./route');
     const response = await GET(browserRequest('GET', '/messages', null, '100'));
