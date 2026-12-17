@@ -8,6 +8,7 @@ import com.commercefoundry.domainlayer.conversation.application.info.FaqTurnResu
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffNoticeProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
@@ -29,6 +30,7 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     private final ConversationProcessor conversations;
     private final ConversationMessageProcessor messages;
     private final ConversationHandoffProcessor handoffs;
+    private final ConversationHandoffNoticeProcessor notices;
     private final GuestSessionProcessor guests;
     private final ConversationWebPresenter presenter;
     private final ConversationStreamProcessor streams;
@@ -39,14 +41,14 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     // 비회원은 자격 행을 잠그고 열린 대화를 찾으므로 같은 세션의 동시 요청은 줄을 선다. 회원은 잠글 행이 없어 유니크가 패자를 409 SUPPORT_016 으로 막는다
     @Override
     public ConversationWebResponses.Detail open(Long memberId, String guestToken, ConversationOpenCommand command) {
-        return presenter.detail(memberId != null ? conversations.openForMember(memberId, command.locale())
+        return detail(memberId != null ? conversations.openForMember(memberId, command.locale())
             : conversations.openForGuest(guests.resolveForUpdate(guestToken), command.locale()));
     }
 
     // Guest reads require a write transaction: credential locks survive through ownership and message reads.
     @Override
     public ConversationWebResponses.Detail get(long conversationId, Long memberId, String guestToken) {
-        return presenter.detail(memberId != null ? conversations.getForMember(conversationId, memberId)
+        return detail(memberId != null ? conversations.getForMember(conversationId, memberId)
             : conversations.getForGuest(conversationId, guests.resolveForUpdate(guestToken)));
     }
 
@@ -104,7 +106,7 @@ public class ConversationWebFacade implements ConversationWebUseCase {
         if (result.transitioned()) {
             streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(result.conversation()));
         }
-        return presenter.detail(result.conversation());
+        return detail(result.conversation());
     }
 
     @Override
@@ -112,6 +114,11 @@ public class ConversationWebFacade implements ConversationWebUseCase {
         ConversationInfo conversation = memberId != null ? handoffs.cancelForMember(conversationId, memberId)
             : handoffs.cancelForGuest(conversationId, guests.resolveForUpdate(guestToken));
         streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(conversation));
-        return presenter.detail(conversation);
+        return detail(conversation);
+    }
+
+    // 상담원 대기 안내(#471)는 조회 시점 계산값이다 — 이관 트랜잭션 · 전이 · outbox 와 무관하고, 계산이 실패해도 안내만 빠진다
+    private ConversationWebResponses.Detail detail(ConversationInfo conversation) {
+        return presenter.detail(conversation, notices.noticeFor(conversation).orElse(null));
     }
 }

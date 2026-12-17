@@ -41,6 +41,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffNoticeProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactObservationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
@@ -74,6 +75,7 @@ import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeRevision;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeStatus;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeType;
 import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
+import com.commercefoundry.global.properties.SupportBusinessHoursProperties;
 import com.commercefoundry.global.properties.SupportFaqAnswerProperties;
 import com.commercefoundry.global.properties.SupportStoreProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -147,6 +149,10 @@ abstract class MessagePersistenceContract {
         @Bean Clock messageClock() { return mock(Clock.class); }
         @Bean SupportStoreProperties messageStore() { return new SupportStoreProperties(false); }
         @Bean SupportFaqAnswerProperties messageFaqAnswer() { return new SupportFaqAnswerProperties(true); }
+        // 상담 영업시간(#471)은 기본 꺼짐 — 안내 없이 기존 응답 모양이다
+        @Bean ConversationHandoffNoticeProcessor messageHandoffNotices(Clock clock) {
+            return new ConversationHandoffNoticeProcessor(new SupportBusinessHoursProperties(false, null, null, null, null), clock);
+        }
     }
 
     @BeforeEach

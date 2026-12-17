@@ -31,10 +31,12 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAdminProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffNoticeProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationStreamTicketPort;
 import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationEventLocalPublishAdapter;
+import com.commercefoundry.global.properties.SupportBusinessHoursProperties;
 import com.commercefoundry.global.properties.SupportStreamProperties;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
@@ -115,6 +117,10 @@ abstract class ConversationHandoffPersistenceContract {
         @Bean SnowflakeIdGenerator handoffIds() { return new SnowflakeIdGenerator(1, 1); }
         @Bean Clock handoffClock() { return mock(Clock.class); }
         @Bean SupportStoreProperties handoffStore() { return mock(SupportStoreProperties.class); }
+        // 상담 영업시간(#471)은 기본 꺼짐 — 안내 없이 기존 응답 모양이다
+        @Bean ConversationHandoffNoticeProcessor handoffNotices(Clock clock) {
+            return new ConversationHandoffNoticeProcessor(new SupportBusinessHoursProperties(false, null, null, null, null), clock);
+        }
         // 실시간 전달(#470 PR-1a) — 커밋 뒤 로컬 이벤트는 실제로 내고, 티켓 저장소(Redis)만 대신한다
         @Bean ConversationStreamTicketPort handoffStreamTickets() { return mock(ConversationStreamTicketPort.class); }
         @Bean SupportStreamProperties handoffStream() { return new SupportStreamProperties(null, null, null, null, null, null, null); }

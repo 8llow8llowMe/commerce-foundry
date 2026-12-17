@@ -12,13 +12,26 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationStreamSnapshotInfo;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffNoticeProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationChannel;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSessionIdentity;
+import com.commercefoundry.global.properties.SupportBusinessHoursProperties;
 import com.commercefoundry.global.properties.SupportStreamProperties;
+import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -31,7 +44,10 @@ class ConversationStreamFacadeTest {
     private final ConversationProcessor conversations = mock(ConversationProcessor.class);
     private final ConversationStreamProcessor streams = mock(ConversationStreamProcessor.class);
     private final GuestSessionProcessor guests = mock(GuestSessionProcessor.class);
-    private final ConversationStreamFacade facade = new ConversationStreamFacade(conversations, streams, guests, new ConversationWebPresenter(),
+    // 합성 일정(UTC 매일 09:00-18:00), 시계는 영업시간 밖 20:00 — 실제 쇼핑몰 영업시간이 아니다
+    private final ConversationHandoffNoticeProcessor notices = new ConversationHandoffNoticeProcessor(
+        new SupportBusinessHoursProperties(true, "UTC", everyDay("09:00-18:00"), null, null), Clock.fixed(Instant.parse("2026-12-16T20:00:00Z"), ZoneOffset.UTC));
+    private final ConversationStreamFacade facade = new ConversationStreamFacade(conversations, streams, notices, guests, new ConversationWebPresenter(),
         mock(PlatformTransactionManager.class), new SupportStreamProperties(null, null, null, null, null, null, null));
 
     @Test
@@ -71,5 +87,30 @@ class ConversationStreamFacadeTest {
         assertThatThrownBy(() -> facade.issueTicket(CONVERSATION, null, GUEST_TOKEN)).isInstanceOf(ConversationException.class);
         assertThatThrownBy(() -> facade.issueTicket(CONVERSATION, 8L, null)).isInstanceOf(ConversationException.class);
         verify(streams, never()).issue(any());
+    }
+
+    /** 재구독 snapshot 의 대화 상태는 REST 상세와 같은 모양이다 — 상담원 대기면 영업시간 안내가 같이 나간다(#471). */
+    @Test
+    void snapshotCarriesTheHandoffNoticeOnlyForWaitingConversations() {
+        var grant = ConversationStreamGrant.member(CONVERSATION, 7L);
+        when(streams.snapshot(grant, 0)).thenReturn(snapshotInfo(ConversationStatus.WAITING_AGENT), snapshotInfo(ConversationStatus.HUMAN_ACTIVE));
+
+        var waiting = facade.snapshot(grant, 0).conversation();
+        assertThat(waiting.handoffNotice()).isNotNull();
+        assertThat(waiting.handoffNotice().code().code()).isEqualTo("RECEIVED_OUTSIDE_HOURS");
+        assertThat(waiting.handoffNotice().nextOpenAt()).isEqualTo(Instant.parse("2026-12-17T09:00:00Z"));
+        assertThat(facade.snapshot(grant, 0).conversation().handoffNotice()).isNull();
+    }
+
+    private static ConversationStreamSnapshotInfo snapshotInfo(ConversationStatus status) {
+        return new ConversationStreamSnapshotInfo(new ConversationInfo(CONVERSATION, ConversationLocale.KO, ConversationChannel.WEB, status, 0), List.of(), false);
+    }
+
+    private static Map<DayOfWeek, String> everyDay(String windows) {
+        Map<DayOfWeek, String> weekly = new EnumMap<>(DayOfWeek.class);
+        for (DayOfWeek day : DayOfWeek.values()) {
+            weekly.put(day, windows);
+        }
+        return weekly;
     }
 }

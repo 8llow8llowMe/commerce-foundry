@@ -159,6 +159,23 @@ store:
     # 비회원 상담원 연결 요청 허용 여부(#471). 쇼핑몰마다 다르다 — 켜려면 STORE_SUPPORT_GUEST_HANDOFF=true.
     # 진입만 막는다: 끈 뒤에도 이미 상담원 대기 · 상담 중인 비회원 대화는 소유자가 계속 쓰고 취소할 수 있다
     guest-handoff: ${STORE_SUPPORT_GUEST_HANDOFF:false}
+    # 상담 영업시간(#471, SupportBusinessHoursProperties). 쇼핑몰마다 다르다 — 코드 기본값이 없다. 기본 꺼짐: 항상 운영으로 보고 고객 응답에 안내를 싣지 않는다.
+    # 켜면 zone(IANA)과 구간 하나 이상이 필수다. 요일 값은 "HH:mm-HH:mm" 을 콤마로(비면 휴무, 끝 <= 시작이면 자정 넘김 · 시작 날짜 귀속),
+    # closed-dates 는 "yyyy-MM-dd" 를 콤마로(요일보다 우선). 형식 오류 · 같은 날 구간 겹침이면 기동하지 않는다. 이관 · 알림은 영업시간과 무관하다
+    business-hours:
+      enabled: ${STORE_SUPPORT_BUSINESS_HOURS_ENABLED:false}
+      zone: ${STORE_SUPPORT_BUSINESS_HOURS_ZONE:}
+      weekly:
+        monday: ${STORE_SUPPORT_BUSINESS_HOURS_MONDAY:}
+        tuesday: ${STORE_SUPPORT_BUSINESS_HOURS_TUESDAY:}
+        wednesday: ${STORE_SUPPORT_BUSINESS_HOURS_WEDNESDAY:}
+        thursday: ${STORE_SUPPORT_BUSINESS_HOURS_THURSDAY:}
+        friday: ${STORE_SUPPORT_BUSINESS_HOURS_FRIDAY:}
+        saturday: ${STORE_SUPPORT_BUSINESS_HOURS_SATURDAY:}
+        sunday: ${STORE_SUPPORT_BUSINESS_HOURS_SUNDAY:}
+      closed-dates: ${STORE_SUPPORT_BUSINESS_HOURS_CLOSED_DATES:}
+      # 고객 안내의 예상 응답 시간(분, 1~1440). 비면 안내에서 뺀다
+      expected-response-minutes: ${STORE_SUPPORT_EXPECTED_RESPONSE_MINUTES:}
 
 # 고객 상담 실시간 연결 /ws/v1/support (#470 PR-1a, SupportStreamProperties). 빠진 값은 기본값(티켓 60초 · 연결 30분 · 인스턴스 500 · 대화당 3 ·
 # 프레임 4096바이트 · 재구독 500건). 브라우저 Origin 은 게이트웨이 CORS 와 같은 값을 준다 — 비면 교차 Origin 연결을 모두 거절한다

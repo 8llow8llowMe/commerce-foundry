@@ -4,7 +4,9 @@ import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
+import com.commercefoundry.domainlayer.conversation.application.info.ConversationStreamSnapshotInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationStreamUseCase;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffNoticeProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
@@ -32,6 +34,7 @@ public class ConversationStreamFacade implements ConversationStreamUseCase {
 
     private final ConversationProcessor conversations;
     private final ConversationStreamProcessor streams;
+    private final ConversationHandoffNoticeProcessor notices;
     private final GuestSessionProcessor guests;
     private final ConversationWebPresenter presenter;
     private final PlatformTransactionManager transactionManager;
@@ -60,11 +63,13 @@ public class ConversationStreamFacade implements ConversationStreamUseCase {
     public ConversationWebResponses.StreamSnapshot snapshot(ConversationStreamGrant grant, long afterSeq) {
         TransactionTemplate replay = new TransactionTemplate(transactionManager);
         replay.setReadOnly(!grant.guest());
-        return presenter.snapshot(replay.execute(status -> {
+        ConversationStreamSnapshotInfo snapshot = replay.execute(status -> {
             if (grant.guest() && !guests.isActiveForUpdate(grant.guestSessionId())) {
                 throw new ConversationException(ConversationErrorCode.NOT_FOUND);
             }
             return streams.snapshot(grant, afterSeq);
-        }));
+        });
+        // 대화 상태는 REST 상세와 같은 모양이다 — 상담원 대기 안내(#471)도 같이 계산한다. 다른 프레임(이벤트)은 바꾸지 않는다
+        return presenter.snapshot(snapshot, notices.noticeFor(snapshot.conversation()).orElse(null));
     }
 }
