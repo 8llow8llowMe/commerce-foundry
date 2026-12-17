@@ -125,6 +125,7 @@ class AdminOtpLoginFlowIntegrationTest {
     void passwordAloneIsNotEnough(CapturedOutput output) throws Exception {
         EnrolledAdmin admin = enrolledAdmin();
         Instant loginStartedAt = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        clock.freezeAt(loginStartedAt);
 
         MvcTestResult first = login(admin.email(), PASSWORD);
 
