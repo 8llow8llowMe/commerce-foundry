@@ -25,12 +25,14 @@ import {
 import {
   buildCheck,
   BATCH_NOT_FOUND_NOTICE,
+  BULK_RETRY_CLOSED_NOTICE,
   checkFailure,
   checkSummary,
   closeFailure,
   fetchPickingList,
   downloadFailure,
   holdingsByOrder,
+  holdingsSessionExpired,
   holdingTargetsOf,
   isClosed,
   isDisplaced,
@@ -58,7 +60,7 @@ type BulkOutcome = { request: BulkCheckRequest; response: BulkCheckResponse };
 /** 담긴 묶음 조회 결과 — 어느 주문 목록(`key`)으로 읽었는지 함께 둔다. 목록이 바뀌면 다시 읽는 중으로 본다 */
 type Holdings =
   | { key: string; kind: 'ok'; byOrder: Record<string, string | null> }
-  | { key: string; kind: 'failed' };
+  | { key: string; kind: 'failed'; expired: boolean };
 
 /** 닫힌 묶음 안내 제목 — 닫은 뒤 닫기 버튼이 사라지므로 초점을 여기로 옮긴다 */
 const closedHeadingId = 'picking-closed';
@@ -168,12 +170,21 @@ export function PickingWorkbench({
     }).then(
       (response) =>
         alive && setHoldings({ key: holdingKey, kind: 'ok', byOrder: holdingsByOrder(response) }),
-      () => alive && setHoldings({ key: holdingKey, kind: 'failed' }),
+      (cause: unknown) =>
+        alive &&
+        setHoldings({ key: holdingKey, kind: 'failed', expired: holdingsSessionExpired(cause) }),
     );
     return () => {
       alive = false;
     };
   }, [holdingKey, holdingsRevision]);
+
+  // 닫기가 실패해 묶음이 열린 채면 초점을 닫기 버튼으로 되돌린다 — 보내는 동안 막혀 있던 버튼이 다시 켜진 뒤에 옮긴다
+  const [closeFocusRequest, setCloseFocusRequest] = useState(0);
+  useEffect(() => {
+    if (closeFocusRequest === 0 || busy) return;
+    document.querySelector<HTMLButtonElement>('[data-close-batch]')?.focus();
+  }, [closeFocusRequest, busy]);
 
   if (!loaded) return <p className="text-sm text-muted-fg">불러오는 중…</p>;
   if (loaded.kind === 'denied') return <AccessNotice denied={loaded.denied} />;
@@ -202,7 +213,7 @@ export function PickingWorkbench({
 
   const heldBatchOf = (orderId: string): HeldBatch => {
     if (holdings?.key !== holdingKey) return { kind: 'loading' };
-    if (holdings.kind === 'failed') return { kind: 'failed' };
+    if (holdings.kind === 'failed') return { kind: 'failed', expired: holdings.expired };
     return { kind: 'ok', batchId: holdings.byOrder[orderId] ?? null };
   };
 
@@ -328,10 +339,25 @@ export function PickingWorkbench({
     run(async () => {
       if (!bulk) return;
       const retry = new Set(retryableOrderIds(bulk.response));
-      const items = bulk.request.items.filter((item) => retry.has(item.orderId));
-      if (items.length === 0) return;
+      if (!bulk.request.items.some((item) => retry.has(item.orderId))) return;
       // 상세를 다시 읽지 못하면 보내지 않는다(화면이 오류 안내로 바뀐다). 보낸 뒤 곧 다시 읽으니 담긴 묶음은 그때 한 번만 읽는다
-      if (!(await load(false))) return;
+      const reloaded = await load(false);
+      if (!reloaded) return;
+      // 그사이 닫혔으면 보내도 409 `043` 이다 — 보내지 않고 닫힌 묶음으로 보인다
+      if (isClosed(reloaded)) {
+        setBulk(null);
+        setNotice(BULK_RETRY_CLOSED_NOTICE);
+        flushDeferredHoldings();
+        return;
+      }
+      // 그사이 밀린 주문은 보내도 `044` 다 — 빼고, 남는 게 없으면 보내지 않는다
+      const items = bulk.request.items.filter(
+        (item) => retry.has(item.orderId) && !isDisplaced(reloaded, item.orderId),
+      );
+      if (items.length === 0) {
+        flushDeferredHoldings();
+        return;
+      }
       await sendBulk({ items }, bulk);
       // 보낸 뒤 상세를 다시 읽지 않은 거절(400 · 403 · 세션 만료)이면 미룬 담긴 묶음을 여기서 읽는다
       flushDeferredHoldings();
@@ -356,7 +382,11 @@ export function PickingWorkbench({
           // 결과를 몰랐는데 닫혀 있었으면 성공처럼 닫힌 묶음 안내로 초점을 옮긴다
           const reloaded = await load();
           if (reloaded && isClosed(reloaded)) focusClosedHeading();
-        } else setCloseNotice(failure.message);
+          else if (reloaded) setCloseFocusRequest((request) => request + 1);
+        } else {
+          setCloseNotice(failure.message);
+          setCloseFocusRequest((request) => request + 1);
+        }
       }
     }, 'close');
 

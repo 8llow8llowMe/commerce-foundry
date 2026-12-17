@@ -99,10 +99,11 @@ export function displacedNotice(batch: PickingBatch): string | null {
   return `이 묶음에서 검수할 수 없는 주문 ${count}건의 수량이 포함돼 있습니다(아래 목록) — 그 주문은 이 목록으로 꺼내지 말고, 주문 카드의 안내대로 새 출고 묶음에서 꺼내고 검수하세요. 이 주문 때문에 이 묶음은 검수 완료가 되지 않습니다 — 나머지를 마치면 출고 관리 권한으로 이 묶음을 닫을 수 있습니다.`;
 }
 
-/** 담긴 묶음 조회 결과 → 주문 ID → 담긴 열린 묶음 ID(없으면 null) */
+/** 담긴 묶음 조회 결과 → 주문 ID → 담긴 열린 묶음 ID(없으면 null). 같은 주문이 또 오면 처음 항목이 이긴다(null 포함) */
 export function holdingsByOrder(response: PickingHoldings): Record<string, string | null> {
   const byOrder: Record<string, string | null> = {};
-  for (const holding of response.holdings) byOrder[holding.orderId] ??= holding.batchId;
+  for (const holding of response.holdings)
+    if (!(holding.orderId in byOrder)) byOrder[holding.orderId] = holding.batchId;
   return byOrder;
 }
 
@@ -186,8 +187,14 @@ export const ALL_HELD_ELSEWHERE_NOTICE =
 export const CREATE_RACE_NOTICE =
   '다른 곳에서 같은 주문으로 출고 묶음을 만들고 있습니다. 잠시 후 다시 시도해 주세요.';
 export const HOLDINGS_FAILED = '담긴 묶음을 불러오지 못했습니다.';
+/** 담긴 묶음 조회 401 — 로그인 화면으로 보내지 않는다(작업대 입력 보존). 다른 탭에서 다시 로그인하면 같은 쿠키라 "다시 확인" 이 통한다 */
+export const HOLDINGS_SESSION_EXPIRED =
+  '로그인이 만료되어 담긴 묶음을 불러오지 못했습니다. 새 탭에서 어드민에 다시 로그인한 뒤 "다시 확인"을 눌러 주세요.';
 /** 담긴 묶음 조회만 다시 하는 버튼 — 누를 때만 보낸다(자동 재시도 없음) */
 export const HOLDINGS_RETRY = '다시 확인';
+
+/** 담긴 묶음 조회 실패가 세션 만료(401)인가 — 문구만 가른다(재시도 버튼은 같다) */
+export const holdingsSessionExpired = (cause: unknown) => accessDeniedOf(cause) === 'unauthorized';
 /** 점유가 없다 — 그사이 닫혔거나 담긴 적 없거나(상태로 빠짐) 없는 주문이라 다시 만들 수 있다고 단정하지 않는다 */
 export const NO_OPEN_HOLDING = '지금 담긴 열린 묶음 없음 — 주문 상태를 확인해 주세요';
 export const CHECK_CONFLICT_NOTICE =
@@ -199,6 +206,9 @@ export const BATCH_CLOSED_NOTICE =
 /** 일괄 검수 중 닫혔으면 앞서 커밋된 주문의 기록은 남는다 — 단건과 달리 "기록하지 않았다" 고 단정하지 않는다 */
 export const BULK_CLOSED_NOTICE =
   '묶음이 닫혀 그 뒤의 검수는 기록되지 않았습니다. 최신 상태를 다시 불러왔으니 주문별 결과를 확인해 주세요.';
+/** 저장이 겹친 주문을 다시 보내려고 상세를 읽었더니 그사이 닫혔다 — 보내지 않았다 */
+export const BULK_RETRY_CLOSED_NOTICE =
+  '그사이 출고 묶음이 닫혀 다시 보내지 않았습니다. 닫힌 묶음은 검수를 기록하지 않습니다.';
 export const NOT_HOLDING_NOTICE =
   '이 묶음에서 검수할 수 없는 주문이 있어 그 주문은 기록하지 않았습니다. 최신 상태를 다시 불러왔습니다 — 그 주문은 새 출고 묶음에서 작업해 주세요.';
 export const CLOSE_CONFLICT_NOTICE =
