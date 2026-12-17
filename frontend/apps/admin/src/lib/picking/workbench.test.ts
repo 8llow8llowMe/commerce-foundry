@@ -1,11 +1,23 @@
 import { ApiError } from '@cf/api-client';
 import { describe, expect, it, vi } from 'vitest';
-import { SESSION_EXPIRED_ON_SAVE } from '@/lib/api-errors';
+import { FORBIDDEN_INLINE, SESSION_EXPIRED_ON_SAVE } from '@/lib/api-errors';
 import { orderDetail } from '@/lib/order/test-fixtures';
 import { pickingBatch } from './test-fixtures';
+import { pickingClosurePath, pickingHoldingsPath } from './types';
 import {
   ALL_EXCLUDED_NOTICE,
+  ALL_HELD_ELSEWHERE_NOTICE,
+  BATCH_CLOSED_NOTICE,
   buildCheck,
+  CLOSE_CONFLICT_NOTICE,
+  CLOSE_UNKNOWN_NOTICE,
+  closeFailure,
+  CREATE_RACE_NOTICE,
+  holdingsByOrder,
+  holdingTargetsOf,
+  isClosed,
+  isDisplaced,
+  NOT_HOLDING_NOTICE,
   CHECK_CONFLICT_NOTICE,
   CHECK_UNKNOWN_NOTICE,
   checkFailure,
@@ -57,9 +69,30 @@ describe('주문 검수 상태', () => {
   it('서버 checked 가 정본이고, 성공 뒤 실패 기록이 와도 완료로 본다', () => {
     const batch = pickingBatch({
       orders: [
-        { orderId: '1', status: 'PREPARING', countryCode: 'KR', checked: true, quantities: [] },
-        { orderId: '2', status: 'PREPARING', countryCode: 'KR', checked: false, quantities: [] },
-        { orderId: '3', status: 'PREPARING', countryCode: 'KR', checked: false, quantities: [] },
+        {
+          orderId: '1',
+          status: 'PREPARING',
+          countryCode: 'KR',
+          holding: true,
+          checked: true,
+          quantities: [],
+        },
+        {
+          orderId: '2',
+          status: 'PREPARING',
+          countryCode: 'KR',
+          holding: true,
+          checked: false,
+          quantities: [],
+        },
+        {
+          orderId: '3',
+          status: 'PREPARING',
+          countryCode: 'KR',
+          holding: true,
+          checked: false,
+          quantities: [],
+        },
       ],
       checks: [
         { orderId: '1', successful: true, reason: reason('NONE'), quantities: [] },
@@ -87,6 +120,64 @@ describe('주문 검수 상태', () => {
         ],
       }),
     ).toEqual(['2']);
+  });
+});
+
+describe('닫힘 · 점유(#742)', () => {
+  const order = (orderId: string, holding: boolean) => ({
+    orderId,
+    status: 'PREPARING',
+    countryCode: 'KR',
+    holding,
+    checked: false,
+    quantities: [],
+  });
+  const exclusion = (orderId: string, code: string) => ({ orderId, reason: reason(code) });
+
+  it('열린 묶음에서 점유하지 않는 주문과 다른 묶음에 있어 빠진 주문을 한 목록(중복 없이)으로 모은다', () => {
+    const batch = pickingBatch({
+      orders: [order('1', true), order('2', false)],
+      exclusions: [
+        exclusion('3', 'IN_ANOTHER_BATCH'),
+        exclusion('4', 'NOT_PREPARING'),
+        exclusion('2', 'IN_ANOTHER_BATCH'),
+      ],
+    });
+    expect(isClosed(batch)).toBe(false);
+    expect(isDisplaced(batch, '1')).toBe(false);
+    expect(isDisplaced(batch, '2')).toBe(true);
+    expect(holdingTargetsOf(batch)).toEqual(['2', '3']);
+    // 점유 주문만 있고 다른 묶음 사유가 없으면 조회하지 않는다
+    expect(holdingTargetsOf(pickingBatch())).toEqual([]);
+  });
+
+  it('닫힌 묶음은 모두 holding=false 지만 밀린 주문으로 보지 않는다 — 다른 묶음에 있어 빠진 주문만 찾는다', () => {
+    const batch = pickingBatch({
+      closedAt: '2026-11-01T03:00:00Z',
+      orders: [order('1', false), order('2', false)],
+      exclusions: [exclusion('3', 'IN_ANOTHER_BATCH')],
+    });
+    expect(isClosed(batch)).toBe(true);
+    expect(isDisplaced(batch, '1')).toBe(false);
+    expect(holdingTargetsOf(batch)).toEqual(['3']);
+  });
+
+  it('담긴 묶음 조회 결과를 주문별로 — 점유가 없으면 null', () => {
+    expect(
+      holdingsByOrder({
+        holdings: [
+          { orderId: '2', batchId: '7' },
+          { orderId: '3', batchId: null },
+        ],
+      }),
+    ).toEqual({ '2': '7', '3': null });
+  });
+
+  it('경로 — 담긴 묶음은 쉼표로 잇고, 닫기는 묶음 아래 closure', () => {
+    expect(pickingHoldingsPath(['1', '2'])).toBe(
+      '/api/v1/admin/deliveries/picking-batches/holdings?orderIds=1,2',
+    );
+    expect(pickingClosurePath('9')).toBe('/api/v1/admin/deliveries/picking-batches/9/closure');
   });
 });
 
@@ -127,6 +218,61 @@ describe('실패 처리', () => {
     expect(createFailure(new ApiError('server', 400, 'DELIVERY_155', '중복된 주문'))).toEqual({
       kind: 'message',
       message: '중복된 주문',
+    });
+  });
+
+  it('생성 — 모두 다른 묶음(041)은 담긴 묶음 조회로, 동시 생성(042)은 잠시 뒤 다시 안내', () => {
+    expect(createFailure(new ApiError('conflict', 409, 'DELIVERY_041', '모두 담김'))).toEqual({
+      kind: 'heldElsewhere',
+      message: ALL_HELD_ELSEWHERE_NOTICE,
+    });
+    expect(createFailure(new ApiError('conflict', 409, 'DELIVERY_042', '경합'))).toEqual({
+      kind: 'message',
+      message: CREATE_RACE_NOTICE,
+    });
+    // 결과 모름 안내는 더 이상 "새 묶음이 생긴다" 고 하지 않는다
+    expect(CREATE_UNKNOWN_NOTICE).not.toContain('새 묶음이 생기');
+    expect(CREATE_UNKNOWN_NOTICE).toContain('다른 출고 묶음에 있음');
+  });
+
+  it('검수 — 닫힌 묶음(043) · 점유 아님(044)은 확정 거절이라 안내하고 상세를 다시 읽는다', () => {
+    expect(checkFailure(new ApiError('conflict', 409, 'DELIVERY_043', '닫힘'))).toEqual({
+      kind: 'reload',
+      message: BATCH_CLOSED_NOTICE,
+    });
+    expect(checkFailure(new ApiError('conflict', 409, 'DELIVERY_044', '점유 아님'))).toEqual({
+      kind: 'reload',
+      message: NOT_HOLDING_NOTICE,
+    });
+  });
+
+  it('닫기 — 없는 묶음 · 저장 충돌 · 권한 · 결과 모름을 가르고 결과 모름은 다시 읽기만 한다', () => {
+    expect(closeFailure(new ApiError('notFound', 404, 'DELIVERY_034', '없음'))).toEqual({
+      kind: 'notFound',
+    });
+    expect(closeFailure(new ApiError('conflict', 409, 'DELIVERY_037', '충돌'))).toEqual({
+      kind: 'reload',
+      message: CLOSE_CONFLICT_NOTICE,
+    });
+    expect(closeFailure(new ApiError('forbidden', 403, 'SECURITY_005', '권한'))).toEqual({
+      kind: 'message',
+      message: FORBIDDEN_INLINE,
+    });
+    expect(closeFailure(new ApiError('unauthorized', 401, null, null))).toEqual({
+      kind: 'message',
+      message: SESSION_EXPIRED_ON_SAVE,
+    });
+    for (const cause of [
+      new ApiError('unknownOutcome', 504, null, null),
+      new ApiError('network', null, null, null),
+      new ApiError('server', 500, null, null),
+      new Error('끊김'),
+    ]) {
+      expect(closeFailure(cause)).toEqual({ kind: 'reload', message: CLOSE_UNKNOWN_NOTICE });
+    }
+    expect(closeFailure(new ApiError('server', 400, 'DELIVERY_198', '경로'))).toEqual({
+      kind: 'message',
+      message: '경로',
     });
   });
 

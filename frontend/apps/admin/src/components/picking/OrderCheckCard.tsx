@@ -4,11 +4,14 @@ import { Button, FieldError } from '@cf/ui';
 import { useId } from 'react';
 import { COUNT_MAX, type PickingBatch, type PickingOrder } from '@/lib/picking/types';
 import {
+  isClosed,
+  isDisplaced,
   latestCheckOf,
   orderCheckState,
   orderHeadingId,
   type OrderCheckState,
 } from '@/lib/picking/workbench';
+import { HeldBatchLink, type HeldBatch } from './HeldBatchLink';
 
 const STATE_LABELS: Record<OrderCheckState, string> = {
   checked: '검수 완료',
@@ -26,6 +29,8 @@ const STATE_CLASSES: Record<OrderCheckState, string> = {
  * 주문 하나의 포장 검수 카드 — 주문 수량 옆에 실제로 센 수량을 넣고 검수한다.
  * 바코드가 없어도 옵션 이름 · ID 로 맞춰 보고, 주문에 없는 옵션이 들어갔으면 "다른 옵션" 에서 묶음의 옵션을 골라 같이 보낸다(서버가 `WRONG_SKU` 로 판정).
  * 성공 여부는 서버 응답이 정본이다. 입력은 이 화면 메모리에만 두고 브라우저 저장소에 남기지 않는다.
+ * 닫힌 묶음(#742)은 입력 · 버튼을 막는다. 열린 묶음이 점유하지 않는 주문(`holding=false`)은 검수하면 409 `DELIVERY_044` 라
+ * 입력 대신 안내와 담긴 묶음 링크(`held`)를 보인다.
  */
 export function OrderCheckCard({
   batch,
@@ -38,6 +43,7 @@ export function OrderCheckCard({
   onCount,
   onAddExtra,
   onCheck,
+  held = { kind: 'loading' },
 }: {
   batch: PickingBatch;
   order: PickingOrder;
@@ -52,8 +58,13 @@ export function OrderCheckCard({
   onCount: (skuId: string, text: string) => void;
   onAddExtra: (skuId: string) => void;
   onCheck: () => void;
+  /** 점유하지 않는 주문이 지금 담긴 묶음 — 담긴 묶음 조회 결과 */
+  held?: HeldBatch;
 }) {
   const id = useId();
+  const closed = isClosed(batch);
+  const displaced = isDisplaced(batch, order.orderId);
+  const locked = busy || closed;
   const state = orderCheckState(batch, order.orderId);
   const latest = latestCheckOf(batch, order.orderId);
   const ordered = new Set(order.quantities.map((quantity) => quantity.skuId));
@@ -88,8 +99,16 @@ export function OrderCheckCard({
         <p className="text-sm text-muted-fg">
           포장 검수를 마쳤습니다. 송장 등록 때 주문 상태를 다시 확인합니다.
         </p>
+      ) : displaced ? (
+        <p className="text-sm">
+          이 묶음에서는 검수할 수 없습니다 — 새 출고 묶음에서 작업해 주세요.{' '}
+          <HeldBatchLink held={held} />
+        </p>
       ) : (
         <>
+          {closed && (
+            <p className="text-sm text-muted-fg">닫힌 출고 묶음이라 검수할 수 없습니다.</p>
+          )}
           <table className="w-full text-sm">
             <thead>
               <tr className="border-b border-border text-left text-muted-fg">
@@ -127,7 +146,7 @@ export function OrderCheckCard({
                         autoComplete="off"
                         maxLength={String(COUNT_MAX).length}
                         value={counts[row.skuId] ?? ''}
-                        disabled={busy}
+                        disabled={locked}
                         aria-invalid={error ? true : undefined}
                         aria-describedby={error ? `${inputId}-error` : undefined}
                         onChange={(event) => onCount(row.skuId, event.currentTarget.value)}
@@ -141,7 +160,7 @@ export function OrderCheckCard({
             </tbody>
           </table>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-            {addable.length > 0 ? (
+            {addable.length > 0 && !closed ? (
               <div className="flex min-w-0 flex-col gap-1">
                 <label htmlFor={`${id}-extra`} className="text-sm">
                   주문에 없는 옵션이 들어 있으면 고르세요
@@ -166,7 +185,7 @@ export function OrderCheckCard({
             ) : (
               <span />
             )}
-            <Button onClick={onCheck} disabled={busy} className="h-11">
+            <Button onClick={onCheck} disabled={locked} className="h-11">
               {busy ? '검수 중…' : '이 주문 검수'}
             </Button>
           </div>

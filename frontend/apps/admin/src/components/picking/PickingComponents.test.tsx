@@ -2,6 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { orderItem } from '@/lib/order/test-fixtures';
 import { pickingBatch } from '@/lib/picking/test-fixtures';
+import { HOLDINGS_FAILED, NO_OPEN_HOLDING } from '@/lib/picking/workbench';
+import type { HeldBatch } from './HeldBatchLink';
 import { OrderCheckCard } from './OrderCheckCard';
 import { PickingBatchPanel } from './PickingBatchPanel';
 
@@ -86,6 +88,61 @@ describe('OrderCheckCard', () => {
   });
 });
 
+describe('OrderCheckCard — 닫힘 · 점유(#742)', () => {
+  const card = (batch: ReturnType<typeof pickingBatch>, held?: HeldBatch) =>
+    renderToStaticMarkup(
+      <OrderCheckCard
+        batch={batch}
+        order={batch.orders[0]!}
+        labels={{}}
+        counts={{ '10': '2' }}
+        extraSkuIds={[]}
+        errors={{}}
+        busy={false}
+        onCount={noop}
+        onAddExtra={noop}
+        onCheck={noop}
+        held={held}
+      />,
+    );
+  const displaced = (base = pickingBatch()) =>
+    pickingBatch({
+      orders: base.orders.map((order) =>
+        order.orderId === '1' ? { ...order, holding: false } : order,
+      ),
+    });
+
+  it('열린 묶음이 점유하지 않는 주문은 입력 · 버튼 대신 안내와 담긴 묶음 링크를 보인다', () => {
+    const html = card(displaced(), { kind: 'ok', batchId: '12' });
+    expect(html).toContain('이 묶음에서는 검수할 수 없습니다');
+    expect(html).toContain('href="/picking/12"');
+    expect(html).not.toContain('<input');
+    expect(html).not.toContain('이 주문 검수');
+  });
+
+  it('담긴 열린 묶음이 없으면 빈 링크 대신 다시 만들 수 있다고, 조회 실패면 링크 없이 안내만', () => {
+    const none = card(displaced(), { kind: 'ok', batchId: null });
+    expect(none).toContain(NO_OPEN_HOLDING);
+    expect(none).not.toContain('href=');
+    const failed = card(displaced(), { kind: 'failed' });
+    expect(failed).toContain(HOLDINGS_FAILED);
+    expect(failed).not.toContain('href=');
+  });
+
+  it('닫힌 묶음은 holding=false 여도 밀린 주문 안내가 아니라 입력 · 버튼을 막는다', () => {
+    const closed = pickingBatch({
+      closedAt: '2026-11-01T03:00:00Z',
+      orders: pickingBatch().orders.map((order) => ({ ...order, holding: false })),
+    });
+    const html = card(closed);
+    expect(html).toContain('닫힌 출고 묶음이라 검수할 수 없습니다.');
+    expect(html).not.toContain('이 묶음에서는 검수할 수 없습니다');
+    expect(html).toMatch(/<input[^>]*disabled=""/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>이 주문 검수<\/button>/);
+    expect(html).not.toContain('다른 옵션 고르기');
+  });
+});
+
 describe('PickingBatchPanel', () => {
   it('고른 주문이 없으면 버튼을 막고, 20건을 넘으면 오류를 보인다', () => {
     const empty = renderToStaticMarkup(<PickingBatchPanel selected={[]} onDenied={noop} />);
@@ -96,5 +153,7 @@ describe('PickingBatchPanel', () => {
     const over = renderToStaticMarkup(<PickingBatchPanel selected={many} onDenied={noop} />);
     expect(over).toContain('고른 주문 21건');
     expect(over).toContain('20건까지 담을 수 있습니다');
+    // 다시 만들어도 새 묶음이 생긴다는 옛 안내 대신 점유 규칙을 알린다
+    expect(over).toContain('이미 다른 출고 묶음에 담긴 주문은 빠집니다');
   });
 });
