@@ -57,12 +57,7 @@ public final class ConversationWebResponses {
             + "조회 시점에 계산한 값이라 같은 대화도 시각에 따라 달라진다")
         @JsonInclude(JsonInclude.Include.NON_NULL)
         HandoffNotice handoffNotice
-    ) {
-        /** 안내 없는 상세 — 영업시간이 꺼져 있거나 상담원 대기가 아닌 대화. */
-        public Detail(String id, String locale, String channel, String status, long lastSeq) {
-            this(id, locale, channel, status, lastSeq, null);
-        }
-    }
+    ) { }
 
     /** 상담원 대기 안내 (#471). 값이 없는 칸은 키를 뺀다. */
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -80,7 +75,7 @@ public final class ConversationWebResponses {
             example = "2026-12-17T09:00:00Z")
         Instant closesAt,
 
-        @Schema(description = "예상 응답 시간(분, 1~1440). 쇼핑몰이 설정했을 때만 준다", example = "30")
+        @Schema(description = "예상 응답 시간(분, 1~1440). 영업시간 안 접수이고 쇼핑몰이 설정했을 때만 준다 — 영업시간 밖에서는 키가 없다", example = "30")
         Integer expectedResponseMinutes
     ) { }
 

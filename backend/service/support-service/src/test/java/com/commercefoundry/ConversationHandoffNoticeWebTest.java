@@ -62,7 +62,7 @@ class ConversationHandoffNoticeWebTest {
             .andExpect(jsonPath("$.dataBody.handoffNotice.code.code").value("RECEIVED_OUTSIDE_HOURS"))
             .andExpect(jsonPath("$.dataBody.handoffNotice.code.name").value(HandoffNoticeCode.RECEIVED_OUTSIDE_HOURS.getDisplayName()))
             .andExpect(jsonPath("$.dataBody.handoffNotice.nextOpenAt").value("2026-12-23T09:00:00Z"))
-            .andExpect(jsonPath("$.dataBody.handoffNotice.expectedResponseMinutes").value(30))
+            .andExpect(jsonPath("$.dataBody.handoffNotice.expectedResponseMinutes").doesNotHaveJsonPath())
             .andExpect(jsonPath("$.dataBody.handoffNotice.closesAt").doesNotHaveJsonPath());
 
         // 안내는 조회 시점 계산값이다 — 같은 대화도 영업시간 안에 다시 읽으면 바뀐다
@@ -70,6 +70,7 @@ class ConversationHandoffNoticeWebTest {
         mvc.perform(get(OPEN + "/" + id).header("Authorization", auth))
             .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.handoffNotice.code.code").value("RECEIVED_WITHIN_HOURS"))
             .andExpect(jsonPath("$.dataBody.handoffNotice.closesAt").value("2026-12-16T18:00:00Z"))
+            .andExpect(jsonPath("$.dataBody.handoffNotice.expectedResponseMinutes").value(30))
             .andExpect(jsonPath("$.dataBody.handoffNotice.nextOpenAt").doesNotHaveJsonPath());
         mvc.perform(post(OPEN).header("Authorization", auth).contentType(MediaType.APPLICATION_JSON).content("{\"locale\":\"KO\"}"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.id").value(id))

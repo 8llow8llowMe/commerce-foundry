@@ -174,7 +174,7 @@ store:
         saturday: ${STORE_SUPPORT_BUSINESS_HOURS_SATURDAY:}
         sunday: ${STORE_SUPPORT_BUSINESS_HOURS_SUNDAY:}
       closed-dates: ${STORE_SUPPORT_BUSINESS_HOURS_CLOSED_DATES:}
-      # 고객 안내의 예상 응답 시간(분, 1~1440). 비면 안내에서 뺀다
+      # 영업시간 안 안내의 예상 응답 시간(분, 1~1440). 비면 뺀다. 문자열로 받아 켜졌을 때만 읽는다(꺼진 채 잘못 넣어도 기동한다)
       expected-response-minutes: ${STORE_SUPPORT_EXPECTED_RESPONSE_MINUTES:}
 
 # 고객 상담 실시간 연결 /ws/v1/support (#470 PR-1a, SupportStreamProperties). 빠진 값은 기본값(티켓 60초 · 연결 30분 · 인스턴스 500 · 대화당 3 ·

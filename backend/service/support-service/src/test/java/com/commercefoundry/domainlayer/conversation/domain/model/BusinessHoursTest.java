@@ -128,6 +128,26 @@ class BusinessHoursTest {
     }
 
     @Test
+    void endInsideTheDaylightSavingGapMovesLaterByTheGapLength() {
+        // 2027-03-14 뉴욕 02:00~03:00 공백 — 끝 02:30 은 03:30 EDT(07:30Z)가 된다. 시작 01:00 EST 는 06:00Z
+        BusinessHours hours = new BusinessHours(NEW_YORK, Map.of(DayOfWeek.SUNDAY, windows("01:00-02:30")), Set.of());
+
+        assertThat(hours.closesAt(Instant.parse("2027-03-14T06:30:00Z"))).contains(Instant.parse("2027-03-14T07:30:00Z"));
+        assertThat(hours.isOpen(Instant.parse("2027-03-14T07:15:00Z"))).isTrue();
+        assertThat(hours.isOpen(Instant.parse("2027-03-14T07:30:00Z"))).isFalse();
+    }
+
+    @Test
+    void overlapAcrossDaysIsAllowedAndReadAsOneRun() {
+        Map<DayOfWeek, List<Window>> weekly = Map.of(DayOfWeek.MONDAY, windows("22:00-02:00"), DayOfWeek.TUESDAY, windows("01:00-09:00"));
+        BusinessHours hours = new BusinessHours(SEOUL, weekly, Set.of());
+
+        assertThat(hours.isOpen(seoul("2026-12-22T01:30"))).isTrue();
+        assertThat(hours.closesAt(seoul("2026-12-21T23:00"))).contains(seoul("2026-12-22T09:00"));
+        assertThat(hours.isOpen(seoul("2026-12-22T09:00"))).isFalse();
+    }
+
+    @Test
     void refusesEmptyOrOverlappingSchedules() {
         assertThatThrownBy(() -> new BusinessHours(SEOUL, Map.of(DayOfWeek.MONDAY, List.of()), Set.of()))
             .isInstanceOf(IllegalArgumentException.class);

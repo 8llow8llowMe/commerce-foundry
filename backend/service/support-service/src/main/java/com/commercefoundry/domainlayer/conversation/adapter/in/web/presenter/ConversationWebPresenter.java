@@ -14,10 +14,6 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class ConversationWebPresenter {
-    public ConversationWebResponses.Detail detail(ConversationInfo info) {
-        return detail(info, null);
-    }
-
     /** 상담원 대기 안내(#471)가 있으면 대화 언어로 싣는다. {@code notice} 가 null 이면 안내 키 없이 기존 모양 그대로다. */
     public ConversationWebResponses.Detail detail(ConversationInfo info, HandoffNoticeInfo notice) {
         return new ConversationWebResponses.Detail(String.valueOf(info.id()), info.locale().name(), info.channel().name(), info.status().name(), info.lastSeq(),
