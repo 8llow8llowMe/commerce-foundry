@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { orderItem } from '@/lib/order/test-fixtures';
 import { pickingBatch } from '@/lib/picking/test-fixtures';
 import { HOLDINGS_FAILED, NO_OPEN_HOLDING } from '@/lib/picking/workbench';
+import { DisplacedOrdersNote } from './DisplacedOrdersNote';
 import type { HeldBatch } from './HeldBatchLink';
 import { OrderCheckCard } from './OrderCheckCard';
 import { PickingBatchPanel } from './PickingBatchPanel';
@@ -120,13 +121,43 @@ describe('OrderCheckCard — 닫힘 · 점유(#742)', () => {
     expect(html).not.toContain('이 주문 검수');
   });
 
-  it('담긴 열린 묶음이 없으면 빈 링크 대신 다시 만들 수 있다고, 조회 실패면 링크 없이 안내만', () => {
+  it('담긴 열린 묶음이 없으면 빈 링크 대신 주문 상태 확인 안내(재생성 단정 없음), 조회 실패면 링크 없이 안내만', () => {
     const none = card(displaced(), { kind: 'ok', batchId: null });
     expect(none).toContain(NO_OPEN_HOLDING);
+    expect(none).toContain('주문 상태를 확인해 주세요');
+    expect(none).not.toContain('다시 만들 수 있');
     expect(none).not.toContain('href=');
     const failed = card(displaced(), { kind: 'failed' });
     expect(failed).toContain(HOLDINGS_FAILED);
     expect(failed).not.toContain('href=');
+  });
+
+  it('닫는 중(busy 이지만 검수가 아님)이면 버튼을 막되 "검수 중…" 으로 바꾸지 않는다', () => {
+    const html = renderToStaticMarkup(
+      <OrderCheckCard
+        batch={pickingBatch()}
+        order={pickingBatch().orders[0]!}
+        labels={{}}
+        counts={{}}
+        extraSkuIds={[]}
+        errors={{}}
+        busy
+        checking={false}
+        onCount={noop}
+        onAddExtra={noop}
+        onCheck={noop}
+      />,
+    );
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>이 주문 검수<\/button>/);
+    expect(html).not.toContain('검수 중…');
+  });
+
+  it('밀린 주문이 있는 열린 묶음은 피킹 목록 위 한 줄로 그 수량이 포함됐다고 알리고, 없으면 그리지 않는다', () => {
+    const html = renderToStaticMarkup(<DisplacedOrdersNote batch={displaced()} />);
+    expect(html).toContain('이 묶음에서 검수할 수 없는 주문 1건의 수량이 포함돼 있습니다');
+    expect(html).toContain('이 목록으로 꺼내지 말고');
+    expect(html).toContain('출고 관리 권한으로 이 묶음을 닫을 수 있습니다');
+    expect(renderToStaticMarkup(<DisplacedOrdersNote batch={pickingBatch()} />)).toBe('');
   });
 
   it('닫힌 묶음은 holding=false 여도 밀린 주문 안내가 아니라 입력 · 버튼을 막는다', () => {

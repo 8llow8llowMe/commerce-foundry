@@ -9,6 +9,8 @@ import {
   ALL_HELD_ELSEWHERE_NOTICE,
   BATCH_CLOSED_NOTICE,
   buildCheck,
+  BULK_CLOSED_NOTICE,
+  displacedNotice,
   CLOSE_CONFLICT_NOTICE,
   CLOSE_UNKNOWN_NOTICE,
   closeFailure,
@@ -162,6 +164,17 @@ describe('닫힘 · 점유(#742)', () => {
     expect(holdingTargetsOf(batch)).toEqual(['3']);
   });
 
+  it('열린 묶음에 밀린 주문이 있으면 그 건수로 한 줄 안내, 없거나 닫힌 묶음이면 null', () => {
+    const open = pickingBatch({ orders: [order('1', false), order('2', false), order('3', true)] });
+    expect(displacedNotice(open)).toContain('이 묶음에서 검수할 수 없는 주문 2건의 수량이 포함돼');
+    expect(displacedNotice(pickingBatch())).toBeNull();
+    expect(
+      displacedNotice(
+        pickingBatch({ closedAt: '2026-11-01T03:00:00Z', orders: [order('1', false)] }),
+      ),
+    ).toBeNull();
+  });
+
   it('담긴 묶음 조회 결과를 주문별로 — 점유가 없으면 null', () => {
     expect(
       holdingsByOrder({
@@ -233,6 +246,8 @@ describe('실패 처리', () => {
     // 결과 모름 안내는 더 이상 "새 묶음이 생긴다" 고 하지 않는다
     expect(CREATE_UNKNOWN_NOTICE).not.toContain('새 묶음이 생기');
     expect(CREATE_UNKNOWN_NOTICE).toContain('다른 출고 묶음에 있음');
+    // 041 은 상태를 통과한(담을 수 있는) 주문이 모두 다른 묶음이라는 뜻이다 — 고른 주문 전부가 아니다
+    expect(ALL_HELD_ELSEWHERE_NOTICE).toContain('담을 수 있는 주문이 모두');
   });
 
   it('검수 — 닫힌 묶음(043) · 점유 아님(044)은 확정 거절이라 안내하고 상세를 다시 읽는다', () => {
@@ -243,6 +258,21 @@ describe('실패 처리', () => {
     expect(checkFailure(new ApiError('conflict', 409, 'DELIVERY_044', '점유 아님'))).toEqual({
       kind: 'reload',
       message: NOT_HOLDING_NOTICE,
+    });
+  });
+
+  it('일괄 검수 043 은 앞서 커밋된 기록이 남을 수 있어 일괄 전용 문구다(단건 문구는 그대로)', () => {
+    const closed = new ApiError('conflict', 409, 'DELIVERY_043', '닫힘');
+    expect(checkFailure(closed, 'bulk')).toEqual({ kind: 'reload', message: BULK_CLOSED_NOTICE });
+    expect(checkFailure(closed, 'single')).toEqual({
+      kind: 'reload',
+      message: BATCH_CLOSED_NOTICE,
+    });
+    expect(BULK_CLOSED_NOTICE).toContain('주문별 결과를 확인');
+    // 044 · 037 은 경로와 무관하다
+    expect(checkFailure(new ApiError('conflict', 409, 'DELIVERY_037', '충돌'), 'bulk')).toEqual({
+      kind: 'reload',
+      message: CHECK_CONFLICT_NOTICE,
     });
   });
 

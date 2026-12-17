@@ -40,6 +40,7 @@ export function OrderCheckCard({
   extraSkuIds,
   errors,
   busy,
+  checking = busy,
   onCount,
   onAddExtra,
   onCheck,
@@ -54,7 +55,10 @@ export function OrderCheckCard({
   extraSkuIds: readonly string[];
   /** 옵션 ID 또는 `form` → 문구 */
   errors: Readonly<Record<string, string>>;
+  /** 화면의 쓰기(검수 · 닫기)가 보내는 중 — 입력 · 버튼을 막는다 */
   busy: boolean;
+  /** 보내는 중인 쓰기가 검수인가 — 버튼 문구만 "검수 중…" 으로 바꾼다(닫는 중에는 그대로). 기본은 `busy` */
+  checking?: boolean;
   onCount: (skuId: string, text: string) => void;
   onAddExtra: (skuId: string) => void;
   onCheck: () => void;
@@ -186,7 +190,7 @@ export function OrderCheckCard({
               <span />
             )}
             <Button onClick={onCheck} disabled={locked} className="h-11">
-              {busy ? '검수 중…' : '이 주문 검수'}
+              {checking ? '검수 중…' : '이 주문 검수'}
             </Button>
           </div>
           <FieldError messages={errors.form ? [errors.form] : []} />

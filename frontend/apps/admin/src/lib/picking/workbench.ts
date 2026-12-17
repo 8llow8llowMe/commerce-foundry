@@ -89,6 +89,16 @@ export function holdingTargetsOf(batch: PickingBatch): string[] {
   return [...new Set(targets)];
 }
 
+/**
+ * 열린 묶음에 밀린 주문(`holding=false`)이 있으면 피킹 목록 위에 보일 한 줄. 합계는 서버 값 그대로다(다시 계산하지 않는다).
+ * 밀린 주문의 수량은 합계 · 피킹 리스트 · `inspectionComplete` 계산에 남아 이 묶음은 검수 완료가 되지 않는다. 없으면 null
+ */
+export function displacedNotice(batch: PickingBatch): string | null {
+  const count = batch.orders.filter((order) => isDisplaced(batch, order.orderId)).length;
+  if (count === 0) return null;
+  return `이 묶음에서 검수할 수 없는 주문 ${count}건의 수량이 포함돼 있습니다(아래 목록) — 그 주문은 이 목록으로 꺼내지 말고, 주문 카드의 안내대로 새 출고 묶음에서 꺼내고 검수하세요. 이 주문 때문에 이 묶음은 검수 완료가 되지 않습니다 — 나머지를 마치면 출고 관리 권한으로 이 묶음을 닫을 수 있습니다.`;
+}
+
 /** 담긴 묶음 조회 결과 → 주문 ID → 담긴 열린 묶음 ID(없으면 null) */
 export function holdingsByOrder(response: PickingHoldings): Record<string, string | null> {
   const byOrder: Record<string, string | null> = {};
@@ -156,23 +166,27 @@ export const ALL_EXCLUDED_NOTICE =
 export const SNAPSHOT_UNAVAILABLE_NOTICE =
   '주문 정보를 확인하지 못해 처리하지 않았습니다. 잠시 후 다시 시도해 주세요.';
 export const CREATE_UNKNOWN_NOTICE =
-  '출고 묶음이 만들어졌는지 확인하지 못했습니다. 같은 주문으로 다시 만들면 이미 담긴 주문은 "다른 출고 묶음에 있음"으로 빠지고, 모두 담겼으면 담긴 묶음을 안내합니다. 그 묶음에서 이어서 작업해 주세요.';
+  '출고 묶음이 만들어졌는지 확인하지 못했습니다. 같은 주문으로 다시 만들면 이미 담긴 주문은 "다른 출고 묶음에 있음"으로 빠지고, 담을 수 있는 주문이 모두 담겼으면 담긴 묶음을 안내합니다. 그 묶음에서 이어서 작업해 주세요.';
 export const ALL_HELD_ELSEWHERE_NOTICE =
-  '고른 주문이 모두 다른 출고 묶음에 담겨 있어 새 묶음을 만들지 않았습니다. 담긴 묶음에서 이어서 작업해 주세요.';
+  '담을 수 있는 주문이 모두 다른 출고 묶음에 담겨 있어 새 묶음을 만들지 않았습니다. 담긴 묶음에서 이어서 작업해 주세요.';
 export const CREATE_RACE_NOTICE =
   '다른 곳에서 같은 주문으로 출고 묶음을 만들고 있습니다. 잠시 후 다시 시도해 주세요.';
 export const HOLDINGS_FAILED = '담긴 묶음을 불러오지 못했습니다.';
-export const NO_OPEN_HOLDING = '지금 담긴 열린 묶음 없음 — 다시 만들 수 있음';
+/** 점유가 없다 — 그사이 닫혔거나 담긴 적 없거나(상태로 빠짐) 없는 주문이라 다시 만들 수 있다고 단정하지 않는다 */
+export const NO_OPEN_HOLDING = '지금 담긴 열린 묶음 없음 — 주문 상태를 확인해 주세요';
 export const CHECK_CONFLICT_NOTICE =
-  '다른 화면에서 같은 묶음을 먼저 검수해 최신 결과를 다시 불러왔습니다. 확인한 뒤 다시 검수해 주세요.';
+  '다른 화면에서 같은 묶음이 먼저 바뀌어(검수·닫기) 최신 결과를 다시 불러왔습니다. 확인한 뒤 다시 검수해 주세요.';
 export const CHECK_UNKNOWN_NOTICE =
   '검수 결과를 확인하지 못해 최신 결과를 다시 불러왔습니다. 같은 수량으로 다시 보내도 검수가 두 번 기록되지 않습니다.';
 export const BATCH_CLOSED_NOTICE =
   '이 출고 묶음은 닫혀 검수를 기록하지 않았습니다. 최신 상태를 다시 불러왔습니다.';
+/** 일괄 검수 중 닫혔으면 앞서 커밋된 주문의 기록은 남는다 — 단건과 달리 "기록하지 않았다" 고 단정하지 않는다 */
+export const BULK_CLOSED_NOTICE =
+  '묶음이 닫혀 그 뒤의 검수는 기록되지 않았습니다. 최신 상태를 다시 불러왔으니 주문별 결과를 확인해 주세요.';
 export const NOT_HOLDING_NOTICE =
   '이 묶음에서 검수할 수 없는 주문이 있어 그 주문은 기록하지 않았습니다. 최신 상태를 다시 불러왔습니다 — 그 주문은 새 출고 묶음에서 작업해 주세요.';
 export const CLOSE_CONFLICT_NOTICE =
-  '다른 화면에서 같은 묶음을 먼저 검수해 닫지 않았습니다. 최신 결과를 다시 불러왔으니 확인한 뒤 다시 닫아 주세요.';
+  '다른 화면에서 같은 출고 묶음이 먼저 바뀌어 닫지 못했습니다. 최신 상태를 다시 불러왔습니다 — 아직 열려 있으면 다시 닫아 주세요.';
 export const CLOSE_UNKNOWN_NOTICE =
   '출고 묶음이 닫혔는지 확인하지 못해 최신 상태를 다시 불러왔습니다. "닫힌 출고 묶음" 안내가 없으면 다시 닫아 주세요.';
 
@@ -222,16 +236,18 @@ function rejectedMessage(cause: ApiError): string | null {
 
 /**
  * 단건 · 일괄 검수 실패. 같은 주문 · 수량 재전송은 기존 기록을 재사용해서, 결과를 모르면 다시 읽고 다시 보내게 한다.
- * 닫힘(`043`) · 점유 아님(`044`)은 기록 없는 확정 거절이다 — 다시 보내도 같으니 안내하고 상세를 다시 읽어 닫힘 · 막힌 주문을 보인다
+ * 닫힘(`043`) · 점유 아님(`044`)은 기록 없는 확정 거절이다 — 다시 보내도 같으니 안내하고 상세를 다시 읽어 닫힘 · 막힌 주문을 보인다.
+ * 일괄(`bulk`)의 `043` 은 도중에 닫혔을 수 있어 앞서 커밋된 주문의 기록이 남는다 — 그 경로만 문구가 다르다
  */
-export function checkFailure(cause: unknown): PickingFailure {
+export function checkFailure(cause: unknown, path: 'single' | 'bulk' = 'single'): PickingFailure {
   const denied = accessDeniedOf(cause);
   if (denied === 'unauthorized') return { kind: 'message', message: SESSION_EXPIRED_ON_SAVE };
   if (denied === 'forbidden') return { kind: 'message', message: FORBIDDEN_INLINE };
   if (!(cause instanceof ApiError)) return { kind: 'reload', message: CHECK_UNKNOWN_NOTICE };
   if (cause.code === BATCH_NOT_FOUND) return { kind: 'notFound' };
   if (cause.code === CHECK_CONFLICT) return { kind: 'reload', message: CHECK_CONFLICT_NOTICE };
-  if (cause.code === BATCH_CLOSED) return { kind: 'reload', message: BATCH_CLOSED_NOTICE };
+  if (cause.code === BATCH_CLOSED)
+    return { kind: 'reload', message: path === 'bulk' ? BULK_CLOSED_NOTICE : BATCH_CLOSED_NOTICE };
   if (cause.code === NOT_HOLDING) return { kind: 'reload', message: NOT_HOLDING_NOTICE };
   const rejected = rejectedMessage(cause);
   if (rejected) return { kind: 'message', message: rejected };
