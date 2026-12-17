@@ -10,6 +10,7 @@ import { adminClaimPath, type ClaimDetail } from '@/lib/claim/types';
 import { DEFAULT_QUERY, paymentsHref } from '@/lib/payment/query';
 import { ClaimMutationContext, useClaimMutationLock } from './claim-mutation';
 import { ClaimDetailView } from './ClaimDetailView';
+import { ClaimOrderSettlement } from './ClaimOrderSettlement';
 import { ClaimRecovery } from './ClaimRecovery';
 import { ClaimReturnDecision } from './ClaimReturnDecision';
 
@@ -23,7 +24,8 @@ type Status =
 /**
  * 어드민 클레임 상세(#30 · BE #574 · #680 · #686) — `GET /api/v1/admin/claims/{claimId}`.
  * 반품은 승인 · 거절과 승인 · 거절 내용(`ClaimReturnDecision`, #17 B2c-2), 결제 후 취소 접수는 처리 상황과 "다시 시도" ·
- * 대표 관리자의 환불 완료 확정 · 재고 복원 없이 종결(`ClaimRecovery`)을 함께 보인다.
+ * 대표 관리자의 환불 완료 확정 · 재고 복원 없이 종결(`ClaimRecovery`)을 함께 보인다. 주문 상태가 맞지 않아 멈춘 취소는
+ * 대표의 주문 정리(`ClaimOrderSettlement`, #695)를 그 아래에 둔다.
  * 없는 클레임(404 `ORDER_032`)과 형식이 틀린 아이디(400 `ORDER_166`)는 없는 클레임으로 안내한다.
  */
 export function ClaimDetailScreen({
@@ -150,6 +152,15 @@ export function ClaimDetailScreen({
             claim={status.claim}
             canSettle={canSettle}
             canManageOrders={canManageOrders}
+            onUpdated={(claim) => {
+              ++latest.current;
+              setStatus({ kind: 'ready', claim });
+            }}
+            onReload={() => load(true)}
+          />
+          <ClaimOrderSettlement
+            claim={status.claim}
+            canSettle={canSettle}
             onUpdated={(claim) => {
               ++latest.current;
               setStatus({ kind: 'ready', claim });
