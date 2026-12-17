@@ -33,7 +33,7 @@ import {
 // 서명 주소·헤더·업로드 키는 로그·화면·브라우저 저장소에 남기지 않는다. 업로드 키는 다시 확정할 때만 이 모듈의 닫힘 안에 둔다.
 // 상태를 React 밖에 두어 DOM 없이 흐름을 시험한다(`media-upload-session.ts`와 같은 모양).
 
-/** 같은 업로드 키로 확정을 부르는 최대 횟수 — 처음 확정 1회와 "다시 확인" 1회 */
+/** 같은 업로드 키로 서비스에 닿은 확정의 최대 횟수 — 처음 확정 1회와 "다시 확인" 1회. 429(게이트웨이 거절)는 세지 않는다 */
 export const PAGE_IMAGE_CONFIRM_ATTEMPTS = 2;
 
 export const PAGE_IMAGE_UPLOAD_UNAVAILABLE =
@@ -54,6 +54,15 @@ function rateLimitedSec(cause: unknown): number | null {
   return cause instanceof ApiError && cause.kind === 'rateLimited'
     ? previewCooldownSec(cause.retryAfterSec)
     : null;
+}
+
+/** BE `PageImageUploadKey.BASENAME_REGEX`와 같다 — 소문자 정규 UUID + `.jpg`·`.png`·`.webp` */
+const PAGE_IMAGE_UPLOAD_KEY =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$(?![\s\S])/;
+
+/** 발급 응답의 업로드 키가 계약 형식인지. 다르면 올리지 않는다(확정 경로에 이상한 값이 들어가지 않게) */
+export function isPageImageUploadKey(value: unknown): value is string {
+  return typeof value === 'string' && PAGE_IMAGE_UPLOAD_KEY.test(value);
 }
 
 export function pageImageUploadPath(pageId: string): string {
@@ -154,6 +163,7 @@ export async function putPageImage(
       issueFailure: pageImageIssueFailure,
       unavailable: PAGE_IMAGE_UPLOAD_UNAVAILABLE,
       failed: UPLOAD_FAILED,
+      acceptTicket: ({ uploadKey }) => isPageImageUploadKey(uploadKey),
     },
     fetchImpl,
   );
@@ -202,7 +212,7 @@ type Outcome = UploadFailure | ConfirmResult<string>;
 /**
  * 페이지 이미지 한 칸의 업로드 진행. `getState`·`subscribe`는 `useSyncExternalStore`의 모양이다.
  * - `upload`: 고른 파일을 검사 → ①② → ③으로 올린다. 올리는 중이거나 429로 막힌 동안에는 무시한다
- * - `retry`: 확정만 실패했을 때 같은 키로 한 번 더 확정한다(`PAGE_IMAGE_CONFIRM_ATTEMPTS`). 그 뒤에는 키를 버리고 다시 고르게 한다
+ * - `retry`: 확정만 실패했을 때 같은 키로 한 번 더 확정한다(`PAGE_IMAGE_CONFIRM_ATTEMPTS`, 429는 세지 않는다). 그 뒤에는 키를 버리고 다시 고르게 한다
  * - `update`: 다시 그릴 때 콜백을 최신으로 바꾼다
  * - `dispose`: 칸이 사라질 때 진행을 취소하고 대기 타이머를 지운다. 취소한 진행의 결과는 버린다
  */
@@ -256,6 +266,8 @@ export function createPageImageUploadSession(
     }
     let message = result.message;
     retryKey = ('retryKey' in result && result.retryKey) || null;
+    // 429는 게이트웨이에서 멈춰 서비스에 닿지 않았다. 확정 횟수에 넣지 않는다
+    if (retryKey !== null && result.cooldownSec !== undefined) confirmAttempts -= 1;
     if (retryKey !== null && confirmAttempts >= PAGE_IMAGE_CONFIRM_ATTEMPTS) {
       retryKey = null;
       message = PAGE_IMAGE_CONFIRM_EXHAUSTED;

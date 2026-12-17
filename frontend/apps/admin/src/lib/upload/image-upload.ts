@@ -153,6 +153,7 @@ export async function issueAndPut(
     issueFailure,
     unavailable,
     failed,
+    acceptTicket,
   }: {
     issuePath: string;
     /** 발급 본문의 형식 — 서명에 들어간다 */
@@ -163,6 +164,8 @@ export async function issueAndPut(
     unavailable: string;
     /** ② 실패(서명 만료 · 스토리지 거절 · 연결 실패) */
     failed: string;
+    /** 종류별 추가 확인(예: 페이지 이미지 업로드 키 형식). false 면 올리지 않고 `unavailable` 이다. 없으면 `usableTicket` 만 본다 */
+    acceptTicket?: (ticket: ImageUploadTicket) => boolean;
   },
   fetchImpl: typeof fetch,
 ): Promise<UploadResult> {
@@ -177,7 +180,9 @@ export async function issueAndPut(
     if (signal?.aborted) throw cause;
     return issueFailure(cause);
   }
-  if (!usableTicket(ticket)) return { ok: false, kind: 'error', message: unavailable };
+  if (!usableTicket(ticket) || (acceptTicket && !acceptTicket(ticket))) {
+    return { ok: false, kind: 'error', message: unavailable };
+  }
 
   try {
     const response = await fetchImpl(ticket.uploadUrl, {

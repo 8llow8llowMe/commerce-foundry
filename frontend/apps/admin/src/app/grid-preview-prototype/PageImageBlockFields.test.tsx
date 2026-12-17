@@ -12,6 +12,7 @@ const PAGE_ID = '9007199254740993';
 const ASSET_ID = '0f8fad5b-d9cb-469f-a165-70867728950e';
 const NEXT_ASSET_ID = '3c2b1a09-8f7e-4d6c-9b5a-0123456789ab';
 const UPLOAD_KEY = '0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64.png';
+const DECORATIVE = '이미지 장식 이미지(대체 텍스트 없음)';
 const SIGNED_URL =
   'https://storage.example.invalid/uploads/page-media/x.png?X-Amz-Signature=secret';
 
@@ -112,11 +113,19 @@ it('의미 있는 이미지는 국문·영문 대체 텍스트 칸을 이름과 
   const en = inputByLabel('이미지 영문 대체 텍스트');
   expect(ko.lang).toBe('ko');
   expect(en.lang).toBe('en');
+  // 빈 칸은 한 번 떠나기 전에는 경고하지 않는다(입력하는 동안 경고가 거듭 읽히지 않게)
+  expect(ko.getAttribute('aria-invalid')).toBeNull();
+  expect(describedText(en)).toContain('꺾쇠');
+  await act(async () => {
+    ko.focus();
+    ko.blur();
+  });
   expect(ko.getAttribute('aria-invalid')).toBe('true');
   expect(describedText(ko)).toContain('대체 텍스트를 입력해 주세요.');
-  expect(describedText(en)).toContain('꺾쇠');
-  const checkbox = inputByLabel('이미지 장식 이미지');
+  const checkbox = inputByLabel(DECORATIVE);
   expect(checkbox.checked).toBe(false);
+  // 접근 이름은 보이는 레이블 전체를 담는다
+  expect(checkbox.getAttribute('aria-label')).toContain(checkbox.labels?.[0]?.textContent?.trim());
   expect(describedText(checkbox)).toContain('국문·영문 대체 텍스트를 모두');
   const file = inputByLabel('이미지 이미지 교체');
   expect(file.type).toBe('file');
@@ -129,7 +138,6 @@ it('의미 있는 이미지는 국문·영문 대체 텍스트 칸을 이름과 
 });
 
 it.each([
-  [' 사진', '앞뒤 공백 없이 입력해 주세요.'],
   ['\u3164', '보이는 글자를 하나 이상 입력해 주세요.'],
   ['가'.repeat(161), 'UTF-16 단위 160개 이하'],
   ['사\u200b진', '제어·서식 문자'],
@@ -138,6 +146,23 @@ it.each([
   const { render } = setup(block);
   await render(block);
   expect(describedText(inputByLabel('이미지 국문 대체 텍스트'))).toContain(message);
+});
+
+it('입력 중 앞뒤 공백은 경고하지 않는다(칸을 떠나면 다듬는다)', async () => {
+  const block = meaningful({ ko: ' 사진 ', en: 'Photo' });
+  const { render } = setup(block);
+  await render(block);
+  const ko = inputByLabel('이미지 국문 대체 텍스트');
+  expect(ko.getAttribute('aria-invalid')).toBeNull();
+  expect(describedText(ko)).not.toContain('앞뒤 공백');
+  // 공백뿐이면 칸을 떠난 뒤 빈 값으로 경고한다
+  await render(meaningful({ ko: '   ', en: 'Photo' }));
+  expect(ko.getAttribute('aria-invalid')).toBeNull();
+  await act(async () => {
+    ko.focus();
+    ko.blur();
+  });
+  expect(describedText(ko)).toContain('대체 텍스트를 입력해 주세요.');
 });
 
 it('입력은 그대로 넘기고 칸을 떠날 때 앞뒤 공백만 다듬는다', async () => {
@@ -161,22 +186,22 @@ it('장식 이미지로 바꾸면 대체 텍스트 칸을 숨기고, 되돌리�
   const { render, onDecorativeChange } = setup(meaningful(alt));
   await render(meaningful(alt));
 
-  await act(async () => inputByLabel('이미지 장식 이미지').click());
+  await act(async () => inputByLabel(DECORATIVE).click());
   expect(onDecorativeChange).toHaveBeenLastCalledWith(true);
 
   await render(decorative);
   expect(host.querySelectorAll('input[type="text"], input:not([type])')).toHaveLength(0);
   expect(host.textContent).not.toContain('국문 대체 텍스트');
-  expect(inputByLabel('이미지 장식 이미지').checked).toBe(true);
+  expect(inputByLabel(DECORATIVE).checked).toBe(true);
 
-  await act(async () => inputByLabel('이미지 장식 이미지').click());
+  await act(async () => inputByLabel(DECORATIVE).click());
   expect(onDecorativeChange).toHaveBeenLastCalledWith(false, alt);
 });
 
 it('처음부터 장식 이미지면 의미 있는 이미지로 돌릴 때 빈 값으로 시작한다', async () => {
   const { render, onDecorativeChange } = setup(decorative);
   await render(decorative);
-  await act(async () => inputByLabel('이미지 장식 이미지').click());
+  await act(async () => inputByLabel(DECORATIVE).click());
   expect(onDecorativeChange).toHaveBeenLastCalledWith(false, undefined);
 });
 
@@ -185,7 +210,7 @@ it('잠긴 동안에는 고르기와 장식 여부를 막고 대체 텍스트를
   const { render } = setup(block);
   await render(block, true);
   expect(inputByLabel('이미지 이미지 교체').disabled).toBe(true);
-  expect(inputByLabel('이미지 장식 이미지').disabled).toBe(true);
+  expect(inputByLabel(DECORATIVE).disabled).toBe(true);
   expect(inputByLabel('이미지 국문 대체 텍스트').readOnly).toBe(true);
 });
 
@@ -220,6 +245,7 @@ it('파일을 고르면 페이지 이미지로 올려 새 자산으로 교체한
 
   expect(onAssetChange).toHaveBeenCalledWith(NEXT_ASSET_ID);
   expect(onUploadingChange.mock.calls).toEqual([[true], [false]]);
+  expect(describedText(file)).toContain('이미지를 교체했습니다.');
   expect(fetchImpl.mock.calls.map(([path]) => String(path))).toEqual([
     `/api/v1/admin/pages/${PAGE_ID}/image-uploads`,
     SIGNED_URL,
@@ -263,6 +289,9 @@ it('확정을 잃으면 다시 확인 버튼을 보이고 한 번 더 확정한�
     (button) => button.textContent === '다시 확인',
   );
   expect(retry).toBeDefined();
+  // 어느 칸의 다시 확인인지 이름에 담고, 오류 문구를 설명으로 잇는다
+  expect(retry!.getAttribute('aria-label')).toBe('이미지 이미지 교체 다시 확인');
+  expect(describedText(retry!)).toContain('다시 확인');
   await act(async () => retry!.click());
   expect(onAssetChange).toHaveBeenCalledWith(NEXT_ASSET_ID);
   expect([...host.querySelectorAll('button')].some((b) => b.textContent === '다시 확인')).toBe(

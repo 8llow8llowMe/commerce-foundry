@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   createPageImageUploadSession,
   decodeConfirmedAsset,
+  isPageImageUploadKey,
   PAGE_IMAGE_CONFIRM_EXHAUSTED,
   PAGE_IMAGE_PAGE_GONE,
   PAGE_IMAGE_UPLOAD_FORBIDDEN,
@@ -308,6 +309,71 @@ it('확정 429는 같은 키를 남기고 대기 시간이 지나야 다시 확�
   await vi.advanceTimersByTimeAsync(2000);
   await upload.retry();
   expect(onAsset).toHaveBeenCalledWith(ASSET_ID);
+});
+
+it('확정 429는 서비스에 닿지 않았으므로 다시 확정 횟수에 세지 않는다', async () => {
+  vi.useFakeTimers();
+  const fetchImpl = transport([
+    () => envelope(429, null, 'GATEWAY_006', { 'retry-after': '1' }),
+    () => envelope(504, null, 'GATEWAY_504'),
+    () => envelope(200, confirmed),
+  ]);
+  const { session: upload, onAsset } = session(fetchImpl);
+  await upload.upload(webp());
+  await vi.advanceTimersByTimeAsync(1000);
+  await upload.retry();
+  // 429 뒤의 504도 아직 한 번(첫 확정 제외)을 쓰지 않은 것으로 본다
+  expect(upload.getState()).toMatchObject({ error: CONFIRM_UNKNOWN, canRetry: true });
+  await upload.retry();
+  expect(onAsset).toHaveBeenCalledWith(ASSET_ID);
+  expect(fetchImpl.mock.calls.filter(([path]) => path === CONFIRM_PATH)).toHaveLength(3);
+});
+
+it('429를 빼고 두 번 실패하면 키를 버린다', async () => {
+  vi.useFakeTimers();
+  const fetchImpl = transport([
+    () => envelope(429, null, 'GATEWAY_006', { 'retry-after': '1' }),
+    () => envelope(504, null, 'GATEWAY_504'),
+    () => envelope(504, null, 'GATEWAY_504'),
+  ]);
+  const { session: upload, onAsset } = session(fetchImpl);
+  await upload.upload(webp());
+  await vi.advanceTimersByTimeAsync(1000);
+  await upload.retry();
+  await upload.retry();
+  expect(upload.getState()).toMatchObject({
+    error: PAGE_IMAGE_CONFIRM_EXHAUSTED,
+    canRetry: false,
+  });
+  await upload.retry();
+  expect(fetchImpl.mock.calls.filter(([path]) => path === CONFIRM_PATH)).toHaveLength(3);
+  expect(onAsset).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['경로 이동', '../0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64.webp'],
+  ['대문자', '0E7B3A9C-5D21-4F6A-8B3E-2C1D9F0A7B64.webp'],
+  ['다른 확장자', '0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64.gif'],
+  ['줄바꿈 꼬리', '0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64.webp\n'],
+])('발급 업로드 키가 서버 형식이 아니면(%s) 올리지 않는다', async (_name, uploadKey) => {
+  expect(isPageImageUploadKey(uploadKey)).toBe(false);
+  const fetchImpl = transport([], () => envelope(201, { ...ticket, uploadKey }));
+  const { session: upload, onAsset } = session(fetchImpl);
+  await upload.upload(webp());
+  expect(upload.getState()).toMatchObject({
+    error: PAGE_IMAGE_UPLOAD_UNAVAILABLE,
+    canRetry: false,
+  });
+  // 스토리지 PUT도 확정도 부르지 않는다
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
+  expect(onAsset).not.toHaveBeenCalled();
+});
+
+it('서버 형식의 업로드 키는 받는다', () => {
+  for (const extension of ['jpg', 'png', 'webp']) {
+    expect(isPageImageUploadKey(`0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64.${extension}`)).toBe(true);
+  }
+  expect(isPageImageUploadKey(42)).toBe(false);
 });
 
 it('칸이 사라지면 진행을 취소하고 결과를 버리며 올리는 중을 끝낸다', async () => {
