@@ -1098,6 +1098,14 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   발급 `MEDIA_UPLOAD_003` · `004` · `006` · `007` 은 상품 `PRODUCT_033` ~ `036` 과 같은 문구다. 확정은 같은 키로 다시 불러도 같은 주소를 주므로(멱등),
   결과 모름 · 409 `MEDIA_UPLOAD_005`(확인 중 원본 바뀜) · `007` · 401 은 파일을 다시 고르지 않고 "다시 확인"으로 같은 키를 다시 확정한다(`confirmFailure` 의 `retryKey`, 키는 화면에 없다).
   404 `001` · 잘못된 키(`002` · `106`)는 다시 고르게, `006` 은 "아직 연결되지 않음" 이다. 확정 응답 주소도 업로드 주소와 같은 규칙(https, 로컬 http 화면만 http)으로 본다.
+- **페이지 문서 이미지(#75 FE-2, `ADMIN_PAGE_IMAGE_BLOCK_ENABLED`)** — 페이지 편집기(`/displays/pages/{pageId}`)의 이미지 블록도 같은 ①② 를 쓰고 ③ 확정이 **자산 ID** 를 준다
+  (BE 계약 `backend/docs/page-document-guide.md` "관리자 이미지 업로드와 미리보기 API"). 발급은 `POST /api/v1/admin/pages/{pageId}/image-uploads` `{ contentType, contentLength }`(JPEG · PNG · WebP, 1B ~ 10MiB),
+  확정은 `POST /api/v1/admin/pages/{pageId}/image-uploads/{uploadKey}/confirm`(본문 없음) → `assetId` · `contentType` · `contentLength` 이고 둘 다 BFF 를 지난다. 직접 호출은 ② presigned PUT 하나뿐이다(§2 예외 범위 안).
+  코드는 `app/grid-preview-prototype/page-image-upload.ts`(`putPageImage` · `confirmPageImage` · 칸 하나의 진행 `createPageImageUploadSession`)이고, 확정 판독은 `confirmUploadAs`(`lib/upload/image-upload.ts`)로 일반화해 전시의 `confirmUpload`(공개 주소)와 뼈대를 같이 쓴다.
+  확정 응답은 소문자 UUID 자산 ID · 허용 형식 · 10MiB 이하 크기일 때만 쓰고, 다르면 결과 모름이다. 결과 모름 · 5xx · 409 `PAGE_DOCUMENT_022` · 401 은 같은 키로 **한 번만** 다시 확정한다("다시 확인" — 서버가 같은 키에 같은 자산을 준다).
+  그것도 실패하면 키를 버리고 파일을 다시 고르게 한다. 404 `002` · 400 `113` 은 다시 고르게, `114` · `115` 는 형식 · 크기 문구, 404 `001` 은 페이지 없음, 403 은 권한 문구다.
+  429 는 `Retry-After`(1 ~ 60초로 맞춤)를 문구로 알리고 그동안 고르기 · 다시 확인을 막는다(게이트웨이 `admin-page-image-upload` 버킷). 업로드 키는 다시 확정할 때만 세션 닫힘 안에 두고, 서명 주소 · 헤더 · 키를 화면 · 로그 · 브라우저 저장소에 남기지 않는다.
+  편집기는 올리는 동안 저장 · 조회 · 게시를 막는다(끝난 자산 ID 가 다른 요청의 잠금에 막혀 버려지지 않게). 미리보기는 기존 관리자 미리보기 저장소(`page-image-preview.ts`)다.
 - 스토리지 쪽 CORS(어드민 origin 의 PUT · 헤더 허용)는 인프라 설정이다(#451). 어드민 CSP 는 `frame-ancestors` 만이라 `connect-src` 를 막지 않는다.
 
 ### 회원 목록 (`/members`, #241)
