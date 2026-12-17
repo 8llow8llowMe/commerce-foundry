@@ -2,6 +2,8 @@ package com.commercefoundry.domainlayer.pagedocument;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import com.commercefoundry.domainlayer.pagedocument.application.port.in.PageDocumentUseCase;
@@ -9,10 +11,16 @@ import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentExc
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException.Reason;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
+import com.commercefoundry.storage.client.ObjectStorageClient;
+import com.commercefoundry.storage.client.StoredObject;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.commercefoundry.support.PageDocumentTestPostgres;
 import java.time.Instant;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -30,15 +38,17 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 스키마 2 쓰기를 연 상태의 페이지 이미지 참조 (#75). 설정이 공유 컨텍스트와 달라 별도 클래스로 둔다 — 같은 PostgreSQL 컨테이너와 정리 목록을 쓴다.
- * 자산 행은 확정 흐름(후속 PR)이 만드는 모양대로 넣는다 — 자산 아이디 · 업로드 키 · 객체 키가 서로 다르다.
+ * 자산 행은 확정 흐름이 만드는 모양대로 넣는다 — 자산 아이디 · 업로드 키 · 객체 키가 서로 다르다. 스토리지는 ObjectStorageClient 목이다.
  */
 @SpringBootTest(properties = {"spring.jpa.hibernate.ddl-auto=validate", "page-document.schema-v2-write-enabled=true"})
 @ActiveProfiles("test")
@@ -56,6 +66,7 @@ class PageDocumentImageAssetPostgresTest {
     private static final UUID FOREIGN_ASSET = UUID.fromString("9a1f2e3d-4c5b-4a69-8877-665544332211");
     private static final UUID MISSING_ASSET = UUID.fromString("5f0c6b1e-2a3d-4e8f-9a7b-112233445566");
     private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final byte[] WEBP = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'};
 
     @ServiceConnection
     static final PostgreSQLContainer POSTGRES = PageDocumentTestPostgres.container();
@@ -63,6 +74,7 @@ class PageDocumentImageAssetPostgresTest {
     @Autowired PageDocumentUseCase pages;
     @Autowired JdbcTemplate jdbc;
     @Autowired MockMvc mvc;
+    @MockitoBean ObjectStorageClient storage;
 
     @BeforeAll
     @AfterAll
@@ -97,6 +109,54 @@ class PageDocumentImageAssetPostgresTest {
         assertThat(restored.authoredBy()).isEqualTo(AUTHOR);
         assertThat(pages.publicationHistory(pageId, 0, 20).getContent()).containsExactly(publication);
         assertThat(pages.append(SLUG, 4, "slug 저장", imageDocument, AUTHOR).version()).isEqualTo(5);
+
+        // 버전마다 그 버전이 참조한 자산을 중복 없이 기록한다 — 생성(1)·텍스트 초안(3)은 0건, 저장(2)·복원(4)·slug 저장(5)은 2건. 게시는 쓰지 않는다
+        assertThat(referencesByVersion(pageId)).containsExactly(
+            Map.entry(2, Set.of(ASSET, SECOND_ASSET)), Map.entry(4, Set.of(ASSET, SECOND_ASSET)), Map.entry(5, Set.of(ASSET, SECOND_ASSET)));
+    }
+
+    /**
+     * 익명 게시 이미지 (#75). 현재 게시본이 참조하는 자산만 바이트로 내주고, 미게시 · 최신 초안에만 있음 · 이전 게시본에만 있음 · 다른 페이지는 같은 404 다.
+     * 재게시로 이미지를 빼면 원본 서버는 바로 404 다(공유 캐시는 최대 5분).
+     */
+    @Test
+    void anonymousReadsServeOnlyImagesReferencedByTheCurrentPublication() throws Exception {
+        long pageId = pages.create(SLUG, "원본", EMPTY, AUTHOR).pageId();
+        long otherPageId = pages.create("other-page", "다른 페이지", EMPTY, AUTHOR).pageId();
+        String objectKey = insertAsset(ASSET, pageId);
+        insertAsset(SECOND_ASSET, pageId);
+        insertAsset(FOREIGN_ASSET, otherPageId);
+        when(storage.head(objectKey)).thenReturn(Optional.of(new StoredObject(WEBP.length, "image/webp", "\"copy-1\"")));
+        when(storage.read(objectKey, WEBP.length, "\"copy-1\"")).thenReturn(WEBP);
+
+        pages.append(pageId, 1, "이미지 초안", imageDocument(ASSET), AUTHOR);
+        // 게시 전에는 초안이 참조해도 읽을 수 없다
+        publicError(anonymous(SLUG, ASSET), 404, "PAGE_DOCUMENT_003");
+        pages.publish(pageId, 2, AUTHOR);
+
+        var image = anonymous(SLUG, ASSET);
+        assertThat(image.getStatus()).isEqualTo(200);
+        assertThat(image.getContentType()).isEqualTo("image/webp");
+        assertThat(image.getContentLength()).isEqualTo(WEBP.length);
+        assertThat(image.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("public, max-age=300");
+        assertThat(image.getHeader("X-Content-Type-Options")).isEqualTo("nosniff");
+        assertThat(image.getHeader("Content-Security-Policy")).isEqualTo("sandbox");
+        assertThat(image.getContentAsByteArray()).isEqualTo(WEBP);
+
+        // 같은 페이지 자산이라도 현재 게시본이 참조하지 않으면, 다른 페이지 자산이나 다른 slug 로는 같은 404 다
+        publicError(anonymous(SLUG, SECOND_ASSET), 404, "PAGE_DOCUMENT_003");
+        publicError(anonymous(SLUG, FOREIGN_ASSET), 404, "PAGE_DOCUMENT_003");
+        publicError(anonymous("other-page", ASSET), 404, "PAGE_DOCUMENT_003");
+        publicError(anonymous("missing-page", ASSET), 404, "PAGE_DOCUMENT_003");
+        publicError(anonymous(SLUG, ASSET.toString().toUpperCase()), 404, "PAGE_DOCUMENT_003");
+        publicError(anonymous("Bad_Slug", ASSET), 400, "PAGE_DOCUMENT_101");
+
+        // 최신 초안에서 바꿔도 재게시 전에는 공개본이 그대로다. 재게시하면 이전 게시본에만 있는 이미지는 바로 404 다
+        pages.append(pageId, 2, "교체 초안", imageDocument(SECOND_ASSET), AUTHOR);
+        assertThat(anonymous(SLUG, ASSET).getStatus()).isEqualTo(200);
+        publicError(anonymous(SLUG, SECOND_ASSET), 404, "PAGE_DOCUMENT_003");
+        pages.publish(pageId, 3, AUTHOR);
+        publicError(anonymous(SLUG, ASSET), 404, "PAGE_DOCUMENT_003");
     }
 
     @Test
@@ -127,13 +187,35 @@ class PageDocumentImageAssetPostgresTest {
         assertThat(pages.append(pageId, 1, "내 이미지", imageDocument(ASSET), AUTHOR).version().version()).isEqualTo(2);
     }
 
-    private void insertAsset(UUID assetId, long pageId) {
+    private String insertAsset(UUID assetId, long pageId) {
         // 객체 키와 업로드 키는 자산 아이디와 무관한 값이다
+        String objectKey = "page-media/" + pageId + "/" + UUID.randomUUID() + ".webp";
         jdbc.update("""
             insert into product.page_document_asset
                 (asset_id, upload_key, page_id, media_type, content_type, content_length, object_key, uploaded_by, created_at)
-            values (?, ?, ?, 'IMAGE', 'image/webp', 1024, ?, ?, now())
-            """, assetId, UUID.randomUUID(), pageId, "page-media/" + pageId + "/" + UUID.randomUUID() + ".webp", AUTHOR);
+            values (?, ?, ?, 'IMAGE', 'image/webp', ?, ?, ?, now())
+            """, assetId, UUID.randomUUID(), pageId, WEBP.length, objectKey, AUTHOR);
+        return objectKey;
+    }
+
+    private Map<Integer, Set<UUID>> referencesByVersion(long pageId) {
+        Map<Integer, Set<UUID>> references = new LinkedHashMap<>();
+        jdbc.query("select version_number, asset_id from product.page_document_version_asset where page_id = ? order by version_number",
+            row -> {
+                references.computeIfAbsent(row.getInt("version_number"), version -> new HashSet<>()).add(row.getObject("asset_id", UUID.class));
+            }, pageId);
+        return references;
+    }
+
+    private MockHttpServletResponse anonymous(String slug, Object assetId) throws Exception {
+        return mvc.perform(get("/api/v1/pages/" + slug + "/assets/" + assetId).accept(MediaType.parseMediaType("image/*"))).andReturn().getResponse();
+    }
+
+    private static void publicError(MockHttpServletResponse response, int status, String code) throws Exception {
+        assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(status);
+        assertThat(response.getContentType()).startsWith(MediaType.APPLICATION_JSON_VALUE);
+        assertThat(response.getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+        assertThat(JSON.readTree(response.getContentAsString()).at("/dataHeader/resultCode").stringValue()).isEqualTo(code);
     }
 
     private static String imageDocument(UUID... assetIds) {

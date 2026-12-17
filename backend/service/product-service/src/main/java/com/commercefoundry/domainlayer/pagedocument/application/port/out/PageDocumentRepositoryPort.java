@@ -24,7 +24,11 @@ public interface PageDocumentRepositoryPort {
 
     void updateLatestVersion(Page page);
 
-    void insertVersion(PageVersion version);
+    /**
+     * 불변 문서 버전과 그 버전이 참조한 이미지 자산 행을 호출한 트랜잭션에서 함께 넣는다 (#75). 버전을 만드는 생성 · 편집 · 복원이 모두 이 메서드를 거치므로
+     * 참조 기록을 빠뜨릴 수 없다. 스키마 1 과 이미지가 없는 문서는 빈 집합이다.
+     */
+    void insertVersion(PageVersion version, Set<UUID> imageAssetIds);
 
     void insertPublication(PagePublication publication);
 
@@ -51,4 +55,7 @@ public interface PageDocumentRepositoryPort {
 
     /** 해당 페이지가 소유한 이미지 자산. 다른 페이지의 자산은 없는 자산과 같다. */
     Optional<PageImageAsset> findImageAsset(long pageId, UUID assetId);
+
+    /** 해당 slug 페이지의 현재 게시본이 참조하는 이미지 자산. 미게시 · 이전 게시본에만 있음 · 다른 페이지 자산 · 없는 자산은 모두 비어 있다. */
+    Optional<PageImageAsset> findPublishedImageAsset(PageSlug slug, UUID assetId);
 }

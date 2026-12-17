@@ -26,4 +26,26 @@ public interface PageDocumentAssetRepository extends Repository<PageDocumentAsse
 
     /** 기본 키로 찾고 소유 페이지 · 종류가 다르면 없는 자산과 같다. */
     Optional<PageDocumentAssetEntity> findByAssetIdAndPageIdAndMediaType(UUID assetId, Long pageId, PageAssetMediaType mediaType);
+
+    /**
+     * 해당 slug 페이지의 현재 게시본(가장 큰 게시 버전)이 참조하는 자산 (#75 익명 조회). 미게시면 {@code max} 가 null 이라 비어 있다.
+     * 이전 게시본 · 미게시 초안에만 있는 참조, 다른 페이지 소유의 자산은 빠진다 — 자산의 소유 페이지도 다시 확인한다.
+     * {@code uk_page_document_slug}, 게시 · 참조 · 자산 기본 키로 덮이는 점 조회다.
+     */
+    @Query("""
+        select asset
+        from PageDocumentEntity document, PageDocumentVersionAssetEntity reference, PageDocumentAssetEntity asset
+        where document.slug = :slug
+          and reference.pageId = document.id
+          and reference.assetId = :assetId
+          and reference.versionNumber = (
+              select max(publication.versionNumber)
+              from PagePublicationEntity publication
+              where publication.pageId = document.id
+          )
+          and asset.assetId = reference.assetId
+          and asset.pageId = document.id
+          and asset.mediaType = :mediaType
+        """)
+    Optional<PageDocumentAssetEntity> findPublishedBySlug(String slug, UUID assetId, PageAssetMediaType mediaType);
 }

@@ -120,10 +120,11 @@ public class PageDocumentProcessor {
         return repository.findVersion(slug, version);
     }
 
+    /** 버전을 만드는 단일 깔때기(생성 · 편집 · 복원). 이미지 참조도 여기서 함께 기록해 익명 조회가 현재 게시본의 참조만 판정하게 한다 (#75). */
     private PageVersion insertVersion(Page page, PageDraft draft, long authoredBy) {
         var version = new PageVersion(page.id(), page.latestVersion(), draft.title(), draft.schemaVersion(),
             draft.documentJson(), authoredBy, clock.instant().truncatedTo(ChronoUnit.MICROS));
-        repository.insertVersion(version);
+        repository.insertVersion(version, draft.assetIds());
         return version;
     }
 

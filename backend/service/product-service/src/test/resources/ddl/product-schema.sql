@@ -447,6 +447,26 @@
     comment on column product.page_document_version.title is
         '해당 버전의 페이지 제목 (평문)';
 
+    create table product.page_document_version_asset (
+        asset_id uuid not null,
+        page_id bigint not null,
+        version_number integer not null,
+        primary key (asset_id, page_id, version_number),
+        constraint ck_page_document_version_asset_positive check (page_id > 0 and version_number > 0)
+    );
+
+    comment on table product.page_document_version_asset is
+        '페이지 문서 버전이 참조한 이미지 자산 (불변)';
+
+    comment on column product.page_document_version_asset.asset_id is
+        '참조한 자산 아이디 (FK: page_document_asset.asset_id)';
+
+    comment on column product.page_document_version_asset.page_id is
+        '페이지 아이디 (FK: page_document_version.page_id, version_number와 복합)';
+
+    comment on column product.page_document_version_asset.version_number is
+        '참조한 문서 버전 (FK: page_document_version.version_number, page_id와 복합)';
+
     create table product.processed_event (
         id bigint not null,
         created_at timestamp(6) with time zone not null,

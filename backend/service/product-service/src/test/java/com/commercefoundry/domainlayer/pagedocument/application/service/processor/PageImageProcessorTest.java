@@ -20,12 +20,15 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.ProductAdminAuditProcessor;
 import com.commercefoundry.domainlayer.pagedocument.adapter.in.admin.presenter.PageImageAdminPresenter;
+import com.commercefoundry.domainlayer.pagedocument.adapter.in.web.presenter.PageDocumentWebPresenter;
 import com.commercefoundry.domainlayer.pagedocument.application.exception.PageDocumentAdminException;
 import com.commercefoundry.domainlayer.pagedocument.application.exception.PageDocumentErrorCode;
+import com.commercefoundry.domainlayer.pagedocument.application.exception.PageDocumentWebException;
 import com.commercefoundry.domainlayer.pagedocument.application.port.out.PageDocumentRepositoryPort;
 import com.commercefoundry.domainlayer.pagedocument.application.port.out.PageImageStoragePort;
 import com.commercefoundry.domainlayer.pagedocument.application.port.out.query.PageImageQueryResult;
 import com.commercefoundry.domainlayer.pagedocument.application.service.PageImageAdminFacade;
+import com.commercefoundry.domainlayer.pagedocument.application.service.PageImageWebFacade;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.Page;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentException.Reason;
@@ -41,7 +44,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -52,6 +59,7 @@ import org.slf4j.LoggerFactory;
 /**
  * 페이지 이미지 업로드 발급 · 확정 · 미리보기 (#75). 실제 Facade · Processor · Presenter 를 저장소 · 스토리지 포트 목 위에 올려
  * 멱등 재확정 · 남의 키 · 동시 확정의 유일 제약 경합 · 미리보기 동시 읽기 상한과 감사 대상을 본다.
+ * 익명 게시 이미지 조회는 Web Facade 로 같은 Processor 를 불러 바이트 가중 자리 · 대기자 상한 · 미리보기와의 분리를 본다.
  */
 class PageImageProcessorTest {
     private static final long PAGE = 9007199254741301L;
@@ -62,6 +70,7 @@ class PageImageProcessorTest {
     private static final String OBJECT_KEY = "page-media/" + PAGE + "/" + "c".repeat(64) + ".webp";
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-12-16T00:00:00.123456789Z"), ZoneOffset.UTC);
     private static final byte[] WEBP = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P'};
+    private static final PageSlug SLUG = new PageSlug("image-page");
 
     private final PageDocumentRepositoryPort repository = mock(PageDocumentRepositoryPort.class);
     private final PageImageStoragePort storage = mock(PageImageStoragePort.class);
@@ -70,7 +79,7 @@ class PageImageProcessorTest {
 
     @BeforeEach
     void pageExists() {
-        given(repository.findById(PAGE)).willReturn(Optional.of(new Page(PAGE, new PageSlug("image-page"), 1)));
+        given(repository.findById(PAGE)).willReturn(Optional.of(new Page(PAGE, SLUG, 1)));
     }
 
     private PageImageAdminFacade facade(Semaphore permits, Duration wait) {
@@ -287,6 +296,133 @@ class PageImageProcessorTest {
         assertThat(permits.availablePermits()).isOne();
     }
 
+    @Test
+    void publicReadPermitsRoundTheLedgerSizeUpToWholeMebibytes() {
+        long mib = 1024L * 1024L;
+        assertThat(PageImageProcessor.publicReadPermits(1)).isOne();
+        assertThat(PageImageProcessor.publicReadPermits(mib)).isOne();
+        assertThat(PageImageProcessor.publicReadPermits(mib + 1)).isEqualTo(2);
+        assertThat(PageImageProcessor.publicReadPermits(PageImageFormat.MAX_CONTENT_LENGTH)).isEqualTo(10);
+        // 가장 큰 이미지도 예산 안에 든다 — 예산보다 큰 요청은 영원히 자리를 얻지 못한다
+        assertThat(PageImageProcessor.publicReadPermits(PageImageFormat.MAX_CONTENT_LENGTH)).isLessThanOrEqualTo(PageImageProcessor.PUBLIC_READ_BUDGET_MIB);
+    }
+
+    @Test
+    void publishedImageServesTheLedgerMimeAndHoldsWeightedPermitsUntilClosed() {
+        long length = 3L * 1024 * 1024 + 1;
+        given(repository.findPublishedImageAsset(SLUG, ASSET)).willReturn(Optional.of(asset(PAGE, ACTOR, PageImageFormat.WEBP, length)));
+        given(storage.read(OBJECT_KEY, length)).willReturn(Optional.of(WEBP));
+        var budget = new Semaphore(PageImageProcessor.PUBLIC_READ_BUDGET_MIB, true);
+        var web = webFacade(budget, Duration.ofMillis(10), 64);
+
+        var image = web.getPublishedImage(SLUG.value(), ASSET.toString());
+
+        assertThat(image.contentType()).isEqualTo("image/webp");
+        assertThat(image.bytes()).isEqualTo(WEBP);
+        assertThat(image.toString()).doesNotContain(OBJECT_KEY);
+        // 3 MiB + 1 바이트는 자리 넷이다. 응답을 다 쓸 때까지 쥐고, 닫기는 한 번만 돌려준다
+        assertThat(budget.availablePermits()).isEqualTo(PageImageProcessor.PUBLIC_READ_BUDGET_MIB - 4);
+        image.close();
+        image.close();
+        assertThat(budget.availablePermits()).isEqualTo(PageImageProcessor.PUBLIC_READ_BUDGET_MIB);
+        verifyNoInteractions(audit);
+    }
+
+    @Test
+    void publishedImageRejectsMalformedInputBeforeQueryingAndHidesWhyAnAssetIsNotPublished() {
+        var web = webFacade(new Semaphore(PageImageProcessor.PUBLIC_READ_BUDGET_MIB, true), Duration.ofMillis(10), 64);
+        for (String slug : new String[] {"Image-Page", "image--page", "-image", "a".repeat(81), ""}) {
+            webFails(() -> web.getPublishedImage(slug, ASSET.toString()), PageDocumentErrorCode.SLUG, false);
+        }
+        for (String assetId : new String[] {ASSET.toString().toUpperCase(), "3c2b1a09-8f7e-4d6c-9b5a-0123456789a", "not-an-id", ""}) {
+            webFails(() -> web.getPublishedImage(SLUG.value(), assetId), PageDocumentErrorCode.ASSET_NOT_FOUND, false);
+        }
+        verify(repository, never()).findPublishedImageAsset(any(), any());
+
+        // 미게시 · 이전 게시본에만 있음 · 다른 페이지 · 없는 자산은 저장소가 모두 비워 돌려준다 — 같은 404 이고 스토리지를 읽지 않는다
+        given(repository.findPublishedImageAsset(SLUG, ASSET)).willReturn(Optional.empty());
+        webFails(() -> web.getPublishedImage(SLUG.value(), ASSET.toString()), PageDocumentErrorCode.ASSET_NOT_FOUND, false);
+        verifyNoInteractions(storage);
+    }
+
+    @Test
+    void saturatedPublicReadsAreBusyWithoutStarvingPreviewsAndAFailedReadReturnsItsPermits() {
+        given(repository.findPublishedImageAsset(SLUG, ASSET)).willReturn(Optional.of(asset(PAGE, ACTOR, PageImageFormat.WEBP)));
+        given(repository.findImageAsset(PAGE, ASSET)).willReturn(Optional.of(asset(PAGE, ACTOR, PageImageFormat.WEBP)));
+        given(storage.read(OBJECT_KEY, 12)).willReturn(Optional.of(WEBP));
+
+        // 익명 자리가 하나도 없어도 미리보기는 자기 자리로 읽는다
+        var previewPermits = new Semaphore(4);
+        var processor = new PageImageProcessor(repository, storage, CLOCK, PageImageProcessor.ReadGate.preview(previewPermits, Duration.ofMillis(10)),
+            PageImageProcessor.ReadGate.publicRead(new Semaphore(0, true), Duration.ofMillis(10), 64));
+        var web = new PageImageWebFacade(processor, new PageDocumentWebPresenter());
+        var lines = processorLog(() -> webFails(() -> web.getPublishedImage(SLUG.value(), ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, true));
+        assertThat(lines).singleElement().satisfies(line -> {
+            assertThat(line.getLevel()).isEqualTo(Level.WARN);
+            assertThat(line.getFormattedMessage()).contains("public read", "pageId=" + PAGE, "assetId=" + ASSET).doesNotContain(OBJECT_KEY, "page-media");
+        });
+        verify(storage, never()).read(anyString(), anyLong());
+        new PageImageAdminFacade(processor, new PageImageAdminPresenter(), audit).preview(PAGE, ASSET.toString()).close();
+        assertThat(previewPermits.availablePermits()).isEqualTo(4);
+
+        // 읽기에 실패하면 임대 없이 자리를 바로 돌려준다
+        var budget = new Semaphore(PageImageProcessor.PUBLIC_READ_BUDGET_MIB, true);
+        var failing = webFacade(budget, Duration.ofMillis(10), 64);
+        given(storage.read(OBJECT_KEY, 12)).willReturn(Optional.empty());
+        webFails(() -> failing.getPublishedImage(SLUG.value(), ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, false);
+        willThrow(new PageDocumentException(Reason.IMAGE_STORAGE)).given(storage).read(OBJECT_KEY, 12);
+        webFails(() -> failing.getPublishedImage(SLUG.value(), ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, false);
+        assertThat(budget.availablePermits()).isEqualTo(PageImageProcessor.PUBLIC_READ_BUDGET_MIB);
+    }
+
+    @Test
+    void publicReadsBeyondTheWaiterLimitFailFastWhileEarlierWaitersKeepTheirTurn() throws Exception {
+        given(repository.findPublishedImageAsset(SLUG, ASSET)).willReturn(Optional.of(asset(PAGE, ACTOR, PageImageFormat.WEBP)));
+        given(storage.read(OBJECT_KEY, 12)).willReturn(Optional.of(WEBP));
+        var budget = new Semaphore(0, true);
+        var web = webFacade(budget, Duration.ofSeconds(10), 1);
+
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        try {
+            Future<byte[]> waiting = pool.submit(() -> {
+                try (var image = web.getPublishedImage(SLUG.value(), ASSET.toString())) {
+                    return image.bytes();
+                }
+            });
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!budget.hasQueuedThreads() && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            assertThat(budget.hasQueuedThreads()).isTrue();
+
+            // 대기자 상한(1)이 차 있으면 기다리지 않고 바로 포화다
+            long started = System.nanoTime();
+            webFails(() -> web.getPublishedImage(SLUG.value(), ASSET.toString()), PageDocumentErrorCode.IMAGE_STORAGE, true);
+            assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(2));
+
+            // 자리가 나면 먼저 기다리던 요청이 받는다. 응답을 다 쓰면 자리를 돌려준다
+            budget.release(PageImageProcessor.PUBLIC_READ_BUDGET_MIB);
+            assertThat(waiting.get(5, TimeUnit.SECONDS)).isEqualTo(WEBP);
+            assertThat(budget.availablePermits()).isEqualTo(PageImageProcessor.PUBLIC_READ_BUDGET_MIB);
+            web.getPublishedImage(SLUG.value(), ASSET.toString()).close();
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private PageImageWebFacade webFacade(Semaphore budget, Duration wait, int maxWaiters) {
+        var processor = new PageImageProcessor(repository, storage, CLOCK, PageImageProcessor.ReadGate.preview(new Semaphore(4), Duration.ofMillis(10)),
+            PageImageProcessor.ReadGate.publicRead(budget, wait, maxWaiters));
+        return new PageImageWebFacade(processor, new PageDocumentWebPresenter());
+    }
+
+    private static void webFails(Runnable action, PageDocumentErrorCode code, boolean busy) {
+        assertThatThrownBy(action::run).isInstanceOfSatisfying(PageDocumentWebException.class, exception -> {
+            assertThat(exception.getErrorCode()).isEqualTo(code);
+            assertThat(exception.isBusy()).isEqualTo(busy);
+        });
+    }
+
     private static List<ILoggingEvent> processorLog(Runnable action) {
         var logger = (Logger) LoggerFactory.getLogger(PageImageProcessor.class);
         var lines = new ListAppender<ILoggingEvent>();
@@ -302,7 +438,11 @@ class PageImageProcessorTest {
     }
 
     private static PageImageAsset asset(long pageId, long uploadedBy, PageImageFormat format) {
-        return new PageImageAsset(ASSET, UPLOAD, pageId, format, 12, OBJECT_KEY, uploadedBy, Instant.parse("2026-12-15T00:00:00Z"));
+        return asset(pageId, uploadedBy, format, 12);
+    }
+
+    private static PageImageAsset asset(long pageId, long uploadedBy, PageImageFormat format, long contentLength) {
+        return new PageImageAsset(ASSET, UPLOAD, pageId, format, contentLength, OBJECT_KEY, uploadedBy, Instant.parse("2026-12-15T00:00:00Z"));
     }
 
     private static void fails(Runnable action, PageDocumentErrorCode code) {

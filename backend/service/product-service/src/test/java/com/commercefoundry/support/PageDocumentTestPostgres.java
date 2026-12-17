@@ -18,6 +18,7 @@ public final class PageDocumentTestPostgres {
 
     // 스키마 스냅숏은 페이지 문서 행을 시드하지 않는다. 자식 테이블을 먼저 정리한다.
     private static final List<String> DOCUMENT_TABLES = List.of(
+        "product.page_document_version_asset",
         "product.page_document_asset",
         "product.page_document_publication",
         "product.page_document_version",
