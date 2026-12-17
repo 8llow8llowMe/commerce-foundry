@@ -1054,6 +1054,9 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/support/handoff-observations` | `SERVICE_operations-service` | 읽기, 장기 미수락 대기 대화 아이디(문자열) · 이관 요청 시각 · 대기 시작점과 영업시간 판정만. 회원 · 비회원 · 메시지 · 이관 사유 없음, `no-store` (#471) |
 
   그 밖의 서비스 토큰은 403, 토큰 없음 · 사용자 토큰은 401 이다(`ConversationMetricsInternalControllerTest`, `ConversationHandoffObservationInternalControllerTest`).
+  파라미터 검증(400)이 권한 판정보다 먼저다(metrics 와 같은 순서) — 인자 바인딩 · 메서드 검증은 `@PreAuthorize` 프록시 호출 앞이라 허용되지 않은 서비스 토큰도
+  잘못된 파라미터면 403 이 아니라 400 을 받는다. 관측 API 는 누락 · 형식 · 범위 · 커서 쌍(`SUPPORT_130`~`132`)이 모두 이 단계다
+  (`ConversationHandoffObservationInternalControllerTest#validatesParametersBeforeTheCallerAuthority`).
 
   AI 사이즈표 초안(#217)은 기능 전용 internal 계약만 추가한다([ai-size-chart-guide.md](ai-size-chart-guide.md)).
 

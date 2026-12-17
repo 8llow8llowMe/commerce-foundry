@@ -384,7 +384,7 @@ PostgreSQL에는 승자의 담당자와 `WAITING_AGENT → HUMAN_ACTIVE` 배정 
 `SUPPORT_016` 같은 소유자의 열린 대화를 동시에 만든 요청의 패자(409, #470 B2b-2 — 다시 보내면 열린 대화를 받는다).
 `SUPPORT_020` 표 밖 전이 · `SUPPORT_021` 다른 상담원이 이미 맡음 / 대기 아님 · `SUPPORT_022` 비회원 연결 꺼짐 · `SUPPORT_023` 내가 맡아 상담 중인 대화가 아님(모두 409).
 어드민 검증 메시지는 `ConversationValidationMessage` 의 `SUPPORT_116`(대화 아이디) · `117`(페이지) · `118`(크기) · `119`(바꿀 상태) · `120`(담당자 조건)이다.
-장기 미수락 관측 internal 의 검증은 `SUPPORT_130`(최소 대기 분) · `131`(크기)이다.
+장기 미수락 관측 internal 의 검증은 `SUPPORT_130`(최소 대기 분) · `131`(크기) · `132`(다음 페이지 커서)이다.
 
 ### 상담원 이관 알림 이벤트 (#471-B)
 
@@ -442,19 +442,31 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 operations 의 상담 재알림(PR-2b)이 주기 조회하는 읽기 전용 원천이다(`architecture-guide.md` §8-1 운영 관측 예외). support 는 대기 사실만 내고, 몇 번 · 누구에게 다시 알릴지는 operations 가 정한다.
 
-- **경로 · 권한**: `GET /internal/v1/support/handoff-observations?minWaitMinutes=&size=`, `SERVICE_operations-service` 만(`@Hidden`, `Cache-Control: no-store`).
-  다른 서비스 토큰 403 `SECURITY_005`, 무토큰 · 사용자 토큰 401 `SECURITY_007`.
+- **경로 · 권한**: `GET /internal/v1/support/handoff-observations?minWaitMinutes=&size=&afterHandoffRequestedAt=&afterConversationId=`,
+  `SERVICE_operations-service` 만(`@Hidden`, `Cache-Control: no-store`). 다른 서비스 토큰 403 `SECURITY_005`, 무토큰 · 사용자 토큰 401 `SECURITY_007`.
+  파라미터 검증(400)이 권한 판정보다 먼저다(metrics 와 같은 순서) — 인자 바인딩 · 메서드 검증 단계라 허용되지 않은 서비스 토큰도 잘못된 파라미터면 400 이다.
 - **파라미터**: `minWaitMinutes` 필수 1~1440, `size` 기본 50 · 1~100. 범위 · 누락 · 형식 오류는 필드별 400 `SUPPORT_130`(minWaitMinutes) · `SUPPORT_131`(size).
-- **대상**: `status = WAITING_AGENT` 인 대화. 대기 시작점 `waitingSince` = max(`handoffRequestedAt`, 지금 이어지는 영업시간의 시작) — 영업시간 밖에 접수돼 개장을 기다린 시간은
-  대기로 세지 않는다. 영업 시작은 맞닿거나 겹친 구간 · 전날 시작한 자정 넘김 구간을 이어서 거슬러 올라간 시각이며(`BusinessHours.openedAt`), 31일 넘게 이어졌으면 요청 시각을 그대로 쓴다.
+- **다음 페이지(keyset 커서)**: `afterHandoffRequestedAt`(ISO-8601 시각, 오프셋 포함) · `afterConversationId`(양의 long 문자열)를 둘 다 주거나 둘 다 뺀다.
+  첫 페이지는 커서 없이 부르고, `hasMore=true` 면 직전 응답 마지막 item 의 `handoffRequestedAt` · `conversationId` 를 그대로 넘긴다. 한쪽만 · 형식 오류는 400 `SUPPORT_132`
+  (field `cursor`). 받은 시각은 마이크로초로 버려 저장 정밀도에 맞추고(응답 값을 그대로 넘기면 경계가 정확하다), `(handoffRequestedAt, id)` 가 커서보다 뒤인 행부터 읽는다.
+  페이지마다 그 요청의 `observedAt` 으로 경계 · 영업시간을 다시 판정하므로 영업시간 판정(`CLOSED` → 빈 목록, 영업 시작이 경계보다 늦음 → 빈 목록)은 커서와 무관하다.
+  커서가 없으면 오래 방치된 대기가 매번 앞 `size` 개를 채워 그 뒤 대기가 보이지 않으므로, 호출자는 한 주기 안에서 `hasMore=false` 까지 이어 읽는다.
+- **대상**: `status = WAITING_AGENT` 인 대화. 대기 시작점 `waitingSince` = max(`handoffRequestedAt`, 지금 이어지는 영업 구간의 시작) — 영업시간 밖에 접수돼 개장을 기다린 시간은
+  대기로 세지 않는다. 영업 구간 시작은 맞닿거나 겹친 구간 · 전날 시작한 자정 넘김 구간을 이어서 거슬러 올라간 시각이며(`BusinessHours.openedAt`) 31일 안에서만 찾는다 —
+  요청이 31일 안이면 영업 구간 시작과 견준 값이고, 구간이 31일 넘게 이어져 시작을 못 찾으면 그보다 오래된 대기는 요청 시각부터 센다.
+  점심시간처럼 영업 구간이 끊기면 대기 기준이 새 구간 시작으로 다시 잡힌다(12:00 에 닫고 13:00 에 열면 11:00 요청도 13:00 부터 센다).
 - **영업시간 판정 `businessHours`**: `OPEN` · `CLOSED` · `NOT_CONFIGURED`({code, name, description}). 설정이 꺼짐(`NOT_CONFIGURED`)이면 `waitingSince = handoffRequestedAt`.
   영업시간 밖(`CLOSED`)이면 DB 를 읽지 않고 `items` 는 빈 목록이다 — 밤사이 재알림을 하지 않는다.
-- **선별 · 정렬**: `observedAt`(업무 `Clock` 한 번, 마이크로초 미만 버림) 기준 `waitingSince` 경과가 `minWaitMinutes` 이상(경계 포함)인 것만, 오래 기다린 순 `size` 개와 `hasMore`.
+- **선별 · 정렬**: `observedAt`(업무 `Clock` 한 번, 마이크로초 미만 버림) 기준 `waitingSince` 경과가 `minWaitMinutes` 이상(경계 포함)인 것만, 오래 기다린 순 `size` 개와
+  `hasMore`(커서 뒤에 더 있는가).
   같은 영업 시작에 묶인 행은 요청 시각 · 아이디 순이다.
 - **쿼리**: `handoff_requested_at <= observedAt - minWait` 한 조건으로 `idx_support_conversation_status_handoff_requested_at_id`(status, handoff_requested_at, id)를 정렬 없이
-  앞에서부터 `size + 1` 행 읽는다(아이디 · 요청 시각만). 영업 시작이 그 경계보다 늦으면 어떤 행도 조건을 만족하지 못하므로 DB 를 읽지 않고, 경계 이하면 읽은 행이 모두 조건을 만족한다 —
-  `waitingSince` 가 요청 시각에 대해 단조 증가라 넉넉히 읽어 다시 거를 필요가 없다. Facade 읽기 트랜잭션 한 번이다.
+  앞에서부터(커서가 있으면 커서 지점부터 범위로) `size + 1` 행 읽는다(아이디 · 요청 시각만). 영업 시작이 그 경계보다 늦으면 어떤 행도 조건을 만족하지 못하므로
+  DB 를 읽지 않고, 경계 이하면 읽은 행이 모두 조건을 만족한다 — `waitingSince` 가 요청 시각에 대해 단조 증가라 넉넉히 읽어 다시 거를 필요가 없다.
+  커서 조건은 `handoff_requested_at > :at or (handoff_requested_at = :at and id > :id)` 이고, 같은 하한 `handoff_requested_at >= :at` 을 따로 적어 인덱스 범위 시작으로 쓴다.
+  커서 유무로 쿼리를 나눈다(`:at is null or ...` 한 문장은 일반 계획에서 범위 하한을 잃는다). Facade 읽기 트랜잭션 한 번이다.
 - **응답**: `{observedAt, businessHours, items:[{conversationId(문자열), handoffRequestedAt, waitingSince}], hasMore}`. 회원 · 비회원 · 메시지 · 이관 사유는 싣지 않는다.
+- **조회 장애**: 이 API 의 처리기는 파라미터 오류만 받는다. DB 장애 등은 전역 처리기의 5xx(`COMMON_000`)이고 성공 봉투(빈 목록)로 바꾸지 않는다 — 호출자는 다음 주기에 다시 조회한다.
 
 ```json
 {"observedAt":"2026-12-16T09:45:00Z","businessHours":{"code":"OPEN","name":"상담 영업시간 안","description":"..."},

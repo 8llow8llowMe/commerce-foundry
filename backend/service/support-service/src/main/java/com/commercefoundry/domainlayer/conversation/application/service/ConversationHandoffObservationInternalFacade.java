@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.application.service;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.dto.response.ConversationHandoffObservationInternalResponse;
 import com.commercefoundry.domainlayer.conversation.adapter.in.internal.presenter.ConversationHandoffObservationInternalPresenter;
+import com.commercefoundry.domainlayer.conversation.application.model.HandoffObservationCursor;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationHandoffObservationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffObservationProcessor;
 import lombok.RequiredArgsConstructor;
@@ -18,7 +19,7 @@ public class ConversationHandoffObservationInternalFacade implements Conversatio
 
     @Override
     @Transactional(readOnly = true)
-    public ConversationHandoffObservationInternalResponse observe(int minWaitMinutes, int size) {
-        return presenter.toResponse(processor.observe(minWaitMinutes, size));
+    public ConversationHandoffObservationInternalResponse observe(int minWaitMinutes, int size, HandoffObservationCursor after) {
+        return presenter.toResponse(processor.observe(minWaitMinutes, size, after));
     }
 }

@@ -39,6 +39,20 @@ public interface ConversationRepository extends JpaRepository<ConversationEntity
         """)
     List<HandoffWaitingRow> findHandoffWaitingRows(ConversationStatus status, Instant requestedAtOrBefore, Limit limit);
 
+    /**
+     * {@link #findHandoffWaitingRows} 의 keyset 다음 페이지 — (요청 시각, 아이디)가 커서보다 뒤인 행만. 같은 인덱스를 커서 지점부터 범위로 읽는다.
+     * {@code c.handoffRequestedAt >= :afterRequestedAt} 는 뒤 OR 조건에 이미 담긴 하한을 따로 적어 인덱스 범위 시작으로 쓰이게 한다.
+     */
+    @Query("""
+        select c.id as conversationId, c.handoffRequestedAt as handoffRequestedAt from ConversationEntity c
+        where c.status = :status and c.handoffRequestedAt <= :requestedAtOrBefore
+          and c.handoffRequestedAt >= :afterRequestedAt
+          and (c.handoffRequestedAt > :afterRequestedAt or (c.handoffRequestedAt = :afterRequestedAt and c.id > :afterConversationId))
+        order by c.handoffRequestedAt asc, c.id asc
+        """)
+    List<HandoffWaitingRow> findHandoffWaitingRowsAfter(
+        ConversationStatus status, Instant requestedAtOrBefore, Instant afterRequestedAt, long afterConversationId, Limit limit);
+
     interface HandoffWaitingRow {
         Long getConversationId();
 
