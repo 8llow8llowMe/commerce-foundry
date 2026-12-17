@@ -31,8 +31,8 @@ class OperatorNotificationRecipientInternalFacadeTest {
     @Test
     @DisplayName("수신자가 없으면 빈 배열이다")
     void emptyPage() {
-        when(processor.findIds("SETTLEMENT_READ", 0L, 100)).thenReturn(List.of());
+        when(processor.findIds("REPORT_READ", 0L, 100)).thenReturn(List.of());
 
-        assertThat(facade.list("SETTLEMENT_READ", 0L, 100).memberIds()).isEmpty();
+        assertThat(facade.list("REPORT_READ", 0L, 100).memberIds()).isEmpty();
     }
 }

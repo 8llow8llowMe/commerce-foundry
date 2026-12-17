@@ -1,8 +1,11 @@
 package com.commercefoundry.domainlayer.member.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.member.adapter.out.persistence.entity.MemberEntity;
+import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
+import com.commercefoundry.domainlayer.member.application.exception.MemberException;
 import com.commercefoundry.domainlayer.member.application.service.processor.AdminNotificationRecipientQueryProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.OperatorNotificationRecipientQueryProcessor;
 import com.commercefoundry.global.config.AuthServiceFeaturesConfig;
@@ -67,7 +70,12 @@ class OperatorNotificationRecipientQueryAdapterTest {
         assertThat(statistics.getEntityLoadCount()).as("개인정보 Entity 없이 ID projection만 조회").isZero();
 
         assertThat(operatorRecipients.findIds("REPORT_READ", 0L, 100)).containsExactly(2L, 4L, 100L);
-        assertThat(operatorRecipients.findIds("SETTLEMENT_READ", 0L, 100)).containsExactly(2L, 100L);
+        statistics.clear();
+        assertThatThrownBy(() -> operatorRecipients.findIds("SETTLEMENT_READ", 0L, 100))
+            .as("허용 목록 밖 권한은 DB 를 읽지 않고 거절한다")
+            .isInstanceOfSatisfying(MemberException.class,
+                exception -> assertThat(exception.getErrorCode()).isEqualTo(MemberErrorCode.PARAMETER_TYPE_INVALID));
+        assertThat(statistics.getPrepareStatementCount()).isZero();
         assertThat(operatorRecipients.findIds("FULFILLMENT_READ", 2L, 2)).containsExactly(4L, 5L);
         assertThat(operatorRecipients.findIds("FULFILLMENT_READ", 5L, 2)).containsExactly(100L);
         assertThat(operatorRecipients.findIds("FULFILLMENT_READ", 100L, 2)).isEmpty();
