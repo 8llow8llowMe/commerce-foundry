@@ -61,7 +61,7 @@ public enum ServiceRoute {
     public List<String> getOwnedPathPatterns() {
         return switch (this) {
             case PRODUCT -> Stream.concat(pathPatterns.stream(),
-                Stream.concat(Stream.of(PublicPageRoutes.PAGE), AdminPageDraftRoutes.pathPatterns().stream())).toList();
+                Stream.concat(PublicPageRoutes.pathPatterns().stream(), AdminPageDraftRoutes.pathPatterns().stream())).toList();
             case OPERATIONS -> Stream.concat(pathPatterns.stream(),
                 Stream.of(ASSISTANT_QUESTIONS.getPatternString(), ASSISTANT_QUESTION.getPatternString())).toList();
             default -> pathPatterns;
