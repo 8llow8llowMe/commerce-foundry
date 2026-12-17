@@ -26,6 +26,12 @@ export const adminClaimReturnApprovalPath = (claimId: string) =>
 /** 반품 거절(#17 B2c-2, ORDER_MANAGE) — 환불 없이 닫는다 */
 export const adminClaimReturnRejectionPath = (claimId: string) =>
   `${adminClaimPath(claimId)}/return-rejection`;
+/**
+ * 주문 정리(#695 PR-3) — 미리보기 GET(SETTLEMENT_READ) · 실행 POST(SETTLEMENT_MANAGE), 둘 다 대표만.
+ * 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소(`ORDER_STATUS_MISMATCH`)를 정리한다. 결제사에 환불을 요청하지 않는다
+ */
+export const adminClaimOrderSettlementPath = (claimId: string) =>
+  `${adminClaimPath(claimId)}/order-settlement`;
 
 /** 서버 `ClaimAdminFilter.Type` — 목록 조건에만 쓴다(다른 값은 400). 취소는 결제 뒤 출고 전 주문의 취소 클레임이다 */
 export const CLAIM_TYPES = ['RETURN', 'CANCELLATION'] as const;
@@ -154,13 +160,48 @@ export type ReturnApproval = {
 
 export type ManualRefundChannel = 'PG' | 'OFF_PG';
 
+/**
+ * `ClaimOrderSettlementPreviewResponse`(#695 PR-3) — 잠그지 않은 표시용 판정이다. 실행이 잠근 뒤 같은 판정을 다시 한다.
+ * 막힌 이유는 `blocker` 로만 본다(`refundCheck.matched` 로 판단하지 않는다).
+ */
+export type ClaimOrderSettlementPreview = {
+  claimId: string;
+  orderId: string;
+  /** 실행 본문의 `expectedVersion` 으로 그대로 보낸다 — 상세의 `recovery.version` 과 같은 값이다 */
+  version: number;
+  /** CANCEL_ORDER · RESUME_ORDER · KEEP_ORDER · CLOSE_WITHOUT_RESTOCK. 정하지 못했으면 null */
+  action: CodeName | null;
+  /** FEATURE_OFF · NOT_TARGET · ORDER_NOT_SETTLEABLE · OTHER_CANCELLATION_OPEN · REFUND_TOTAL_MISMATCH · AUTO_PROCESSING_OFF. 정리할 수 있으면 null */
+  blocker: CodeName | null;
+  /** `blocker` 가 null 일 때만 true */
+  settleable: boolean;
+  /** 지금 주문 상태 — 실행 본문의 `expectedOrderStatus` 로 code 를 그대로 보낸다. 주문이 없으면 null */
+  orderStatus: CodeName | null;
+  /** 정리 뒤 주문 상태. 정리 방법이 없으면 null */
+  nextOrderStatus: CodeName | null;
+  /** 이 취소의 수량을 재고로 되돌리는가 */
+  restoresStock: boolean;
+  /** 돈 대조 — 저장된 값만 본다. 금액이 null 이면 계산할 수 없음(0원과 다르다) */
+  refundCheck: {
+    paid: Money | null;
+    settledRefund: Money | null;
+    expectedSettledRefund: Money | null;
+    matched: boolean;
+  };
+  /** RETRIEVE_SHIPPED_GOODS · REMAINING_QUANTITY_SHIPS · OTHER_UNSETTLED_CANCELLATION. 없으면 빈 배열 */
+  notices: CodeName[];
+};
+
 /** `ClaimAdminResponse` — 항목은 주문 항목 아이디 오름차순. 운영자 동작도 현재 상세를 반환한다. */
 export type ClaimDetail = ClaimListItem & {
   /** 수동 환불 확정 POST 응답의 결제 기록. 상세 조회와 다른 동작은 null이다. */
   refundConfirmation?: { outcome: CodeName; channel: CodeName | null } | null;
   items: ClaimLine[];
   recovery: ClaimRecovery;
-  /** 기존 서버 결정 이력. 과거 결정에는 마지막 결정만 남아 있을 수 있다. */
+  /**
+   * 기존 서버 결정 이력. 과거 결정에는 마지막 결정만 남아 있을 수 있다.
+   * `kind` 는 REFUND_CONFIRMATION · COMPLETION · CANCELLATION_REJECTION · ORDER_SETTLEMENT(주문 정리, #695) 등이다.
+   */
   decisionHistory?: (ClaimDecision & { kind: string })[];
   /** 승인된 반품에만 있다(승인 전 · 거절 반품과 취소는 null) */
   returnApproval: ReturnApproval | null;

@@ -118,8 +118,8 @@ export const DECISION_UNKNOWN = '처리 결과를 확인하지 못했습니다. 
 export const DECISION_SESSION_EXPIRED =
   '로그인이 만료되어 처리하지 못했습니다. 입력한 사유는 그대로 두었습니다. 새 탭에서 어드민에 다시 로그인한 뒤 다시 눌러 주세요.';
 
-/** 사유 칸에 붙이는 서버 거절 — 확인 단계를 열어 둔 채 고쳐 다시 보내게 한다 */
-const REASON_CODES = new Set([
+/** 사유 칸에 붙이는 서버 거절 — 확인 단계를 열어 둔 채 고쳐 다시 보내게 한다. 주문 정리(`order-settlement.ts`)도 같은 코드를 쓴다 */
+export const REASON_CODES = new Set([
   /** 사유 없음 · 유니코드 공백만 */
   'ORDER_170',
   /** 200자 초과 */

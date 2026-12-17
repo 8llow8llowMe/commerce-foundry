@@ -1,0 +1,314 @@
+// @vitest-environment jsdom
+import { ApiError, apiFetch } from '@cf/api-client';
+import { act, type ComponentProps } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DECISION_SESSION_EXPIRED, REASON_REQUIRED } from '@/lib/claim/decision';
+import {
+  ORDER_SETTLEMENT_DONE_RESTOCK,
+  ORDER_SETTLEMENT_NO_PG_REFUND,
+  ORDER_SETTLEMENT_OWNER_ONLY,
+  ORDER_SETTLEMENT_RECORDED,
+} from '@/lib/claim/order-settlement';
+import type { ClaimDetail, ClaimOrderSettlementPreview } from '@/lib/claim/types';
+import { ClaimDetailScreen } from './ClaimDetailScreen';
+
+vi.mock('@cf/api-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@cf/api-client')>()),
+  apiFetch: vi.fn(),
+}));
+vi.mock('next/link', () => ({
+  default: ({ children, ...props }: ComponentProps<'a'>) => <a {...props}>{children}</a>,
+}));
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
+
+const metadata = (code: string, name: string, description = '') => ({ code, name, description });
+
+const stuck: ClaimDetail = {
+  claimId: '7',
+  orderId: '2',
+  requestedAt: '2026-11-01T00:00:00Z',
+  type: metadata('CANCELLATION', '결제 후 취소'),
+  status: metadata('RESTORATION_FAILED', '재고 복원 실패'),
+  expectedRefund: { amount: 30000, currency: 'KRW' },
+  items: [],
+  recovery: {
+    situation: metadata('ORDER_STATUS_MISMATCH', '주문 상태 불일치'),
+    nextAutomaticAttemptAt: null,
+    retryable: false,
+    refundConfirmable: false,
+    completable: false,
+    cancellationRejectable: false,
+    lastDecision: null,
+    version: 4,
+  },
+  decisionHistory: [],
+  returnApproval: null,
+  returnDecision: null,
+};
+
+const reason = '합성 결제 기록에서 환불 확인';
+const settledDecision = { kind: 'ORDER_SETTLEMENT', reason, decidedAt: '2026-11-01T00:05:00Z' };
+const settled: ClaimDetail = {
+  ...stuck,
+  status: metadata('COMPLETED', '완료'),
+  recovery: {
+    ...stuck.recovery,
+    situation: metadata('NO_ACTION', '처리할 일 없음'),
+    lastDecision: { reason, decidedAt: settledDecision.decidedAt },
+    version: 5,
+  },
+  decisionHistory: [settledDecision],
+};
+
+const preview: ClaimOrderSettlementPreview = {
+  claimId: '7',
+  orderId: '2',
+  version: 4,
+  action: metadata('CANCEL_ORDER', '주문 취소 완료', '주문을 취소 완료로 바꿉니다'),
+  blocker: null,
+  settleable: true,
+  orderStatus: metadata('CANCEL_REQUESTED', '취소 요청'),
+  nextOrderStatus: metadata('CANCELED', '취소 완료'),
+  restoresStock: true,
+  refundCheck: {
+    paid: { amount: 30000, currency: 'KRW' },
+    settledRefund: { amount: 30000, currency: 'KRW' },
+    expectedSettledRefund: null,
+    matched: false,
+  },
+  notices: [metadata('RETRIEVE_SHIPPED_GOODS', '출고 상품 회수 확인', '합성 안내 설명')],
+};
+
+const detailPath = '/api/v1/admin/claims/7';
+const settlementPath = `${detailPath}/order-settlement`;
+const read = [detailPath, { cache: 'no-store' }];
+const readPreview = [settlementPath, { cache: 'no-store' }];
+const post = (version = 4) => [
+  settlementPath,
+  {
+    method: 'POST',
+    json: {
+      expectedVersion: version,
+      expectedOrderStatus: 'CANCEL_REQUESTED',
+      expectedAction: 'CANCEL_ORDER',
+      reason,
+    },
+  },
+];
+
+describe('어드민 클레임 주문 정리', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const mockFetch = vi.mocked(apiFetch);
+  const button = (label: string) =>
+    [...container.querySelectorAll('button')].find((item) => item.textContent === label);
+  const click = (label: string) => act(async () => button(label)!.click());
+  const input = () => container.querySelector<HTMLInputElement>('[data-focus="settlement-reason"]');
+  const notice = () => container.querySelector('[data-focus="settlement-notice"]');
+  const panel = () => container.querySelector('[data-tour="claim-order-settlement"]');
+
+  async function render(canSettle: boolean | null = true) {
+    await act(async () =>
+      root.render(<ClaimDetailScreen claimId="7" canSettle={canSettle} canManageOrders />),
+    );
+  }
+
+  async function type(value: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
+        input(),
+        value,
+      );
+      input()!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  async function openAndConfirm() {
+    await render();
+    await click('주문 정리 미리보기');
+    await type(reason);
+    await click('주문 정리');
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    mockFetch.mockReset().mockResolvedValueOnce(stuck);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  it('주문 상태 불일치가 아니면 칸을 그리지 않는다', async () => {
+    mockFetch.mockReset().mockResolvedValueOnce(settled);
+    await render();
+    expect(panel()).toBeNull();
+  });
+
+  it('대표가 아니면 미리보기 없이 안내만 둔다', async () => {
+    await render(false);
+    expect(panel()?.textContent).toContain(ORDER_SETTLEMENT_OWNER_ONLY);
+    expect(button('주문 정리 미리보기')).toBeUndefined();
+    expect(mockFetch.mock.calls).toEqual([read]);
+  });
+
+  it('열기 전에는 미리보기를 부르지 않고, 열면 판정 · 돈 대조 · 안내를 보인다', async () => {
+    mockFetch.mockResolvedValueOnce(preview);
+    await render();
+    expect(mockFetch.mock.calls).toEqual([read]);
+    expect(panel()?.textContent).toContain(ORDER_SETTLEMENT_NO_PG_REFUND);
+
+    await click('주문 정리 미리보기');
+    expect(mockFetch.mock.calls).toEqual([read, readPreview]);
+    const text = panel()?.textContent ?? '';
+    expect(text).toContain('주문 취소 완료');
+    expect(text).toContain('취소 요청');
+    expect(text).toContain('취소 완료');
+    expect(text).toContain('이 취소의 수량을 재고로 되돌립니다');
+    expect(text).toContain('30,000');
+    expect(text).toContain('미산정');
+    expect(text).toContain('출고 상품 회수 확인');
+    expect(document.activeElement?.getAttribute('data-focus')).toBe('settlement-preview');
+    // 돈 대조가 false 여도 막힌 이유가 없으면 실행할 수 있다
+    expect(button('주문 정리')).toBeDefined();
+  });
+
+  it('막힌 이유가 있으면 이름 · 설명을 보이고 실행 버튼과 사유 칸을 두지 않는다', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ...preview,
+      settleable: false,
+      blocker: metadata('FEATURE_OFF', '기능 꺼짐', '합성 꺼짐 설명'),
+    });
+    await render();
+    await click('주문 정리 미리보기');
+
+    expect(panel()?.textContent).toContain('지금 정리할 수 없습니다 — 기능 꺼짐');
+    expect(panel()?.textContent).toContain('합성 꺼짐 설명');
+    expect(button('주문 정리')).toBeUndefined();
+    expect(input()).toBeNull();
+  });
+
+  it('사유가 비면 확인 단계로 넘기지 않는다', async () => {
+    mockFetch.mockResolvedValueOnce(preview);
+    await render();
+    await click('주문 정리 미리보기');
+    await click('주문 정리');
+
+    expect(panel()?.textContent).toContain(REASON_REQUIRED);
+    expect(button('주문 정리 확인')).toBeUndefined();
+    expect(document.activeElement).toBe(input());
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('한 번 더 확인한 뒤 미리보기 값을 그대로 보내고 응답 상세로 바꾼다', async () => {
+    mockFetch.mockResolvedValueOnce(preview).mockResolvedValueOnce(settled);
+    await openAndConfirm();
+
+    const group = container.querySelector('[role="group"]');
+    expect(group?.textContent).toContain('취소 요청 → 취소 완료');
+    expect(group?.textContent).toContain('재고로 되돌립니다');
+    expect(group?.textContent).toContain(ORDER_SETTLEMENT_NO_PG_REFUND);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+
+    await click('주문 정리 확인');
+    expect(mockFetch.mock.calls).toEqual([read, readPreview, post()]);
+    expect(notice()?.textContent).toBe(ORDER_SETTLEMENT_DONE_RESTOCK);
+    expect(document.activeElement).toBe(notice());
+    expect(button('주문 정리')).toBeUndefined();
+    expect(button('주문 정리 미리보기')).toBeUndefined();
+    expect(container.textContent).toContain('처리할 일 없음');
+  });
+
+  it('미리보기와 판정이 달라지면(076) 상세와 미리보기를 다시 읽고 사유를 지킨다', async () => {
+    mockFetch
+      .mockResolvedValueOnce(preview)
+      .mockRejectedValueOnce(
+        new ApiError('conflict', 409, 'ORDER_076', '미리보기와 판정이 달라졌습니다.'),
+      )
+      .mockResolvedValueOnce({ ...stuck, recovery: { ...stuck.recovery, version: 6 } })
+      .mockResolvedValueOnce({ ...preview, version: 6 })
+      .mockResolvedValueOnce(settled);
+    await openAndConfirm();
+    await click('주문 정리 확인');
+
+    expect(mockFetch.mock.calls).toEqual([read, readPreview, post(), read, readPreview]);
+    expect(notice()?.textContent).toBe('미리보기와 판정이 달라졌습니다.');
+    expect(notice()?.getAttribute('role')).toBe('alert');
+    expect(input()?.value).toBe(reason);
+
+    await click('주문 정리');
+    await click('주문 정리 확인');
+    expect(mockFetch.mock.calls[5]).toEqual(post(6));
+  });
+
+  it('환불 합계 불일치(075)는 서버 문구를 보이고 실행 버튼을 닫는다 — 다시 읽지 않는다', async () => {
+    mockFetch
+      .mockResolvedValueOnce(preview)
+      .mockRejectedValueOnce(
+        new ApiError('conflict', 409, 'ORDER_075', '환불 합계가 맞지 않습니다.'),
+      );
+    await openAndConfirm();
+    await click('주문 정리 확인');
+
+    expect(notice()?.textContent).toBe('환불 합계가 맞지 않습니다.');
+    expect(button('주문 정리')).toBeUndefined();
+    expect(button('주문 정리 확인')).toBeUndefined();
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('결과를 모를 때 다시 읽은 상세에 주문 정리가 늘었으면 이미 기록됐다고 알린다', async () => {
+    mockFetch
+      .mockResolvedValueOnce(preview)
+      .mockRejectedValueOnce(new ApiError('unknownOutcome', 504, null, null))
+      .mockResolvedValueOnce(settled);
+    await openAndConfirm();
+    await click('주문 정리 확인');
+
+    expect(mockFetch.mock.calls).toEqual([read, readPreview, post(), read]);
+    expect(notice()?.textContent).toBe(ORDER_SETTLEMENT_RECORDED);
+    expect(notice()?.getAttribute('role')).toBe('status');
+  });
+
+  it('쓰기 401 은 확인 단계와 사유를 그대로 두고 다시 로그인하라고 안내한다', async () => {
+    mockFetch
+      .mockResolvedValueOnce(preview)
+      .mockRejectedValueOnce(new ApiError('unauthorized', 401, null, null));
+    await openAndConfirm();
+    await click('주문 정리 확인');
+
+    expect(container.querySelector('[data-focus="settlement-form-error"]')?.textContent).toBe(
+      DECISION_SESSION_EXPIRED,
+    );
+    expect(button('주문 정리 확인')).toBeDefined();
+    expect(input()?.value).toBe(reason);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('사유 거절(170)은 칸 아래에 보이고 다시 읽지 않는다', async () => {
+    mockFetch
+      .mockResolvedValueOnce(preview)
+      .mockRejectedValueOnce(new ApiError('server', 400, 'ORDER_170', '처리 사유를 적어 주세요.'));
+    await openAndConfirm();
+    await click('주문 정리 확인');
+
+    expect(input()?.getAttribute('aria-invalid')).toBe('true');
+    expect(panel()?.textContent).toContain('처리 사유를 적어 주세요.');
+    expect(document.activeElement).toBe(input());
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('미리보기 403 은 공통 권한 안내다', async () => {
+    mockFetch.mockRejectedValueOnce(new ApiError('forbidden', 403, 'SECURITY_005', null));
+    await render(null);
+    await click('주문 정리 미리보기');
+
+    expect(panel()?.textContent).toContain('이 기능을 사용할 권한이 없습니다.');
+    expect(button('주문 정리')).toBeUndefined();
+  });
+});
