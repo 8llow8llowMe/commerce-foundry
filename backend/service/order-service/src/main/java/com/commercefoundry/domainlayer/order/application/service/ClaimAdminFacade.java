@@ -257,9 +257,9 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
     }
 
     /**
-     * 주문 정리 (#695 PR-3, {@code order-flow-guide.md} §5 "주문 정리") — 정리(tx: 주문 → 클레임 NOWAIT 잠금 · 재판정 · 클레임 · 결정 이력 · 주문 이력) → 재고 복원(원격,
-     * 클레임이 REFUNDED 일 때만) → 현재 상세. <b>새 환불을 부르지 않는다</b> — 환불은 이미 기록돼 있고, REFUNDED 클레임은 파이프라인이 환불 단계를 건너뛰고
-     * ({@code isAwaitingRefund} 가 아니다) 복원만 한다. 출고 뒤 종결(COMPLETED)은 복원을 부르지 않는다 — 이미 출고된 주문의 재고를 되돌리지 않는다.
+     * 주문 정리 (#695 PR-3 · PR-4 반품, {@code order-flow-guide.md} §5 "주문 정리") — 정리(tx: 주문 → 클레임 NOWAIT 잠금 · 재판정 · 클레임 · 결정 이력 · 주문 이력) →
+     * 재고 복원(원격, 클레임이 REFUNDED 일 때만) → 현재 상세. <b>새 환불을 부르지 않는다</b> — 환불은 이미 기록돼 있고, REFUNDED 클레임은 파이프라인이 환불 단계를
+     * 건너뛰고({@code isAwaitingRefund} 가 아니다) 복원만 한다(반품이면 반품 복원). 출고 뒤 종결 취소 · 재고로 되돌리지 않는 반품(COMPLETED)은 복원을 부르지 않는다.
      * 정리가 커밋되면 성공 감사를 바로 남긴다 — 복원이 끊기면 다시 시도와 같이 미확정 한 번으로 세고(클레임은 REFUNDED + lease) 스케줄러가 잇는다.
      * 복원 원격이 섞여 Facade 에 트랜잭션을 걸지 않는다(클래스 {@code NEVER}).
      */

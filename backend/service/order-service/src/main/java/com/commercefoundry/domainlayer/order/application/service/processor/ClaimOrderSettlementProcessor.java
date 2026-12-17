@@ -17,6 +17,7 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusTransitionException;
 import com.commercefoundry.global.properties.ClaimOrderSettlementProperties;
+import com.commercefoundry.global.properties.OrderAutoConfirmationProperties;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import jakarta.persistence.LockTimeoutException;
@@ -34,7 +35,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 정리 불가 취소의 어드민 주문 정리 DB 단계 (#695 PR-2, {@code order-flow-guide.md} §5 "주문 정리") — 미리보기({@link #preview}, 읽기 전용 · 잠금 없음)와
+ * 정리 불가 취소 · 반품의 어드민 주문 정리 DB 단계 (#695 PR-2 · PR-4, {@code order-flow-guide.md} §5 "주문 정리") — 미리보기({@link #preview}, 읽기 전용 · 잠금 없음)와
  * 실행({@link #settle}, 주문 → 클레임 NOWAIT 잠금 · 재판정 · 저장)이다. 판정은 둘 다 {@link ClaimOrderSettlementPolicy#plan} 하나이고, 설정(기능 · 재시도
  * 스케줄러)을 더한 최종 막힘 이유는 이 클래스 한 곳({@link #previewBlocker} · {@link #requireSettleable})이 정한다.
  *
@@ -54,6 +55,8 @@ public class ClaimOrderSettlementProcessor {
     /** 재고 복원을 이어 갈 재시도 스케줄러 게이트({@link OrderCancellationProperties#paidCancellationOpen()}) · 선점 lease. */
     private final OrderCancellationProperties cancellationProperties;
     private final ClaimOrderSettlementProperties settlementProperties;
+    /** 반품 정리로 배송 완료에 돌아갈 때의 자동 구매 확정 기한(#722) — 정상 반품 정리와 같은 재접수 유예다. */
+    private final OrderAutoConfirmationProperties autoConfirmationProperties;
     private final Clock clock;
 
     /**
@@ -76,15 +79,15 @@ public class ClaimOrderSettlementProcessor {
 
     /**
      * 실행 — 한 트랜잭션이다. 순서는 기능 꺼짐(503 {@code ORDER_077}) → 잠금 전 읽기(없음 404 {@code ORDER_032} · 화면 버전 409 {@code ORDER_037} ·
-     * 정리 불가 취소가 아님 409 {@code ORDER_041}) → 주문 → 클레임 NOWAIT 잠금(지면 409 {@code ORDER_037}) → 잠근 클레임 버전 재대조(409 {@code ORDER_037}) →
+     * 정리 불가 취소 · 반품이 아님 409 {@code ORDER_041}) → 주문 → 클레임 NOWAIT 잠금(지면 409 {@code ORDER_037}) → 잠근 클레임 버전 재대조(409 {@code ORDER_037}) →
      * 잠근 주문 상태가 화면 주문 상태와 다름(409 {@code ORDER_076}) → 같은 주문의 클레임 · 결제 완료 기록으로 판정 → 판정 불가 · 다른 열린 취소 409
      * {@code ORDER_074}, 돈 대조 불일치 409 {@code ORDER_075} → 화면의 정리 방법과 다름 409 {@code ORDER_076} → 재고 복원이 이어지는데 재시도 스케줄러 꺼짐
      * 503 {@code ORDER_040} → 저장이다. 거절은 모두 저장 전이다(저장 0건).
      *
-     * <p>저장 — 클레임(재고 복원이 이어지면 {@link Claim#settleOrderByAdmin} REFUNDED + lease, 출고 뒤 종결이면 {@link Claim#closeUnsettledByAdmin} COMPLETED) ·
-     * 결정 이력 1행({@link Kind#ORDER_SETTLEMENT}, 직전 실패 코드 {@code ORDER_STATUS_UNEXPECTED}) · 주문이 바뀌면 {@link Order#settleUnsettledCancellation} +
-     * {@code ADMIN} 이력 1행(직전 상태 → 결과, 사유)이 한 커밋이다. 결정 이력이 DB 제약에 막히면(운영 DDL 미적용 의심) 503 {@code ORDER_077} 로 전부 되돌린다.
-     * 재고 복원은 부르지 않는다.
+     * <p>저장 — 클레임(재고 복원이 이어지면 {@link Claim#settleOrderByAdmin} REFUNDED + lease, 아니면 — 출고 뒤 종결 취소 · 재고로 되돌리지 않는 반품 —
+     * {@link Claim#closeUnsettledByAdmin} COMPLETED) · 결정 이력 1행({@link Kind#ORDER_SETTLEMENT}, 직전 실패 코드 {@code ORDER_STATUS_UNEXPECTED}) · 주문이 바뀌면
+     * {@link Order#settleUnsettledCancellation} · {@link Order#settleUnsettledReturn} + {@code ADMIN} 이력 1행(직전 상태 → 결과, 사유)이 한 커밋이다.
+     * 결정 이력이 DB 제약에 막히면(운영 DDL 미적용 의심) 503 {@code ORDER_077} 로 전부 되돌린다. 재고 복원은 부르지 않는다.
      *
      * @param expectedVersion 운영자가 미리보기에서 본 클레임 버전
      * @param expectedOrderStatus 운영자가 미리보기에서 본 주문 상태({@link ClaimOrderSettlementPreviewInfo#orderStatus()}) — 같은 정리 방법 이름이 다른 상황에서
@@ -125,7 +128,7 @@ public class ClaimOrderSettlementProcessor {
         Claim.Decision decision = new Claim.Decision(reason, adminId, now, claim.failureCode());
         Claim settledClaim = plan.restoresStock()
             ? claim.settleOrderByAdmin(decision, now.plus(cancellationProperties.retry().lease())) : claim.closeUnsettledByAdmin(decision);
-        Order settledOrder = settleOrder(claim, order, plan);
+        Order settledOrder = settleOrder(claim, order, plan, now);
         Claim saved;
         try {
             saved = claimRepositoryPort.update(settledClaim);
@@ -140,20 +143,20 @@ public class ClaimOrderSettlementProcessor {
             // 잠근 뒤에도 DB 가 잠금 대기 · 교착으로 이쪽을 끊으면 500 이 아니라 같은 동시 변경으로 답한다
             throw new OrderException(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
         }
-        log.warn("unsettled cancellation settled by admin without refund call. claimId={}, orderId={}, paymentId={}, action={}, claimStatus={}, "
-            + "orderStatus={} -> {}, adminId={}", claim.id(), order.id(), claim.paymentId(), plan.action(), saved.status(), order.status(), settledOrder.status(),
-            adminId);
+        log.warn("unsettled claim settled by admin without refund call. claimId={}, claimType={}, orderId={}, paymentId={}, action={}, claimStatus={}, "
+            + "orderStatus={} -> {}, adminId={}", claim.id(), claim.type(), order.id(), claim.paymentId(), plan.action(), saved.status(), order.status(),
+            settledOrder.status(), adminId);
         return saved;
     }
 
-    /** 잠금 전 읽기 — 없음 → 화면 버전 → 정리 불가 취소. 후보가 아니면 주문을 잠그지 않는다 — 잠금은 실제로 바꿀 요청만 잡는다. */
+    /** 잠금 전 읽기 — 없음 → 화면 버전 → 정리 불가 취소 · 반품. 후보가 아니면 주문을 잠그지 않는다 — 잠금은 실제로 바꿀 요청만 잡는다. */
     private Claim loadCandidate(long claimId, long expectedVersion) {
         Claim claim = claimRepositoryPort.findById(claimId).orElseThrow(() -> new OrderException(OrderErrorCode.NOT_FOUND_CLAIM));
         if (!Objects.equals(claim.version(), expectedVersion)) {
             throw new OrderException(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
         }
-        if (!claim.isUnsettledCancellation()) {
-            log.warn("order settlement refused, claim is not an unsettled cancellation. claimId={}, type={}, status={}, failureCode={}", claim.id(),
+        if (!claim.isUnsettled()) {
+            log.warn("order settlement refused, claim is not an unsettled cancellation or return. claimId={}, type={}, status={}, failureCode={}", claim.id(),
                 claim.type(), claim.status(), claim.failureCode());
             throw new OrderException(OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED);
         }
@@ -202,13 +205,23 @@ public class ClaimOrderSettlementProcessor {
         if (!settlementProperties.enabled()) {
             return ClaimOrderSettlementPreviewInfo.Blocker.FEATURE_OFF;
         }
-        return claim.isUnsettledCancellation() ? ClaimOrderSettlementPreviewInfo.Blocker.ORDER_NOT_SETTLEABLE : ClaimOrderSettlementPreviewInfo.Blocker.NOT_TARGET;
+        return claim.isUnsettled() ? ClaimOrderSettlementPreviewInfo.Blocker.ORDER_NOT_SETTLEABLE : ClaimOrderSettlementPreviewInfo.Blocker.NOT_TARGET;
     }
 
-    /** 주문 정리 — 판정과 같은 도메인 전이다. 판정 뒤 어긋나면(코드 결함 방어) 저장하지 않고 판정 불가로 거절한다. */
-    private static Order settleOrder(Claim claim, Order order, Plan plan) {
+    /**
+     * 주문 정리 — 판정과 같은 도메인 전이다. 취소는 취소 판정, 반품은 반품 판정(배송 완료 복귀면 지금 시각 · 재접수 유예로 자동 구매 확정 기한을 다시 정한다)이고,
+     * 출고 뒤 종결은 주문을 그대로 둔다. 판정 뒤 어긋나면(코드 결함 방어) 저장하지 않고 판정 불가로 거절한다.
+     */
+    private Order settleOrder(Claim claim, Order order, Plan plan, Instant now) {
         try {
-            Order settled = plan.outcome() == null ? order : order.settleUnsettledCancellation(plan.outcome());
+            Order settled;
+            if (plan.outcome() != null) {
+                settled = order.settleUnsettledCancellation(plan.outcome());
+            } else if (plan.returnOutcome() != null) {
+                settled = order.settleUnsettledReturn(plan.returnOutcome(), now, autoConfirmationProperties.reapplyGrace());
+            } else {
+                settled = order;
+            }
             if (settled.status() != plan.nextOrderStatus()) {
                 throw new OrderStatusTransitionException(order.status(), plan.nextOrderStatus());
             }

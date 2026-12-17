@@ -30,8 +30,9 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * 정리 불가 취소의 주문 정리 판정 (#695 PR-2) — 주문 상태 × 클레임 전부로 다시 한 취소 판정의 전수 표, 출고 시각, 다른 열린 취소, 수량 데이터 이상, 돈 대조 네 검사.
- * 주문은 A(항목 11) 1,000 × 1 · B(항목 12) 2,000 × 2 · 배송비 3,000 · 총액 8,000 이다 — 전체 취소 8,000, A 만 1,000, A 뒤 B 전부 7,000. 값은 모두 가짜다.
+ * 정리 불가 취소 · 반품의 주문 정리 판정 (#695 PR-2 · PR-4) — 주문 상태 × 클레임 전부로 다시 한 취소 · 반품 판정의 전수 표, 출고 시각, 다른 열린 취소 · 반품,
+ * 수량 데이터 이상, 돈 대조 검사. 주문은 A(항목 11) 1,000 × 1 · B(항목 12) 2,000 × 2 · 배송비 3,000 · 총액 8,000 이다 — 전체 취소 8,000, A 만 1,000,
+ * A 뒤 B 전부 7,000. 변심 반품도 같은 금액이다(전량 8,000 = 환불 7,000 + 차감 1,000). 값은 모두 가짜다.
  */
 class ClaimOrderSettlementPolicyTest {
 
@@ -44,6 +45,10 @@ class ClaimOrderSettlementPolicyTest {
     private static final List<ClaimItem> PARTIAL = List.of(new ClaimItem(30, 11, 1, ClaimItem.Reason.OTHER));
     private static final List<ClaimItem> REMAINDER = List.of(new ClaimItem(31, 12, 2, ClaimItem.Reason.OTHER));
     private static final List<ClaimItem> WHOLE = List.of(new ClaimItem(32, 11, 1, ClaimItem.Reason.OTHER), new ClaimItem(33, 12, 2, ClaimItem.Reason.OTHER));
+    private static final List<ClaimItem> RETURN_PARTIAL = List.of(new ClaimItem(40, 11, 1, ClaimItem.Reason.DEFECTIVE));
+    private static final List<ClaimItem> RETURN_REMAINDER = List.of(new ClaimItem(41, 12, 2, ClaimItem.Reason.CHANGE_OF_MIND));
+    private static final List<ClaimItem> RETURN_WHOLE = List.of(new ClaimItem(42, 11, 1, ClaimItem.Reason.DEFECTIVE),
+        new ClaimItem(43, 12, 2, ClaimItem.Reason.CHANGE_OF_MIND));
 
     /** 출고 뒤 상태는 출고 시각이 있고, 그 밖은 없다. */
     private static Order order(OrderStatus status) {
@@ -76,6 +81,28 @@ class ClaimOrderSettlementPolicyTest {
 
     private static Claim unsettled(long refund, List<ClaimItem> items) {
         return cancellation(2, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, refund, items);
+    }
+
+    /** 반품 클레임 — 승인 전 · 거절이면 결제 아이디 · 승인 기록이 없고, 그 밖이면 승인 기록(고객 귀책, 재고로 되돌림 · 차감액)을 싣는다. */
+    private static Claim returnClaim(long id, Claim.Status status, String failureCode, long refund, long deduction, boolean restock, long paymentId,
+        List<ClaimItem> items) {
+        if (status == Claim.Status.REQUESTED || status == Claim.Status.REJECTED) {
+            return new Claim(id, ORDER_ID, UUID.randomUUID(), Claim.Type.RETURN, status, null, items, NOW, 4L);
+        }
+        return new Claim(id, ORDER_ID, UUID.randomUUID(), Claim.Type.RETURN, status, krw(refund), paymentId, 0, Claim.Type.RETURN.isAwaitingAttempt(status) ? NOW : null,
+            failureCode, null, new Claim.ReturnApproval(ReturnRefundPolicy.Fault.CUSTOMER, restock, krw(deduction), 9, NOW), items, NOW, 4L);
+    }
+
+    private static Claim returnClaim(long id, Claim.Status status, long refund, long deduction, List<ClaimItem> items) {
+        return returnClaim(id, status, status.isFailed() ? "PAYMENT_019" : null, refund, deduction, true, PAYMENT_ID, items);
+    }
+
+    private static Claim unsettledReturn(long refund, long deduction, boolean restock, List<ClaimItem> items) {
+        return returnClaim(2, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, refund, deduction, restock, PAYMENT_ID, items);
+    }
+
+    private static ClaimOrderSettlementPolicy.RefundCheck check(long paid, long settledRefund, long deduction, Long expected, boolean matched) {
+        return new ClaimOrderSettlementPolicy.RefundCheck(krw(paid), krw(settledRefund), krw(deduction), expected == null ? null : krw(expected), matched);
     }
 
     private static OrderPayment paid(Money amount, long paymentId) {
@@ -239,17 +266,198 @@ class ClaimOrderSettlementPolicyTest {
     }
 
     @Test
-    @DisplayName("정리 불가 취소가 아니면 대상 아님이다 — 다른 복원 실패 · 환불 완료 · 열린 취소 · 반품")
+    @DisplayName("정리 불가 취소 · 반품이 아니면 대상 아님이다 — 다른 복원 실패 · 환불 완료 · 열린 취소 · 승인 전 반품 · 다른 반품 복원 실패")
     void notTarget() {
         Claim restorationRejected = cancellation(2, Claim.Status.RESTORATION_FAILED, "PRODUCT_028", 8_000, WHOLE);
         Claim refunded = cancellation(2, Claim.Status.REFUNDED, null, 8_000, WHOLE);
         Claim requested = cancellation(2, Claim.Status.REQUESTED, null, 8_000, WHOLE);
-        Claim returnClaim = new Claim(2, ORDER_ID, UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null, null, 0, null, null,
+        Claim requestedReturn = new Claim(2, ORDER_ID, UUID.randomUUID(), Claim.Type.RETURN, Claim.Status.REQUESTED, null, null, 0, null, null,
             List.of(new ClaimItem(35, 11, 1, ClaimItem.Reason.DEFECTIVE)), NOW, 4L);
+        Claim returnRestorationRejected = returnClaim(2, Claim.Status.RESTORATION_FAILED, "PRODUCT_028", 7_000, 1_000, true, PAYMENT_ID, RETURN_WHOLE);
+        Claim refundedReturn = returnClaim(2, Claim.Status.REFUNDED, 7_000, 1_000, RETURN_WHOLE);
 
-        for (Claim claim : List.of(restorationRejected, refunded, requested, returnClaim)) {
-            assertThat(plan(claim, order(OrderStatus.CANCEL_REQUESTED), List.of(), PAID).blocker()).as(claim.status().name()).isEqualTo(Blocker.NOT_TARGET);
+        for (Claim claim : List.of(restorationRejected, refunded, requested, requestedReturn, returnRestorationRejected, refundedReturn)) {
+            assertThat(plan(claim, order(OrderStatus.CANCEL_REQUESTED), List.of(), PAID).blocker()).as(claim.type() + "/" + claim.status())
+                .isEqualTo(Blocker.NOT_TARGET);
+            assertThat(plan(claim, order(OrderStatus.DELIVERED), List.of(), PAID).blocker()).as(claim.type() + "/" + claim.status())
+                .isEqualTo(Blocker.NOT_TARGET);
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(OrderStatus.class)
+    @DisplayName("반품 전 수량 환불 (#695 PR-4) — 반품 요청 · 배송 완료는 반품 완료, 구매 확정은 그대로 + 안내, 반품 완료는 그대로, 그 밖은 판정 불가")
+    void returnWholeQuantityTable(OrderStatus status) {
+        Map<OrderStatus, Object> expected = new EnumMap<>(OrderStatus.class);
+        EnumSet.allOf(OrderStatus.class).forEach(each -> expected.put(each, Blocker.ORDER_NOT_SETTLEABLE));
+        expected.put(OrderStatus.RETURN_REQUESTED, Action.COMPLETE_RETURN);
+        expected.put(OrderStatus.DELIVERED, Action.COMPLETE_RETURN);
+        expected.put(OrderStatus.PURCHASE_CONFIRMED, Action.KEEP_ORDER);
+        expected.put(OrderStatus.RETURNED, Action.KEEP_ORDER);
+
+        Plan plan = plan(unsettledReturn(7_000, 1_000, true, RETURN_WHOLE), order(status), List.of(), PAID);
+
+        assertThat(plan.refundCheck()).as("정산 합 7,000 + 차감 1,000 = 결제 총액").isEqualTo(check(8_000, 7_000, 1_000, 7_000L, true));
+        assertReturnResult(plan, expected.get(status), status);
+        if (plan.action() != null) {
+            assertThat(plan.returnOutcome()).isEqualTo(ReturnRefundPolicy.ReturnOutcome.RETURNED);
+            assertThat(plan.nextOrderStatus()).isEqualTo(status == OrderStatus.PURCHASE_CONFIRMED ? status : OrderStatus.RETURNED);
+            assertThat(plan.notices()).isEqualTo(status == OrderStatus.PURCHASE_CONFIRMED ? List.of(Notice.PURCHASE_CONFIRMED_KEPT) : List.of());
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(OrderStatus.class)
+    @DisplayName("반품 일부 수량 환불 · 열린 반품 없음 (#695 PR-4) — 반품 요청은 배송 완료로, 배송 완료 · 구매 확정은 그대로, 반품 완료 · 그 밖은 판정 불가")
+    void returnPartialQuantityTable(OrderStatus status) {
+        Map<OrderStatus, Object> expected = new EnumMap<>(OrderStatus.class);
+        EnumSet.allOf(OrderStatus.class).forEach(each -> expected.put(each, Blocker.ORDER_NOT_SETTLEABLE));
+        expected.put(OrderStatus.RETURN_REQUESTED, Action.RESUME_DELIVERED);
+        expected.put(OrderStatus.DELIVERED, Action.KEEP_ORDER);
+        expected.put(OrderStatus.PURCHASE_CONFIRMED, Action.KEEP_ORDER);
+
+        Plan plan = plan(unsettledReturn(1_000, 0, true, RETURN_PARTIAL), order(status), List.of(), PAID);
+
+        assertThat(plan.refundCheck()).as("일부 반품은 맞아야 할 값을 하나로 정하지 않고 상한만 본다").isEqualTo(check(8_000, 1_000, 0, null, true));
+        assertReturnResult(plan, expected.get(status), status);
+        if (plan.action() != null) {
+            assertThat(plan.returnOutcome()).isEqualTo(ReturnRefundPolicy.ReturnOutcome.DELIVERED);
+            assertThat(plan.nextOrderStatus()).isEqualTo(status == OrderStatus.PURCHASE_CONFIRMED ? status : OrderStatus.DELIVERED);
+            assertThat(plan.notices()).isEmpty();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(OrderStatus.class)
+    @DisplayName("반품 일부 수량 환불 + 같은 주문의 열린 반품 (#695 PR-4) — 반품 요청은 그대로 + 안내, 배송 완료 · 구매 확정 · 그 밖은 판정 불가(배송 완료 + 열린 반품은 막는다)")
+    void returnWithOpenReturnTable(OrderStatus status) {
+        for (Claim.Status open : List.of(Claim.Status.REQUESTED, Claim.Status.APPROVED, Claim.Status.REFUND_FAILED)) {
+            Claim other = returnClaim(3, open, 6_500, 500, RETURN_REMAINDER);
+
+            Plan plan = plan(unsettledReturn(1_000, 0, true, RETURN_PARTIAL), order(status), List.of(other), PAID);
+
+            String row = status + "/" + open;
+            if (status == OrderStatus.RETURN_REQUESTED) {
+                assertThat(plan.action()).as(row).isEqualTo(Action.KEEP_ORDER);
+                assertThat(plan.returnOutcome()).isEqualTo(ReturnRefundPolicy.ReturnOutcome.STILL_REQUESTED);
+                assertThat(plan.nextOrderStatus()).isEqualTo(OrderStatus.RETURN_REQUESTED);
+                assertThat(plan.restoresStock()).isTrue();
+                assertThat(plan.notices()).containsExactly(Notice.OTHER_RETURN_OPEN);
+            } else {
+                assertThat(plan.blocker()).as(row).isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+            }
+        }
+    }
+
+    /** 반품 판정 결과 — 반품은 출고 증거 · 출고 보류와 무관하고 재고 복원은 승인 기록을 따른다(이 표는 재고로 되돌림). */
+    private static void assertReturnResult(Plan plan, Object expected, OrderStatus status) {
+        if (expected instanceof Blocker blocker) {
+            assertThat(plan.blocker()).as(status.name()).isEqualTo(blocker);
+            assertThat(plan.action()).isNull();
+            assertThat(plan.returnOutcome()).isNull();
+            assertThat(plan.restoresStock()).isFalse();
+            return;
+        }
+        assertThat(plan.action()).as(status.name()).isEqualTo(expected);
+        assertThat(plan.settleable()).isTrue();
+        assertThat(plan.outcome()).as("취소 판정은 없다").isNull();
+        assertThat(plan.restoresStock()).isTrue();
+    }
+
+    @Test
+    @DisplayName("반품 재고는 승인 기록을 따른다 (#695 PR-4) — 재고로 되돌리지 않기로 한 반품은 복원 없이 정리하고 안내를 붙인다. 정리 방법은 같다")
+    void returnRestockFollowsApproval() {
+        Plan whole = plan(unsettledReturn(7_000, 1_000, false, RETURN_WHOLE), order(OrderStatus.DELIVERED), List.of(), PAID);
+        Plan partial = plan(unsettledReturn(1_000, 0, false, RETURN_PARTIAL), order(OrderStatus.RETURN_REQUESTED), List.of(), PAID);
+        Plan confirmed = plan(unsettledReturn(7_000, 1_000, false, RETURN_WHOLE), order(OrderStatus.PURCHASE_CONFIRMED), List.of(), PAID);
+
+        assertThat(whole.action()).isEqualTo(Action.COMPLETE_RETURN);
+        assertThat(whole.restoresStock()).isFalse();
+        assertThat(whole.notices()).containsExactly(Notice.RETURN_NOT_RESTOCKED);
+        assertThat(partial.action()).isEqualTo(Action.RESUME_DELIVERED);
+        assertThat(partial.restoresStock()).isFalse();
+        assertThat(partial.notices()).containsExactly(Notice.RETURN_NOT_RESTOCKED);
+        assertThat(confirmed.notices()).containsExactly(Notice.RETURN_NOT_RESTOCKED, Notice.PURCHASE_CONFIRMED_KEPT);
+        assertThat(plan(unsettledReturn(7_000, 1_000, true, RETURN_WHOLE), order(OrderStatus.DELIVERED, null), List.of(), PAID).restoresStock())
+            .as("출고 시각이 없어도 · 있어도 승인 기록이 정본이다").isTrue();
+    }
+
+    @Test
+    @DisplayName("같은 주문에 다른 정리 불가 반품이 남아 있으면 안내를 붙인다 — 두 반품이 함께 전 수량이면 각각 반품 완료 · 그대로로 정리한다")
+    void otherUnsettledReturnNotice() {
+        Claim otherUnsettled = returnClaim(3, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, 6_500, 500, true, PAYMENT_ID, RETURN_REMAINDER);
+        Claim target = unsettledReturn(1_000, 0, true, RETURN_PARTIAL);
+
+        Plan first = plan(target, order(OrderStatus.DELIVERED), List.of(otherUnsettled), PAID);
+        Plan afterFirst = plan(otherUnsettled, order(OrderStatus.RETURNED), List.of(returnClaim(2, Claim.Status.COMPLETED, 1_000, 0, RETURN_PARTIAL)), PAID);
+
+        assertThat(first.action()).isEqualTo(Action.COMPLETE_RETURN);
+        assertThat(first.notices()).containsExactly(Notice.OTHER_UNSETTLED_RETURN);
+        assertThat(first.refundCheck()).isEqualTo(check(8_000, 7_500, 500, 7_500L, true));
+        assertThat(afterFirst.action()).isEqualTo(Action.KEEP_ORDER);
+        assertThat(afterFirst.notices()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"DELIVERED", "RETURN_REQUESTED", "PURCHASE_CONFIRMED", "RETURNED"})
+    @DisplayName("반품도 열린 취소 · 수량 이상(정산 수량 초과 · 없는 항목 · 취소된 수량의 반품)이면 막는다 (#695 PR-4)")
+    void returnBlockedByOpenCancellationOrQuantityAnomaly(OrderStatus status) {
+        Claim target = unsettledReturn(7_000, 1_000, true, RETURN_WHOLE);
+        Claim openCancellation = cancellation(3, Claim.Status.REQUESTED, null, 1_000, PARTIAL);
+        Claim duplicate = returnClaim(3, Claim.Status.COMPLETED, 1_000, 0, RETURN_PARTIAL);
+        Claim unknownItem = unsettledReturn(1_000, 0, true, List.of(new ClaimItem(44, 99, 1, ClaimItem.Reason.DEFECTIVE)));
+        Claim everythingCanceled = cancellation(3, Claim.Status.COMPLETED, null, 8_000, WHOLE);
+
+        assertThat(plan(target, order(status), List.of(openCancellation), PAID).blocker()).as("열린 취소").isEqualTo(Blocker.OTHER_CANCELLATION_OPEN);
+        assertThat(plan(target, order(status), List.of(duplicate), PAID).blocker()).as("수량 초과").isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+        assertThat(plan(unknownItem, order(status), List.of(), PAID).blocker()).as("없는 항목").isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+        assertThat(plan(unsettledReturn(1_000, 0, true, RETURN_PARTIAL), order(status), List.of(everythingCanceled), PAID).blocker()).as("취소된 수량의 반품")
+            .isEqualTo(Blocker.ORDER_NOT_SETTLEABLE);
+    }
+
+    @Test
+    @DisplayName("반품 돈 대조 (#695 PR-4) — 전량이면 취소 환불 + 반품 환불 + 차감 = 결제 총액, 일부면 상한만. 넘침 · 모자람 · 다른 결제 아이디는 환불 합계 불일치다")
+    void returnRefundCheck() {
+        Order delivered = order(OrderStatus.DELIVERED);
+        Claim canceledA = cancellation(3, Claim.Status.COMPLETED, null, 1_000, PARTIAL);
+
+        Plan mixed = plan(unsettledReturn(6_000, 1_000, true, RETURN_REMAINDER), delivered, List.of(canceledA), PAID);
+        assertThat(mixed.action()).as("부분 취소 뒤 남은 수량 전부 반품").isEqualTo(Action.COMPLETE_RETURN);
+        assertThat(mixed.refundCheck()).isEqualTo(check(8_000, 7_000, 1_000, 7_000L, true));
+
+        assertThat(plan(unsettledReturn(6_000, 1_000, true, RETURN_REMAINDER), delivered, List.of(cancellation(3, Claim.Status.COMPLETED, null, 1_500, PARTIAL)),
+            PAID).blocker()).as("취소 환불이 산식과 다름").isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        Plan over = plan(unsettledReturn(7_500, 1_000, true, RETURN_WHOLE), delivered, List.of(), PAID);
+        assertThat(over.blocker()).as("전량 넘침").isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(over.refundCheck()).isEqualTo(check(8_000, 7_500, 1_000, 7_000L, false));
+        assertThat(plan(unsettledReturn(6_000, 1_000, true, RETURN_WHOLE), delivered, List.of(), PAID).blocker()).as("전량 모자람")
+            .isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        Plan partialOver = plan(unsettledReturn(8_500, 0, true, RETURN_PARTIAL), delivered, List.of(), PAID);
+        assertThat(partialOver.blocker()).as("일부인데 결제 총액 넘침").isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(partialOver.refundCheck()).isEqualTo(check(8_000, 8_500, 0, null, false));
+        assertThat(plan(unsettledReturn(1_000, 7_001, true, RETURN_PARTIAL), delivered, List.of(), PAID).blocker()).as("일부인데 차감 포함 넘침")
+            .isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+
+        Claim otherPaymentReturn = returnClaim(3, Claim.Status.COMPLETED, null, 6_500, 500, true, 78, RETURN_REMAINDER);
+        assertThat(plan(unsettledReturn(1_000, 0, true, RETURN_PARTIAL), delivered, List.of(otherPaymentReturn), PAID).blocker()).as("정산된 반품의 결제")
+            .isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(plan(returnClaim(2, Claim.Status.RESTORATION_FAILED, Claim.ORDER_STATUS_UNEXPECTED, 7_000, 1_000, true, 78, RETURN_WHOLE), delivered,
+            List.of(), PAID).blocker()).as("정리할 반품의 결제").isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        Plan noPayment = plan(unsettledReturn(7_000, 1_000, true, RETURN_WHOLE), delivered, List.of(), null);
+        assertThat(noPayment.blocker()).as("결제 기록 없음").isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+        assertThat(noPayment.refundCheck()).isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(null, krw(7_000), krw(1_000), krw(7_000), false));
+        assertThat(plan(unsettledReturn(7_000, 1_000, true, RETURN_WHOLE), delivered, List.of(), paid(krw(9_000), PAYMENT_ID)).blocker()).as("결제 총액 다름")
+            .isEqualTo(Blocker.REFUND_TOTAL_MISMATCH);
+    }
+
+    @Test
+    @DisplayName("반품이 없는 주문의 돈 대조는 반품 정리 전과 같다 — 차감액 칸은 null 이다")
+    void refundCheckWithoutReturnKeepsShape() {
+        assertThat(plan(unsettled(8_000, WHOLE), order(OrderStatus.CANCEL_REQUESTED), List.of(), PAID).refundCheck().returnDeduction()).isNull();
+        Claim rejectedReturn = returnClaim(3, Claim.Status.REJECTED, 0, 0, RETURN_PARTIAL);
+        Claim requestedReturn = returnClaim(4, Claim.Status.REQUESTED, 0, 0, RETURN_PARTIAL);
+        assertThat(plan(unsettled(8_000, WHOLE), order(OrderStatus.DELIVERED), List.of(rejectedReturn, requestedReturn), PAID).refundCheck())
+            .as("거절 · 승인 전 반품은 돈 대조에 들지 않는다").isEqualTo(new ClaimOrderSettlementPolicy.RefundCheck(krw(8_000), krw(8_000), krw(8_000), true));
     }
 
     /** 무료배송 경계 — 상품 합계가 기준 이상이라 무료배송이고, 첫 취소가 기준 아래로 내려 배송비를 다시 받는다. 금액은 모두 가짜다. */
@@ -381,20 +589,37 @@ class ClaimOrderSettlementPolicyTest {
     }
 
     @Test
-    @DisplayName("막힌 판정에는 정리 결과가 없고, 정리 방법은 맞는 돈 대조와만 있다")
+    @DisplayName("막힌 판정에는 정리 결과가 없고, 정리 방법은 맞는 돈 대조 · 유형에 맞는 판정 · 재고 복원 짝과만 있다")
     void planInvariants() {
         ClaimOrderSettlementPolicy.RefundCheck matched = new ClaimOrderSettlementPolicy.RefundCheck(krw(1), krw(1), krw(1), true);
         ClaimOrderSettlementPolicy.RefundCheck mismatched = new ClaimOrderSettlementPolicy.RefundCheck(null, null, null, false);
+        CancellationRefundPolicy.CancellationOutcome canceled = CancellationRefundPolicy.CancellationOutcome.CANCELED;
+        ReturnRefundPolicy.ReturnOutcome returned = ReturnRefundPolicy.ReturnOutcome.RETURNED;
 
-        assertThatThrownBy(() -> new Plan(null, null, null, null, matched, List.of())).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new Plan(Action.KEEP_ORDER, Blocker.NOT_TARGET, null, OrderStatus.PAID, matched, List.of()))
+        assertThat(matched.returnDeduction()).as("반품 없는 대조 생성자").isNull();
+        assertThatThrownBy(() -> new Plan(null, null, null, null, null, false, matched, List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.KEEP_ORDER, Blocker.NOT_TARGET, null, null, OrderStatus.PAID, false, matched, List.of()))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new Plan(null, Blocker.NOT_TARGET, null, OrderStatus.PAID, matched, List.of())).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new Plan(Action.KEEP_ORDER, null, CancellationRefundPolicy.CancellationOutcome.CANCELED, OrderStatus.CANCELED, mismatched,
-            List.of())).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new Plan(Action.CLOSE_WITHOUT_RESTOCK, null, CancellationRefundPolicy.CancellationOutcome.CANCELED, OrderStatus.SHIPPING,
-            matched, List.of())).isInstanceOf(IllegalArgumentException.class);
-        assertThat(Action.CLOSE_WITHOUT_RESTOCK.restoresStock()).isFalse();
-        assertThat(EnumSet.complementOf(EnumSet.of(Action.CLOSE_WITHOUT_RESTOCK))).allMatch(Action::restoresStock);
+        assertThatThrownBy(() -> new Plan(null, Blocker.NOT_TARGET, null, null, OrderStatus.PAID, false, matched, List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(null, Blocker.NOT_TARGET, null, returned, null, false, matched, List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(null, Blocker.NOT_TARGET, null, null, null, true, matched, List.of())).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.KEEP_ORDER, null, canceled, null, OrderStatus.CANCELED, true, mismatched, List.of()))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.CLOSE_WITHOUT_RESTOCK, null, canceled, null, OrderStatus.SHIPPING, false, matched, List.of()))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.CLOSE_WITHOUT_RESTOCK, null, null, null, OrderStatus.SHIPPING, true, matched, List.of()))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.CANCEL_ORDER, null, canceled, null, OrderStatus.CANCELED, false, matched, List.of()))
+            .as("취소는 재고 복원으로 잇는다").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.COMPLETE_RETURN, null, canceled, null, OrderStatus.RETURNED, true, matched, List.of()))
+            .as("반품 방법에 취소 판정").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.KEEP_ORDER, null, canceled, returned, OrderStatus.RETURNED, true, matched, List.of()))
+            .as("판정 둘").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.KEEP_ORDER, null, null, null, OrderStatus.RETURNED, true, matched, List.of()))
+            .as("판정 없음").isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Plan(Action.KEEP_ORDER, null, canceled, null, OrderStatus.CANCELED, false, matched, List.of()))
+            .as("취소 그대로는 재고 복원").isInstanceOf(IllegalArgumentException.class);
+        assertThat(new Plan(Action.KEEP_ORDER, null, null, returned, OrderStatus.RETURNED, false, matched, List.of()).settleable()).isTrue();
+        assertThat(new Plan(Action.COMPLETE_RETURN, null, null, returned, OrderStatus.RETURNED, true, matched, List.of()).restoresStock()).isTrue();
     }
 }

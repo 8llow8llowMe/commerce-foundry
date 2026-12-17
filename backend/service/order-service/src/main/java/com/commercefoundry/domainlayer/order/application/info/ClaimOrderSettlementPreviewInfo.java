@@ -13,7 +13,7 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 
 /**
- * 주문 정리 미리보기 (#695 PR-2, {@code order-flow-guide.md} §5 "주문 정리") — 실행({@code ClaimOrderSettlementProcessor#settle})과 같은 판정
+ * 주문 정리 미리보기 (#695 PR-2 · PR-4 취소 · 반품, {@code order-flow-guide.md} §5 "주문 정리") — 실행({@code ClaimOrderSettlementProcessor#settle})과 같은 판정
  * ({@link ClaimOrderSettlementPolicy#plan})을 잠금 없이 한 결과다. 실행이 다시 판정하므로 화면 표시용이다. 최종 막힘 이유({@link Blocker})는 부르는 쪽
  * (Processor) 한 곳이 정해 넘긴다 — 이 레코드는 옮기기만 한다.
  *
@@ -24,7 +24,7 @@ import lombok.RequiredArgsConstructor;
  * @param blocker 지금 정리할 수 없는 최종 이유. 정리할 수 있으면 null
  * @param orderStatus 지금 주문 상태 — 실행 요청의 {@code expectedOrderStatus} 로 그대로 보낸다. 주문이 없으면(데이터 이상) null
  * @param nextOrderStatus 정리 뒤 주문 상태. 정리 방법이 없으면 null
- * @param restoresStock 정리 뒤 재고 복원이 이어지는가(클레임 REFUNDED). 출고 뒤 종결 · 정리 방법 없음이면 false
+ * @param restoresStock 정리 뒤 재고 복원이 이어지는가(클레임 REFUNDED). 출고 뒤 종결 · 재고로 되돌리지 않는 반품 · 정리 방법 없음이면 false
  * @param refundCheck 돈 대조(도메인 값 그대로) — 막혔어도 계산할 수 있는 만큼 싣는다
  */
 public record ClaimOrderSettlementPreviewInfo(

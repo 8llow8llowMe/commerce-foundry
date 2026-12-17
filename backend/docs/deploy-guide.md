@@ -559,7 +559,8 @@ order 를 올린다 — 순서가 바뀌면 확정이 503 `ORDER_063` 로 닫힌
   승인된 반품의 환불 · 복원이 멈춘다(데이터는 깨지지 않지만 고객 환불이 지연된다). B2a 만 배포된 동안(승인 행 없음)은 B1 로 롤백해도 안전하다.
 - **운영 알림** — 반품 클레임의 환불 · 복원 실패도 취소와 같은 ERROR 로그 문구 `cancellation claim failed, operator action required`(클레임 아이디 · 상태 ·
   실패 코드 포함)로 남는다. 이 문구로 건 알림 규칙은 반품 실패도 함께 잡으므로 따로 규칙을 더하지 않는다. 취소인지 반품인지는 어드민 클레임 상세에서 확인한다.
-  반품 환불 기록 중 주문 정리가 불가능한 경우는 `return refunded but …` ERROR 로그가 하나 더 남는다.
+  반품 환불 기록 중 주문 정리가 불가능한 경우는 `return refunded but …` ERROR 로그가 하나 더 남는다. 그 반품의 수습은 어드민 주문 정리다
+  (#695 PR-4, 아래 "결제 후 취소 정리 불가 수습 (#695)" 의 "반품").
 
 ### 반품 수습 (#17 B2b)
 
@@ -1020,7 +1021,8 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 
 ### 결제 후 취소 정리 불가 수습 (#695)
 
-환불은 나갔는데 주문을 정리하지 못한 결제 후 취소(클레임 `RESTORATION_FAILED` + 실패 코드 `ORDER_STATUS_UNEXPECTED`)의 **개발자 런북**이다. 어드민 수습 API(주문 정리,
+환불은 나갔는데 주문을 정리하지 못한 결제 후 취소(클레임 `RESTORATION_FAILED` + 실패 코드 `ORDER_STATUS_UNEXPECTED`)의 **개발자 런북**이다. 승인된 반품의 같은 실패도
+PR-4 부터 같은 주문 정리로 수습한다(아래 "반품 (#695 PR-4)"). 어드민 수습 API(주문 정리,
 #695 PR-3)가 켜지기 전까지의 임시 절차이고, 켠 뒤에도 API 가 막는 건(판정 불가 · 환불 합계 불일치)의 절차다. 규칙 정본은 [`order-flow-guide.md`](order-flow-guide.md) §1-1 "출고 보류 취소" · §5 "결제 후 취소 정리 불가".
 
 - **배포** — PR-1(출고 · 진행 차단)은 order-service 만 바뀌고 DDL · 새 Vault 키 · 플래그 · delivery 배포 순서 조건이 없다(delivery 는 기존 409 `ORDER_020` 번역으로 대기 송장을 지운다).
@@ -1042,6 +1044,12 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
    where c.type = 'CANCELLATION'
      and (c.status in ('REQUESTED', 'REFUND_FAILED') or (c.status = 'RESTORATION_FAILED' and c.failure_code = 'ORDER_STATUS_UNEXPECTED'))
      and o.status <> 'CANCEL_REQUESTED';
+
+  -- 정리 불가 반품 클레임(#695 PR-4) — 주문 상태 · 승인 기록의 재고 복원 여부별 건수. 반품은 출고 보류에 넣지 않는다
+  select o.status as order_status, c.restock, count(*)
+    from orders.claim c join orders.orders o on o.id = c.order_id
+   where c.type = 'RETURN' and c.status = 'RESTORATION_FAILED' and c.failure_code = 'ORDER_STATUS_UNEXPECTED'
+   group by o.status, c.restock;
   ```
 
 - **그동안의 동작** — 이 클레임이 있는 주문은 주문 상태와 무관하게 출고 반영 · 어드민의 제작 중 · 상품 준비중 전환이 409 `ORDER_020`("환불 확인 필요")이다. 부분 취소 주문이면
@@ -1065,6 +1073,16 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
      롤백할 때도 check 는 되돌리지 않는다. 결정 이력 종류에 값을 더할 때마다 같은 규칙이다.
   4. 정리한 뒤의 관측: #910 대사의 `ORDER_CLEANUP_FAILED` 관측은 다음 대사 순회에서 해소된다. 지표 `commerce.order.cancellation.unsettled.total` 은 누적 카운터라 정리해도
      0 으로 돌아가지 않는다 — 경보는 증가량으로 본다.
+- **반품 (#695 PR-4)** — 승인된 반품의 `RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)`(위 반품 건수 SQL)도 같은 API · 같은 플래그 · 같은 결정 이력 종류(`ORDER_SETTLEMENT`)로 정리한다.
+  - **추가 DDL 없음** — PR-2 의 `claim-decision-order-settlement.sql` 이 이미 적용돼 있으면 된다. 반품 정리가 만드는 행(`REFUNDED` + 다음 시각 · 결정 칸, `COMPLETED` + 결정 칸,
+    승인 기록 그대로)은 B1 check(`ck_claim_return_next_attempt` · `ck_claim_return_approval` · `ck_claim_admin_decision`)가 이미 받는다. product · delivery · payment 배포도 필요 없다.
+  - **주의 — 플래그가 이미 켜진 환경은 이 배포로 반품 정리가 열린다.** 따로 켜는 스위치가 없다. 배포 전에 위 반품 건수 SQL 로 대상을 보고, 반품 정리를 아직 열지 않으려면
+    배포 전에 플래그를 끈다(끄면 취소 정리도 함께 닫힌다).
+  - 재고는 승인 기록 `restock` 을 따른다 — `true` 면 정리 뒤 재고를 되돌리고(재시도 스케줄러가 꺼져 있으면 503 `ORDER_040`), `false` 면 같은 커밋에서 완료로 닫는다.
+    반품 물건을 손으로 재고에 넣었거나 SQL 로 보정한 건은 `restock=true` 여도 정리 API 를 쓰지 않는다(재고를 한 번 더 되돌린다) — 이슈에 아이디만 적고 대표 결정을 받는다.
+  - 배송 완료 주문에 다른 반품이 진행 중이면 정리할 수 없다(409 `ORDER_074`) — 그 반품을 먼저 처리한다. 구매 확정 주문은 전 수량이 환불돼도 상태를 되돌리지 않는다.
+  - 관측: 지표 `unsettled.total` 과 #910 대사 분류는 취소만 센다 — 반품 건은 위 SQL 과 ERROR 로그 `return refunded but …` 로 본다.
+  - 롤백: 반품 정리 이력이 생긴 뒤 PR-4 이전 버전으로 돌려도 이력 종류는 같아 상세는 읽힌다(그 버전의 미리보기는 반품을 "정리 대상 아님"으로 본다).
 
 ### 어드민 클레임 결정 이력 (#694)
 

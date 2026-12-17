@@ -49,7 +49,7 @@ public record OrderAutoConfirmationProperties(
 
     /**
      * 반품 정리 뒤 자동 구매 확정 기한의 산식 값 (#722) — P = {@link #period()}, N = {@link #returnReapplyGrace()}, M = P + {@link #returnReapplyCapExtension()}.
-     * 반품 정리 세 경로(거절 · 자동 환불 반영 · 수동 환불 확정)가 같은 값을 쓴다.
+     * 반품 정리 네 경로(거절 · 자동 환불 반영 · 수동 환불 확정 · 어드민 주문 정리 #695 PR-4)가 같은 값을 쓴다.
      */
     public ReturnReapplyGrace reapplyGrace() {
         return new ReturnReapplyGrace(period, returnReapplyGrace, period.plus(returnReapplyCapExtension));

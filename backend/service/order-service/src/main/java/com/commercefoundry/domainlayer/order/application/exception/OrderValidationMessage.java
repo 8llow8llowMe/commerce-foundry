@@ -114,6 +114,6 @@ public final class OrderValidationMessage {
     public static final String CLAIM_ORDER_SETTLEMENT_EXPECTED_ORDER_STATUS = "ORDER_176:주문 상태(expectedOrderStatus)는 미리보기에서 받은 주문 상태 코드를 그대로 보내 주세요.";
     /** 주문 정리의 화면 정리 방법 (#695 PR-3) — 미리보기의 {@code action.code} 를 그대로 보낸다. 검증 방식은 {@link #CLAIM_ORDER_SETTLEMENT_EXPECTED_ORDER_STATUS} 와 같다. */
     public static final String CLAIM_ORDER_SETTLEMENT_EXPECTED_ACTION = "ORDER_177:정리 방법(expectedAction)은 CANCEL_ORDER, RESUME_ORDER, KEEP_ORDER, "
-        + "CLOSE_WITHOUT_RESTOCK 중 하나여야 합니다.";
+        + "CLOSE_WITHOUT_RESTOCK, COMPLETE_RETURN, RESUME_DELIVERED 중 하나여야 합니다.";
     public static final String IDEMPOTENCY_KEY_FORMAT ="ORDER_198:Idempotency-Key 는 완전한 UUID 형식이어야 합니다.";
 }

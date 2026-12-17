@@ -441,8 +441,18 @@ class ClaimAdminControllerTest {
     private static ClaimOrderSettlementPreviewResponse preview() {
         return new ClaimOrderSettlementPreviewResponse("9007199254740993", "9007199254740994", 3L, Action.CANCEL_ORDER.toMetadata(), null, true,
             OrderStatus.PAID.toMetadata(), OrderStatus.CANCELED.toMetadata(), true,
-            new ClaimOrderSettlementPreviewResponse.RefundCheckItem(MoneyItem.of(30_000, "KRW"), MoneyItem.of(30_000, "KRW"), MoneyItem.of(30_000, "KRW"), true),
+            new ClaimOrderSettlementPreviewResponse.RefundCheckItem(MoneyItem.of(30_000, "KRW"), MoneyItem.of(30_000, "KRW"), null, MoneyItem.of(30_000, "KRW"),
+                true),
             List.of(Notice.OTHER_UNSETTLED_CANCELLATION.toMetadata()));
+    }
+
+    /** 반품 정리 미리보기 (#695 PR-4) — 전량 반품 23,000 = 환불 22,000 + 차감 1,000. */
+    private static ClaimOrderSettlementPreviewResponse returnPreview() {
+        return new ClaimOrderSettlementPreviewResponse("9007199254740993", "9007199254740994", 3L, Action.COMPLETE_RETURN.toMetadata(), null, true,
+            OrderStatus.DELIVERED.toMetadata(), OrderStatus.RETURNED.toMetadata(), false,
+            new ClaimOrderSettlementPreviewResponse.RefundCheckItem(MoneyItem.of(23_000, "KRW"), MoneyItem.of(22_000, "KRW"), MoneyItem.of(1_000, "KRW"),
+                MoneyItem.of(22_000, "KRW"), true),
+            List.of(Notice.RETURN_NOT_RESTOCKED.toMetadata()));
     }
 
     @ParameterizedTest(name = "{0}")
@@ -467,11 +477,45 @@ class ClaimAdminControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataBody.orderStatus.code").isEqualTo("PAID");
         assertThat(result).bodyJson().extractingPath("$.dataBody.nextOrderStatus.code").isEqualTo("CANCELED");
         assertThat(result).bodyJson().extractingPath("$.dataBody.restoresStock").isEqualTo(true);
-        assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck").asMap().containsOnlyKeys("paid", "settledRefund", "expectedSettledRefund", "matched");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck").asMap()
+            .containsOnlyKeys("paid", "settledRefund", "returnDeduction", "expectedSettledRefund", "matched");
         assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck.paid.amount").isEqualTo(30000);
         assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck.paid.currency").isEqualTo("KRW");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck.returnDeduction").isNull();
         assertThat(result).bodyJson().extractingPath("$.dataBody.notices[0].code").isEqualTo("OTHER_UNSETTLED_CANCELLATION");
         verify(claimAdminUseCase).previewOrderSettlement(1L, TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    @DisplayName("반품 정리 미리보기는 반품 정리 방법 · 차감액 칸 · 반품 안내를 같은 모양으로 답한다 (#695 PR-4)")
+    void previewReturnOrderSettlement() {
+        given(claimAdminUseCase.previewOrderSettlement(1L, TestTokens.MEMBER_ID)).willReturn(returnPreview());
+
+        MvcTestResult result = previewSettlement(MemberRole.OWNER);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.action.code").isEqualTo("COMPLETE_RETURN");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.action.name").isEqualTo("반품 완료");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.nextOrderStatus.code").isEqualTo("RETURNED");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.restoresStock").isEqualTo(false);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck.settledRefund.amount").isEqualTo(22000);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck.returnDeduction.amount").isEqualTo(1000);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.refundCheck.expectedSettledRefund.amount").isEqualTo(22000);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.notices[0].code").isEqualTo("RETURN_NOT_RESTOCKED");
+    }
+
+    @ParameterizedTest(name = "{0} / {1}")
+    @org.junit.jupiter.params.provider.CsvSource({"RETURN_REQUESTED,COMPLETE_RETURN", "DELIVERED,COMPLETE_RETURN", "RETURN_REQUESTED,RESUME_DELIVERED",
+        "PURCHASE_CONFIRMED,KEEP_ORDER"})
+    @DisplayName("반품 정리 방법(COMPLETE_RETURN · RESUME_DELIVERED)도 본문 검증을 통과해 같은 명령으로 유스케이스에 닿는다 (#695 PR-4)")
+    void returnActionsReachUseCase(String orderStatus, String action) {
+        String body = "{\"expectedVersion\":3,\"expectedOrderStatus\":\"" + orderStatus + "\",\"expectedAction\":\"" + action
+            + "\",\"reason\":\"결제 관리 화면에서 반품 환불 확인\"}";
+
+        assertThat(decide(ORDER_SETTLEMENT, MemberRole.OWNER, body)).hasStatusOk();
+
+        verify(claimAdminUseCase).settleOrder(new ClaimOrderSettlementCommand(1L, 3L, OrderStatus.valueOf(orderStatus), Action.valueOf(action),
+            "결제 관리 화면에서 반품 환불 확인"), TestTokens.MEMBER_ID);
     }
 
     @Test
@@ -519,6 +563,8 @@ class ClaimAdminControllerTest {
         "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":null,\"reason\":\"확인\"}|ORDER_177",
         "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"cancel_order\",\"reason\":\"확인\"}|ORDER_177",
         "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"CANCEL\",\"reason\":\"확인\"}|ORDER_177",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"DELIVERED\",\"expectedAction\":\"complete_return\",\"reason\":\"확인\"}|ORDER_177",
+        "{\"expectedVersion\":3,\"expectedOrderStatus\":\"DELIVERED\",\"expectedAction\":\"RESUME_DELIVERED \",\"reason\":\"확인\"}|ORDER_177",
         "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"KEEP_ORDER\"}|ORDER_170",
         "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"   \"}|ORDER_170",
         "{\"expectedVersion\":3,\"expectedOrderStatus\":\"PAID\",\"expectedAction\":\"KEEP_ORDER\",\"reason\":\"\\u3000\"}|ORDER_170",

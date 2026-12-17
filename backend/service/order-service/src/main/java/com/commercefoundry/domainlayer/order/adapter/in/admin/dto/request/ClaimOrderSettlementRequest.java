@@ -12,7 +12,7 @@ import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 
 /**
- * 어드민 주문 정리 실행 (#695 PR-3) — 운영자가 본 미리보기의 버전 · 주문 상태 · 정리 방법과 판단 근거. 버전 · 사유 검증은 {@link ClaimDecisionRequest} 와 같은 기준 ·
+ * 어드민 주문 정리 실행 (#695 PR-3 · PR-4 반품) — 운영자가 본 미리보기의 버전 · 주문 상태 · 정리 방법과 판단 근거. 버전 · 사유 검증은 {@link ClaimDecisionRequest} 와 같은 기준 ·
  * 같은 코드다.
  *
  * <p>{@code expectedOrderStatus} · {@code expectedAction} 은 문자열로 받아 검증한다 — 없거나 enum 이름 정확 일치가 아니면(소문자 · 공백 포함) 400
@@ -33,7 +33,8 @@ public record ClaimOrderSettlementRequest(
     String expectedOrderStatus,
 
     @Schema(description = "미리보기 응답의 action.code — 서버 판정이 이 값과 다르면 409 ORDER_076", example = "CANCEL_ORDER",
-        allowableValues = {"CANCEL_ORDER", "RESUME_ORDER", "KEEP_ORDER", "CLOSE_WITHOUT_RESTOCK"}, requiredMode = Schema.RequiredMode.REQUIRED)
+        allowableValues = {"CANCEL_ORDER", "RESUME_ORDER", "KEEP_ORDER", "CLOSE_WITHOUT_RESTOCK", "COMPLETE_RETURN", "RESUME_DELIVERED"},
+        requiredMode = Schema.RequiredMode.REQUIRED)
     @NotNull(message = OrderValidationMessage.CLAIM_ORDER_SETTLEMENT_EXPECTED_ACTION)
     @Pattern(regexp = ClaimOrderSettlementRequest.ACTION_PATTERN, message = OrderValidationMessage.CLAIM_ORDER_SETTLEMENT_EXPECTED_ACTION)
     String expectedAction,
@@ -50,7 +51,7 @@ public record ClaimOrderSettlementRequest(
     public static final String ORDER_STATUS_PATTERN = "PENDING_PAYMENT|EXPIRED|PAID|MAKING|PREPARING|SHIPPING|DELIVERED|PURCHASE_CONFIRMED|CANCEL_REQUESTED|CANCELED"
         + "|RETURN_REQUESTED|RETURNED";
     /** {@link Action} 이름 전체 — 시험이 enum 과 같음을 고정한다. */
-    public static final String ACTION_PATTERN = "CANCEL_ORDER|RESUME_ORDER|KEEP_ORDER|CLOSE_WITHOUT_RESTOCK";
+    public static final String ACTION_PATTERN = "CANCEL_ORDER|RESUME_ORDER|KEEP_ORDER|CLOSE_WITHOUT_RESTOCK|COMPLETE_RETURN|RESUME_DELIVERED";
 
     /** 검증을 통과한 뒤에만 부른다. */
     public ClaimOrderSettlementCommand toCommand(long claimId) {

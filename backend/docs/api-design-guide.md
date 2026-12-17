@@ -1852,7 +1852,7 @@ payment-service `settlement` 컨텍스트의 어드민 진입(`adapter/in/admin`
 - **출고 보류 (#695 PR-1)** — 목표가 제작 중 · 상품 준비중인데 그 주문에 출고 보류 취소(열린 취소 · 환불은 나갔는데 주문을 정리하지 못한 취소)가 있으면 주문 상태와 무관하게
   409 `ORDER_020` 이고 `message` 는 "현재 주문 상태(환불 확인 필요)에서는 할 수 없는 요청입니다." 다. 일괄 변경도 같은 판정이라 그 주문만 `FAILED` · `ORDER_020` 이다.
   배송 중 → 배송 완료는 막지 않는다. 정책 판정(020 표 밖 · 023 · 024 · 027) 뒤에 보고, 이미 목표 상태(200 그대로)면 보지 않는다. **`nextStatuses` 는 보류를 보지 않는다**
-  — 버튼이 보여도 409 일 수 있다(FE 는 020 의 `message` 를 그대로 보인다). 수습 API 는 #695 PR-3 예정이다(`order-flow-guide.md` §1-1 · §5).
+  — 버튼이 보여도 409 일 수 있다(FE 는 020 의 `message` 를 그대로 보인다). 수습은 어드민 주문 정리 API(`GET`·`POST /api/v1/admin/claims/{claimId}/order-settlement`)로 한다(`order-flow-guide.md` §1-1 · §5).
 - **배송 완료** — 고객의 반품 · 구매 확정 기간이 여기서 시작하므로 사유(배송을 확인한 근거)가 있어야 하고(없으면 400 `ORDER_027`), 한 건씩만 바꾼다(일괄은 400 `ORDER_153`).
   정상 경로는 delivery-service 의 배송 완료 반영(§2-18)이고 이 버튼은 예외 처리용이다. 수동 완료도 `delivered_at`(자동 구매 확정 기준)을 지금 시각으로 채운다 (#18).
 - **동시성** — 주문마다 새 트랜잭션에서 읽고 바꾸며, 저장은 `@Version` 비교다. 읽은 뒤 고객 취소 · 결제 · 다른 운영자가 먼저 커밋했으면 409 `ORDER_025` 이고 아무것도 쓰지 않는다
@@ -1902,8 +1902,8 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 | `POST /api/v1/admin/claims/{claimId}/return-approval` `{expectedVersion,fault?,restock,deductionAmount:{amount,currency},expectedRefundAmount:{amount,currency}}` (#17 B2c-2) | 200 다시 읽은 상세(위와 같은 모양 — 같은 요청에서 환불 · 복원을 이어 `status` 가 `COMPLETED` 등으로 나아가 있을 수 있다) | expectedVersion `ORDER_169` · restock 없음 `ORDER_171` · deductionAmount 없음 · 음수 · 통화 없음 `ORDER_172` · expectedRefundAmount 없음 · 0 이하 · 통화 없음 `ORDER_173` · 모르는 귀책 · 통화 `ORDER_100` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 결정할 수 없는 반품 `ORDER_042` · 다른 반품 환불 진행 중 `ORDER_043` · 환불액 0 이하 `ORDER_044` · 환불액 계산 불가 `ORDER_045` · 환불액 · 통화가 화면과 다름 `ORDER_046` (409), 재시도 스케줄러 꺼짐 `ORDER_040` · 결제 취소 결과 미반영 `ORDER_036` (503) |
 | `POST /api/v1/admin/claims/{claimId}/return-rejection` `{expectedVersion,reason}` (#17 B2c-2) | 200 다시 읽은 상세(위와 같은 모양) | 본문 검증은 확정 · 종결과 같다(`ORDER_169` · `170` · `148` · `151`, 400), claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 결정할 수 없는 반품 `ORDER_042` (409) |
 | `POST /api/v1/admin/claims/{claimId}/cancellation-rejection` `{expectedVersion,reason}` (#17 A4) | 200 다시 읽은 상세(위와 같은 모양 — `status` `REJECTED`, `recovery.lastDecision` 에 사유) | 본문 검증은 확정 · 종결과 같다(`ORDER_169` · `170` · `148` · `151`, 400), claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 · 저장 경합 포함) `ORDER_037` · 거절할 수 없는 접수(결제사 거절 환불 실패가 아님 · 결과 미확인 · 주문이 취소 요청이 아님 · 같은 주문의 다른 취소 진행 중 · 되돌릴 상태를 이력에서 확인 못 함 · 결제 기록 불일치) `ORDER_041` · 결제사에서 이미 환불됨 `ORDER_052` · 결제사에서 환불 없음을 확인 못 함 `ORDER_053` (409), 결제사 확인 불가 `ORDER_054` (503) |
-| `GET /api/v1/admin/claims/{claimId}/order-settlement` (#695 PR-3) | 200 `{claimId,orderId,version,action\|null,blocker\|null,settleable,orderStatus\|null,nextOrderStatus\|null,restoresStock,refundCheck:{paid\|null,settledRefund\|null,expectedSettledRefund\|null,matched},notices:[{code,name,description}]}` · `Cache-Control: no-store` — 잠그지 않고 아무것도 바꾸지 않는다. 대상이 아니어도 막힌 이유와 함께 200 | claimId `ORDER_166` (400), 없음 `ORDER_032` (404) |
-| `POST /api/v1/admin/claims/{claimId}/order-settlement` `{expectedVersion,expectedOrderStatus,expectedAction,reason}` (#695 PR-3) | 200 다시 읽은 상세(위와 같은 모양 — 재고를 되돌리는 정리는 같은 요청에서 복원을 이어 `status` 가 `COMPLETED` · `RESTORATION_FAILED` · `REFUNDED`(복원 미확인) 중 하나, 출고 뒤 종결은 `COMPLETED`) | expectedVersion `ORDER_169` · expectedOrderStatus 없음 · `OrderStatus` 이름 정확 일치가 아님 `ORDER_176` · expectedAction 없음 · `CANCEL_ORDER`/`RESUME_ORDER`/`KEEP_ORDER`/`CLOSE_WITHOUT_RESTOCK` 정확 일치가 아님 `ORDER_177` · 사유 `ORDER_170` · `148` · `151` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 정리 대상 아님 `ORDER_041` · 정리 방법을 정할 수 없음 · 다른 취소 진행 중 `ORDER_074` · 환불 합계 불일치 `ORDER_075` · 정리 방법 · 주문 상태가 미리보기와 다름 `ORDER_076` (409), 재시도 스케줄러 꺼짐 `ORDER_040` · 주문 정리 꺼짐 · 운영 DDL 미적용 `ORDER_077` (503) |
+| `GET /api/v1/admin/claims/{claimId}/order-settlement` (#695 PR-3 · 반품 PR-4) | 200 `{claimId,orderId,version,action\|null,blocker\|null,settleable,orderStatus\|null,nextOrderStatus\|null,restoresStock,refundCheck:{paid\|null,settledRefund\|null,returnDeduction\|null,expectedSettledRefund\|null,matched},notices:[{code,name,description}]}` · `Cache-Control: no-store` — 잠그지 않고 아무것도 바꾸지 않는다. 대상이 아니어도 막힌 이유와 함께 200 | claimId `ORDER_166` (400), 없음 `ORDER_032` (404) |
+| `POST /api/v1/admin/claims/{claimId}/order-settlement` `{expectedVersion,expectedOrderStatus,expectedAction,reason}` (#695 PR-3 · 반품 PR-4) | 200 다시 읽은 상세(위와 같은 모양 — 재고를 되돌리는 정리는 같은 요청에서 복원을 이어 `status` 가 `COMPLETED` · `RESTORATION_FAILED` · `REFUNDED`(복원 미확인) 중 하나, 출고 뒤 종결 · 재고로 되돌리지 않는 반품은 `COMPLETED`) | expectedVersion `ORDER_169` · expectedOrderStatus 없음 · `OrderStatus` 이름 정확 일치가 아님 `ORDER_176` · expectedAction 없음 · `CANCEL_ORDER`/`RESUME_ORDER`/`KEEP_ORDER`/`CLOSE_WITHOUT_RESTOCK`/`COMPLETE_RETURN`/`RESUME_DELIVERED` 정확 일치가 아님 `ORDER_177` · 사유 `ORDER_170` · `148` · `151` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 정리 대상 아님 `ORDER_041` · 정리 방법을 정할 수 없음 · 다른 취소 진행 중 · 배송 완료 주문의 다른 반품 진행 중 `ORDER_074` · 환불 합계 불일치 `ORDER_075` · 정리 방법 · 주문 상태가 미리보기와 다름 `ORDER_076` (409), 재시도 스케줄러 꺼짐 `ORDER_040` · 주문 정리 꺼짐 · 운영 DDL 미적용 `ORDER_077` (503) |
 
 - **결제 후 취소 거절 (#17 A4, `cancellation-rejection`)** — 결제사가 환불을 거절해 멈춘 결제 후 취소(`recovery.situation` `REFUND_REJECTED`)를 대표가 끝내고 주문을
   취소 요청 전 상태(결제 완료 · 제작 중 · 상품 준비중 — 주문 이력의 직전 상태)로 되돌린다. 환불 · 재고 복원은 하지 않는다. 누르면 서버가 **결제사에 이 취소의 환불이
@@ -1917,8 +1917,8 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   가상계좌 · USD · 결제키 없는 결제는 결제사 대조 대상이 아니라 늘 `ORDER_053` 이다 — **수동 환불 확정도 같은 이유로 409 `ORDER_062`(대조 불가)로 막힌다**(#693,
   payment 가 `PG_CHECK_UNSUPPORTED` 로 기록하지 않는다). 이 결제들의 운영자 출구(대표의 수동 "환불 없음" · "환불함" 확정)는 후속 #879 이고, 그 전에는 운영 개방 게이트에서
   막는다(`deploy-guide.md` 게이트 ⑧).
-- **주문 정리 (#695 PR-3, `order-settlement`)** — 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소(`recovery.situation` `ORDER_STATUS_MISMATCH`,
-  클레임 `RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)`)를 대표가 사유와 함께 정리한다. **결제사에 환불을 다시 요청하지 않는다** — 결제 관리 화면에서 환불을 확인한 뒤에만 누른다.
+- **주문 정리 (#695 PR-3 · 반품 PR-4, `order-settlement`)** — 환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소 · 승인된 반품(`recovery.situation`
+  `ORDER_STATUS_MISMATCH`, 클레임 `RESTORATION_FAILED(ORDER_STATUS_UNEXPECTED)`)을 대표가 사유와 함께 정리한다. **결제사에 환불을 다시 요청하지 않는다** — 결제 관리 화면에서 환불을 확인한 뒤에만 누른다.
   규칙 정본은 `order-flow-guide.md` §5 "주문 정리" 다. 재고를 손으로 조정 · SQL 보정한 건에는 쓰지 않는다(이 취소의 수량을 재고로 한 번 더 되돌린다).
   **FE 는 미리보기의 `version` · `orderStatus.code` · `action.code` 를 그대로 `expectedVersion` · `expectedOrderStatus` · `expectedAction` 으로 보낸다** — 서버가 주문 →
   클레임을 잠근 뒤 같은 판정을 다시 해 버전이 다르면 409 `ORDER_037`, 잠근 주문 상태나 판정한 정리 방법이 다르면 409 `ORDER_076`(미리보기를 다시 본다)이다.
@@ -1926,9 +1926,13 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   `REFUND_TOTAL_MISMATCH` 409 `ORDER_075` · `AUTO_PROCESSING_OFF` 503 `ORDER_040`. 막힌 이유의 우선순위는 기능 꺼짐 → 데이터 이유 → 자동 처리 꺼짐(재고를 되돌리는 정리에서만)이고,
   설정 이유로만 막혔으면 `action` · `nextOrderStatus` · `notices` 를 참고용으로 그대로 싣는다(데이터 이유면 `action` null). `settleable` 은 `blocker` 가 null 일 때만 true 다.
   정리 방법(`action`, metadata)은 `CANCEL_ORDER`(취소 완료) · `RESUME_ORDER`(취소 요청 → 결제 완료) · `KEEP_ORDER`(그대로) — 셋은 이 취소의 수량을 재고로 되돌린다 —
-  과 `CLOSE_WITHOUT_RESTOCK`(출고된 주문, 재고 복원 없이 `COMPLETED`)이다. `notices` 는 `RETRIEVE_SHIPPED_GOODS` · `REMAINING_QUANTITY_SHIPS` · `OTHER_UNSETTLED_CANCELLATION` 이다.
-  `refundCheck` 는 저장된 값만 본 돈 대조(결제 총액 `paid`, 기록된 환불 합 `settledRefund`, 주문서 총액 − 남은 수량 금액 `expectedSettledRefund`, 셋 다 `MoneyItem` · 계산할 수
-  없으면 null)이다. `blocker` 가 `REFUND_TOTAL_MISMATCH` 면 `matched` 는 false 지만 반대는 성립하지 않는다 — 다른 이유로 먼저 막혔거나 계산할 수 없어도
+  과 `CLOSE_WITHOUT_RESTOCK`(출고된 주문, 재고 복원 없이 `COMPLETED`)이다. 반품(PR-4)은 `COMPLETE_RETURN`(반품 완료) · `RESUME_DELIVERED`(반품 요청 → 배송 완료) ·
+  `KEEP_ORDER`(그대로)이고 재고 복원 여부는 방법이 아니라 반품 승인 기록(`restock`)을 따른다 — 화면은 `restoresStock` 으로 보인다(취소 · 반품 모두 이 값이 정본).
+  `notices` 는 `RETRIEVE_SHIPPED_GOODS` · `REMAINING_QUANTITY_SHIPS` · `OTHER_UNSETTLED_CANCELLATION`(취소)과 `RETURN_NOT_RESTOCKED` · `OTHER_RETURN_OPEN` ·
+  `PURCHASE_CONFIRMED_KEPT` · `OTHER_UNSETTLED_RETURN`(반품)이다. 새 `blocker` 값은 없다.
+  `refundCheck` 는 저장된 값만 본 돈 대조(결제 총액 `paid`, 기록된 환불 합 `settledRefund` = 정산된 취소 + 반품 환불, 정산된 반품 차감액 합 `returnDeduction`(정산된 반품이 없으면 null),
+  기대 환불 합 `expectedSettledRefund`, 넷 다 `MoneyItem` · 계산할 수 없으면 null)이다. `expectedSettledRefund` 는 반품이 없으면 주문서 총액 − 남은 수량 금액, 남은 수량이 모두
+  반품됐으면 주문서 총액 − `returnDeduction`, 일부만 반품됐으면 null(서버는 `settledRefund` + `returnDeduction` ≤ `paid` 만 본다)이다. `blocker` 가 `REFUND_TOTAL_MISMATCH` 면 `matched` 는 false 지만 반대는 성립하지 않는다 — 다른 이유로 먼저 막혔거나 계산할 수 없어도
   false 다. 막힌 이유는 `blocker` 로만 판단한다. 미리보기는 표시용이다 — 실행이 같은 판정을 다시 한다.
   실행은 한 커밋에서 클레임 · 누적 결정 이력(`ORDER_SETTLEMENT`) · 주문 이력(주문이 바뀌면 `ADMIN` · 사유)을 남기고, 재고를 되돌리는 정리면 커밋 뒤 다시 시도와 같은 재고 복원을
   잇는다(복원이 끊겨도 200 — 클레임은 `REFUNDED` + lease 로 남아 스케줄러가 잇는다). 헤더 멱등 키는 없다 — 같은 화면으로 다시 보내면 409 `ORDER_037` 이다.
@@ -1963,7 +1967,8 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   016 을 준다. **돈이 나가지 않았을 수 있으므로** 다시 시도가 열려 있고(`retryable=true`), 수동 환불 확정은 결과 미확인과 같이 다시 시도 기한이 닫힌 뒤에만 열린다.
   반품 수동 확정은 주문이 반품 요청일 때만 받고, 같은 커밋에서 주문을 정리한다(전량 환불 → 반품 완료, 열린 반품 없이 일부 → 배송 완료, 열린 반품 있음 → 그대로).
   주문 상태가 바뀌면 주문 이력에 `ADMIN` · 사유를 남긴다. 재고로 되돌리지 않는 반품은 확정과 함께 `COMPLETED` 다. 같은 주문의 다른 반품 처리와 겹치면 409 `ORDER_037` 이다.
-  반품 복원 생략 종결은 주문 상태를 보지 않는다(반품 복원은 주문이 구매 확정으로 갔어도 진행한다). 반품의 `ORDER_STATUS_MISMATCH` 는 취소와 같이 수습 대상이 아니다(#695 계열).
+  반품 복원 생략 종결은 주문 상태를 보지 않는다(반품 복원은 주문이 구매 확정으로 갔어도 진행한다). 반품의 `ORDER_STATUS_MISMATCH` 는 취소와 같이 다시 시도 · 확정 · 종결 대상이
+  아니고 주문 정리(`order-settlement`, #695 PR-4)로 수습한다.
   `nextAutomaticAttemptAt` 은 대기 상태일 때 자동 처리가 다시 확인할 시각, 아니면 null 이다. `retryable` 은 다시 시도 버튼을 보일지이며 선점 조건과 같은 판정이다.
   `version` 은 다시 시도 · 확정 · 종결 요청의 `expectedVersion` 으로 그대로 보내는 화면 버전(0 이상 정수)이다.
 - **다시 시도 (#17 A2b)** — 결과 미확인 환불 실패(`REFUND_UNCONFIRMED`) · 재고 복원 실패(`RESTORATION_FAILED`)는 그 단계의 대기 상태로 다시 열고,
@@ -2038,7 +2043,7 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 - 성공한 조회 뒤 `admin.audit`에 `CLAIM_SEARCH` 또는 `CLAIM_VIEW`를 남긴다. 다시 시도 · 수동 환불 확정 · 복원 생략 종결 · 반품 승인 · 거절 · 결제 후 취소 거절 ·
   주문 정리 미리보기 · 실행은 성공 · 거절 모두 `CLAIM_RETRY` · `CLAIM_REFUND_CONFIRM` · `CLAIM_COMPLETE` · `CLAIM_RETURN_APPROVE` · `CLAIM_RETURN_REJECT` ·
   `CLAIM_CANCELLATION_REJECT` · `CLAIM_ORDER_SETTLEMENT_VIEW` · `CLAIM_ORDER_SETTLE`(대상 `claim:{id}`, success true/false)로 한 줄씩 남긴다. JWT 관리자 ID와 검증된 필터/대상만 기록하며 요청 원문·사유·항목·멱등키는 기록하지 않는다.
-- 구현 범위 — 반품 승인 · 거절 API 는 #774 · #787(B2c), 승인된 반품의 다시 시도 · 확정 · 종결은 B2b, 결제 후 취소 거절은 #17 A4 PR-2, 주문 정리는 #695 PR-3 으로 들어왔다. 승인 전(`REQUESTED`) ·
+- 구현 범위 — 반품 승인 · 거절 API 는 #774 · #787(B2c), 승인된 반품의 다시 시도 · 확정 · 종결은 B2b, 결제 후 취소 거절은 #17 A4 PR-2, 주문 정리는 #695 PR-3(반품은 PR-4)으로 들어왔다. 승인 전(`REQUESTED`) ·
   거절된 반품은 다시 시도 · 확정 · 종결 대상이 아니다(409 `ORDER_038` · `ORDER_041`). 계약 리뷰어는 `seonghoho`다.
 
 ### 2-17. 고객 주문 내역 · 결제 전 취소 · 구매 확정 · 반품 접수 · 결제 후 일부 취소 (order-service, #16 · #684)

@@ -58,7 +58,7 @@ public class ClaimAdminPresenter {
             preview.settleable(), preview.orderStatus() == null ? null : preview.orderStatus().toMetadata(),
             preview.nextOrderStatus() == null ? null : preview.nextOrderStatus().toMetadata(), preview.restoresStock(),
             new ClaimOrderSettlementPreviewResponse.RefundCheckItem(MoneyItems.of(check.paid()), MoneyItems.of(check.settledRefund()),
-                MoneyItems.of(check.expectedSettledRefund()), check.matched()),
+                MoneyItems.of(check.returnDeduction()), MoneyItems.of(check.expectedSettledRefund()), check.matched()),
             preview.notices().stream().map(Notice::toMetadata).toList());
     }
 

@@ -709,6 +709,75 @@ class OrderTest {
         assertThatThrownBy(() -> unsaved.settleReturn(ReturnOutcome.DELIVERED, SETTLED_AT, GRACE)).isInstanceOf(OrderStatusTransitionException.class);
     }
 
+    /** 출고 · 배송 완료 시각이 있는 주문 — 자동 구매 확정 기한은 이전 값(정리 전 마지막 값)을 남겨 둔다. */
+    private static Order delivered(OrderStatus status, Instant autoConfirmDueAt) {
+        Order order = placed();
+        return new Order(order.id(), order.memberId(), status, order.quote(), order.itemIds(), order.shippingAddress(), order.stockReservationId(),
+            order.paymentDueAt(), SHIPPED_AT, DELIVERED_AT, Instant.EPOCH, 5L, autoConfirmDueAt);
+    }
+
+    @ParameterizedTest
+    @EnumSource(OrderStatus.class)
+    @DisplayName("정리 불가 반품의 주문 정리 (#695 PR-4) — 주문 상태 × 반품 판정 전수. 반품 요청은 반품 정리와 같은 값, 배송 완료 + 전 수량은 반품 요청을 거쳐 반품 완료, "
+        + "그대로인 조합은 같은 값(기한 그대로), 그 밖은 전이 예외다")
+    void settleUnsettledReturn(OrderStatus status) {
+        Instant previousDue = DELIVERED_AT.plus(Duration.ofDays(3));
+        Order order = delivered(status, previousDue);
+        for (ReturnOutcome outcome : ReturnOutcome.values()) {
+            OrderStatus expected = switch (status) {
+                case RETURN_REQUESTED -> outcome.getOrderStatus();
+                case DELIVERED -> outcome == ReturnOutcome.STILL_REQUESTED ? null : outcome.getOrderStatus();
+                case PURCHASE_CONFIRMED -> outcome == ReturnOutcome.STILL_REQUESTED ? null : OrderStatus.PURCHASE_CONFIRMED;
+                case RETURNED -> outcome == ReturnOutcome.RETURNED ? OrderStatus.RETURNED : null;
+                default -> null;
+            };
+            String row = status + "/" + outcome;
+            if (expected == null) {
+                assertThatThrownBy(() -> order.settleUnsettledReturn(outcome, SETTLED_AT, GRACE)).as(row).isInstanceOf(OrderStatusTransitionException.class);
+                assertThatThrownBy(() -> order.unsettledReturnStatus(outcome)).as(row).isInstanceOf(OrderStatusTransitionException.class);
+                continue;
+            }
+            Order settled = order.settleUnsettledReturn(outcome, SETTLED_AT, GRACE);
+            assertThat(settled.status()).as(row).isEqualTo(expected).isEqualTo(order.unsettledReturnStatus(outcome));
+            assertThat(List.<Object>of(settled.id(), settled.version(), settled.shippedAt(), settled.deliveredAt(), settled.quote()))
+                .containsExactly(order.id(), order.version(), SHIPPED_AT, DELIVERED_AT, order.quote());
+            if (status == OrderStatus.RETURN_REQUESTED) {
+                assertThat(settled).as("반품 요청은 정상 반품 정리와 같은 값(#722 기한 포함)").usingRecursiveComparison()
+                    .isEqualTo(order.settleReturn(outcome, SETTLED_AT, GRACE));
+            } else if (expected == status) {
+                assertThat(settled).as(row + " 그대로").isSameAs(order);
+            } else {
+                assertThat(settled.autoConfirmDueAt()).as("반품 완료는 기한을 건드리지 않는다").isEqualTo(previousDue);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("정리 불가 반품의 주문 정리 — 반품 요청 → 배송 완료만 기한을 다시 정하고, 배송 완료 → 반품 완료는 표의 두 전이를 잇는다. 저장 전 · null 은 거부한다 (#695 PR-4)")
+    void settleUnsettledReturnGuards() {
+        Order requested = delivered(OrderStatus.RETURN_REQUESTED, null);
+        Order resumed = requested.settleUnsettledReturn(ReturnOutcome.DELIVERED, SETTLED_AT, GRACE);
+        assertThat(resumed.autoConfirmDueAt()).isEqualTo(GRACE.dueAt(DELIVERED_AT, SETTLED_AT));
+
+        Order delivered = delivered(OrderStatus.DELIVERED, null);
+        assertThat(OrderStatus.DELIVERED.canTransitionTo(OrderStatus.RETURNED)).as("전이 표는 바꾸지 않는다").isFalse();
+        assertThat(delivered.settleUnsettledReturn(ReturnOutcome.RETURNED, SETTLED_AT, GRACE).status()).isEqualTo(OrderStatus.RETURNED);
+        assertThat(delivered.settleUnsettledReturn(ReturnOutcome.DELIVERED, SETTLED_AT, GRACE).autoConfirmDueAt()).as("이미 배송 완료면 기한 그대로").isNull();
+        assertThat(OrderStatus.PURCHASE_CONFIRMED.canTransitionTo(OrderStatus.RETURNED)).as("구매 확정은 그대로 둔다(D2)").isFalse();
+
+        Order unsaved = new Order(requested.id(), requested.memberId(), OrderStatus.DELIVERED, requested.quote(), requested.itemIds(),
+            requested.shippingAddress(), requested.stockReservationId(), requested.paymentDueAt(), SHIPPED_AT, DELIVERED_AT, null, null);
+        assertThatThrownBy(() -> unsaved.settleUnsettledReturn(ReturnOutcome.DELIVERED, SETTLED_AT, GRACE)).isInstanceOf(OrderStatusTransitionException.class);
+        assertThatThrownBy(() -> requested.settleUnsettledReturn(null, SETTLED_AT, GRACE)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> requested.settleUnsettledReturn(ReturnOutcome.DELIVERED, null, GRACE)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> requested.settleUnsettledReturn(ReturnOutcome.DELIVERED, SETTLED_AT, null)).isInstanceOf(NullPointerException.class);
+
+        OrderStatusHistory history = OrderStatusHistory.changedByAdmin(22L, delivered, delivered.settleUnsettledReturn(ReturnOutcome.RETURNED, SETTLED_AT, GRACE),
+            9L, "반품 주문 정리");
+        assertThat(List.<Object>of(history.fromStatus(), history.toStatus(), history.changedByType()))
+            .containsExactly(OrderStatus.DELIVERED, OrderStatus.RETURNED, StatusChangedBy.ADMIN);
+    }
+
     @Test
     @DisplayName("반품 요청 → 배송 완료는 반품 정리만 한다 — 일반 상태 변경은 여전히 거절하고, 어드민 직접 전이(023)도 아니다")
     void deliveredFromReturnOnlyBySettlement() {
