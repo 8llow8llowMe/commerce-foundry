@@ -685,7 +685,8 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 
 - 운영 DDL 은 없다. `SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED`(비밀 아님)는 기본 `true`(빈 값도 `true`)다. FAQ 판정 AI 가 실패하면 상담원 대기(AI_FAILURE)로 넘긴다.
   사용 한도 초과(`BUDGET_EXCEEDED`)는 제외하고 고정 안내를 준다. `false` 면 모든 실패에 고정 안내만 준다.
-- 공급자 장애가 길면 그동안의 FAQ 턴(정확한 FAQ 후보가 있는 질문)이 상담원 큐로 들어간다. 상담원이 없는 환경이면 배포 전에 `false` 로 둔다.
+- 공급자 장애가 길거나 API 키 · 모델 설정이 틀려(`UNAUTHORIZED` · `REJECTED`) 모든 호출이 실패하면, 그동안의 FAQ 턴(정확한 FAQ 후보가 있는 질문)이 상담원 큐로 들어간다.
+  상담원이 없는 환경이면 배포 전에 `false` 로 두고, AI 설정을 바꾼 뒤에는 상담원 큐와 AI 실패율 지표를 확인한다.
 - 이전 support-service 로 되돌리면 판정 실패는 다시 고정 안내만 준다. 이미 이관된 대화는 그대로 대기열에 남는다.
 
 ### 운영자 AI 답변 피드백 어드민 API (#472)
