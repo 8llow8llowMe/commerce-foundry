@@ -10,6 +10,8 @@ const fields = [
   'target',
 ] as const;
 type Mapping = Record<(typeof fields)[number], string>;
+type SourceKey = Pick<Mapping, 'sourceSystem' | 'sourceKey'>;
+type SourceAddress = Pick<Mapping, 'sourceSite' | 'legacyPath' | 'locale'>;
 type Issue = {
   row: number;
   code:
@@ -27,6 +29,11 @@ type Report = {
   accepted: number;
   duplicates: { row: number; firstRow: number }[];
   issues: Issue[];
+};
+type ManifestReport = Omit<Report, 'issues'> & {
+  targetOrigin: string;
+  coverage: { expected: number; missing: SourceAddress[] };
+  issues: (Issue | { row: 0; code: 'MISSING_APPROVED_MAPPINGS' | 'TARGET_STORE_MISMATCH' })[];
 };
 
 function isMapping(input: unknown): input is Mapping {
@@ -46,10 +53,40 @@ function isLegacyPath(pathname: string): boolean {
 }
 
 export function validateMappings(input: unknown, localeRouting = routing): Report {
+  return reviewMappings(input, localeRouting).report;
+}
+
+export function validateManifest(input: unknown, targetOrigin = siteOrigin): ManifestReport {
+  const { report, acceptedAddresses } = reviewMappings(input, routing);
+  const expected = new Map<string, SourceAddress>();
+  for (const source of approvedSources) {
+    if (approvedProductIds(source).size !== 1) continue;
+    const { sourceSite, legacyPath, locale } = source;
+    expected.set(sourceIdentityOf(source), { sourceSite, legacyPath, locale });
+  }
+  const missing = [...expected]
+    .filter(([address]) => !acceptedAddresses.has(address))
+    .map(([, source]) => source);
+
+  const issues: ManifestReport['issues'] = [];
+  if (targetOrigin !== siteOrigin) issues.push({ row: 0, code: 'TARGET_STORE_MISMATCH' });
+  if (missing.length > 0 && report.issues[0]?.code !== 'INVALID_INPUT') {
+    issues.push({ row: 0, code: 'MISSING_APPROVED_MAPPINGS' });
+  }
+  return {
+    ...report,
+    issues: [...issues, ...report.issues],
+    targetOrigin: siteOrigin,
+    coverage: { expected: expected.size, missing },
+  };
+}
+
+function reviewMappings(input: unknown, localeRouting: LocaleRouting) {
   const report: Report = { accepted: 0, duplicates: [], issues: [] };
+  const acceptedAddresses = new Set<string>();
   if (!Array.isArray(input) || input.length === 0) {
     report.issues.push({ row: 0, code: 'INVALID_INPUT' });
-    return report;
+    return { report, acceptedAddresses };
   }
 
   const byLegacyAddress = new Map<string, Map<string, Definition>>();
@@ -95,15 +132,40 @@ export function validateMappings(input: unknown, localeRouting = routing): Repor
         report.issues.push({ row, code: 'CONFLICTING_SOURCE_KEY' });
       }
       validateDefinition(definition, localeRouting, report.issues);
-      if (report.issues.length === issuesBefore) report.accepted += 1;
+      if (report.issues.length === issuesBefore) {
+        report.accepted += 1;
+        acceptedAddresses.add(sourceIdentityOf(mapping));
+      }
     }
   }
   report.issues.sort((left, right) => left.row - right.row);
-  return report;
+  return { report, acceptedAddresses };
 }
 
-function sourceKeyOf(mapping: Mapping) {
-  return JSON.stringify([mapping.sourceSystem, mapping.sourceKey]);
+function sourceIdentityOf({
+  sourceSite,
+  legacyPath,
+  sourceSystem,
+  sourceKey,
+  locale,
+}: SourceAddress & SourceKey) {
+  return JSON.stringify([sourceSite, legacyPath, sourceSystem, sourceKey, locale]);
+}
+
+function sourceKeyOf({ sourceSystem, sourceKey }: SourceKey) {
+  return JSON.stringify([sourceSystem, sourceKey]);
+}
+
+function sameSourceKey(left: SourceKey, right: SourceKey) {
+  return left.sourceSystem === right.sourceSystem && left.sourceKey === right.sourceKey;
+}
+
+function approvedProductIds(key: SourceKey) {
+  return new Set(
+    approvedPublicProducts
+      .filter((product) => sameSourceKey(key, product))
+      .map((product) => product.productId),
+  );
 }
 
 function validateDefinition(
@@ -111,19 +173,15 @@ function validateDefinition(
   localeRouting: LocaleRouting,
   issues: Issue[],
 ) {
-  const sameKey = (evidence: { sourceSystem: string; sourceKey: string }) =>
-    evidence.sourceSystem === mapping.sourceSystem && evidence.sourceKey === mapping.sourceKey;
   const sources = approvedSources.filter(
     (source) =>
       source.sourceSite === mapping.sourceSite &&
       source.legacyPath === mapping.legacyPath &&
-      sameKey(source),
+      sameSourceKey(source, mapping),
   );
   if (sources.length === 0) issues.push({ row, code: 'UNAPPROVED_SOURCE' });
 
-  const approvedIds = new Set(
-    approvedPublicProducts.filter(sameKey).map((product) => product.productId),
-  );
+  const approvedIds = approvedProductIds(mapping);
   if (productId && (approvedIds.size !== 1 || !approvedIds.has(productId))) {
     issues.push({ row, code: 'UNAPPROVED_TARGET' });
   }

@@ -1,10 +1,14 @@
 import { readFileSync } from 'node:fs';
 
-import { validateMappings } from './validate-mappings.ts';
+import { validateManifest } from './validate-mappings.ts';
 
-const [file, ...extra] = process.argv.slice(2);
-if (!file || extra.length > 0) {
-  console.error('사용법: node validate.ts <합성 JSON 파일>');
+const [file, flag, targetOrigin, ...extra] = process.argv.slice(2);
+if (
+  !file ||
+  extra.length > 0 ||
+  (flag !== undefined && (flag !== '--target-origin' || !targetOrigin))
+) {
+  console.error('사용법: node validate.ts <합성 JSON 파일> [--target-origin <대상 오리진>]');
   process.exit(1);
 }
 
@@ -16,6 +20,6 @@ try {
   process.exit(1);
 }
 
-const report = validateMappings(input);
+const report = validateManifest(input, targetOrigin);
 console.log(JSON.stringify(report, null, 2));
 if (report.issues.length > 0) process.exitCode = 1;
