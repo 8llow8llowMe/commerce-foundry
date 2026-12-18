@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service;
 
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.UNRESOLVED_RETURN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
@@ -28,17 +29,24 @@ import com.commercefoundry.domainlayer.notification.domain.model.NotificationReq
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingScan;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidate;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidatePage;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -65,6 +73,7 @@ class AssistantFindingScanSchedulerFacadeTest {
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final AssistantFindingStateProcessor states = mock(AssistantFindingStateProcessor.class);
     private final FulfillmentEvidenceComparisonProcessor evidence = mock(FulfillmentEvidenceComparisonProcessor.class);
+    private final UnresolvedReturnSourceProcessor returnSource = mock(UnresolvedReturnSourceProcessor.class);
     private final OperatorNotificationRecipientProcessor recipients = mock(OperatorNotificationRecipientProcessor.class);
     private final OperatorSummaryNotificationProcessor summaries = mock(OperatorSummaryNotificationProcessor.class);
     private final OperatorSummaryNotificationPushProcessor push = mock(OperatorSummaryNotificationPushProcessor.class);
@@ -77,19 +86,34 @@ class AssistantFindingScanSchedulerFacadeTest {
     }
 
     private AssistantFindingScanSchedulerFacade facade(boolean enabled) {
-        return facade(enabled, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(Runnable::run));
+        return facade(enabled, false, (type, action) -> action.run());
+    }
+
+    private AssistantFindingScanSchedulerFacade facade(boolean overdueEnabled, boolean returnsEnabled, AssistantFindingScanLockPort lock) {
+        return facade(overdueEnabled, returnsEnabled, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock));
     }
 
     private AssistantFindingScanSchedulerFacade facade(boolean enabled, Clock clock, AssistantFindingScanProcessor scans) {
-        var properties = new AssistantFindingProperties(null, new AssistantFindingProperties.OverdueFulfillment(enabled, null, null, null, null, null));
-        var overdue = new OverdueFulfillmentFindingProcessor(properties, clock);
-        return new AssistantFindingScanSchedulerFacade(scans, overdue, states, evidence, recipients, summaries, push, transactions);
+        return facade(enabled, false, clock, scans);
+    }
+
+    private AssistantFindingScanSchedulerFacade facade(boolean overdueEnabled, boolean returnsEnabled, Clock clock, AssistantFindingScanProcessor scans) {
+        var properties = new AssistantFindingProperties(null, new AssistantFindingProperties.OverdueFulfillment(overdueEnabled, null, null, null, null, null),
+            new AssistantFindingProperties.UnresolvedReturn(returnsEnabled, null, null, null, null, null, null));
+        return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
+            new UnresolvedReturnFindingProcessor(properties, clock), states, evidence, returnSource, recipients, summaries, push, transactions);
     }
 
     /** 실패 로그가 고정 사유만 담는다 — 예외 원문 · 주문 아이디 · 스택 트레이스가 없다. */
     private static void assertSafeLog(CapturedOutput output, String expected, String rawMessage) {
         assertThat(output.getAll()).contains(expected).doesNotContain(rawMessage).doesNotContain(Long.toString(ORDER))
             .doesNotContain("Exception").doesNotContain("\tat ");
+    }
+
+    private void returnSourceReturnsOneFailedReturn() {
+        var requestedAt = NOW.minus(Duration.ofHours(2));
+        when(returnSource.readCandidates(any(), any(), anyInt())).thenReturn(new UnresolvedReturnCandidatePage(
+            List.of(new UnresolvedReturnCandidate(8L, UnresolvedReturnCandidate.Status.REFUND_FAILED, requestedAt, requestedAt)), requestedAt, false));
     }
 
     private void sourceReturnsOneOrder() {
@@ -116,7 +140,7 @@ class AssistantFindingScanSchedulerFacadeTest {
     void aDisabledDetectorDoesNothing() {
         facade(false).scan();
 
-        verifyNoInteractions(recipients, evidence, states, summaries, push, transactions);
+        verifyNoInteractions(recipients, evidence, returnSource, states, summaries, push, transactions);
     }
 
     @Test
@@ -186,14 +210,14 @@ class AssistantFindingScanSchedulerFacadeTest {
 
     @Test
     void aFailureWhileTakingTheLockIsTheOnlyLockReason(CapturedOutput output) {
-        var failingLock = new AssistantFindingScanProcessor(action -> {
+        var failingLock = new AssistantFindingScanProcessor((type, action) -> {
             throw new IllegalStateException("synthetic lock " + ORDER);
         });
 
         assertThatCode(() -> facade(true, Clock.fixed(NOW, ZoneOffset.UTC), failingLock).scan()).doesNotThrowAnyException();
 
         verifyNoInteractions(recipients, evidence, states, summaries, push, transactions);
-        assertSafeLog(output, "assistant_finding_scan_failed reason=lock", "synthetic lock");
+        assertSafeLog(output, "assistant_finding_scan_failed type=OVERDUE_FULFILLMENT reason=lock", "synthetic lock");
     }
 
     @Test
@@ -201,7 +225,7 @@ class AssistantFindingScanSchedulerFacadeTest {
         var brokenClock = mock(Clock.class);
         when(brokenClock.instant()).thenThrow(new IllegalStateException("synthetic clock " + ORDER));
 
-        assertThatCode(() -> facade(true, brokenClock, new AssistantFindingScanProcessor(Runnable::run)).scan()).doesNotThrowAnyException();
+        assertThatCode(() -> facade(true, brokenClock, new AssistantFindingScanProcessor((type, action) -> action.run())).scan()).doesNotThrowAnyException();
 
         verifyNoInteractions(evidence, states, summaries, push, transactions);
         assertSafeLog(output, "assistant_finding_scan_failed type=OVERDUE_FULFILLMENT reason=unexpected", "synthetic clock");
@@ -251,5 +275,66 @@ class AssistantFindingScanSchedulerFacadeTest {
         verify(transactions).commit(status);
         assertSafeLog(output, "assistant_finding_push_failed type=OVERDUE_FULFILLMENT reason=postcommit", "synthetic push");
         assertThat(output.getAll()).contains("assistant_finding_scan_recorded type=OVERDUE_FULFILLMENT complete=true seen=1 alerts=2");
+    }
+
+    @Test
+    void eachTypeTakesItsOwnLockAndAnOverdueLockFailureDoesNotStopTheReturnScan() {
+        var locked = new ArrayList<AssistantFindingType>();
+        AssistantFindingScanLockPort lock = (type, action) -> {
+            locked.add(type);
+            if (type == OVERDUE_FULFILLMENT) {
+                throw new IllegalStateException("synthetic lock");
+            }
+            action.run();
+        };
+        returnSourceReturnsOneFailedReturn();
+        when(recipients.findRecipients(AdminPermission.ORDER_READ)).thenReturn(OPERATORS);
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
+
+        assertThatCode(() -> facade(true, true, lock).scan()).doesNotThrowAnyException();
+
+        assertThat(locked).containsExactly(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN);
+        verifyNoInteractions(evidence);
+        verify(recipients, never()).findRecipients(AdminPermission.FULFILLMENT_READ);
+        verify(recipients).findRecipients(AdminPermission.ORDER_READ);
+        verify(returnSource).readCandidates(any(), any(), eq(50));
+        verify(states).record(any());
+    }
+
+    @Test
+    void anOverdueSourceFailureStillLetsTheReturnScanRecordAndAlertOrderReaders() {
+        when(evidence.readOverdueCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic source"));
+        returnSourceReturnsOneFailedReturn();
+        when(recipients.findRecipients(AdminPermission.ORDER_READ)).thenReturn(List.of(51L));
+        var item = new AssistantFindingObservation.Item(8L, NOW.minus(Duration.ofHours(2)), 3, AssistantFinding.Severity.CRITICAL);
+        var opened = AssistantFinding.open(20L, UNRESOLVED_RETURN, item, NOW);
+        var saved = new AssistantFinding(opened.id(), opened.type(), opened.sourceId(), opened.status(), opened.stage(), opened.severity(), null, 1,
+            opened.occurredAt(), opened.firstDetectedAt(), opened.lastSeenAt(), null, 0L);
+        var result = new AssistantFindingRecordResult(null, new AssistantFindingScan(UNRESOLVED_RETURN, NOW, NOW, null, null, 0L), 1, 0, 0, 0, 0, 1,
+            List.of(saved));
+        when(states.record(any())).thenReturn(result);
+        var notification = Notification.create(151L, new NotificationRequest(NotificationKind.ANOMALY, NotificationSeverity.CRITICAL, "요약",
+            UnresolvedReturnFindingProcessor.LINK_PATH, 51L, UnresolvedReturnFindingProcessor.SOURCE_TYPE, 151L));
+        when(summaries.fanOut(eq(List.of(51L)), eq(NotificationKind.ANOMALY), eq(NotificationSeverity.CRITICAL), anyString(),
+            eq("/admin/claims?type=RETURN"), eq("ASSISTANT_UNRESOLVED_RETURN"))).thenReturn(List.of(notification));
+
+        facade(true, true, (type, action) -> action.run()).scan();
+
+        verify(states).recordSourceFailure(OVERDUE_FULFILLMENT, NOW, "SOURCE_UNAVAILABLE");
+        verify(states).markAlerted(UNRESOLVED_RETURN, List.of(saved));
+        verify(push).push(List.of(notification));
+        // 반품 창은 접수 시각 [관측 − 1분 − 31일, 관측 − 1분) 이다.
+        verify(returnSource).readCandidates(NOW.minus(Duration.ofMinutes(1)).minus(Duration.ofDays(31)), NOW.minus(Duration.ofMinutes(1)), 50);
+    }
+
+    @Test
+    void aReturnSourceFailureOnlyRecordsTheReturnScanReason() {
+        when(returnSource.readCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic source"));
+
+        facade(false, true, (type, action) -> action.run()).scan();
+
+        verify(states).recordSourceFailure(UNRESOLVED_RETURN, NOW, "SOURCE_UNAVAILABLE");
+        verify(states, never()).record(any());
+        verifyNoInteractions(evidence, summaries, push);
     }
 }

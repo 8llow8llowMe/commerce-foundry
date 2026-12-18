@@ -134,6 +134,11 @@ resilience4j:
       # 열려 있으면 그 스캔은 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다
       fulfillment-evidence-order:
         base-config: default
+      # 미처리 반품 검토 후보 (GET /internal/v1/claims/unresolved-return-review-candidates) — 운영 비서 미처리 반품 탐지(#224 P2)가 10분마다 최대 10쪽 부른다.
+      # 타임아웃은 Feign default(연결 2초 · 읽기 3초). 열려 있으면 그 스캔은 반품 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다.
+      # 미출고 탐지(fulfillment-evidence-order)와 서킷을 나눈다 — 한 원천 장애가 다른 종류의 스캔을 막지 않게
+      order-unresolved-returns:
+        base-config: default
 
 eureka:
   client:
@@ -242,6 +247,17 @@ operations:
       overdue-fulfillment:
         enabled: ${OPERATIONS_ASSISTANT_OVERDUE_FULFILLMENT_ENABLED:false}
         threshold: 48h
+        lookback: 31d
+        page-size: 50
+        max-pages: 10
+        reminder-interval: 0s
+      # 끝나지 않은 반품 (order GET /internal/v1/claims/unresolved-return-review-candidates, #224 P2). 수신자는 ORDER_READ 운영자, 링크 /admin/claims?type=RETURN.
+      # 창은 접수 시각 [now - 1m - lookback, now - 1m). 접수(REQUESTED)는 requested-threshold, 환불 · 복원 대기(APPROVED · REFUNDED)는 승인 뒤
+      # pending-threshold 가 지나면, 종결 실패(REFUND_FAILED · RESTORATION_FAILED)는 바로 탐지한다. 쪽 크기 × 쪽 수 ≤ 1,000. reminder-interval 0s = 재알림 없음
+      unresolved-return:
+        enabled: ${OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED:false}
+        requested-threshold: 48h
+        pending-threshold: 24h
         lookback: 31d
         page-size: 50
         max-pages: 10

@@ -9,7 +9,10 @@ package com.commercefoundry.domainlayer.operationsassistant.domain.model;
 public enum AssistantFindingType {
 
     /** 결제 승인 뒤 기준 시간이 지나도록 출고되지 않은 주문. 원천 아이디는 주문 아이디다(탐지기 연결은 #224 P1-3). */
-    OVERDUE_FULFILLMENT;
+    OVERDUE_FULFILLMENT,
+
+    /** 접수 · 승인 뒤 기준 시간이 지나도록 끝나지 않았거나 환불 · 재고 복원에 실패한 반품. 원천 아이디는 클레임 아이디다(#224 P2). */
+    UNRESOLVED_RETURN;
 
     /** 열 길이 상한. */
     public static final int MAX_LENGTH = 48;
