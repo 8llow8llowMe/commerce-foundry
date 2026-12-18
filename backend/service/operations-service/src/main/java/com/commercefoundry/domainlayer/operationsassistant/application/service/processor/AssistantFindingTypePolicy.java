@@ -62,13 +62,13 @@ public class AssistantFindingTypePolicy {
 
     /**
      * 원천 상세 콘솔 경로. 알림 링크와 같이 {@code /admin} 아래로 적는다 — 콘솔은 앞의 {@code /admin} 한 마디를 떼어 연다.
-     * 결제 결과 미확정은 콘솔에 결제 상세 화면이 없어 결제 목록 {@code /admin/payments} 로 고정하고 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
+     * 결제 결과 미확정은 콘솔에 결제 상세 화면이 없어 결제 목록의 결과 미확정 필터 {@code /admin/payments?status=UNKNOWN} 으로 고정하고 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
      */
     public static String linkPath(AssistantFindingType type, long sourceId) {
         return switch (type) {
             case OVERDUE_FULFILLMENT -> "/admin/orders/" + sourceId;
             case UNRESOLVED_RETURN -> "/admin/claims/" + sourceId;
-            case PAYMENT_UNKNOWN_STUCK -> "/admin/payments";
+            case PAYMENT_UNKNOWN_STUCK -> "/admin/payments?status=UNKNOWN";
         };
     }
 }

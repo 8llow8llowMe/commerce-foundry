@@ -18,8 +18,8 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class PaymentUnknownSourceProcessor {
 
-    static final Duration MAX_WINDOW = Duration.ofDays(366);
-    static final int MAX_LIMIT = 50;
+    private static final Duration MAX_WINDOW = Duration.ofDays(366);
+    private static final int MAX_LIMIT = 50;
 
     private final PaymentUnknownSourcePort source;
     private final Clock clock;

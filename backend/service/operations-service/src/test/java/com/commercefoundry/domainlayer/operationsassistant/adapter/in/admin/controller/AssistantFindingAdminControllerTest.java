@@ -133,7 +133,7 @@ class AssistantFindingAdminControllerTest {
     }
 
     @Test
-    @DisplayName("결제 결과 미확정 행은 결제 아이디를 sourceId 로만 주고 linkPath 는 결제 목록 /admin/payments 고정이다")
+    @DisplayName("결제 결과 미확정 행은 결제 아이디를 sourceId 로만 주고 linkPath 는 결제 목록 결과 미확정 필터 /admin/payments?status=UNKNOWN 고정이다")
     void stuckPaymentLinksToThePaymentList() {
         var item = new AssistantFindingObservation.Item(PAYMENT_ID, NOW.minusSeconds(2 * 3600), 2, AssistantFinding.Severity.CRITICAL);
         givenFindings(AssistantFinding.open(FINDING_ID, AssistantFindingType.PAYMENT_UNKNOWN_STUCK, item, NOW));
@@ -143,7 +143,7 @@ class AssistantFindingAdminControllerTest {
         assertThat(result).hasStatusOk();
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].type.code").isEqualTo("PAYMENT_UNKNOWN_STUCK");
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].sourceId").isEqualTo(Long.toString(PAYMENT_ID));
-        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/payments");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/payments?status=UNKNOWN");
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].severity.code").isEqualTo("CRITICAL");
         verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.of(AssistantFindingType.PAYMENT_UNKNOWN_STUCK), 0, 20);
     }
