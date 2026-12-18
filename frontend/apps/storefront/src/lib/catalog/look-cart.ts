@@ -1,4 +1,4 @@
-import { resolveSku, type OptionSelection } from './option-selection';
+import { isSoldInCurrency, resolveSku, type OptionSelection } from './option-selection';
 import type { ProductDetail } from './types';
 
 /** Shop the Look 구성품 한 줄에 필요한 상세 데이터(옵션 · SKU 까지) */
@@ -40,7 +40,7 @@ export function lookPickable(product: LookProduct): boolean {
 }
 
 /**
- * 함께 담기로 보낼 SKU 줄. 고른 상품마다 옵션 조합으로 SKU 를 찾고, 판매중 SKU 만 줄이 된다.
+ * 함께 담기로 보낼 SKU 줄. 고른 상품마다 옵션 조합으로 SKU 를 찾고, 그 통화로 파는(#20 C3 — 가격이 있는) 판매중 SKU 만 줄이 된다.
  * 하나라도 incomplete 가 있으면 화면은 담기를 막는다(일부만 담기지 않게).
  */
 export function lookCartLines(picks: LookPick[]): LookCartResult {
@@ -49,7 +49,7 @@ export function lookCartLines(picks: LookPick[]): LookCartResult {
   for (const { product, included, selection } of picks) {
     if (!included || !lookPickable(product)) continue;
     const sku = resolveSku(product.optionGroups, product.skus, selection);
-    if (sku && sku.saleStatus.code === 'ON_SALE') {
+    if (sku && isSoldInCurrency(sku) && sku.saleStatus.code === 'ON_SALE') {
       lines.push({ productId: product.productId, skuId: sku.skuId, quantity: 1 });
     } else {
       incomplete.push(product.name);

@@ -4,8 +4,27 @@ import type { ProductDetail, ProductOptionGroup, ProductSku } from './types';
 /** 옵션 그룹 id → 고른 옵션값 id */
 export type OptionSelection = Record<string, string>;
 
-/** 화면에서 옵션값 버튼의 상태 */
-export type OptionValueState = 'available' | 'soldOut' | 'unavailable';
+/**
+ * 화면에서 옵션값 버튼의 상태. notSold 는 명시 통화 조회에서 그 통화로 팔지 않는 SKU 만 남은 값이다(#20 C3) —
+ * 품절 · 판매 종료(unavailable)와 다른 문구로 보인다. 통화 미지정 응답에는 생기지 않는다
+ */
+export type OptionValueState = 'available' | 'soldOut' | 'notSold' | 'unavailable';
+
+/** 가격이 있는(그 통화로 파는) SKU. 통화 미지정 응답의 SKU 는 언제나 이 모양이다 */
+export type PricedSku = ProductSku & { salePrice: Money };
+
+/**
+ * 이 SKU 를 지금 응답의 통화로 파는가. 명시 통화 요청에서 `soldInCurrency: false` 이거나 가격이 null 이면 아니다.
+ * 필드가 없는 지금 응답(통화 미지정)은 가격이 늘 있어 true 다
+ */
+export function isSoldInCurrency(sku: ProductSku): sku is PricedSku {
+  return sku.soldInCurrency !== false && sku.salePrice !== null;
+}
+
+/** 그 통화로 팔지 않는 SKU 가 하나라도 있는가 — 옵션 아래 안내 한 줄을 보일지 정한다 */
+export function hasNotSoldSkus(skus: ProductSku[]): boolean {
+  return skus.some((sku) => !isSoldInCurrency(sku));
+}
 
 const selectedValueIds = (selection: OptionSelection) => Object.values(selection);
 
@@ -30,8 +49,10 @@ export function resolveSku(
 
 /**
  * 이 값을 고르면 살 수 있는가. 다른 그룹에서 이미 고른 값과 함께 맞는 SKU 들을 본다.
- * - 판매중 SKU 가 하나라도 있으면 available
- * - 맞는 SKU 가 모두 품절이면 soldOut
+ * available · soldOut 은 그 통화로 파는 SKU 만으로 정한다(통화 미지정 응답은 모든 SKU 가 해당).
+ * - 그 통화로 파는 판매중 SKU 가 하나라도 있으면 available
+ * - 그 통화로 파는 품절 SKU 가 있으면 soldOut
+ * - 남은 것 중 그 통화로 팔지 않는 SKU 가 판매 종료가 아니면 notSold(기본 통화로는 살 수 있거나 품절인 조합)
  * - 맞는 SKU 가 없거나 판매 종료뿐이면 unavailable
  */
 export function optionValueState(
@@ -44,8 +65,12 @@ export function optionValueState(
     .filter(([id]) => id !== groupId)
     .map(([, value]) => value);
   const matching = skusMatching(skus, [...others, valueId]);
-  if (matching.some((sku) => sku.saleStatus.code === 'ON_SALE')) return 'available';
-  if (matching.some((sku) => sku.saleStatus.code === 'SOLD_OUT')) return 'soldOut';
+  const sold = matching.filter(isSoldInCurrency);
+  if (sold.some((sku) => sku.saleStatus.code === 'ON_SALE')) return 'available';
+  if (sold.some((sku) => sku.saleStatus.code === 'SOLD_OUT')) return 'soldOut';
+  if (matching.some((sku) => !isSoldInCurrency(sku) && sku.saleStatus.code !== 'STOP_SELLING')) {
+    return 'notSold';
+  }
   return 'unavailable';
 }
 
@@ -112,18 +137,21 @@ export type DisplayPrice = {
 /**
  * 표시할 가격. SKU 가 정해지면 그 SKU 의 서버 판매가, 아니면 상품 최저가다.
  * 클라이언트는 더하거나 빼지 않는다 — 금액은 모두 서버 값이다.
+ * 그 통화로 팔지 않는 SKU(가격 null)는 정하지 않은 것과 같이 상품 가격을 보이고, 범위(`~`) 판정에서도 뺀다 —
+ * 다른 통화 값을 섞거나 환산하지 않는다.
  */
 export function displayPrice(
   product: Pick<ProductDetail, 'salePrice' | 'listPrice' | 'discountRate' | 'saleStatus' | 'skus'>,
   sku: ProductSku | null,
 ): DisplayPrice {
-  if (sku && sku.saleStatus.code !== 'STOP_SELLING') {
+  const priced = sku && isSoldInCurrency(sku) ? sku : null;
+  if (priced && priced.saleStatus.code !== 'STOP_SELLING') {
     // 정가 · 할인율은 상품의 표시 판매가(최저가)에 대한 값이다. 판매가가 다른 SKU 에 붙이면 틀린 정가가 된다
     const base =
-      sku.salePrice.amount === product.salePrice.amount &&
-      sku.salePrice.currency === product.salePrice.currency;
+      priced.salePrice.amount === product.salePrice.amount &&
+      priced.salePrice.currency === product.salePrice.currency;
     return {
-      salePrice: sku.salePrice,
+      salePrice: priced.salePrice,
       listPrice: base ? product.listPrice : null,
       discountRate: base ? product.discountRate : null,
       from: false,
@@ -132,9 +160,11 @@ export function displayPrice(
   // 재고가 없어 품절인 SKU도 목록의 가격 범위에 들어간다. 상품 자체가 판매 종료면
   // 상세 응답이 개별 SKU의 원래 상태를 가리므로 그 경우의 기존 범위 표시는 유지한다.
   const surcharge =
-    !sku &&
+    !priced &&
     product.skus.some(
       (candidate) =>
+        isSoldInCurrency(candidate) &&
+        candidate.salePrice.currency === product.salePrice.currency &&
         (product.saleStatus.code === 'STOP_SELLING' ||
           candidate.saleStatus.code !== 'STOP_SELLING') &&
         candidate.salePrice.amount !== product.salePrice.amount,

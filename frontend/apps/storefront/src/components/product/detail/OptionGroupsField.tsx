@@ -35,6 +35,7 @@ export function OptionGroupsField({
         {group.values.map((value) => {
           // 어떤 조합으로도 살 수 없는 값만 막는다. 지금 고른 다른 옵션과 안 맞는 값은 취소선으로 보이되
           // 누를 수 있다 — 누르면 selectOption() 이 충돌하는 다른 선택을 푼다.
+          // 그 통화로 팔지 않는 조합만 남은 값(notSold)도 막고, 품절 · 선택 불가와 다른 문구를 붙인다(#20 C3).
           const disabled =
             optionValueState(skus, {}, group.optionGroupId, value.optionValueId) !== 'available';
           const state = optionValueState(skus, selection, group.optionGroupId, value.optionValueId);
@@ -62,6 +63,7 @@ export function OptionGroupsField({
               />
               {value.name}
               {state === 'soldOut' && <span className="sr-only"> ({t.soldOut})</span>}
+              {state === 'notSold' && <span className="sr-only"> ({t.notSold})</span>}
               {state === 'unavailable' && <span className="sr-only"> ({t.unavailable})</span>}
             </label>
           );
