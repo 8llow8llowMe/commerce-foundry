@@ -11,14 +11,26 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.A
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantSalesQuestionExecutionAccess;
 import com.commercefoundry.security.principal.AdminPermission;
 import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
 
-/** 접수 릴리스 전 합성 구성에서 명시적으로 연결하는 순매출 질문 처리기. */
+/**
+ * 순매출 질문 처리기 {@code ASSISTANT_SALES_QUESTION} ({@code operations-assistant.md}). 접수 플래그와 무관하게 항상 등록한다 —
+ * 플래그가 꺼져 있으면 질문 행이 생기지 않아 실행할 것이 없고, 켜기 전에 같은 Kafka 그룹의 모든 워커가 이 종류를 처리할 수 있어야 한다.
+ *
+ * <p>각 시도에서 저장 작업의 요청자를 읽고, 읽기 트랜잭션이 끝난 뒤 그 요청자의 현재 {@code REPORT_READ} 를 확인한 다음 원천 매출 리포트 작업을 관측한다.
+ */
+@Component
 @RequiredArgsConstructor
-public final class AssistantSalesQuestionJobProcessor implements JobHandler {
+public class AssistantSalesQuestionJobProcessor implements JobHandler {
+
+    /**
+     * 시도 횟수 상한 — 첫 실행 포함 2회. 저장소 장애 · 권한 원천 확인 불가는 한 번만 다시 시도한다. 질문은 이미 만든 원천 리포트를 읽는 짧은 관측이라
+     * 엔진 기본(3회)보다 짧게 끝내고, 운영자는 같은 키 재요청이나 새 질문으로 다시 묻는다. lease · 실행 상한 · 동시 실행은 엔진 기본값이다.
+     */
+    private static final JobHandlerOptions OPTIONS = new JobHandlerOptions(null, 2, null, null);
 
     private final AssistantSalesQuestionSourceFacade source;
     private final AssistantSalesQuestionExecutionAccessPort access;
-    private final JobHandlerOptions options;
 
     @Override
     public String type() {
@@ -31,8 +43,13 @@ public final class AssistantSalesQuestionJobProcessor implements JobHandler {
     }
 
     @Override
+    public String displayName() {
+        return "매출 질문 확인";
+    }
+
+    @Override
     public JobHandlerOptions options() {
-        return options;
+        return OPTIONS;
     }
 
     @Override

@@ -15,6 +15,8 @@ import static com.commercefoundry.security.principal.MemberRole.OWNER;
 import static com.commercefoundry.security.principal.MemberRole.STAFF;
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
 import static com.commercefoundry.shared.commerce.CurrencyCode.USD;
+import static com.commercefoundry.domainlayer.job.support.JobFixtures.handlers;
+import static com.commercefoundry.domainlayer.job.support.JobFixtures.properties;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -32,12 +34,15 @@ import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
 import com.commercefoundry.domainlayer.job.application.exception.JobException;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobConcurrentRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobRegistration;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobSucceededResult;
 import com.commercefoundry.domainlayer.job.domain.model.RetryPolicy;
+import com.commercefoundry.domainlayer.job.support.InMemoryJobRepositoryPort;
+import com.commercefoundry.domainlayer.job.support.RecordingJobDispatchPort;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.presenter.AssistantSalesQuestionAdminPresenter;
 import com.commercefoundry.domainlayer.operationsassistant.application.command.AssistantSalesQuestionSubmitCommand;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionErrorCode;
@@ -59,6 +64,7 @@ import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.OperationsAssistantProperties;
 import com.commercefoundry.global.properties.SalesReportProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import com.commercefoundry.security.principal.MemberRole;
 import java.time.Clock;
@@ -66,8 +72,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -300,6 +308,39 @@ class AssistantSalesQuestionFacadeTest {
 
         assertThatThrownBy(() -> facade.submit(REQUESTER, command)).isSameAs(unknown);
         assertThatThrownBy(() -> facade.submit(REQUESTER, command)).isSameAs(conflict);
+        verify(audit, times(2)).assistantQuestionSubmitted(7L, null, false);
+    }
+
+    /**
+     * 처리기를 등록하지 않은 인스턴스(롤아웃 중 이전 버전 등)는 플래그가 켜져 있어도 새 키 · 활성 키 재접수 · 내부 접수를 모두 {@code UNKNOWN_JOB_TYPE} 으로
+     * 거절하고, 작업 행 · 실행 신호를 쓰지 않으며 이미 있는 질문 행도 바꾸지 않는다. 배포 구성은 처리기를 항상 등록하므로 실제 작업 엔진 부품 위에서 본다.
+     */
+    @Test
+    void anInstanceWithoutTheQuestionHandlerRejectsSubmissionsWithoutWritingJobsOrRunSignals() {
+        var repository = new InMemoryJobRepositoryPort();
+        var signals = new RecordingJobDispatchPort();
+        var withoutHandler = new JobRegistrationProcessor(repository, signals, new JobHandlerProcessor(handlers(), properties()),
+            new SnowflakeIdGenerator(1, 1), Clock.fixed(BEFORE_MIDNIGHT, ZoneOffset.UTC));
+        var instance = new AssistantSalesQuestionFacade(
+            new SalesReportProperties(false, STORE_ZONE, null, false), clock, mapper, jobs, withoutHandler,
+            new AssistantSalesQuestionSourceFacade(clock, mapper, jobs, reports, new AssistantSalesSnapshotProcessor(mapper)),
+            new AssistantSalesQuestionAdminPresenter(), new JobConcurrentRegistrationProcessor(withoutHandler), new OperationsAssistantProperties(true), audit);
+        var prepared = instance.prepare(REQUESTER, question(DAILY, SUN));
+        var request = instance.toJobRequest(REQUESTER, prepared);
+        Job active = repository.insert(Job.register(QUESTION_ID, request.type(), request.payloadJson(), request.dedupKey(), REQUESTER.memberId(),
+            0, BEFORE_MIDNIGHT, 2));
+
+        var newKey = command(new UUID(0L, 3L).toString(), "DAILY", "2026-11-29", "KRW", "81001");
+        var activeKey = command(REQUEST_KEY.toString(), "DAILY", "2026-11-29", "KRW", "81001");
+        for (var submission : List.<Runnable>of(() -> instance.submit(REQUESTER, newKey), () -> instance.submit(REQUESTER, activeKey),
+            () -> instance.submitPrepared(REQUESTER, prepared))) {
+            assertThatThrownBy(submission::run).isInstanceOfSatisfying(JobException.class,
+                exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
+        }
+
+        assertThat(repository.findSummaryPage(null, Set.of(AssistantSalesQuestionFacade.JOB_TYPE), REQUESTER.memberId(), 0, 10).getTotalElements()).isOne();
+        assertThat(repository.get(QUESTION_ID)).isEqualTo(active);
+        assertThat(signals.dispatched()).isEmpty();
         verify(audit, times(2)).assistantQuestionSubmitted(7L, null, false);
     }
 

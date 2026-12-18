@@ -44,7 +44,6 @@ import com.commercefoundry.domainlayer.job.domain.model.JobCancelledException;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobFinishedEvent;
-import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.presenter.AssistantSalesQuestionAdminPresenter;
@@ -145,7 +144,8 @@ import tools.jackson.databind.json.JsonMapper;
     JobHandlerProcessor.class, JobRegistrationProcessor.class, JobConcurrentRegistrationProcessor.class, JobClaimProcessor.class, JobRunProcessor.class,
     JobDispatchEventAdapter.class, JpaOutboxStore.class,
     SalesReportRepositoryAdapter.class, SalesReportStoreProcessor.class, AssistantSalesSnapshotProcessor.class,
-    AssistantSalesQuestionFacade.class, AssistantSalesQuestionSourceFacade.class, AssistantSalesQuestionAdminPresenter.class, AssistantSalesQuestionExecutionPostgresTest.Fixtures.class
+    AssistantSalesQuestionFacade.class, AssistantSalesQuestionSourceFacade.class, AssistantSalesQuestionJobProcessor.class, AssistantSalesQuestionAdminPresenter.class,
+    AssistantSalesQuestionExecutionPostgresTest.Fixtures.class
 })
 @RecordApplicationEvents
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
@@ -157,7 +157,8 @@ class AssistantSalesQuestionExecutionPostgresTest {
     private static final long QUESTION = 501L;
     private static final long SOURCE = 502L;
     private static final long REPORT = 503L;
-    private static final int SYNTHETIC_ATTEMPT_LIMIT = 2;
+    /** 배포 처리기의 시도 상한. 엔진 기본(operations.jobs.retry.max-attempts=3)과 달라 처리기 옵션이 적용됐는지 구분된다. */
+    private static final int HANDLER_ATTEMPT_LIMIT = 2;
     private static final String CLAIMING_WORKER = "synthetic-lease-worker";
     private static final UUID KEY = new UUID(0L, QUESTION);
     private static final MemberPrincipal OWNER = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-owner", NOW);
@@ -395,7 +396,7 @@ class AssistantSalesQuestionExecutionPostgresTest {
         var denied = jobs.findById(QUESTION).orElseThrow();
         assertThat(denied.status()).isEqualTo(JobStatus.FAILED);
         assertThat(denied.attempt()).isOne();
-        assertThat(denied.maxAttempts()).isEqualTo(SYNTHETIC_ATTEMPT_LIMIT);
+        assertThat(denied.maxAttempts()).isEqualTo(HANDLER_ATTEMPT_LIMIT);
         assertThat(denied.errorCode()).isEqualTo("ASSISTANT_SALES_ACCESS_DENIED");
         assertThat(events.stream(JobFinishedEvent.class)).containsExactly(JobFinishedEvent.of(denied));
         verify(executionAccess).checkReportRead(OWNER.memberId());
@@ -527,11 +528,11 @@ class AssistantSalesQuestionExecutionPostgresTest {
     }
 
     @Test
-    void stopsAtTheSyntheticHandlersAttemptLimitWhenTheReportStoreReadKeepsFailing() throws Exception {
+    void stopsAtTheHandlersAttemptLimitWhenTheReportStoreReadKeepsFailing() throws Exception {
         Job source = readySource();
         Job accepted = register(assistant.toJobRequest(OWNER, prepared()));
         assertThat(properties.retry().maxAttempts()).isEqualTo(3);
-        assertThat(accepted.maxAttempts()).isEqualTo(SYNTHETIC_ATTEMPT_LIMIT);
+        assertThat(accepted.maxAttempts()).isEqualTo(HANDLER_ATTEMPT_LIMIT);
 
         try (var lock = dataSource.getConnection()) {
             lock.setAutoCommit(false);
@@ -551,7 +552,7 @@ class AssistantSalesQuestionExecutionPostgresTest {
         }
         Job exhausted = jobs.findById(QUESTION).orElseThrow();
         assertThat(exhausted.status()).isEqualTo(JobStatus.FAILED);
-        assertThat(exhausted.attempt()).isEqualTo(SYNTHETIC_ATTEMPT_LIMIT);
+        assertThat(exhausted.attempt()).isEqualTo(HANDLER_ATTEMPT_LIMIT);
         assertThat(exhausted.errorCode()).isEqualTo(Job.HANDLER_ERROR);
         assertThat(worker.dispatch(QUESTION, exhausted.attempt(), JOB_TYPE)).isEqualTo(JobDispatchResult.SKIPPED);
         assertThat(jobs.findById(QUESTION)).contains(exhausted);
@@ -649,13 +650,6 @@ class AssistantSalesQuestionExecutionPostgresTest {
         @Bean
         EventPublisher eventPublisher(JpaOutboxStore store, Clock clock) {
             return new EventPublisher(() -> store, new EventEnvelopeCodec(65_536), "operations-service", clock);
-        }
-
-        @Bean
-        AssistantSalesQuestionJobProcessor assistantHandlerForSyntheticExecution(
-            AssistantSalesQuestionSourceFacade sources, AssistantSalesQuestionExecutionAccessPort access
-        ) {
-            return new AssistantSalesQuestionJobProcessor(sources, access, new JobHandlerOptions(null, SYNTHETIC_ATTEMPT_LIMIT, null, null));
         }
     }
 }
