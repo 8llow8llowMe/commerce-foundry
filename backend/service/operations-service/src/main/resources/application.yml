@@ -58,6 +58,11 @@ spring:
           paymentApprovalSummaryClient:
             connect-timeout: 2000
             read-timeout: 5000
+          # 반복 취소 회원 원천 (order GET /internal/v1/claims/repeated-cancellation-members, #224 P3-2). 쪽마다 취소 클레임 전체를 다시 집계하고(접수 시각 인덱스 없음) 서버 읽기 트랜잭션이 5초다 —
+          # default(읽기 3초)면 3~5초 걸린 쪽을 서버가 끝까지 돌린 뒤 버린다. 서버 상한이 먼저 걸리게(503 ORDER_083) 넉넉히 둔다. 스캔 스레드에서 최대 10쪽 = 70초 < 락 5분
+          repeatedCancellationSourceClient:
+            connect-timeout: 2000
+            read-timeout: 7000
   # Kafka 접속 (deploy-guide.md §4-4). 주소는 Vault 값이다 — 저장소에 쓰지 않는다. 앱은 토픽을 만들지 않는다
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:}
@@ -143,6 +148,11 @@ resilience4j:
       # 타임아웃은 Feign default(연결 2초 · 읽기 3초). 열려 있으면 그 스캔은 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다.
       # 결제 이상 알림 관측(payment-service)과 서킷을 나눈다 — 한쪽 장애가 다른 쪽 서킷을 열지 않게
       payment-unknown-candidates:
+        base-config: default
+      # 반복 취소 회원 (GET /internal/v1/claims/repeated-cancellation-members) — 운영 비서 반복 취소 회원 탐지(#224 P3-2)가 10분마다 회원 아이디 keyset 으로 최대 10쪽 부른다.
+      # 타임아웃은 위 Feign repeatedCancellationSourceClient(연결 2초 · 읽기 7초). 열려 있으면 그 스캔은 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다.
+      # 미출고 · 미처리 반품 원천과 서킷을 나눈다 — 원천은 쪽마다 창 안 취소 클레임 전체를 다시 집계하므로 느려져도 다른 종류의 스캔을 막지 않게
+      order-repeated-cancellations:
         base-config: default
 
 eureka:
@@ -275,6 +285,14 @@ operations:
         enabled: ${OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED:false}
         threshold: 1h
         lookback: 90d
+      # 반복 취소 회원 (order GET /internal/v1/claims/repeated-cancellation-members, #224 P3-2). 수신자는 ORDER_READ 운영자, 링크 /admin/claims?type=CANCELLATION.
+      # 창은 취소 클레임 접수 시각 [now - window, now - 1m) 고정(window 1d~31d, 분 단위), 서로 다른 주문에 결제 후 취소를 접수(거절 포함)한 수가 min-orders(2~100)
+      # 이상인 회원을 회원 아이디 keyset 50명 × 최대 10쪽 읽는다. reminder-interval 0s = 재알림 없음. 켜기 전: order 의 repeated-cancellation-members 선배포 — deploy-guide.md
+      repeated-cancellation:
+        enabled: ${OPERATIONS_ASSISTANT_REPEATED_CANCELLATION_ENABLED:false}
+        window: 30d
+        min-orders: 3
+        reminder-interval: 0s
   jobs:
     result-file:
       cleanup-initial-delay: ${OPERATIONS_JOBS_RESULTFILE_CLEANUPINITIALDELAY:1m}

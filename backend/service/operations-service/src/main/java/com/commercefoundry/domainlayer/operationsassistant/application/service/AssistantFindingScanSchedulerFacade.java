@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.notification.application.service.processo
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationPushProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.RepeatedCancellationSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingAlert;
@@ -15,6 +16,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
@@ -33,9 +36,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 운영 비서 업무 할 일 탐지 스캔 한 번 (#224 P1-3 · P2 · P3-1 PR-C): 종류마다 락 → 수신자 → 원천 순회 → 저장(15초 트랜잭션) → 커밋 뒤 SSE 전달.
+ * 운영 비서 업무 할 일 탐지 스캔 한 번 (#224 P1-3 · P2 · P3-1 PR-C · P3-2): 종류마다 락 → 수신자 → 원천 순회 → 저장(15초 트랜잭션) → 커밋 뒤 SSE 전달.
  *
- * <p>종류(미출고 {@code FULFILLMENT_READ} · 미처리 반품 {@code ORDER_READ} · 결제 결과 미확정 — 알림 없는 목록 전용)는 서로 독립이다 — 락 · 스캔 행 · 저장 트랜잭션이 종류별이고
+ * <p>종류(미출고 {@code FULFILLMENT_READ} · 미처리 반품 {@code ORDER_READ} · 결제 결과 미확정 — 알림 없는 목록 전용 · 반복 취소 회원 {@code ORDER_READ})는
+ * 서로 독립이다 — 락 · 스캔 행 · 저장 트랜잭션이 종류별이고
  * 한 종류의 원천 · 저장 · 락 실패는 그 종류에서 끝나 다음 종류를 막지 않는다. 종류를 더할 때는 {@link #scan()} 에 한 줄과 그 종류의 순회 메서드를 더한다.
  * 켜짐(공통 스캔 플래그 ∧ 종류 플래그) · 수신자 권한은 어드민 목록과 같은 {@link AssistantFindingTypePolicy} 판정을 쓴다. 알림이 없는 종류
  * ({@link AssistantFindingTypePolicy#notifiesOperators} 거짓 — 결제 결과 미확정)는 수신자 단계를 건너뛰고 알림을 저장 · 전달하지 않는다.
@@ -47,7 +51,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li>원천 실패 — 탐지 결과를 건드리지 않고 스캔 행에 사유({@code SOURCE_UNAVAILABLE})만 남긴다.</li>
  *   <li>스캔 행 NOWAIT 잠금 실패 — 다른 저장이 진행 중이다. 그 트랜잭션은 이미 중단됐으므로 롤백된 뒤 트랜잭션 밖에서 조용히 건너뛰고 다음 주기를 기다린다.</li>
  * </ul>
- * 다른 컨텍스트의 예외 타입을 이 Facade 가 알지 못하므로(H8) 원격 실패는 고정 사유로 묶는다. 로그에는 종류 · 건수 · 고정 사유만 남긴다(주문 아이디 · 예외 원문 없음).
+ * 다른 컨텍스트의 예외 타입을 이 Facade 가 알지 못하므로(H8) 원격 실패는 고정 사유로 묶는다. 로그에는 종류 · 건수 · 고정 사유만 남긴다(주문 · 결제 · 회원 아이디 · 예외 원문 없음).
  */
 @Slf4j
 @Service
@@ -69,6 +73,8 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
     private final UnresolvedReturnSourceProcessor returnSource;
     private final PaymentUnknownStuckFindingProcessor paymentUnknowns;
     private final PaymentUnknownSourceProcessor paymentSource;
+    private final RepeatedCancellationFindingProcessor repeatedCancellations;
+    private final RepeatedCancellationSourceProcessor cancellationSource;
     private final OperatorNotificationRecipientProcessor recipients;
     private final OperatorSummaryNotificationProcessor summaries;
     private final OperatorSummaryNotificationPushProcessor push;
@@ -78,6 +84,7 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         AssistantFindingScanProcessor scans, OverdueFulfillmentFindingProcessor overdue, UnresolvedReturnFindingProcessor unresolvedReturns,
         AssistantFindingStateProcessor states, AssistantFindingTypePolicy policy, FulfillmentEvidenceComparisonProcessor fulfillmentEvidence,
         UnresolvedReturnSourceProcessor returnSource, PaymentUnknownStuckFindingProcessor paymentUnknowns, PaymentUnknownSourceProcessor paymentSource,
+        RepeatedCancellationFindingProcessor repeatedCancellations, RepeatedCancellationSourceProcessor cancellationSource,
         OperatorNotificationRecipientProcessor recipients, OperatorSummaryNotificationProcessor summaries, OperatorSummaryNotificationPushProcessor push,
         PlatformTransactionManager transactions
     ) {
@@ -90,6 +97,8 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         this.returnSource = returnSource;
         this.paymentUnknowns = paymentUnknowns;
         this.paymentSource = paymentSource;
+        this.repeatedCancellations = repeatedCancellations;
+        this.cancellationSource = cancellationSource;
         this.recipients = recipients;
         this.summaries = summaries;
         this.push = push;
@@ -107,6 +116,7 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         scanLocked(AssistantFindingType.OVERDUE_FULFILLMENT, this::scanOverdueFulfillment);
         scanLocked(AssistantFindingType.UNRESOLVED_RETURN, this::scanUnresolvedReturn);
         scanLocked(AssistantFindingType.PAYMENT_UNKNOWN_STUCK, this::scanPaymentUnknownStuck);
+        scanLocked(AssistantFindingType.REPEATED_CANCELLATION, this::scanRepeatedCancellation);
     }
 
     /** 꺼진 종류({@link AssistantFindingTypePolicy#enabled})는 락도 잡지 않는다. 한 종류의 실패는 여기서 끝나 다음 종류로 넘어간다. */
@@ -195,6 +205,30 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         }
         // 3) 저장만 — 알림 계획이 늘 비어 있어 알림 저장 · 표시 · 전달이 없고 alerted_stage 는 null 로 남는다.
         record(type, walk.observation(), List.of(), paymentUnknowns::alert);
+    }
+
+    private void scanRepeatedCancellation() {
+        var type = AssistantFindingType.REPEATED_CANCELLATION;
+        // 1) 수신자 — 종류 조회 권한(클레임 화면 /claims 을 여는 ORDER_READ) 운영자. 실패하면 알림만 다음 주기로 미룬다.
+        var orderOperators = findRecipients(type);
+
+        // 2) 원천 순회 — order 원격 조회(취소 접수 시각 창 고정, 회원 아이디 keyset). 실패하면 결과를 그대로 두고 스캔 행에 사유만 남긴다.
+        //    회원 아이디는 로그에 남기지 않는다 — 종류 · 쪽 수 · 고정 사유 코드만.
+        var walk = repeatedCancellations.startWalk();
+        int minOrders = repeatedCancellations.minOrders();
+        try {
+            boolean more;
+            do {
+                var page = cancellationSource.readMembers(walk.windowStart(), walk.windowEnd(), minOrders, walk.afterSourceId(), walk.pageSize());
+                more = repeatedCancellations.accept(walk, page);
+            } while (more);
+        } catch (RuntimeException failure) {
+            var sourceReason = failure instanceof RepeatedCancellationSourceException source ? source.reason().name() : "UNEXPECTED";
+            log.warn("assistant_finding_scan_failed type={} reason=source source_reason={} pages={}", type, sourceReason, walk.pages());
+            recordSourceFailure(type, walk.observedAt(), RepeatedCancellationFindingProcessor.SOURCE_UNAVAILABLE);
+            return;
+        }
+        record(type, walk.observation(), orderOperators, repeatedCancellations::alert);
     }
 
     /**

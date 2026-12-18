@@ -4,17 +4,19 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C, {@code operations-assistant.md} "업무 할 일 탐지 실행"). <b>기본 OFF</b> — 스캔 플래그와 그 종류의 플래그가
+ * 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2, {@code operations-assistant.md} "업무 할 일 탐지 실행"). <b>기본 OFF</b> — 스캔 플래그와 그 종류의 플래그가
  * 모두 켜져야 그 종류의 탐지가 돈다. 값이 빠지면 아래 기본값을 쓰고, 범위를 벗어나면 기동하지 않는다.
  *
  * @param scan 정기 스캔(스케줄러 · ShedLock)
  * @param overdueFulfillment 결제 승인 뒤 기준 시간이 지나도록 출고되지 않은 주문 탐지
  * @param unresolvedReturn 접수 · 승인 뒤 기준 시간이 지나도록 끝나지 않았거나 환불 · 재고 복원에 실패한 반품 탐지 (#224 P2)
  * @param paymentUnknownStuck 승인 요청 뒤 기준 시간이 지나도록 결과가 확정되지 않은 결제 · 수동 검토 결제 탐지 (#224 P3-1 PR-C, 알림 없는 목록 전용)
+ * @param repeatedCancellation 최근 기간에 여러 주문에서 결제 후 취소를 접수한 회원 탐지 (#224 P3-2)
  */
 @ConfigurationProperties("operations.assistant.findings")
 public record AssistantFindingProperties(
-    Scan scan, OverdueFulfillment overdueFulfillment, UnresolvedReturn unresolvedReturn, PaymentUnknownStuck paymentUnknownStuck
+    Scan scan, OverdueFulfillment overdueFulfillment, UnresolvedReturn unresolvedReturn, PaymentUnknownStuck paymentUnknownStuck,
+    RepeatedCancellation repeatedCancellation
 ) {
 
     /**
@@ -22,7 +24,7 @@ public record AssistantFindingProperties(
      * 한 건씩 보내도(JDBC 배치 없음) 시간 안에 들게 묶는다 — 근거는 {@code operations-assistant.md} "저장 트랜잭션 시간 상한".
      */
     public static final int MAX_ITEMS_PER_SCAN = 1_000;
-    /** 원천(order overdue-fulfillment-candidates · unresolved-return-review-candidates · payment unknown-candidates) 한 쪽 상한. */
+    /** 원천(order overdue-fulfillment-candidates · unresolved-return-review-candidates · repeated-cancellation-members · payment unknown-candidates) 한 쪽 상한. */
     public static final int MAX_PAGE_SIZE = 50;
 
     public AssistantFindingProperties {
@@ -30,6 +32,7 @@ public record AssistantFindingProperties(
         overdueFulfillment = overdueFulfillment == null ? new OverdueFulfillment(false, null, null, null, null, null) : overdueFulfillment;
         unresolvedReturn = unresolvedReturn == null ? new UnresolvedReturn(false, null, null, null, null, null, null) : unresolvedReturn;
         paymentUnknownStuck = paymentUnknownStuck == null ? new PaymentUnknownStuck(false, null, null) : paymentUnknownStuck;
+        repeatedCancellation = repeatedCancellation == null ? new RepeatedCancellation(false, null, null, null) : repeatedCancellation;
     }
 
     /**
@@ -144,6 +147,36 @@ public record AssistantFindingProperties(
             if (lookback.compareTo(threshold) <= 0) {
                 throw new IllegalArgumentException("운영 비서 결제 결과 미확정 탐지 lookback 은 threshold 보다 길어야 합니다.");
             }
+        }
+    }
+
+    /**
+     * 반복 취소 회원 탐지 (#224 P3-2). 원천(order {@code repeated-cancellation-members})은 취소 클레임 접수 시각 창 {@code [관측 − window, 관측 − 1분)} 에서
+     * 서로 다른 주문에 결제 후 취소를 <b>접수</b>한(거절 포함) 수가 {@code minOrders} 이상인 회원을 회원 아이디 keyset 으로 준다. 쪽 크기 50 × 10쪽 고정이다.
+     *
+     * @param enabled 반복 취소 회원 탐지 여부
+     * @param window 취소 접수 시각 창 길이(1일~31일, 분 단위, 기본 30일 — 원천 계약의 창 상한 31일 이하). 알림 제목에 "30일" 로 보인다
+     * @param minOrders 반복으로 보는 서로 다른 취소 접수 주문 수 하한(2~100, 기본 3 — 원천 계약 범위)
+     * @param reminderInterval 남은 반복 취소 회원 재알림 간격(0 이면 재알림 없음 — 기본, 아니면 1분~30일). 미처리 반품과 같은 규칙이다
+     */
+    public record RepeatedCancellation(boolean enabled, Duration window, Integer minOrders, Duration reminderInterval) {
+
+        public RepeatedCancellation {
+            window = minutes(bounded(window, Duration.ofDays(30), Duration.ofDays(1), Duration.ofDays(31), "repeated-cancellation.window"),
+                "repeated-cancellation.window");
+            minOrders = minOrders == null ? 3 : minOrders;
+            if (minOrders < 2 || minOrders > 100) {
+                throw new IllegalArgumentException("운영 비서 반복 취소 회원 탐지 min-orders 는 2~100이어야 합니다.");
+            }
+            reminderInterval = reminderInterval == null ? Duration.ZERO : reminderInterval;
+            if (!reminderInterval.isZero()) {
+                bounded(reminderInterval, null, Duration.ofMinutes(1), Duration.ofDays(30), "repeated-cancellation.reminder-interval");
+            }
+        }
+
+        /** 재알림을 켰는가(간격 0 이면 꺼짐). */
+        public boolean remindersEnabled() {
+            return !reminderInterval.isZero();
         }
     }
 

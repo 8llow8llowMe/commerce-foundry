@@ -14,7 +14,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * 종류별 ShedLock — 미출고 {@code operations-assistant-finding-scan}(P1-3 이름 그대로), 미처리 반품 {@code operations-assistant-finding-scan-unresolved-return},
- * 결제 결과 미확정 {@code operations-assistant-finding-scan-payment-unknown-stuck}.
+ * 결제 결과 미확정 {@code operations-assistant-finding-scan-payment-unknown-stuck}, 반복 취소 회원 {@code operations-assistant-finding-scan-repeated-cancellation}
+ * (ShedLock {@code name} 열 64자 이하).
  * lease 만료가 직렬화를 보장하지 않으므로 저장 쪽(종류별 스캔 행 NOWAIT · 관측 시각 증가)이 겹친 스캔을 다시 걸러낸다.
  */
 @Slf4j
@@ -25,6 +26,7 @@ public class AssistantFindingScanLockAdapter implements AssistantFindingScanLock
     static final String LOCK_NAME = "operations-assistant-finding-scan";
     static final String UNRESOLVED_RETURN_LOCK_NAME = "operations-assistant-finding-scan-unresolved-return";
     static final String PAYMENT_UNKNOWN_STUCK_LOCK_NAME = "operations-assistant-finding-scan-payment-unknown-stuck";
+    static final String REPEATED_CANCELLATION_LOCK_NAME = "operations-assistant-finding-scan-repeated-cancellation";
 
     private final LockProvider locks;
     private final Clock clock;
@@ -50,6 +52,7 @@ public class AssistantFindingScanLockAdapter implements AssistantFindingScanLock
             case OVERDUE_FULFILLMENT -> LOCK_NAME;
             case UNRESOLVED_RETURN -> UNRESOLVED_RETURN_LOCK_NAME;
             case PAYMENT_UNKNOWN_STUCK -> PAYMENT_UNKNOWN_STUCK_LOCK_NAME;
+            case REPEATED_CANCELLATION -> REPEATED_CANCELLATION_LOCK_NAME;
         };
     }
 

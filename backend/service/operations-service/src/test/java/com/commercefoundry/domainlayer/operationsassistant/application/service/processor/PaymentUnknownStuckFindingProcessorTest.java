@@ -42,7 +42,7 @@ class PaymentUnknownStuckFindingProcessorTest {
     private static final long PAYMENT_ID = 9_007_199_254_740_993L;
 
     private static PaymentUnknownStuckFindingProcessor processor(Duration threshold, Duration lookback) {
-        var properties = new AssistantFindingProperties(null, null, null, new AssistantFindingProperties.PaymentUnknownStuck(true, threshold, lookback));
+        var properties = new AssistantFindingProperties(null, null, null, new AssistantFindingProperties.PaymentUnknownStuck(true, threshold, lookback), null);
         return new PaymentUnknownStuckFindingProcessor(properties, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 

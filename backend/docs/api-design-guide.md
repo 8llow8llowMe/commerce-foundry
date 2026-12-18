@@ -2942,15 +2942,19 @@ commit;
 - `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 은 종류 코드 문자열이고 생략할 수 있다 — `type=`(빈 값) · 공백뿐인 값은 생략과 같이 필터 없음이다.
   모르는 종류 · 권한 밖 종류 · (OPEN 에서) 꺼진 종류를 고르면 403 이 아니라 빈 페이지다(작업 목록 §7-1 과 같다).
 - 보이는 종류 = 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ`, `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ` —
-  ADMIN · OWNER 만). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
+  ADMIN · OWNER 만, `REPEATED_CANCELLATION` → `ORDER_READ`). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
   종류 플래그 모두 켜짐)만 남긴다 — 꺼진 종류의 OPEN 은 닫히지 않고 남기 때문이다. `RESOLVED` · `EXPIRED` 이력은 꺼져도 권한만 맞으면 보인다. 보이는 종류가 없으면 DB 를 읽지 않는다.
 - 정렬은 탐지 결과 행 생성순(최근 생성 먼저)이지 최신 탐지순이 아니다 — 닫혔다가 다시 열린 결과는 원래 자리에 남으므로 화면은 `firstDetectedAt`(이번 회차 첫 탐지 시각)을
   함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다(`resolvedAt` 을 함께 보여 준다). 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
 - `type` · `status` · `severity` 는 `{code, name, description}` 다. `findingId` · `sourceId` 는 문자열이고 `sourceId` 는 미출고면 주문 아이디, 미처리 반품이면 클레임 아이디,
-  결제 결과 미확정이면 결제 아이디다 — **결제 아이디는 PG 주문번호와 같은 값이라 FE 는 화면 표시 · 검색에만 쓰고 로그 · 분석 이벤트 · 외부 전송에 싣지 않는다.**
+  결제 결과 미확정이면 결제 아이디, 반복 취소 회원이면 회원 아이디다 — **결제 아이디는 PG 주문번호와 같은 값이라 FE 는 화면 표시 · 검색에만 쓰고 로그 · 분석 이벤트 · 외부 전송에 싣지 않는다.**
+  회원 아이디도 같다(개인 식별자 — 화면 표시에만 쓴다).
   `linkPath` 는 원천 상세 콘솔 경로(`/admin/orders/{orderId}` · `/admin/claims/{claimId}`, 알림 `linkPath` 와 같은 `/admin` 아래 형태)다. 결제 결과 미확정은 결제 상세 화면이 없어
   결제 목록 결과 미확정 필터 `/admin/payments?status=UNKNOWN` 고정이다(아이디를 경로에 넣지 않는다). `occurredAt` 은 결제 결과 미확정이면 마지막 승인 요청 시작 시각이다.
   `PAYMENT_UNKNOWN_STUCK` 의 `severity` 는 수동 검토면 `CRITICAL`, 기준 시간(기본 1시간)이 지난 그 밖의 UNKNOWN 이면 `WARNING` 이다. 이 종류는 알림이 없다.
+  `REPEATED_CANCELLATION`(반복 취소 회원, #224 P3-2)은 최근 기간(기본 30일)에 서로 다른 주문 여러 건(기본 3건 이상)에서 결제 후 취소를 **접수한**(거절된 접수 포함) 회원이다.
+  `severity` 는 늘 `WARNING`, `occurredAt` 은 마지막 취소 접수 시각(관측마다 갱신), `linkPath` 는 회원 필터 화면이 없어 취소 클레임 목록 `/admin/claims?type=CANCELLATION` 고정이다
+  (회원 아이디를 경로에 넣지 않는다). 기준 아래로 내려가면 `RESOLVED` 다 — 회원이 무엇을 고쳤다는 뜻이 아니다.
 - 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다. 조회는 감사 로그를 남기지 않는다.
 
 ## 8. Swagger

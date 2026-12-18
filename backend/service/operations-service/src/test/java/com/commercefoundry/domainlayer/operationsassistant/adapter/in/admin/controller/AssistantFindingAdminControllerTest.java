@@ -69,9 +69,10 @@ class AssistantFindingAdminControllerTest {
     private static final long FINDING_ID = 9007199254740993L;
     private static final long ORDER_ID = 9007199254740995L;
     private static final long PAYMENT_ID = 9007199254740997L;
+    private static final long MEMBER_ID = 9007199254740999L;
     /** SETTLEMENT_READ 가 없는 역할이 보는 종류. */
     private static final EnumSet<AssistantFindingType> WITHOUT_PAYMENTS =
-        EnumSet.of(AssistantFindingType.OVERDUE_FULFILLMENT, AssistantFindingType.UNRESOLVED_RETURN);
+        EnumSet.of(AssistantFindingType.OVERDUE_FULFILLMENT, AssistantFindingType.UNRESOLVED_RETURN, AssistantFindingType.REPEATED_CANCELLATION);
 
     @Autowired
     private MockMvcTester mvc;
@@ -82,13 +83,14 @@ class AssistantFindingAdminControllerTest {
     @TestConfiguration(proxyBeanMethods = false)
     static class Fixtures {
 
-        /** 스캔과 세 종류가 모두 켜져 있다. */
+        /** 스캔과 네 종류가 모두 켜져 있다. */
         @Bean
         AssistantFindingProperties assistantFindingProperties() {
             return new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
                 new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null),
                 new AssistantFindingProperties.UnresolvedReturn(true, null, null, null, null, null, null),
-                new AssistantFindingProperties.PaymentUnknownStuck(true, null, null));
+                new AssistantFindingProperties.PaymentUnknownStuck(true, null, null),
+                new AssistantFindingProperties.RepeatedCancellation(true, null, null, null));
         }
     }
 
@@ -146,6 +148,23 @@ class AssistantFindingAdminControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/payments?status=UNKNOWN");
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].severity.code").isEqualTo("CRITICAL");
         verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.of(AssistantFindingType.PAYMENT_UNKNOWN_STUCK), 0, 20);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER", "STAFF"})
+    @DisplayName("반복 취소 회원 행은 ORDER_READ 운영자 모두 보고, 회원 아이디를 sourceId 로만 주며 linkPath 는 취소 클레임 목록 /admin/claims?type=CANCELLATION 고정이다")
+    void repeatedCancellationLinksToTheCancellationClaims(MemberRole role) {
+        var item = new AssistantFindingObservation.Item(MEMBER_ID, NOW.minusSeconds(3 * 3600), 1, AssistantFinding.Severity.WARNING);
+        givenFindings(AssistantFinding.open(FINDING_ID, AssistantFindingType.REPEATED_CANCELLATION, item, NOW));
+
+        MvcTestResult result = get(PATH + "?type=REPEATED_CANCELLATION", role);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].type.code").isEqualTo("REPEATED_CANCELLATION");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].type.name").isEqualTo("반복 취소 회원");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].sourceId").isEqualTo(Long.toString(MEMBER_ID));
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/claims?type=CANCELLATION");
+        verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.of(AssistantFindingType.REPEATED_CANCELLATION), 0, 20);
     }
 
     @ParameterizedTest(name = "{0}")
