@@ -1048,6 +1048,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/settlements/payment-fees` | `SERVICE_operations-service` | 읽기, 결제 아이디 1~100개의 PG 수수료 · 확정 여부만 반환. 결제키 · PG 주문번호 · 거래키 · 회원 정보 · 정산 금액 원문 없음, `no-store`, 플래그 OFF 면 정산 표를 읽지 않음 (#362) |
   | `GET /internal/v1/outbox-observations/ready` | `SERVICE_operations-service` | 읽기, 발행 가능한 미발행 건수·최소시각·조회 기준시각만 반환. 결제 정보·outbox 본문 없음 (#477 A3a) |
   | `GET /internal/v1/payment-observations/anomalies` | `SERVICE_operations-service` | 읽기, 고정 여섯 후보 건수·최소시각·관측시각만 반환. 원문 결제 정보 없음, DB 실패는 원인 없는 고정 503 (#477 A4a, [계약](payment-observation-guide.md)) |
+  | `GET /internal/v1/payment-observations/unknown-candidates` | `SERVICE_operations-service` | 읽기, UNKNOWN 결제의 결제 아이디 · 승인 요청 시작 시각 · 고정 사유 코드만 반환(최대 50건 + 잘림 여부). 결제키 · 금액 · 주문/회원 아이디 · 사유 원문 없음, `no-store`, DB 실패는 원인 없는 고정 503 (#224, [계약](payment-observation-guide.md#결과-미확정-결제-후보-224-p3-1)) |
 
   결제 단건 정보는 order-service만, 비식별 승인 집계와 결제별 PG 수수료(결제 아이디 · 수수료 · 확정 여부만, 결제키 없음, #362)는 operations-service만 읽는다. 각 허용 호출자 외 서비스는 403이다(`PaymentInternalControllerTest`, `PaymentApprovalSummaryInternalControllerTest`, `SettlementReconcileInternalControllerTest`,
   `SettlementPaymentFeeInternalControllerTest`).
