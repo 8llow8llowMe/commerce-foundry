@@ -1466,7 +1466,12 @@ test(
       await assertSupportResponse(detailRead, 200);
       await overview.getByText('고객 요청', { exact: true }).waitFor();
       await overview.getByText('회원 고객', { exact: true }).waitFor();
-      await main.getByText(initial, { exact: true }).waitFor();
+      await main
+        .getByRole('region', { name: '대화 이력' })
+        .getByText(initial, { exact: true })
+        .waitFor();
+      // 개요의 고객 마지막 문의(#473)는 대화 이력의 같은 고객 메시지를 보인다
+      await overview.getByText(initial, { exact: true }).waitFor();
       assert.equal(await overview.locator('time').getAttribute('datetime'), requestedAt);
       const acceptance = page.waitForResponse(
         (response) =>
@@ -1491,7 +1496,10 @@ test(
       await waitingRow(CONVERSATION_ID).getByText(OPERATOR_ID, { exact: true }).waitFor();
       await main.getByRole('link', { name: '수락 대기' }).click();
       await waitingRow(otherId).getByRole('link').click();
-      await main.getByText('두 번째 상담의 합성 메시지', { exact: true }).waitFor();
+      await main
+        .getByRole('region', { name: '대화 이력' })
+        .getByText('두 번째 상담의 합성 메시지', { exact: true })
+        .waitFor();
       assert.equal(await main.getByText(initial, { exact: true }).count(), 0);
 
       scenario.details.set(otherPath, assigned(otherId, '102'));

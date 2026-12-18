@@ -2,7 +2,7 @@
 
 import { ApiError, apiFetch } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
-import { useEffect, useRef, useState, type Ref } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, type Ref } from 'react';
 import { accessDeniedOf, type AccessDenied } from '@/lib/api-errors';
 import { FEEDBACK_DISABLED, interleaveAiAnswers } from '@/lib/support/ai-feedback';
 import {
@@ -31,6 +31,8 @@ export function ConversationMessages({
   sentReplies,
   onReadDenied,
   onReadMissing,
+  onPageRead,
+  onNewMessages,
   aiAnswers = null,
 }: {
   ref?: Ref<HTMLElement>;
@@ -40,6 +42,10 @@ export function ConversationMessages({
   sentReplies: ConversationMessage[];
   onReadDenied: (denied: AccessDenied, sessionChanged?: boolean) => void;
   onReadMissing: () => void;
+  /** 읽은 페이지마다(순번 오름차순, 표시하지 않는 작성자 포함). 개요의 고객 마지막 문의를 계산한다 */
+  onPageRead?: (messages: ConversationMessage[], hasNext: boolean) => void;
+  /** 마지막 페이지를 따라가는 중 새 메시지를 받아 끝까지 읽었을 때 한 번. 상세 상태를 다시 읽는다 */
+  onNewMessages?: () => void;
   /** AI 답변 · 피드백(#472)을 보일 때만 준다. null 이면 AI 답변을 읽지 않는다 */
   aiAnswers?: { canFeedback: boolean } | null;
 }) {
@@ -55,6 +61,12 @@ export function ConversationMessages({
   const lastReadCursor = useRef(0);
   const followingTail = useRef(false);
   const limitedRequest = useRef<ReadRequest>(null);
+  /** 따라가는 중 새 메시지를 봤고 아직 끝 페이지까지 읽지 않았다 — 끝에서 한 번만 알린다 */
+  const unannouncedMessages = useRef(false);
+  const pageRead = useEffectEvent((messages: ConversationMessage[], hasNext: boolean) =>
+    onPageRead?.(messages, hasNext),
+  );
+  const newMessages = useEffectEvent(() => onNewMessages?.());
   const [retryReadyAt, setRetryReadyAt] = useState(0);
   const previous = response?.result;
   const paused =
@@ -106,6 +118,12 @@ export function ConversationMessages({
         if (visibleMessages.length)
           setMessages((previous) => mergeMessages(previous, visibleMessages));
         setHasReadPage(true);
+        pageRead(page.messages, page.hasNext);
+        if (followingTail.current && page.messages.length > 0) unannouncedMessages.current = true;
+        if (unannouncedMessages.current && !page.hasNext) {
+          unannouncedMessages.current = false;
+          newMessages();
+        }
         setResponse({
           request,
           refresh: readRefresh,

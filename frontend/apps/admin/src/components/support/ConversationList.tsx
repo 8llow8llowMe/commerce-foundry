@@ -22,6 +22,7 @@ import {
   type ConversationQuery,
   type ConversationSummary,
 } from '@/lib/support/conversations';
+import { onHandoffReceived } from '@/lib/support/handoff-events';
 
 type LoadResult =
   | { kind: 'ready'; data: PageResponse<ConversationSummary>; loadedAt: number }
@@ -29,6 +30,11 @@ type LoadResult =
   | { kind: 'failed' };
 
 const WAIT_DISPLAY_INTERVAL_MS = 30_000;
+/** 새 이관 알림을 받은 뒤 목록을 다시 읽기까지 기다리는 시간. 그 사이 온 알림은 한 번에 묶는다 */
+export const HANDOFF_REFRESH_DELAY_MS = 1_000;
+
+/** background: 알림으로 다시 읽는 중에는 이전 행을 그대로 두고, 실패해도 지우지 않는다 */
+type Refresh = { count: number; background: boolean };
 
 export function ConversationList({ query }: { query: ConversationQuery }) {
   const router = useRouter();
@@ -36,19 +42,47 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
   const [result, setResult] = useState<{ path: string; refresh: number; value: LoadResult } | null>(
     null,
   );
-  const [refresh, setRefresh] = useState(0);
+  const [refresh, setRefresh] = useState<Refresh>({ count: 0, background: false });
   const [navigating, startNavigation] = useTransition();
 
   useEffect(() => {
-    const reopen = () => setRefresh((value) => value + 1);
+    const reopen = () => setRefresh(({ count }) => ({ count: count + 1, background: false }));
     window.addEventListener(CONVERSATION_HANDOFF_REOPENED, reopen);
     return () => window.removeEventListener(CONVERSATION_HANDOFF_REOPENED, reopen);
   }, []);
 
+  // 새 이관 알림은 대기 목록에만 영향이 있다. 짧은 사이 몰려온 알림은 첫 알림부터 잠시 기다려 한 번만 다시 읽는다.
+  // 화면 URL(대기 시간 기준 시각 · 페이지)은 바꾸지 않는다 — 기준 시각 갱신은 새로고침 버튼의 몫이다.
+  const waitingQueue = query.status === 'WAITING_AGENT';
+  useEffect(() => {
+    if (!waitingQueue) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = onHandoffReceived(() => {
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        setRefresh(({ count }) => ({ count: count + 1, background: true }));
+      }, HANDOFF_REFRESH_DELAY_MS);
+    });
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  }, [waitingQueue]);
+
   useEffect(() => {
     const request = new AbortController();
+    const { count, background } = refresh;
     const save = (value: LoadResult) => {
-      if (!request.signal.aborted) setResult({ path, refresh, value });
+      if (request.signal.aborted) return;
+      setResult((previous) =>
+        background &&
+        value.kind === 'failed' &&
+        previous?.path === path &&
+        previous.value.kind === 'ready'
+          ? { ...previous, refresh: count }
+          : { path, refresh: count, value },
+      );
     };
     void apiFetch<PageResponse<ConversationSummary>>(path, {
       signal: request.signal,
@@ -63,7 +97,11 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
     return () => request.abort();
   }, [path, refresh]);
 
-  const matchingResult = result?.path === path && result.refresh === refresh ? result.value : null;
+  const matchingResult =
+    result?.path === path &&
+    (result.refresh === refresh.count || (refresh.background && result.value.kind === 'ready'))
+      ? result.value
+      : null;
   // 브라우저 뒤로가기로 돌아온 조건도 새 조회가 끝날 때까지 이전 결과를 쓰지 않는다.
   if (result && !matchingResult) setResult(null);
   // 새 조회 URL이 확정되기 전에는 이전 행을 숨기고 새로고침을 막는다.
@@ -92,7 +130,7 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
         return;
       }
     }
-    setRefresh((n) => n + 1);
+    setRefresh(({ count }) => ({ count: count + 1, background: false }));
   }
 
   return (
@@ -248,14 +286,16 @@ function ConversationResults({
   query: ConversationQuery;
   navigate: (href: string) => void;
 }) {
-  const [now, setNow] = useState(loadedAt);
+  const [tick, setTick] = useState(loadedAt);
+  // 알림으로 다시 읽은 행은 이 표를 다시 그리지 않고 들어오므로 읽은 시각보다 이른 시계를 쓰지 않는다
+  const now = Math.max(tick, loadedAt);
   const hasWaitingTime = data.contents.some(
     (item) => item.status.code === 'WAITING_AGENT' && item.handoffRequestedAt,
   );
 
   useEffect(() => {
     if (!hasWaitingTime) return;
-    const timer = window.setInterval(() => setNow(Date.now()), WAIT_DISPLAY_INTERVAL_MS);
+    const timer = window.setInterval(() => setTick(Date.now()), WAIT_DISPLAY_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [hasWaitingTime]);
 

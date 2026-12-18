@@ -196,3 +196,75 @@ export function conversationPath(id: string): string {
 export function conversationMessagesPath(id: string, cursor: number): string {
   return `${conversationPath(id)}/messages?cursor=${cursor}&size=${PAGE_SIZE}`;
 }
+
+/**
+ * 상세 개요의 "고객 마지막 문의"(#473) 계산 상태. 메시지 페이지를 읽을 때마다 `advanceCustomerInquiry` 로 넘긴다.
+ *
+ * 어드민 메시지 응답에는 시각이 없어(`id` · `seq` · `authorType` · `content`) 이관 요청 시각과 직접 비교하지 못한다.
+ * 상담원(AGENT) 메시지는 수락 뒤에만 생기고 수락된 상담은 대기 · AI 로 돌아가지 않으므로(BE 전이 표),
+ * **상담원 첫 메시지 전의 마지막 고객 메시지**를 문의로 본다. 대기 중 고객이 더 보낸 메시지도 여기에 들어간다.
+ */
+export type CustomerInquiry = {
+  /** 지금까지 본 마지막 순번 */
+  seq: number;
+  /** 상담원 메시지 전까지 본 마지막 고객 메시지 */
+  last: ConversationMessage | null;
+  /** 상담원 메시지를 봤다 — 그 뒤 고객 메시지는 문의로 보지 않는다 */
+  answered: boolean;
+  /** 마지막으로 읽은 페이지가 끝이었다 */
+  complete: boolean;
+  /** 한 페이지라도 읽었다 */
+  started: boolean;
+};
+
+export const NO_CUSTOMER_INQUIRY: CustomerInquiry = {
+  seq: 0,
+  last: null,
+  answered: false,
+  complete: false,
+  started: false,
+};
+
+/** 읽은 페이지를 순번 순으로 반영한다. 이미 본 순번은 건너뛴다 */
+export function advanceCustomerInquiry(
+  state: CustomerInquiry,
+  messages: ConversationMessage[],
+  hasNext: boolean,
+): CustomerInquiry {
+  let { seq, last, answered } = state;
+  for (const message of [...messages].sort((a, b) => a.seq - b.seq)) {
+    if (message.seq <= seq) continue;
+    seq = message.seq;
+    if (answered) continue;
+    if (message.authorType.code === 'AGENT') answered = true;
+    else if (message.authorType.code === 'CUSTOMER') last = message;
+  }
+  return { seq, last, answered, complete: !hasNext, started: true };
+}
+
+/** 개요에 보이는 문의 길이(코드 포인트). 전체 본문은 대화 이력에 있다 */
+export const CUSTOMER_INQUIRY_MAX_LENGTH = 80;
+
+export type CustomerInquirySummary =
+  /** 메시지를 아직 읽지 못했거나, 다 읽었는데 고객 메시지가 없다 */
+  | { kind: 'hidden' }
+  /** 읽은 범위 뒤에 더 있을 수 있다 — 대화 이력에서 확인 */
+  | { kind: 'elsewhere' }
+  | { kind: 'shown'; text: string; truncated: boolean };
+
+export function customerInquirySummary(
+  state: CustomerInquiry,
+  maxLength = CUSTOMER_INQUIRY_MAX_LENGTH,
+): CustomerInquirySummary {
+  if (!state.started) return { kind: 'hidden' };
+  if (!state.answered && !state.complete) return { kind: 'elsewhere' };
+  if (!state.last) return { kind: 'hidden' };
+  const characters = Array.from(state.last.content.replace(/\s+/g, ' ').trim());
+  if (characters.length === 0) return { kind: 'hidden' };
+  const truncated = characters.length > maxLength;
+  return {
+    kind: 'shown',
+    text: truncated ? `${characters.slice(0, maxLength).join('').trimEnd()}…` : characters.join(''),
+    truncated,
+  };
+}

@@ -273,6 +273,9 @@ describe('상담 상세', () => {
         return response;
       });
 
+      // 상세는 메시지와 따로 30초마다 다시 읽는다(#473). 여기서는 메시지 조회만 센다
+      const messageReads = () =>
+        fetchMock.mock.calls.map(([path]) => path).filter((path) => path !== PATH);
       await render();
       const refreshButton = button('새 메시지 확인');
       refreshButton?.focus();
@@ -284,7 +287,7 @@ describe('상담 상세', () => {
       expect(target.querySelector(MESSAGES)?.textContent).toContain('이전에 확인한 메시지입니다.');
       expect(document.activeElement).toBe(refreshButton);
       await act(async () => button(RESUME_MESSAGES)?.click());
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(messageReads()).toHaveLength(2);
       expect(button(RESUME_MESSAGES)?.getAttribute('aria-disabled')).toBe('true');
       await act(async () => {
         window.dispatchEvent(new Event('online'));
@@ -299,11 +302,11 @@ describe('상담 상세', () => {
         document.dispatchEvent(new Event('visibilitychange'));
         await vi.advanceTimersByTimeAsync(30_000);
       });
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(messageReads()).toHaveLength(2);
 
       await act(async () => button(RESUME_MESSAGES)?.click());
-      expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
-        PATH,
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(PATH);
+      expect(messageReads()).toEqual([
         `${PATH}/messages?cursor=0&size=20`,
         `${PATH}/messages?cursor=1&size=20`,
         `${PATH}/messages?cursor=1&size=20`,

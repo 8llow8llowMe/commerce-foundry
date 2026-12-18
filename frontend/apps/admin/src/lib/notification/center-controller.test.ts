@@ -370,6 +370,66 @@ describe('createNotificationCenterController — 다시 연결 · 따라잡기',
   });
 });
 
+describe('createNotificationCenterController — 새 알림 전달(onReceive)', () => {
+  const handoff = (id: string) =>
+    item(id, {
+      kind: { code: 'CS_HANDOFF', name: 'CS 이관', description: '' },
+      linkPath: `/admin/support/conversations/${id}`,
+    });
+
+  async function startedWith(visibility = fakeVisibility().visibility) {
+    const onReceive = vi.fn<(items: NotificationItem[]) => void>();
+    const controller = createNotificationCenterController(visibility, { onReceive });
+    controller.start();
+    await flush();
+    return { controller, onReceive };
+  }
+
+  it('첫 읽기는 알리지 않고, 스트림으로 처음 온 알림만 한 번 알린다', async () => {
+    routes[page(0)] = pageOf([handoff('5')]);
+    const { onReceive } = await startedWith();
+    streams[0]!.open();
+    expect(onReceive).not.toHaveBeenCalled();
+
+    streams[0]!.emit(handoff('6'));
+    expect(onReceive).toHaveBeenCalledTimes(1);
+    expect(onReceive.mock.calls[0]![0].map((i) => i.notificationId)).toEqual(['6']);
+
+    // 같은 아이디 · 읽음 상태로 다시 와도 다시 알리지 않는다
+    streams[0]!.emit(handoff('6'));
+    streams[0]!.emit({ ...handoff('5'), read: true });
+    expect(onReceive).toHaveBeenCalledTimes(1);
+    // 모양이 다른 data 는 알리지 않는다(목록으로 맞출 때 새 것이 있으면 그때 알린다)
+    streams[0]!.emit({ broken: true });
+    await flush();
+    expect(onReceive).toHaveBeenCalledTimes(1);
+  });
+
+  it('끊긴 사이 온 알림은 따라잡을 때 읽음 여부와 관계없이 한 번에 알리고, 이미 받은 것은 뺀다', async () => {
+    routes[page(0)] = pageOf([handoff('1')]);
+    const { visibility, setHidden } = fakeVisibility();
+    const { controller, onReceive } = await startedWith(visibility);
+    streams[0]!.open();
+    streams[0]!.emit(handoff('2'));
+    onReceive.mockClear();
+
+    setHidden(true);
+    routes[page(0)] = pageOf([handoff('4'), { ...handoff('3'), read: true }, handoff('2')]);
+    setHidden(false);
+    streams[1]!.open();
+    await flush();
+
+    expect(onReceive).toHaveBeenCalledTimes(1);
+    expect(onReceive.mock.calls[0]![0].map((i) => i.notificationId)).toEqual(['4', '3']);
+
+    // 패널을 열어 다시 읽어도 새 것이 없으면 알리지 않는다
+    onReceive.mockClear();
+    controller.refresh();
+    await flush();
+    expect(onReceive).not.toHaveBeenCalled();
+  });
+});
+
 describe('createNotificationCenterController — 읽음', () => {
   it('한 건 읽음은 응답으로 바꾸고 수를 하나 내린 뒤 서버 수로 맞춘다', async () => {
     routes[COUNT] = { count: 2 };
