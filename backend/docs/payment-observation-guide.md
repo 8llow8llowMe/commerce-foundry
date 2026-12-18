@@ -62,3 +62,52 @@ operations의 A4b-1 소비기는 기존 internal Feign 서비스 토큰·payment
 E3b에서 기본 비활성 주기 수집과 커밋 후 최선 SSE 전달을 연결한다. 기본 플래그를 실제 운영에 켜는 결정은 별도다.
 PG 재조회·수동 처리·결제 복구 API를 추가하지 않는다.
 새 Vault 키와 운영 DDL은 없고 FE 고객·어드민 계약 영향도 없다. 운영 소비 계약은 [이상 알림](anomaly-notifications.md)에서 연결한다.
+
+## 결과 미확정 결제 후보 (#224 P3-1)
+
+`GET /internal/v1/payment-observations/unknown-candidates?fromInclusive=&cutoffExclusive=&limit=`는 결과 미확정(UNKNOWN) 결제를 하나씩 읽는 읽기 전용 API다.
+`SERVICE_operations-service`만 허용하고(`@Hidden`), 공통 봉투의 200과 `Cache-Control: no-store`를 쓴다. 세 인자는 모두 필수다.
+위의 일곱 버킷(건수 · 최소시각)과 달리 결제 아이디를 내지만, 결제키 · 금액 · 통화 · 주문/회원 아이디 · 실패 코드 · 사유 원문 · PG 응답은 내지 않는다.
+**주의: 결제 아이디 문자열은 PG 주문번호(`pg_order_id`, 토스 `orderId`)와 같은 값이다**(`Payment` 가 아이디로 PG 주문번호를 만든다). 소비자는 이 값을 어드민 화면의 식별자로만 쓰고,
+로그 · 알림 제목 · 외부 AI 입력 · 이슈 · 공개 채널에 원문으로 싣지 않는다(건수로만 드러낸다). 366일보다 오래 남은 UNKNOWN 은 이 목록 창 밖이지만 위 `anomalies` 의 `unknownCount` · `unknownOldestAt` 에는 남는다.
+
+| 인자 | 규칙 |
+|------|------|
+| `fromInclusive` · `cutoffExclusive` | 마지막 승인 요청 시작 시각(`approval_started_at`) 구간 [from, cutoff). ISO-8601 Instant, 마이크로초 정밀도(나노초 자리가 있으면 400). 1970-01-01Z ≤ from < cutoff ≤ 서버 현재 시각, 기간 최대 366일. 소비자는 cutoff 를 `관측 시각 − 기준 시간`처럼 자기 현재 시각보다 앞당겨 보낸다(시계 차로 400 이 나지 않게) |
+| `limit` | 반환 상한 1~50 |
+
+응답 `dataBody`는 `{candidates: [{paymentId(문자열), approvalStartedAt, unknownReason}], truncated}`다.
+
+- 후보는 `status = UNKNOWN` 전부다. 수동 검토(`MANUAL_REVIEW`)를 포함하고 PG를 가리지 않는다(복구 스캔과 다르다). 재조회로 확정된 DONE · FAILED 계열은 `unknown_reason` 이력이 남아 있어도 빠진다.
+- 정렬은 `(approvalStartedAt, paymentId)` 오름차순이다. `limit + 1`건을 읽어 넘치면 `truncated = true`이고 넘친 한 건은 싣지 않는다. 커서는 없다 —
+  이어 읽으려면 호출자가 마지막 시각을 다음 `fromInclusive`로 두고 `paymentId`로 중복을 걸러야 한다(같은 마이크로초에 상한을 넘게 몰리면 그 구간은 `truncated`로 남는다).
+- `approvalStartedAt`은 마지막 승인 요청 시작 시각이며 UNKNOWN 진입 시각이나 체류시간이 아니다. 얼마나 지나야 "정체"인지 · 누구에게 알릴지는 호출자가 정한다.
+- `unknownReason`은 고정 코드 `TIMEOUT` · `SERVER_ERROR` · `ALREADY_PROCESSED` · `CONTRACT` · `APPROVAL_MISMATCH` · `STALE_IN_PROGRESS` · `MANUAL_REVIEW` 중 하나다.
+  결제 내부 `PaymentUnknownReason`과 같은 이름이지만 계약 목록은 paymentobservation `PaymentUnknownCandidateInfo.Reason`이 정한다. 매핑 switch에 default가 없어
+  결제 쪽에 사유가 늘면 컴파일이 깨진다 — 응답 코드를 먼저 정하고 소비자(operations)와 맞춘다.
+- 사유가 null인 UNKNOWN 행은 DB 제약 `ck_payment_unknown_fields`가 막는다. 그래도 읽히면 사유를 지어내거나 그 행만 빼지 않고 조회 전체를 503 `PAYMENT_OBSERVATION_001`로 실패시킨다
+  (원인 · 결제 아이디를 메시지 · 로그에 싣지 않는다). 승인 시작 시각이 없는 UNKNOWN도 DB 제약(`ck_payment_in_progress_fields`)이 막으며, 있더라도 범위 조건에서 빠진다 —
+  그런 행은 위 `anomalies`의 시각 누락 검사가 503으로 드러낸다.
+
+오류는 바인딩 단계와 계약 검증을 나눈다.
+
+| 상황 | 응답 |
+|------|------|
+| 시각 · 상한 형식 오류 | 400 `PAYMENT_198` (서비스 공용, 인자 이름을 `fieldErrors`로) |
+| 인자 누락 | 400 `PAYMENT_199` (서비스 공용) |
+| 범위 · 정밀도 · 기간 · 미래 컷오프 · 상한 오류 | 400 `PAYMENT_OBSERVATION_101` — DB를 읽지 않는다 |
+| DB · 트랜잭션 시작 · 질의 timeout · 커밋 실패, 사유 누락 행 | 503 `PAYMENT_OBSERVATION_001` (원인 없음, WARN에는 코드와 예외 타입만) |
+
+바인딩 오류는 인자 해석 단계라 `@PreAuthorize`보다 먼저다(허용되지 않은 서비스도 형식 오류면 400). 범위 검증은 Facade라 인가 뒤다(403이 먼저).
+정상 빈 결과는 200의 `candidates: []` · `truncated: false`다. 실패는 0건 · 해소를 뜻하지 않으며 소비자는 기존 상태를 유지해야 한다.
+
+계층은 `anomalies`와 같다. paymentobservation Facade가 계약 검증(`PaymentUnknownCandidateQuery` · Clock)과 503 번역 · 고정 코드 매핑을 하고,
+payment `PaymentUnknownCandidateProcessor`(readOnly 트랜잭션 2초)가 `PaymentUnknownCandidatePort`로 정적 JPQL 한 문장(`PaymentUnknownCandidateRepository`, `Limit`, 질의 timeout 2000ms)을 읽어
+payment domain `PaymentUnknownCandidates`만 돌려준다. 질의는 `status = UNKNOWN and approval_started_at >= ? and < ? order by approval_started_at, id`로
+기존 인덱스 `idx_payment_status_approval_started_at_id`의 순서 그대로다. 상태 전이 · PG 호출 · outbox · 쓰기 · 새 엔티티 · DDL · Vault 키는 없고 FE 계약 영향도 없다.
+실행 계획은 운영 규모 데이터로 확인하지 않았다(인덱스 선택을 보장하지 않는다). 요청마다 독립된 읽기라 두 요청 사이에 확정 · 수동 검토 전환이 끼면 결과가 달라진다.
+
+시험: H2 · PostgreSQL 공통 질의 계약(`PaymentUnknownCandidateQueryContract` — 빈 범위 · 시작 포함 · 컷오프 제외 · 모든 사유 · 동률 아이디 정렬 · 다른 상태와 사유 이력 제외 · 한 문장 · 상한 · 잘림),
+Processor · 어댑터 단위(한 건 더 읽기 · 방어 검사 · 사유 누락 실패), Facade 단위(범위 경계 · 고정 코드 매핑 · 실패 번역 · 로그 sentinel),
+웹(`PaymentUnknownCandidateWebTest` — 실제 JWT 체인 · 호출자 제한 · 검사 순서 · 필드 한정 · 문자열 아이디 · no-store · 오류 코드 · 원문 비노출).
+operations 소비(PAYMENT_UNKNOWN_STUCK 탐지)는 #224 P3-1 PR-C다.
