@@ -25,6 +25,7 @@ import {
   type SaleStatusCode,
   type SkuForm,
 } from './create';
+import type { CurrencyPrices } from './currency-prices';
 import { skuOptionLabels, STOP_SELLING, type AdminProductDetail } from './detail';
 import { addError } from './section';
 
@@ -309,6 +310,21 @@ export const SKUS_VALIDATION: Record<string, string> = {
 export const CURRENCY_PRICE_ZERO_HINT =
   '추가 통화 가격이 원인일 수 있습니다. 추가 통화 가격이 있는 상품은 그 통화에서도 판매중 SKU 중 하나의 추가금이 0 이어야 합니다. 이 화면의 "추가 통화 가격" 을 먼저 고친 뒤 다시 저장해 주세요.';
 export const SKU_PRICE_HINTS: Record<string, string> = { SKU_ADMIN_004: CURRENCY_PRICE_ZERO_HINT };
+
+/**
+ * SKU 저장 · 옵션 은퇴에 붙일 안내. 추가 통화 가격을 읽었고(기능 켜짐) 저장된 추가 통화가 있을 때만 붙인다 —
+ * 기능이 꺼져 섹션이 없거나 추가 통화가 없으면 원인은 기준통화이므로 "추가 통화 가격" 을 가리키지 않는다.
+ * `baseBreaks` 는 화면이 기준통화로도 이미 깨진다고 본 경우(옵션 은퇴의 `retireBreaksZeroRule`)다 — 그때도 붙이지 않는다.
+ */
+export function skuPriceHintsOf(
+  currencyPrices: Pick<CurrencyPrices, 'currencyPrices'> | null,
+  baseBreaks = false,
+): Record<string, string> | undefined {
+  if (baseBreaks || currencyPrices === null || currencyPrices.currencyPrices.length === 0) {
+    return undefined;
+  }
+  return SKU_PRICE_HINTS;
+}
 
 // ---------- 3. 옵션 값 · 새 조합 SKU 추가 ----------
 

@@ -1,31 +1,37 @@
-import { ApiError } from '@cf/api-client';
+import { ApiError, moneyToDecimalString } from '@cf/api-client';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CURRENCY_PRICES_RELOAD_CODES,
   CURRENCY_PRICES_VALIDATION,
+  CURRENCY_REMOVE_BLOCK_TEXT,
   CURRENCY_ZERO_REQUIRED,
   currencyAmountFormat,
   currencyAmountTooLarge,
   currencyFieldKey,
   currencyFormsDirty,
   currencyFormsOf,
+  currencyPanelBlock,
   currencyPricesLoadFailure,
   currencyPricesPatch,
+  currencyRemoveBlock,
+  currencySaveAllowed,
+  currencySaveState,
   currencySkuRowsOf,
   currencyUnitLabel,
   isCurrencyPrices,
   loadCurrencyPrices,
-  minorToDecimal,
   NO_SUPPORTED_SKU,
   parseCurrencyAmount,
   removeCurrencyPatch,
   type CurrencyForm,
 } from './currency-prices';
 import { LIST_PRICE_NOT_HIGHER, PRICE_REQUIRED } from './create';
-import { CURRENCY_PRICE_ZERO_HINT, SKU_PRICE_HINTS } from './options';
+import { CURRENCY_PRICE_ZERO_HINT, SKU_PRICE_HINTS, skuPriceHintsOf } from './options';
 import { sectionFailure } from './section';
 import { adminProduct, currencyPrices } from './test-fixtures';
 import { UPDATE_CONFLICT } from './update';
+
+const decimal = (amount: number, currency: string) => moneyToDecimalString({ amount, currency });
 
 const product = adminProduct();
 const rows = currencySkuRowsOf(product);
@@ -34,13 +40,13 @@ const edit = (forms: CurrencyForm[], currency: string, patch: Partial<CurrencyFo
   forms.map((form) => (form.currency === currency ? { ...form, ...patch } : form));
 
 describe('금액 글자 ↔ 최소 단위(#20 B2)', () => {
-  it('최소 단위 정수를 칸 글자로 — 글자로만 자릿수를 나눈다', () => {
-    expect(minorToDecimal(1237, 'USD')).toBe('12.37');
-    expect(minorToDecimal(5, 'USD')).toBe('0.05');
-    expect(minorToDecimal(0, 'USD')).toBe('0.00');
-    expect(minorToDecimal(100_000_000, 'USD')).toBe('1000000.00');
-    expect(minorToDecimal(3000, 'KRW')).toBe('3000');
-    expect(minorToDecimal(0, 'KRW')).toBe('0');
+  it('최소 단위 정수를 칸 글자로 — `moneyToDecimalString`(글자로만 자릿수를 나눈다)', () => {
+    expect(decimal(1237, 'USD')).toBe('12.37');
+    expect(decimal(5, 'USD')).toBe('0.05');
+    expect(decimal(0, 'USD')).toBe('0.00');
+    expect(decimal(100_000_000, 'USD')).toBe('1000000.00');
+    expect(decimal(3000, 'KRW')).toBe('3000');
+    expect(decimal(0, 'KRW')).toBe('0');
   });
 
   it('달러 글자를 센트 정수로 — 부동소수 오차 없이(0.1 + 0.2 류) 읽는다', () => {
@@ -58,11 +64,11 @@ describe('금액 글자 ↔ 최소 단위(#20 B2)', () => {
 
   it('칸 글자 ↔ 최소 단위는 왕복해도 같다', () => {
     for (const amount of [0, 1, 9, 10, 99, 101, 1237, 8950, 99_999_999, 100_000_000]) {
-      expect(parseCurrencyAmount(minorToDecimal(amount, 'USD'), 'USD')).toEqual({
+      expect(parseCurrencyAmount(decimal(amount, 'USD'), 'USD')).toEqual({
         ok: true,
         amount,
       });
-      expect(parseCurrencyAmount(minorToDecimal(amount, 'KRW'), 'KRW')).toEqual({
+      expect(parseCurrencyAmount(decimal(amount, 'KRW'), 'KRW')).toEqual({
         ok: true,
         amount,
       });
@@ -272,6 +278,37 @@ describe('PATCH 본문 — 바뀐 것만 싣는다(#20 B2)', () => {
     });
   });
 
+  it('표에 없는 SKU(그사이 바뀐 목록)에 저장된 등록은 남는 것으로 본다 — 표의 칸을 모두 비워도 막지 않는다', () => {
+    const prices = currencyPrices();
+    const usdPrice = prices.currencyPrices[0];
+    if (!usdPrice) throw new Error('fixture');
+    usdPrice.skus = [
+      ...usdPrice.skus,
+      { skuId: '499', registered: true, additionalPrice: { amount: 0, currency: 'USD' } },
+    ];
+    expect(build(edit(formsOf(prices), 'USD', { skus: { '401': '', '402': '' } }), prices)).toEqual(
+      {
+        ok: true,
+        request: {
+          version: 3,
+          currencyPrices: {
+            USD: { salePrice: 8950, listPrice: 9900, skuAdditionalAmounts: { '401': null } },
+          },
+        },
+      },
+    );
+    // 표에 없는 SKU 라도 등록이 없으면 파는 SKU 가 없다
+    const unregistered = currencyPrices();
+    unregistered.currencyPrices[0]?.skus.push({
+      skuId: '499',
+      registered: false,
+      additionalPrice: null,
+    });
+    expect(
+      build(edit(formsOf(unregistered), 'USD', { skus: { '401': '', '402': '' } }), unregistered),
+    ).toEqual({ ok: false, errors: { [currencyFieldKey('USD', 'skus')]: [NO_SUPPORTED_SKU] } });
+  });
+
   it('바뀌지 않은 통화의 저장 상태는 따지지 않는다(읽기는 어긋난 데이터도 연다)', () => {
     const broken = currencyPrices();
     const usdPrice = broken.currencyPrices[0];
@@ -282,6 +319,52 @@ describe('PATCH 본문 — 바뀐 것만 싣는다(#20 B2)', () => {
       additionalPrice: null,
     }));
     expect(build(formsOf(broken), broken)).toEqual({ ok: true, request: null });
+  });
+});
+
+describe('저장 · 판매 안 함을 막는 이유(#20 B2)', () => {
+  const dirtyPreview = currencyPricesPatch(
+    edit(formsOf(), 'USD', { salePrice: '12.37' }),
+    currencyPrices(),
+    rows,
+    3,
+  );
+
+  it('상세 버전이 비었으면 다시 읽기 대신 버전 없음이 먼저다', () => {
+    expect(currencyPanelBlock(null, 3)).toBe('versionMissing');
+    expect(currencyPanelBlock(4, 3)).toBe('stale');
+    expect(currencyPanelBlock(3, 3)).toBeNull();
+  });
+
+  it('고친 내용이 있어도 버전이 어긋나거나 비었으면 저장할 수 없다', () => {
+    expect(dirtyPreview.ok && dirtyPreview.request).not.toBeNull();
+    const allowed = (block: ReturnType<typeof currencyPanelBlock>, dirty = true) =>
+      currencySaveAllowed(currencySaveState({ dirty, preview: dirtyPreview, block }));
+    expect(allowed(null)).toBe(true);
+    expect(allowed('stale')).toBe(false);
+    expect(allowed('versionMissing')).toBe(false);
+    expect(allowed(null, false)).toBe(false);
+    // 표기만 달라 본문이 없으면 고치는 중이어도 저장할 것이 없다
+    const same = currencyPricesPatch(
+      edit(formsOf(), 'USD', { salePrice: '89.5' }),
+      currencyPrices(),
+      rows,
+      3,
+    );
+    expect(
+      currencySaveAllowed(currencySaveState({ dirty: true, preview: same, block: null })),
+    ).toBe(false);
+  });
+
+  it('"판매 안 함" 을 막는 이유를 가른다 — 저장 중 · 버전 · 고친 내용 순', () => {
+    expect(currencyRemoveBlock({ dirty: false, busy: false, block: null })).toBeNull();
+    expect(currencyRemoveBlock({ dirty: true, busy: false, block: null })).toBe('dirty');
+    expect(currencyRemoveBlock({ dirty: true, busy: true, block: 'stale' })).toBe('saving');
+    expect(currencyRemoveBlock({ dirty: true, busy: false, block: 'stale' })).toBe('stale');
+    expect(currencyRemoveBlock({ dirty: false, busy: false, block: 'versionMissing' })).toBe(
+      'versionMissing',
+    );
+    expect(new Set(Object.values(CURRENCY_REMOVE_BLOCK_TEXT)).size).toBe(4);
   });
 });
 
@@ -373,18 +456,62 @@ describe('저장 실패(#20 B2)', () => {
     ).toEqual({ kind: 'errors', errors: { form: ['가격 규칙 위반'] }, reload: false });
   });
 
-  it('SKU 저장 · 옵션 은퇴의 SKU_ADMIN_004 에는 추가 통화 가격 안내를 덧붙인다', () => {
-    expect(
-      sectionFailure(
-        new ApiError('server', 400, 'SKU_ADMIN_004', 'SKU 가격 설정이 올바르지 않습니다: USD'),
-        { isField: () => false, hints: SKU_PRICE_HINTS },
-      ),
-    ).toEqual({
+  it('서버 칸 오류(Bean Validation 경로 `currencyPrices[USD].salePrice`)는 폼 전체 문구로 둔다', () => {
+    const cause = new ApiError('validation', 400, 'COMMON_400', '입력값을 확인해 주세요.', [
+      {
+        code: 'PRODUCT_PRICE_102',
+        field: 'currencyPrices[USD].salePrice',
+        message: '판매가는 0~100000000 의 정수 필수입니다.',
+      },
+      {
+        code: 'PRODUCT_PRICE_105',
+        field: 'currencyPrices[USD].skuAdditionalAmounts[11]',
+        message: 'SKU 추가금은 0~100000000 의 정수입니다.',
+      },
+    ]);
+    expect(sectionFailure(cause, options)).toEqual({
       kind: 'errors',
       errors: {
-        form: ['SKU 가격 설정이 올바르지 않습니다: USD', CURRENCY_PRICE_ZERO_HINT],
+        form: [
+          CURRENCY_PRICES_VALIDATION.PRODUCT_PRICE_102,
+          CURRENCY_PRICES_VALIDATION.PRODUCT_PRICE_105,
+        ],
       },
       reload: false,
     });
+    expect(CURRENCY_PRICES_VALIDATION.PRODUCT_PRICE_102).toBe(
+      '판매가를 확인해 주세요. 0 이상, 최소 단위 1억 이하입니다.',
+    );
+  });
+
+  it('SKU 저장 · 옵션 은퇴의 SKU_ADMIN_004 에는 추가 통화 가격 안내를 덧붙인다', () => {
+    const message =
+      'SKU 가격 설정이 올바르지 않습니다: 변경 후 통화별 가격규칙을 만족하지 않습니다';
+    expect(
+      sectionFailure(new ApiError('server', 400, 'SKU_ADMIN_004', message), {
+        isField: () => false,
+        hints: SKU_PRICE_HINTS,
+      }),
+    ).toEqual({
+      kind: 'errors',
+      errors: { form: [message, CURRENCY_PRICE_ZERO_HINT] },
+      reload: false,
+    });
+    // 안내가 없으면 서버 문구만
+    expect(
+      sectionFailure(new ApiError('server', 400, 'SKU_ADMIN_004', message), {
+        isField: () => false,
+      }),
+    ).toEqual({ kind: 'errors', errors: { form: [message] }, reload: false });
+  });
+
+  it('안내는 추가 통화 가격을 읽었고 저장된 추가 통화가 있을 때만 붙인다', () => {
+    // 기능 꺼짐 · 아직 못 읽음
+    expect(skuPriceHintsOf(null)).toBeUndefined();
+    // 추가 통화가 없다 — 원인은 기준통화다
+    expect(skuPriceHintsOf(currencyPrices({ currencyPrices: [] }))).toBeUndefined();
+    expect(skuPriceHintsOf(currencyPrices())).toBe(SKU_PRICE_HINTS);
+    // 옵션 은퇴가 기준통화로도 이미 깨진다고 본 경우
+    expect(skuPriceHintsOf(currencyPrices(), true)).toBeUndefined();
   });
 });

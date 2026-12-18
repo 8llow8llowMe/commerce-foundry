@@ -37,6 +37,25 @@ describe('moneyToDecimalString', () => {
     expect(moneyToDecimalString({ amount: 8950, currency: 'USD' })).toBe('89.50');
     expect(moneyToDecimalString({ amount: 5, currency: 'USD' })).toBe('0.05');
   });
+
+  it('글자로만 자릿수를 나눈다 — 0 · 음수 · 큰 금액 · 서버가 준 다른 통화 코드', () => {
+    expect(moneyToDecimalString({ amount: 0, currency: 'USD' })).toBe('0.00');
+    expect(moneyToDecimalString({ amount: 0, currency: 'KRW' })).toBe('0');
+    expect(moneyToDecimalString({ amount: -5, currency: 'USD' })).toBe('-0.05');
+    expect(moneyToDecimalString({ amount: 100_000_000, currency: 'USD' })).toBe('1000000.00');
+    expect(moneyToDecimalString({ amount: 9_007_199_254_740_991, currency: 'USD' })).toBe(
+      '90071992547409.91',
+    );
+    expect(moneyToDecimalString({ amount: 1500, currency: 'JPY' })).toBe('1500');
+  });
+
+  it('parseMoneyInput 과 왕복해도 같다', () => {
+    for (const amount of [0, 1, 9, 10, 99, 101, 1237, 8950, 99_999_999, 100_000_000]) {
+      for (const currency of ['USD', 'KRW', 'JPY', 'EUR']) {
+        expect(parseMoneyInput(moneyToDecimalString({ amount, currency }), currency)).toBe(amount);
+      }
+    }
+  });
 });
 
 describe('currencyFractionDigits', () => {

@@ -1,8 +1,12 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import type { CurrencyPrices } from '@/lib/product/currency-prices';
+import {
+  CURRENCY_REMOVE_BLOCK_TEXT,
+  CURRENCY_STALE_READ_ONLY,
+  type CurrencyPrices,
+} from '@/lib/product/currency-prices';
 import { adminProduct, currencyPrices } from '@/lib/product/test-fixtures';
-import { UPDATE_CONFLICT } from '@/lib/product/update';
+import { UPDATE_CONFLICT, VERSION_MISSING } from '@/lib/product/update';
 import {
   CURRENCY_PANEL_TITLE,
   CURRENCY_READ_ONLY,
@@ -96,11 +100,30 @@ describe('추가 통화 가격(#20 B2)', () => {
     expect(html).toMatch(submit);
   });
 
-  it('상세와 통화 가격의 버전이 다르면 저장을 막고 최신 내용 불러오기를 낸다', () => {
+  // 고친 뒤에도 저장이 막히는지는 `CurrencyPricesPanel.interaction.test.tsx` · `currencySaveState` 시험이 본다
+  it('상세와 통화 가격의 버전이 다르면 최신 내용 불러오기를 칸 묶음 밖에 낸다', () => {
     const html = render(ok(currencyPrices({ version: 4 })));
     expect(html).toContain(UPDATE_CONFLICT);
-    expect(html).toContain('최신 내용 불러오기');
-    expect(html).toMatch(submitDisabled);
+    // 잠긴 fieldset 밖이라 누를 수 있다
+    const [beforeFieldset] = html.split('<fieldset');
+    expect(beforeFieldset).toContain('최신 내용 불러오기');
+    expect(html).toContain(CURRENCY_REMOVE_BLOCK_TEXT.stale);
+    expect(html).toMatch(/aria-describedby="[^"]+"[^>]*>USD 판매 안 함/);
+  });
+
+  it('읽기 전용이면 버전 안내에서 저장 이야기를 빼고 다시 불러오기는 그대로 둔다', () => {
+    const html = render(ok(currencyPrices({ version: 4 })), { canManage: false });
+    expect(html).not.toContain(UPDATE_CONFLICT);
+    expect(html).toContain(CURRENCY_STALE_READ_ONLY);
+    const [beforeFieldset] = html.split('<fieldset');
+    expect(beforeFieldset).toMatch(/<button type="button"[^>]*>최신 내용 불러오기<\/button>/);
+  });
+
+  it('상세 버전이 비었으면(이관 · 시드) 다시 불러오기 대신 버전 없음을 알린다', () => {
+    const html = render(ok(), { product: adminProduct({ version: null }) });
+    expect(html).toContain(VERSION_MISSING);
+    expect(html).not.toContain('최신 내용 불러오기');
+    expect(html).toContain(CURRENCY_REMOVE_BLOCK_TEXT.versionMissing);
   });
 
   it('옵션 · SKU 화면은 처음 읽기 전에는 추가 통화 가격 자리를 만들지 않는다', () => {

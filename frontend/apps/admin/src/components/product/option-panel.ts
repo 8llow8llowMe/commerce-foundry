@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import type { CurrencyPrices } from '@/lib/product/currency-prices';
 import type { AdminProductDetail } from '@/lib/product/detail';
 
 /** 옵션 · SKU 화면(`ProductOptionsEditor`)의 폼 이름 */
@@ -14,6 +15,11 @@ export type PanelProps = {
   onDirty: (dirty: boolean) => void;
   onSaved: (saved: AdminProductDetail, message: string) => void;
   onReloaded: (latest: AdminProductDetail) => void;
+  /**
+   * 마지막으로 읽은 추가 통화 가격(#20 B2). 읽지 못했거나 기능이 꺼졌으면 null — SKU 저장 · 옵션 은퇴의
+   * `SKU_ADMIN_004` 에 "추가 통화 가격을 먼저 고친다" 안내를 붙일지 가른다(`skuPriceHintsOf`).
+   */
+  currencyPrices?: Pick<CurrencyPrices, 'currencyPrices'> | null;
 };
 
 export const LOCKED_NOTICE =
