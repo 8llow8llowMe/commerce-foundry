@@ -13,7 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
-/** 운영 비서 업무 할 일 탐지 설정 (#224 P1-3) — 닫힌 기본값 · yml 표기 바인딩 · 범위 밖 거절. */
+/** 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2) — 닫힌 기본값 · yml 표기 바인딩 · 범위 밖 거절. */
 class AssistantFindingPropertiesTest {
 
     private static final String PREFIX = "operations.assistant.findings";
@@ -23,7 +23,7 @@ class AssistantFindingPropertiesTest {
     }
 
     @Test
-    @DisplayName("값이 없으면 두 게이트 모두 꺼지고 48시간 · 31일 · 50건 × 10쪽 · 재알림 없음이다")
+    @DisplayName("값이 없으면 모든 게이트가 꺼지고 48시간(반품 승인 후 24시간) · 31일 · 50건 × 10쪽 · 재알림 없음이다")
     void missingValuesFallBackToClosedDefaults() {
         var properties = bind(Map.of());
 
@@ -31,6 +31,43 @@ class AssistantFindingPropertiesTest {
         assertThat(properties.overdueFulfillment()).isEqualTo(new AssistantFindingProperties.OverdueFulfillment(
             false, Duration.ofHours(48), Duration.ofDays(31), 50, 10, Duration.ZERO));
         assertThat(properties.overdueFulfillment().remindersEnabled()).isFalse();
+        assertThat(properties.unresolvedReturn()).isEqualTo(new AssistantFindingProperties.UnresolvedReturn(
+            false, Duration.ofHours(48), Duration.ofHours(24), Duration.ofDays(31), 50, 10, Duration.ZERO));
+        assertThat(properties.unresolvedReturn().remindersEnabled()).isFalse();
+        assertThat(properties.paymentUnknownStuck()).isEqualTo(new AssistantFindingProperties.PaymentUnknownStuck(false, Duration.ofHours(1), Duration.ofDays(90)));
+        assertThat(properties.repeatedCancellation()).isEqualTo(new AssistantFindingProperties.RepeatedCancellation(false, Duration.ofDays(30), 3, Duration.ZERO));
+        assertThat(properties.repeatedCancellation().remindersEnabled()).isFalse();
+    }
+
+    @Test
+    @DisplayName("반복 취소 회원 키(enabled · window · min-orders · reminder-interval)를 그대로 읽고, 다른 종류와 섞이지 않는다 — 창은 1일~31일, 하한은 2~100 경계를 받는다")
+    void bindsTheRepeatedCancellationKeys() {
+        var properties = bind(Map.of(
+            PREFIX + ".repeated-cancellation.enabled", "true", PREFIX + ".repeated-cancellation.window", "31d",
+            PREFIX + ".repeated-cancellation.min-orders", "2", PREFIX + ".repeated-cancellation.reminder-interval", "12h"));
+
+        assertThat(properties.repeatedCancellation()).isEqualTo(new AssistantFindingProperties.RepeatedCancellation(true, Duration.ofDays(31), 2, Duration.ofHours(12)));
+        assertThat(properties.repeatedCancellation().remindersEnabled()).isTrue();
+        assertThat(properties.unresolvedReturn().enabled()).isFalse();
+        assertThat(properties.paymentUnknownStuck().enabled()).isFalse();
+        assertThat(new AssistantFindingProperties.RepeatedCancellation(true, Duration.ofDays(1), 100, null).minOrders()).isEqualTo(100);
+        assertThat(new AssistantFindingProperties.RepeatedCancellation(true, Duration.ofHours(36), null, null).window()).isEqualTo(Duration.ofHours(36));
+    }
+
+    @Test
+    @DisplayName("결제 결과 미확정 키(enabled · threshold · lookback)를 그대로 읽고, 다른 종류 설정과 섞이지 않는다 — 조회 기간은 원천 상한 366일까지 받는다")
+    void bindsThePaymentUnknownStuckKeys() {
+        var properties = bind(Map.of(
+            PREFIX + ".payment-unknown-stuck.enabled", "true", PREFIX + ".payment-unknown-stuck.threshold", "90m",
+            PREFIX + ".payment-unknown-stuck.lookback", "366d"));
+
+        assertThat(properties.paymentUnknownStuck()).isEqualTo(new AssistantFindingProperties.PaymentUnknownStuck(true, Duration.ofMinutes(90), Duration.ofDays(366)));
+        assertThat(properties.overdueFulfillment().enabled()).isFalse();
+        assertThat(properties.unresolvedReturn().enabled()).isFalse();
+        assertThat(new AssistantFindingProperties.PaymentUnknownStuck(true, Duration.ofMinutes(59), Duration.ofHours(1)).lookback())
+            .as("조회 기간이 기준 시간보다 길면 하한 1시간도 받는다").isEqualTo(Duration.ofHours(1));
+        assertThatIllegalArgumentException().as("조회 기간 ≤ 기준 시간이면 수동 검토가 아닌 결제가 영영 기준에 닿지 않는다")
+            .isThrownBy(() -> new AssistantFindingProperties.PaymentUnknownStuck(true, Duration.ofDays(2), Duration.ofDays(2)));
     }
 
     @Test
@@ -49,13 +86,38 @@ class AssistantFindingPropertiesTest {
         assertThat(properties.overdueFulfillment().remindersEnabled()).isTrue();
     }
 
+    @Test
+    @DisplayName("미처리 반품 키(requested-threshold · pending-threshold 등)를 그대로 읽고, 미출고 설정과 섞이지 않는다")
+    void bindsTheUnresolvedReturnKeys() {
+        var properties = bind(Map.of(
+            PREFIX + ".unresolved-return.enabled", "true", PREFIX + ".unresolved-return.requested-threshold", "72h",
+            PREFIX + ".unresolved-return.pending-threshold", "90m", PREFIX + ".unresolved-return.lookback", "14d",
+            PREFIX + ".unresolved-return.page-size", "1", PREFIX + ".unresolved-return.max-pages", "20",
+            PREFIX + ".unresolved-return.reminder-interval", "12h"));
+
+        assertThat(properties.unresolvedReturn()).isEqualTo(new AssistantFindingProperties.UnresolvedReturn(
+            true, Duration.ofHours(72), Duration.ofMinutes(90), Duration.ofDays(14), 1, 20, Duration.ofHours(12)));
+        assertThat(properties.unresolvedReturn().remindersEnabled()).isTrue();
+        assertThat(properties.overdueFulfillment().enabled()).isFalse();
+    }
+
     @ParameterizedTest
     @CsvSource({
         "scan.initial-delay, 0s", "scan.fixed-delay, 2d", "scan.lock-at-most, 31m",
         "overdue-fulfillment.threshold, 30s", "overdue-fulfillment.threshold, 61s", "overdue-fulfillment.threshold, 31d",
         "overdue-fulfillment.lookback, 59m", "overdue-fulfillment.lookback, 32d",
         "overdue-fulfillment.page-size, 0", "overdue-fulfillment.page-size, 51", "overdue-fulfillment.max-pages, 0", "overdue-fulfillment.max-pages, 21",
-        "overdue-fulfillment.reminder-interval, 30s", "overdue-fulfillment.reminder-interval, 31d"
+        "overdue-fulfillment.reminder-interval, 30s", "overdue-fulfillment.reminder-interval, 31d",
+        "unresolved-return.requested-threshold, 30s", "unresolved-return.requested-threshold, 61s", "unresolved-return.requested-threshold, 31d",
+        "unresolved-return.pending-threshold, 30s", "unresolved-return.pending-threshold, 61s", "unresolved-return.pending-threshold, 31d",
+        "unresolved-return.lookback, 59m", "unresolved-return.lookback, 32d", "unresolved-return.lookback, 48h", "unresolved-return.lookback, 2h",
+        "unresolved-return.page-size, 0", "unresolved-return.page-size, 51", "unresolved-return.max-pages, 0", "unresolved-return.max-pages, 21",
+        "unresolved-return.reminder-interval, 30s", "unresolved-return.reminder-interval, 31d",
+        "payment-unknown-stuck.threshold, 59s", "payment-unknown-stuck.threshold, 31d",
+        "payment-unknown-stuck.lookback, 59m", "payment-unknown-stuck.lookback, 367d", "payment-unknown-stuck.lookback, 1h",
+        "repeated-cancellation.window, 23h", "repeated-cancellation.window, 32d", "repeated-cancellation.window, 86401s",
+        "repeated-cancellation.min-orders, 1", "repeated-cancellation.min-orders, 101",
+        "repeated-cancellation.reminder-interval, 30s", "repeated-cancellation.reminder-interval, 31d"
     })
     @DisplayName("범위 밖이면 기동하지 않는다 — 한 스캔 원천은 1,000건(쪽 크기 × 쪽 수) 이하다")
     void outOfRangeValuesStopTheStartup(String key, String value) {
@@ -67,5 +129,7 @@ class AssistantFindingPropertiesTest {
         assertThat(AssistantFindingProperties.MAX_ITEMS_PER_SCAN).isEqualTo(1_000);
         assertThatIllegalArgumentException().isThrownBy(() -> new AssistantFindingProperties.OverdueFulfillment(true, null, null, 50, 21, null));
         assertThat(new AssistantFindingProperties.OverdueFulfillment(true, null, null, 50, 20, null).maxPages()).isEqualTo(20);
+        assertThatIllegalArgumentException().isThrownBy(() -> new AssistantFindingProperties.UnresolvedReturn(true, null, null, null, 50, 21, null));
+        assertThat(new AssistantFindingProperties.UnresolvedReturn(true, null, null, null, 50, 20, null).maxPages()).isEqualTo(20);
     }
 }

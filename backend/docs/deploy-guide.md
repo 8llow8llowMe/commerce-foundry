@@ -1031,12 +1031,72 @@ order 원천(`GET /internal/v1/orders/overdue-fulfillment-candidates`)은 이미
 ②가 빠지면 저장 트랜잭션이 실패해(`assistant_finding_scan_failed reason=storage`) 아무것도 남지 않는다. 락은 기존 `operations.shedlock` 의 이름 `operations-assistant-finding-scan` 이다.
 나머지 키(`operations.assistant.findings.*` — 2m · 10m · 5m · 48h · 31d · 50 × 10 · 재알림 0s)는 application.yml 기본값을 쓰고 범위는
 [operations-assistant.md](operations-assistant.md) "업무 할 일 탐지 실행" 표를 따른다. 롤백은 게이트 OFF(스케줄러 빈이 사라진다)이며 탐지 결과 · 알림 행은 남겨도 무해하다.
+게이트를 끄면 어드민 탐지 결과 목록(#224 P3-1)에서 그 종류의 OPEN 목록이 비어 보인다(닫히지 않고 남은 OPEN 을 숨긴다 — 해소 · 만료 이력은 그대로 보인다).
 **용량 한계** — 창 안 미출고가 한 스캔 용량(쪽 크기 × 쪽 수에서 쪽 경계 겹침을 뺀 수, 기본 약 491건)을 넘으면 그보다 최근 주문은 오래된 주문이 출고 · 만료될 때까지
 탐지되지 않는다. 신호는 매 스캔 경고 로그 `assistant_finding_scan_incomplete type=OVERDUE_FULFILLMENT reason=MAX_PAGES` 와 스캔 행 `incomplete_reason=MAX_PAGES` 다.
 완화는 `operations.assistant.findings.overdue-fulfillment.page-size` · `max-pages` 상향이다(전용 환경변수는 없다 — 다른 Spring 설정처럼 주입한다. 곱 ≤ 1,000,
 넘으면 기동하지 않는다).
 스캔 간 커서 이어 읽기는 후속 과제다(스캔 행 DDL 변경 필요).
 새 Vault 비밀 · FE 계약 변경은 없다(알림은 기존 `ANOMALY` 종류 · 기존 알림 API 로 보인다).
+
+### 운영 비서 미처리 반품 탐지 활성화 (#224 P2)
+
+새 DDL 은 없다 — 위 P1-2 두 테이블(`type` 열에 CHECK 없음)과 기존 `operations.notification` · `operations.shedlock` 을 쓴다. 게이트는 공통
+`OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED`(스케줄러) 와 종류 게이트 `OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED`(기본 `false`, 비밀 아님) 둘 다 켜야 돈다.
+미출고 게이트와 독립이라 반품만 켜도 되고, 한 종류의 원천 장애는 다른 종류를 막지 않는다.
+
+순서: ① order 미처리 반품 검토 후보 API(`GET /internal/v1/claims/unresolved-return-review-candidates`, #1681, operations 서비스 토큰 허용)를 모든 order 인스턴스에 배포 →
+② auth 운영자 권한별 수신자 API · P1-2 운영 DDL 이 끝나 있는지 확인(위 두 절) → ③ 새 operations 를 모든 인스턴스에 배포(게이트 OFF 그대로) →
+④ **운영자가** operations 프로세스에 `OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동 →
+⑤ 첫 주기 로그 `assistant_finding_scan_recorded type=UNRESOLVED_RETURN` 과 스캔 행(`type = 'UNRESOLVED_RETURN'`)의 `last_scan_at` · `incomplete_reason` 을 확인한다.
+켜는 것은 운영자가 한다 — 이 PR 은 값을 바꾸지 않는다.
+
+①이 빠지면 주기마다 404 로 `assistant_finding_scan_failed type=UNRESOLVED_RETURN reason=source` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고 반품 탐지 결과는 바뀌지 않는다.
+락은 기존 `operations.shedlock` 의 이름 `operations-assistant-finding-scan-unresolved-return` 이다(미출고는 `operations-assistant-finding-scan` 그대로). 서킷은 `order-unresolved-returns`,
+타임아웃은 Feign default(연결 2초 · 읽기 3초)다. 나머지 키(`operations.assistant.findings.unresolved-return.*` — 48h · 24h · 31d · 50 × 10 · 재알림 0s)는 application.yml 기본값을 쓰고
+범위는 [operations-assistant.md](operations-assistant.md) "미처리 반품 탐지" 표를 따른다. 롤백은 `OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED=false` 재기동(어드민 탐지 결과 목록에서 반품의 OPEN 목록이 비어 보인다)이며 탐지 결과 · 알림 행은 남겨도 무해하다.
+새 Vault 비밀 · FE 계약 변경은 없다(알림은 기존 `ANOMALY` 종류 · 기존 알림 API, 링크는 기존 콘솔 경로 `/claims?type=RETURN`).
+
+### 운영 비서 결제 결과 미확정 탐지 활성화 (#224 P3-1 PR-C)
+
+새 DDL 은 없다 — 위 P1-2 두 테이블(`type` 열에 CHECK 없음)과 기존 `operations.shedlock` 을 쓴다. 알림이 없는 목록 전용 종류라 `operations.notification` 에 쓰지 않고
+auth 수신자 API 도 부르지 않는다. 게이트는 공통 `OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED`(스케줄러) 와 종류 게이트 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED`
+(기본 `false`, 비밀 아님) 둘 다 켜야 돈다. 다른 종류 게이트와 독립이고, 한 종류의 원천 장애는 다른 종류를 막지 않는다.
+
+순서: ① payment 결과 미확정 후보 API(`GET /internal/v1/payment-observations/unknown-candidates`, PR #1785, operations 서비스 토큰만 허용)를 모든 payment 인스턴스에 배포 →
+② P1-2 운영 DDL 이 끝나 있는지 확인(위 절) → ③ 새 operations 를 모든 인스턴스에 배포(게이트 OFF 그대로) →
+④ **운영자가** operations 프로세스에 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동 →
+⑤ 첫 주기 로그 `assistant_finding_scan_recorded type=PAYMENT_UNKNOWN_STUCK ... alerts=0` 과 스캔 행(`type = 'PAYMENT_UNKNOWN_STUCK'`)의 `last_scan_at` · `incomplete_reason` 을 확인한다.
+켜는 것은 운영자가 한다 — 이 PR 은 값을 바꾸지 않는다.
+
+①이 빠지면 주기마다 404 로 `assistant_finding_scan_failed type=PAYMENT_UNKNOWN_STUCK reason=source source_reason=REQUEST_REJECTED` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고
+결과는 바뀌지 않는다. 락은 `operations-assistant-finding-scan-payment-unknown-stuck`, 서킷은 `payment-unknown-candidates`(결제 이상 알림의 `payment-service` 와 분리),
+타임아웃은 Feign default(연결 2초 · 읽기 3초)다. 나머지 키(`operations.assistant.findings.payment-unknown-stuck.*` — 1h · 90d)는 application.yml 기본값을 쓰고 범위는
+[operations-assistant.md](operations-assistant.md) "결제 UNKNOWN 장기 체류" 표를 따른다. 롤백은 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED=false` 재기동(어드민 탐지 결과 목록에서
+결제 결과 미확정의 OPEN 목록이 비어 보인다)이며 탐지 결과 행은 남겨도 무해하다. 이 종류의 결과 행 `source_id` 는 결제 아이디(PG 주문번호와 같은 값)라 운영 DB 조회 결과를
+이슈 · 공개 채널에 붙이지 않는다. 새 Vault 비밀은 없다. FE 는 기존 탐지 결과 목록 API 에 새 `type` 코드가 보이고(ADMIN · OWNER), 링크는 기존 콘솔 경로 `/payments` 다.
+
+### 운영 비서 반복 취소 회원 탐지 활성화 (#224 P3-2)
+
+새 DDL 은 없다 — 위 P1-2 두 테이블(`type` 열에 CHECK 없음)과 기존 `operations.notification` · `operations.shedlock` 을 쓴다. 게이트는 공통
+`OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED`(스케줄러) 와 종류 게이트 `OPERATIONS_ASSISTANT_REPEATED_CANCELLATION_ENABLED`(기본 `false`, 비밀 아님) 둘 다 켜야 돈다.
+다른 종류 게이트와 독립이고, 한 종류의 원천 장애는 다른 종류를 막지 않는다.
+
+순서: ① order 반복 취소 회원 API(`GET /internal/v1/claims/repeated-cancellation-members`, #224 P3-2a, operations 서비스 토큰만 허용)를 모든 order 인스턴스에 배포 →
+② auth 운영자 권한별 수신자 API · P1-2 운영 DDL 이 끝나 있는지 확인(위 절) → ③ 새 operations 를 모든 인스턴스에 배포(게이트 OFF 그대로) →
+④ 켜기 전에 운영 DB 규모에서 order 원천 한 쪽의 질의 시간을 확인한다 — `claim.created_at` 인덱스가 없어 쪽마다 취소 클레임 전체를 집계한다(api-design-guide.md §1-5g 한계).
+5초 읽기 제한에 가까우면 order 의 `idx_claim_type_created_at_order_id` 운영 DDL 을 먼저 적용한다 →
+⑤ **운영자가** operations 프로세스에 `OPERATIONS_ASSISTANT_REPEATED_CANCELLATION_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동 →
+⑥ 첫 주기 로그 `assistant_finding_scan_recorded type=REPEATED_CANCELLATION` 과 스캔 행(`type = 'REPEATED_CANCELLATION'`)의 `last_scan_at` · `incomplete_reason` 을 확인한다.
+켜는 것은 운영자가 한다 — 이 PR 은 값을 바꾸지 않는다.
+
+①이 빠지면 주기마다 404 로 `assistant_finding_scan_failed type=REPEATED_CANCELLATION reason=source source_reason=REQUEST_REJECTED` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고
+결과는 바뀌지 않는다. order 집계가 5초를 넘으면 같은 로그의 `source_reason=UNAVAILABLE` 이 이어지고 서킷 `order-repeated-cancellations` 가 열린다.
+락은 `operations-assistant-finding-scan-repeated-cancellation`, Feign `repeatedCancellationSourceClient` 타임아웃은 연결 2초 · 읽기 7초(서버 5초 상한이 먼저 걸리게)다.
+나머지 키(`operations.assistant.findings.repeated-cancellation.*` — 30d · 3 · 재알림 0s)는 application.yml 기본값을 쓰고 범위는
+[operations-assistant.md](operations-assistant.md) "반복 취소 회원" 표를 따른다. 롤백은 `OPERATIONS_ASSISTANT_REPEATED_CANCELLATION_ENABLED=false` 재기동(어드민 탐지 결과 목록에서
+반복 취소 회원의 OPEN 목록이 비어 보인다)이며 탐지 결과 · 알림 행은 남겨도 무해하다. 이 종류의 결과 행 `source_id` 는 회원 아이디라 운영 DB 조회 결과를 이슈 · 공개 채널에 붙이지 않는다.
+새 Vault 비밀은 없다. FE 는 기존 탐지 결과 목록 API 에 새 `type` 코드가 보이고(`ORDER_READ`), 알림은 기존 `ANOMALY` 종류 · 기존 알림 API, 링크는 기존 콘솔 경로 `/claims?type=CANCELLATION` 이다.
 
 ### SKU 재주문 설정 테이블 (#229 ② R1)
 

@@ -344,6 +344,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `GET /api/v1/admin/jobs` · `GET /api/v1/admin/jobs/{jobId}` · `POST .../{jobId}/result-download` | `REPORT_READ` | 200 | 200 | 403 |
 | `POST /api/v1/admin/assistant/questions` (질문 접수, #224) | `REPORT_READ` | 202 | 202 | 403 |
 | `GET /api/v1/admin/assistant/questions/{questionId}` (#224) | `REPORT_READ` 및 본인 질문 | 200 | 200 | 403 |
+| `GET /api/v1/admin/assistant/findings` (탐지 결과 목록, #224 P3-1) | `OPERATOR` + (`FULFILLMENT_READ` 또는 `ORDER_READ` 또는 `SETTLEMENT_READ`), 종류별 조회 권한으로 다시 거름(Processor) — 결제 결과 미확정(`SETTLEMENT_READ`)은 ADMIN · OWNER 만 보인다. 반복 취소 회원(#224 P3-2)은 `ORDER_READ` | 200 | 200 | 200 |
 | `GET /api/v1/admin/analytics/products/top` · `GET /api/v1/admin/analytics/products/{productId}/daily` | `REPORT_READ` + ADMIN·OWNER | 200 | 403 | 403 |
 | `GET /api/v1/admin/analytics/summary` · `GET /api/v1/admin/analytics/referrers` · `GET /api/v1/admin/analytics/utm` | `REPORT_READ` + ADMIN·OWNER | 200 | 403 | 403 |
 | `POST /api/v1/admin/jobs/{jobId}/cancel` | `REPORT_MANAGE` | 200 | 403 | 403 |
@@ -377,6 +378,16 @@ delivery-service · operations-service · support-service 어드민 엔드포인
   알림 링크는 그 권한으로 열 수 있는 목록 화면이다.
   알림은 받은 시점의 역할로 만들어진다 — 대표가 매니저 · 스태프로 바뀌어도 이미 받은 경보는 본인 수신함에 남는다(읽을 때 현재 역할로 다시 거르지 않는다).
   업무 할 일 알림도 강등 뒤 수신함에 남고 링크는 403 일 수 있어 제목에는 건수만 넣는다.
+- **운영 비서 탐지 결과 목록(#224 P3-1)은 `OPERATOR and (FULFILLMENT_READ or ORDER_READ or SETTLEMENT_READ)`** 다 — 탐지 종류마다 조회 권한이 달라(출고 지연 `FULFILLMENT_READ` ·
+  미처리 반품 `ORDER_READ`, 그 종류의 알림 수신자 권한과 같다. 결제 결과 미확정 `SETTLEMENT_READ` — 콘솔 `/payments` 와 같은 권한이고, 알림이 없어 auth 수신자 조회에 쓰지 않는다.
+  반복 취소 회원 `ORDER_READ`(#224 P3-2) — 콘솔 취소 클레임 목록 권한 · 알림 수신자 권한과 같고 식에 이미 있어 식은 그대로다. `sourceId` 가 회원 아이디라
+  `ORDER_READ` 운영자에게만 보이고, 로그 · 알림 제목 · 본문 · 외부 AI 입력에는 싣지 않는다)
+  URL 단계는 종류별 조회 권한 중 하나를 요구하고(괄호 안 `or` 라 정적 식 규칙의 머리 `OPERATOR` 가 필요조건),
+  `AssistantFindingQueryProcessor` 가 토큰 역할의 `AdminPermission.grantedTo(role)` 로 보이는 종류를 다시 거른다(작업 목록이 종류별 READ 권한을 거르는 모양과 같다).
+  권한 밖 · 모르는 · (OPEN 에서) 꺼진 종류는 숨기고, 거른 뒤 볼 종류가 없으면 403 이 아니라 빈 목록이다. 종류별 조회 권한은 `AssistantFindingTypePolicy` 의 switch 가
+  컴파일로 요구하고, 컨트롤러 식이 그 전체를 `or` 로 담는지 `AssistantFindingAdminControllerTest` 가 대조한다.
+  **종류의 조회 권한은 그 `linkPath` 화면의 권한을 포함해야 한다** — 출고 지연 → 주문 상세(`/orders/{id}`)는 `ORDER_READ` 도 필요하다(지금 `FULFILLMENT_READ` 를 가진
+  역할은 모두 `ORDER_READ` 도 가진다). 포함하지 않는 종류를 더하면 목록에는 보이는데 링크가 403 이 되므로 조회 권한이나 링크를 맞춘다.
 - **캠페인 수신 대상 미리보기는 `CS_READ`** — 회원 아이디별 마케팅 동의 여부만 보이고(회원 목록과 같은 노출 수준) 저장 · 발송하지 않는다.
   응답 차이(없는 아이디가 섞이면 503 `CAMPAIGN_001`)로 아이디 존재 여부를 알 수 있고 운영자 아이디도 거르지 않는다 — 동의 여부만 보이고 호출은 감사에 남아 받아들인다.
   발송 · 예약 API 를 만들 때 권한을 따로 정한다.
@@ -391,7 +402,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
   업로드는 PNG 본문을 크기 제한과 함께 읽고 비공개 스토리지에 저장한다. [스토어 브랜드 이미지 가이드](store-brand-assets-guide.md)
 - 이 세 서비스에 `MultipartFile` 핸들러는 없다(`spring.servlet.multipart.*` 설정도 없음 — Boot 기본 한도).
 - 핸들러 전체 표는 `DeliveryAdminAuthorizationMappingTest` · `OperationsAdminAuthorizationMappingTest` · `SupportAdminAuthorizationMappingTest` 가,
-  역할별 200 · 403 은 각 `*AdminControllerTest`(송장 · 배송비 정책 · 작업 · 결과 다운로드 · 법적 문서 · 상점 정보 · 알림 · 온보딩 · 캠페인 · 지식) 슬라이스가 고정한다.
+  역할별 200 · 403 은 각 `*AdminControllerTest`(송장 · 배송비 정책 · 작업 · 결과 다운로드 · 법적 문서 · 상점 정보 · 알림 · 온보딩 · 캠페인 · 지식 · 운영 비서 탐지 결과) 슬라이스가 고정한다.
 
 **메서드 식은 `AdminAuthority` 상수로 쓴다.** `com.commercefoundry.security.principal.AdminAuthority`에 기능별 상수 22개
 (`ORDER_MANAGE = "hasAuthority('ADMIN_ORDER_MANAGE')"` 등, `AdminPermission`과 1:1)와 운영자 본인 API용 `OPERATOR`
