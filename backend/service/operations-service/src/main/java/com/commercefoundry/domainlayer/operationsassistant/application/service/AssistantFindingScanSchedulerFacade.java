@@ -1,0 +1,165 @@
+package com.commercefoundry.domainlayer.operationsassistant.application.service;
+
+import com.commercefoundry.domainlayer.fulfillmentevidence.application.service.processor.FulfillmentEvidenceComparisonProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorNotificationRecipientProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationPushProcessor;
+import com.commercefoundry.domainlayer.notification.domain.model.Notification;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
+import com.commercefoundry.security.principal.AdminPermission;
+import java.time.Instant;
+import java.util.List;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 운영 비서 업무 할 일 탐지 스캔 한 번 (#224 P1-3): 락 → 수신자 → 원천 순회 → 저장(15초 트랜잭션) → 커밋 뒤 SSE 전달.
+ *
+ * <p>원격 호출(auth 수신자 · order 원천)은 모두 DB 트랜잭션 밖이다. 저장 트랜잭션 하나에서 탐지 결과 반영 · 수신자별 알림 저장 · 알림 표시를 함께 커밋하거나
+ * 함께 롤백하고, 커밋된 뒤에만 전달한다. 실패 처리:
+ * <ul>
+ *   <li>수신자 조회 실패 · 수신자 0명 — 탐지 결과는 저장하되 알림을 저장 · 표시하지 않는다({@code alerted_stage} null 유지 → 다음 주기에 다시 알린다).</li>
+ *   <li>원천 실패 — 탐지 결과를 건드리지 않고 스캔 행에 사유({@code SOURCE_UNAVAILABLE})만 남긴다.</li>
+ *   <li>스캔 행 NOWAIT 잠금 실패 — 다른 저장이 진행 중이다. 그 트랜잭션은 이미 중단됐으므로 롤백된 뒤 트랜잭션 밖에서 조용히 건너뛰고 다음 주기를 기다린다.</li>
+ * </ul>
+ * 다른 컨텍스트의 예외 타입을 이 Facade 가 알지 못하므로(H8) 원격 실패는 고정 사유로 묶는다. 로그에는 종류 · 건수 · 고정 사유만 남긴다(주문 아이디 · 예외 원문 없음).
+ */
+@Slf4j
+@Service
+public class AssistantFindingScanSchedulerFacade implements AssistantFindingScanSchedulerUseCase {
+
+    /**
+     * 저장 트랜잭션 시간 상한(초). 한 스캔은 원천 최대 1,000건(기본 500건) · 수신자 최대 1,000명이라 JDBC 배치 없이 한 건씩 보내도
+     * 결과 INSERT · 알림 INSERT · 알림 표시 UPDATE 합쳐 약 3,000문장 이내다(operations-assistant.md "저장 트랜잭션 시간 상한").
+     */
+    static final int WRITE_TIMEOUT_SECONDS = 15;
+
+    private final AssistantFindingScanProcessor scans;
+    private final OverdueFulfillmentFindingProcessor overdue;
+    private final AssistantFindingStateProcessor states;
+    private final FulfillmentEvidenceComparisonProcessor fulfillmentEvidence;
+    private final OperatorNotificationRecipientProcessor recipients;
+    private final OperatorSummaryNotificationProcessor summaries;
+    private final OperatorSummaryNotificationPushProcessor push;
+    private final TransactionTemplate write;
+
+    public AssistantFindingScanSchedulerFacade(
+        AssistantFindingScanProcessor scans, OverdueFulfillmentFindingProcessor overdue, AssistantFindingStateProcessor states,
+        FulfillmentEvidenceComparisonProcessor fulfillmentEvidence, OperatorNotificationRecipientProcessor recipients,
+        OperatorSummaryNotificationProcessor summaries, OperatorSummaryNotificationPushProcessor push, PlatformTransactionManager transactions
+    ) {
+        this.scans = scans;
+        this.overdue = overdue;
+        this.states = states;
+        this.fulfillmentEvidence = fulfillmentEvidence;
+        this.recipients = recipients;
+        this.summaries = summaries;
+        this.push = push;
+        this.write = new TransactionTemplate(transactions);
+        this.write.setTimeout(WRITE_TIMEOUT_SECONDS);
+    }
+
+    /**
+     * 원격 I/O 가 섞여 Facade 에는 트랜잭션을 걸지 않는다 — 호출자 트랜잭션이 있어도 중단(NOT_SUPPORTED)해 HTTP 동안 커넥션을 쥐지 않고,
+     * 저장은 시간 상한이 있는 짧은 트랜잭션으로 좁힌다.
+     */
+    @Override
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public void scan() {
+        if (!overdue.enabled()) {
+            return;
+        }
+        try {
+            scans.runLocked(this::scanOverdueFulfillment);
+        } catch (RuntimeException ignored) {
+            log.warn("assistant_finding_scan_failed reason=lock");
+        }
+    }
+
+    private void scanOverdueFulfillment() {
+        var type = AssistantFindingType.OVERDUE_FULFILLMENT;
+        // 1) 수신자 — auth 원격 조회. 실패해도 탐지 결과는 저장하고 알림만 다음 주기로 미룬다. fanOut 에는 이 목록만 넘긴다.
+        List<Long> operators;
+        try {
+            operators = recipients.findRecipients(AdminPermission.FULFILLMENT_READ);
+        } catch (RuntimeException ignored) {
+            log.warn("assistant_finding_recipient_failed type={} reason=recipient", type);
+            operators = null;
+        }
+        var fulfillmentOperators = operators;
+
+        // 2) 원천 순회 — order 원격 조회. 실패하면 탐지 결과를 그대로 두고 스캔 행에 사유만 남긴다.
+        var walk = overdue.startWalk();
+        try {
+            boolean more;
+            do {
+                var page = fulfillmentEvidence.readOverdueCandidates(walk.nextFrom(), walk.nextCutoff(), walk.pageSize());
+                more = overdue.accept(walk, page);
+            } while (more);
+        } catch (RuntimeException ignored) {
+            log.warn("assistant_finding_scan_failed type={} reason=source pages={}", type, walk.pages());
+            recordSourceFailure(type, walk.observedAt());
+            return;
+        }
+        var observation = walk.observation();
+
+        // 3) 상태 반영 → (대기 알림이 있고 수신자 ≥ 1 일 때만) 수신자별 알림 저장 → 알림 표시. 한 트랜잭션, 15초 상한.
+        List<Notification> saved;
+        try {
+            saved = write.execute(status -> {
+                var result = states.record(observation);
+                var alert = overdue.alert(result).orElse(null);
+                if (alert == null) {
+                    return List.<Notification>of();
+                }
+                if (fulfillmentOperators == null || fulfillmentOperators.isEmpty()) {
+                    // 표시하지 않는다 — alerted_stage 가 null 로 남아 수신자를 읽은 다음 주기에 알린다.
+                    log.warn("assistant_finding_alert_deferred type={} reason={} pending={}", type,
+                        fulfillmentOperators == null ? "recipient" : "no_recipient", alert.alerted().size());
+                    return List.<Notification>of();
+                }
+                var notifications = summaries.fanOut(fulfillmentOperators, alert.kind(), alert.severity(), alert.title(), alert.linkPath(),
+                    alert.sourceType());
+                states.markAlerted(type, alert.alerted());
+                return notifications;
+            });
+        } catch (PessimisticLockingFailureException busy) {
+            log.info("assistant_finding_scan_skipped type={} reason=scan_busy", type);
+            return;
+        } catch (RuntimeException ignored) {
+            log.warn("assistant_finding_scan_failed type={} reason=storage", type);
+            return;
+        }
+        log.info("assistant_finding_scan_recorded type={} complete={} seen={} alerts={}", type, observation.complete(), observation.items().size(),
+            saved == null ? 0 : saved.size());
+
+        // 4) 커밋 뒤 전달. 최선 전달이며 실패해도 저장을 되돌리지 않는다 — 운영자는 알림 목록 조회로 따라잡는다.
+        if (saved == null || saved.isEmpty()) {
+            return;
+        }
+        try {
+            push.push(saved);
+        } catch (RuntimeException ignored) {
+            log.warn("assistant_finding_push_failed type={} reason=postcommit", type);
+        }
+    }
+
+    private void recordSourceFailure(AssistantFindingType type, Instant observedAt) {
+        try {
+            write.executeWithoutResult(status -> states.recordSourceFailure(type, observedAt, OverdueFulfillmentFindingProcessor.SOURCE_UNAVAILABLE));
+        } catch (PessimisticLockingFailureException busy) {
+            log.info("assistant_finding_scan_skipped type={} reason=scan_busy", type);
+        } catch (RuntimeException ignored) {
+            log.warn("assistant_finding_scan_failed type={} reason=storage", type);
+        }
+    }
+}

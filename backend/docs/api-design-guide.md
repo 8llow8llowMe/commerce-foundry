@@ -319,6 +319,11 @@ C2를 활성화하기 전에 대표 규모의 PostgreSQL 실행 계획·최대 �
 바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_069`를 구분한다.
 DB 조회·트랜잭션 실패는 503 `ORDER_070`이며 정상 빈 결과는 200의 `candidates: []`다.
 
+호출자는 operations 운영 비서 미출고 탐지(#224 P1-3, `operations-assistant.md` "업무 할 일 탐지 실행")다. 기본 OFF 게이트를 켜면 10분마다 창
+`[지금 − 48시간 − 31일, 지금 − 48시간)` 을 `limit=50` 으로 최대 10번 부른다(`fulfillmentOrderSourceClient`, 연결 2초 · 응답 3초, 서킷 `fulfillment-evidence-order`).
+다음 쪽은 직전 쪽의 마지막 `approvedAt` 부터 다시 읽고(겹친 주문은 아이디로 거른다), 잘린 쪽 전체가 한 승인 시각이면 `[t, t + 1µs)` 로 그 시각의 묶음만 확인한 뒤
+`t + 1µs` 부터 잇는다. 배송 원천은 부르지 않는다. 실패 · 계약 위반이면 그 스캔은 탐지 결과를 바꾸지 않고, `missingApprovalEvidence=true` 는 알림 · 해소 판정을 막지 않고 경고 로그로만 남긴다.
+
 ### 1-5e. 회원 범위 주문·클레임 상태 관측 (order-service, #884 BE-2)
 
 `GET /internal/v1/members/{memberId}/order-observation`은 읽기 전용이며 `SERVICE_auth-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`).

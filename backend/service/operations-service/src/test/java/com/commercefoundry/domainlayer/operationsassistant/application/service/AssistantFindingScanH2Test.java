@@ -1,0 +1,483 @@
+package com.commercefoundry.domainlayer.operationsassistant.application.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.commercefoundry.domainlayer.fulfillmentevidence.application.command.FulfillmentEvidenceQuery;
+import com.commercefoundry.domainlayer.fulfillmentevidence.application.exception.FulfillmentEvidenceSourceException;
+import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.FulfillmentOrderSourcePort;
+import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.FulfillmentShipmentSourcePort;
+import com.commercefoundry.domainlayer.fulfillmentevidence.application.service.processor.FulfillmentEvidenceComparisonProcessor;
+import com.commercefoundry.domainlayer.notification.adapter.out.persistence.NotificationBatchInsertAdapter;
+import com.commercefoundry.domainlayer.notification.adapter.out.persistence.NotificationRepositoryAdapter;
+import com.commercefoundry.domainlayer.notification.adapter.out.persistence.entity.NotificationEntity;
+import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.NotificationRepository;
+import com.commercefoundry.domainlayer.notification.application.exception.NotificationErrorCode;
+import com.commercefoundry.domainlayer.notification.application.exception.NotificationException;
+import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRepositoryPort;
+import com.commercefoundry.domainlayer.notification.application.port.out.OperatorNotificationRecipientQueryPort;
+import com.commercefoundry.domainlayer.notification.application.port.out.OperatorSummaryNotificationPushPort;
+import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorNotificationRecipientProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationPushProcessor;
+import com.commercefoundry.domainlayer.notification.domain.model.Notification;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.AssistantFindingRepositoryAdapter;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.entity.AssistantFindingEntity;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingRepository;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingScanRepository;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.global.properties.AssistantFindingProperties;
+import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.security.principal.AdminPermission;
+import jakarta.persistence.EntityManagerFactory;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.LongStream;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration;
+import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
+import org.springframework.boot.jdbc.autoconfigure.JdbcTemplateAutoConfiguration;
+import org.springframework.boot.persistence.autoconfigure.EntityScan;
+import org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
+import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.orm.jpa.SharedEntityManagerCreator;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 미출고 탐지 스캔 한 번의 실제 저장 결과 (#224 P1-3). 저장 경계(Processor → Adapter → Entity · H2)와 notification 저장 · 읽음은 실물이고,
+ * 원격 원천(order) · 수신자(auth) · 락 · SSE 전달만 합성이다. 새 Spring Boot 컨텍스트 조합을 늘리지 않게 JPA 조각만 올리고 클래스 끝에서 닫는다.
+ */
+@SpringJUnitConfig(AssistantFindingScanH2Test.Config.class)
+@TestPropertySource(properties = {
+    "spring.datasource.url=jdbc:h2:mem:assistant-finding-scan;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;INIT=CREATE SCHEMA IF NOT EXISTS operations",
+    "spring.datasource.username=sa", "spring.datasource.password=", "spring.jpa.hibernate.ddl-auto=create-drop",
+    "spring.jpa.properties.hibernate.default_schema=operations", "spring.data.jpa.repositories.enabled=false"
+})
+@Execution(ExecutionMode.SAME_THREAD)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+class AssistantFindingScanH2Test {
+
+    static final Instant NOW = Instant.parse("2026-12-17T03:00:00Z");
+    /** 원천 아이디는 JS 안전 정수를 넘는 값으로 둔다 — 알림 제목 · 링크에 새지 않았는지 문자열로 찾는다. */
+    static final long ORDER = 9_007_199_254_740_993L;
+    static final long ADMIN = 101L;
+    static final long STAFF = 102L;
+    static final long MANAGER = 103L;
+
+    @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactionManager;
+    @Autowired AssistantFindingScanSchedulerUseCase scan;
+    @Autowired AssistantFindingScanProcessor scans;
+    @Autowired AssistantFindingStateProcessor states;
+    @Autowired FulfillmentEvidenceComparisonProcessor evidence;
+    @Autowired OperatorNotificationRecipientProcessor recipientProcessor;
+    @Autowired OperatorSummaryNotificationProcessor summaries;
+    @Autowired OperatorSummaryNotificationPushProcessor pushProcessor;
+    @Autowired NotificationRepositoryPort notifications;
+    @Autowired SampleClock clock;
+    @Autowired FakeOrders orders;
+    @Autowired FakeRecipients recipients;
+    @Autowired CapturingPush push;
+
+    @BeforeEach
+    void reset() {
+        jdbc.update("delete from operations.assistant_finding");
+        jdbc.update("delete from operations.assistant_finding_scan");
+        jdbc.update("delete from operations.notification");
+        clock.now = NOW;
+        orders.reset();
+        recipients.reset(List.of(ADMIN, STAFF, MANAGER));
+        push.batches.clear();
+    }
+
+    @Test
+    void anOrderUnshippedFor49HoursOpensOneFindingAndAlertsEveryFulfillmentReader() {
+        orders.put(ORDER, NOW.minus(Duration.ofHours(49)));
+
+        scan.scan();
+
+        assertThat(recipients.asked).containsExactly(AdminPermission.FULFILLMENT_READ);
+        var finding = onlyFinding();
+        assertThat(finding.get("status")).isEqualTo("OPEN");
+        assertThat(((Number) finding.get("source_id")).longValue()).isEqualTo(ORDER);
+        assertThat(((Number) finding.get("alerted_stage")).intValue()).isEqualTo(1);
+        var rows = notificationRows();
+        assertThat(rows).extracting(row -> ((Number) row.get("recipient_member_id")).longValue()).containsExactly(ADMIN, STAFF, MANAGER);
+        assertThat(rows).allSatisfy(row -> {
+            assertThat(row.get("kind")).isEqualTo("ANOMALY");
+            assertThat(row.get("severity")).isEqualTo("WARNING");
+            assertThat(row.get("title")).isEqualTo("결제 후 48시간이 지나도록 출고되지 않은 주문 1건을 새로 확인했습니다. 상품 준비중 주문을 확인해 주세요.");
+            assertThat(row.get("link_path")).isEqualTo("/admin/orders?status=PREPARING");
+            assertThat(row.get("source_type")).isEqualTo("ASSISTANT_OVERDUE_FULFILLMENT");
+            assertThat((String) row.get("title") + row.get("link_path")).doesNotContain(Long.toString(ORDER));
+            assertThat(((Number) row.get("source_id")).longValue()).isNotEqualTo(ORDER);
+            assertThat(row.get("read_at")).isNull();
+        });
+        // 커밋 뒤 한 번에 전달한다 — 저장된 수신자별 알림 그대로.
+        assertThat(push.batches).singleElement().satisfies(batch ->
+            assertThat(batch).extracting(Notification::recipientMemberId).containsExactly(ADMIN, STAFF, MANAGER));
+        var scanRow = scanRow();
+        assertThat(scanRow.get("incomplete_reason")).isNull();
+        assertThat(scanRow.get("last_alert_at")).isNotNull();
+    }
+
+    @Test
+    void aRerunSendsNothingNewAndEachOperatorReadsIndependently() {
+        orders.put(ORDER, NOW.minus(Duration.ofHours(49)));
+        scan.scan();
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+
+        scan.scan();
+
+        assertThat(notificationRows()).hasSize(3);
+        assertThat(push.batches).hasSize(1);
+        assertThat(((Number) onlyFinding().get("observed_count")).intValue()).isEqualTo(2);
+
+        var adminNotification = notificationRows().stream().filter(row -> ((Number) row.get("recipient_member_id")).longValue() == ADMIN)
+            .map(row -> ((Number) row.get("id")).longValue()).findFirst().orElseThrow();
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> notifications.markReadIfUnread(adminNotification, ADMIN, clock.now));
+        assertThat(notifications.countUnread(ADMIN)).isZero();
+        assertThat(notifications.countUnread(STAFF)).isEqualTo(1);
+        assertThat(notifications.countUnread(MANAGER)).isEqualTo(1);
+    }
+
+    @Test
+    void aShippedOrderMissingFromACompleteScanIsResolvedWithoutAnotherAlert() {
+        orders.put(ORDER, NOW.minus(Duration.ofHours(49)));
+        scan.scan();
+        orders.remove(ORDER);
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+
+        scan.scan();
+
+        assertThat(onlyFinding().get("status")).isEqualTo("RESOLVED");
+        assertThat(onlyFinding().get("resolved_at")).isNotNull();
+        assertThat(notificationRows()).hasSize(3);
+        assertThat(scanRow().get("incomplete_reason")).isNull();
+    }
+
+    @Test
+    void pageSizeOneWalksEveryOrderAndCountsThemInOneSummary() {
+        orders.put(ORDER, NOW.minus(Duration.ofHours(70)));
+        orders.put(ORDER + 1, NOW.minus(Duration.ofHours(60)));
+        orders.put(ORDER + 2, NOW.minus(Duration.ofHours(50)));
+
+        facade(new AssistantFindingProperties.OverdueFulfillment(true, null, null, 1, 20, null)).scan();
+
+        assertThat(findingStatuses()).containsExactly(Map.entry(ORDER, "OPEN"), Map.entry(ORDER + 1, "OPEN"), Map.entry(ORDER + 2, "OPEN"));
+        assertThat(orders.requests).allSatisfy(request -> assertThat(request.limit()).isEqualTo(1));
+        assertThat(orders.requests).hasSize(5);
+        assertThat(scanRow().get("incomplete_reason")).isNull();
+        assertThat(notificationRows()).hasSize(3).allSatisfy(row -> assertThat((String) row.get("title")).contains("주문 3건을"));
+    }
+
+    @Test
+    void anAuthFailureKeepsTheFindingUnalertedAndTheNextCycleAlerts() {
+        orders.put(ORDER, NOW.minus(Duration.ofHours(49)));
+        recipients.failing = true;
+
+        scan.scan();
+
+        assertThat(onlyFinding().get("status")).isEqualTo("OPEN");
+        assertThat(onlyFinding().get("alerted_stage")).isNull();
+        assertThat(notificationRows()).isEmpty();
+        assertThat(push.batches).isEmpty();
+        assertThat(scanRow().get("last_alert_at")).isNull();
+
+        recipients.failing = false;
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+        scan.scan();
+
+        assertThat(((Number) onlyFinding().get("alerted_stage")).intValue()).isEqualTo(1);
+        assertThat(notificationRows()).hasSize(3);
+        assertThat(push.batches).hasSize(1);
+    }
+
+    @Test
+    void noFulfillmentReaderKeepsTheFindingUnalertedUntilOneExists() {
+        orders.put(ORDER, NOW.minus(Duration.ofHours(49)));
+        recipients.reset(List.of());
+
+        scan.scan();
+
+        assertThat(onlyFinding().get("alerted_stage")).isNull();
+        assertThat(notificationRows()).isEmpty();
+
+        recipients.reset(List.of(STAFF));
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+        scan.scan();
+
+        assertThat(notificationRows()).extracting(row -> ((Number) row.get("recipient_member_id")).longValue()).containsExactly(STAFF);
+    }
+
+    @Test
+    void anOrderSourceFailureChangesNoFindingAndOnlyRecordsTheScanReason() {
+        orders.put(ORDER, NOW.minus(Duration.ofHours(49)));
+        scan.scan();
+        var before = onlyFinding();
+        orders.failing = true;
+        orders.remove(ORDER);
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+
+        scan.scan();
+
+        assertThat(onlyFinding()).isEqualTo(before);
+        assertThat(notificationRows()).hasSize(3);
+        var scanRow = scanRow();
+        assertThat(scanRow.get("incomplete_reason")).isEqualTo("SOURCE_UNAVAILABLE");
+        assertThat(scanRow.get("last_scan_at")).isNotEqualTo(scanRow.get("last_complete_scan_at"));
+    }
+
+    @Test
+    void missingApprovalEvidenceNeitherBlocksAlertsNorResolution() {
+        orders.put(ORDER, NOW.minus(Duration.ofHours(49)));
+        orders.missingApprovalEvidence = true;
+
+        scan.scan();
+
+        assertThat(notificationRows()).hasSize(3);
+        var scanRow = scanRow();
+        assertThat(scanRow.get("incomplete_reason")).isNull();
+        assertThat(scanRow.get("last_complete_scan_at")).isEqualTo(scanRow.get("last_scan_at"));
+    }
+
+    /**
+     * 저장 트랜잭션 시간 상한(15초) 근거: 설정 상한(쪽 50 × 20쪽 = 1,000건, 기본은 500건)과 수신자 상한 1,000명으로 첫 스캔을 돌린다.
+     * 쪽마다 앞 쪽 마지막 행 하나가 겹쳐 실제로 연 결과는 50 + 49 × 19 = 981건이다. JDBC 배치 없이 한 건씩 나가도 한 트랜잭션 안에 커밋된다.
+     */
+    @Test
+    void theLargestAllowedScanFitsInTheWriteTransaction() {
+        LongStream.range(0, 1_000).forEach(index -> orders.put(ORDER + index, NOW.minus(Duration.ofHours(49)).minusSeconds(index)));
+        recipients.reset(LongStream.rangeClosed(1, 1_000).boxed().toList());
+        var started = System.nanoTime();
+
+        facade(new AssistantFindingProperties.OverdueFulfillment(true, null, null, 50, 20, null)).scan();
+
+        var elapsed = Duration.ofNanos(System.nanoTime() - started);
+        assertThat(jdbc.queryForObject("select count(*) from operations.assistant_finding where alerted_stage = 1", Long.class)).isEqualTo(981L);
+        assertThat(jdbc.queryForObject("select count(*) from operations.notification", Long.class)).isEqualTo(1_000L);
+        assertThat(scanRow().get("incomplete_reason")).isEqualTo("MAX_PAGES");
+        assertThat(push.batches).singleElement().satisfies(batch -> assertThat(batch).hasSize(1_000));
+        assertThat(elapsed).isLessThan(Duration.ofSeconds(AssistantFindingScanSchedulerFacade.WRITE_TIMEOUT_SECONDS));
+    }
+
+    /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. */
+    private AssistantFindingScanSchedulerUseCase facade(AssistantFindingProperties.OverdueFulfillment settings) {
+        var overdue = new OverdueFulfillmentFindingProcessor(new AssistantFindingProperties(null, settings), clock);
+        return new AssistantFindingScanSchedulerFacade(scans, overdue, states, evidence, recipientProcessor, summaries, pushProcessor, transactionManager);
+    }
+
+    private Map<String, Object> onlyFinding() {
+        var rows = jdbc.queryForList("select * from operations.assistant_finding");
+        assertThat(rows).hasSize(1);
+        return rows.getFirst();
+    }
+
+    private Map<Long, String> findingStatuses() {
+        var result = new TreeMap<Long, String>();
+        jdbc.queryForList("select source_id, status from operations.assistant_finding").forEach(row ->
+            result.put(((Number) row.get("source_id")).longValue(), (String) row.get("status")));
+        return result;
+    }
+
+    private List<Map<String, Object>> notificationRows() {
+        return jdbc.queryForList("select * from operations.notification order by recipient_member_id");
+    }
+
+    private Map<String, Object> scanRow() {
+        return jdbc.queryForMap("select * from operations.assistant_finding_scan where type = 'OVERDUE_FULFILLMENT'");
+    }
+
+    @ImportAutoConfiguration({DataSourceAutoConfiguration.class, HibernateJpaAutoConfiguration.class,
+        JdbcTemplateAutoConfiguration.class, TransactionAutoConfiguration.class})
+    @EnableJpaAuditing
+    // 앱과 같은 클래스 프록시 — FulfillmentEvidenceComparisonProcessor 는 UseCase 를 구현해 JDK 프록시면 Processor 타입으로 주입되지 않는다
+    @EnableTransactionManagement(proxyTargetClass = true)
+    @EntityScan(basePackageClasses = {AssistantFindingEntity.class, NotificationEntity.class})
+    @Import({AssistantFindingRepositoryAdapter.class, AssistantFindingStateProcessor.class, AssistantFindingScanProcessor.class,
+        OverdueFulfillmentFindingProcessor.class, AssistantFindingScanSchedulerFacade.class, FulfillmentEvidenceComparisonProcessor.class,
+        OperatorNotificationRecipientProcessor.class, OperatorSummaryNotificationProcessor.class, OperatorSummaryNotificationPushProcessor.class,
+        NotificationBatchInsertAdapter.class, NotificationRepositoryAdapter.class})
+    static class Config {
+
+        @Bean
+        AssistantFindingRepository assistantFindings(EntityManagerFactory factory) {
+            return repositories(factory).getRepository(AssistantFindingRepository.class);
+        }
+
+        @Bean
+        AssistantFindingScanRepository assistantFindingScans(EntityManagerFactory factory) {
+            return repositories(factory).getRepository(AssistantFindingScanRepository.class);
+        }
+
+        @Bean
+        NotificationRepository notificationRepository(EntityManagerFactory factory) {
+            return repositories(factory).getRepository(NotificationRepository.class);
+        }
+
+        @Bean
+        SnowflakeIdGenerator assistantFindingScanIds() {
+            return new SnowflakeIdGenerator(3, 12);
+        }
+
+        @Bean
+        SampleClock assistantFindingScanClock() {
+            return new SampleClock();
+        }
+
+        @Bean
+        AssistantFindingProperties assistantFindingProperties() {
+            return new AssistantFindingProperties(null, new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null));
+        }
+
+        @Bean
+        AssistantFindingScanLockPort assistantFindingScanLock() {
+            return Runnable::run;
+        }
+
+        @Bean
+        FakeOrders fakeOrders() {
+            return new FakeOrders();
+        }
+
+        @Bean
+        FulfillmentShipmentSourcePort unusedShipments() {
+            return orderIds -> {
+                throw new AssertionError("미출고 스캔은 배송 원천을 부르지 않는다");
+            };
+        }
+
+        @Bean
+        FakeRecipients fakeRecipients() {
+            return new FakeRecipients();
+        }
+
+        @Bean
+        CapturingPush capturingPush() {
+            return new CapturingPush();
+        }
+
+        private static JpaRepositoryFactory repositories(EntityManagerFactory factory) {
+            return new JpaRepositoryFactory(SharedEntityManagerCreator.createSharedEntityManager(factory));
+        }
+    }
+
+    /** order {@code overdue-fulfillment-candidates} 계약 흉내: {@code [from, cutoff)} 안을 승인 시각 · 아이디 오름차순으로 limit 개, 더 있으면 잘림. */
+    static final class FakeOrders implements FulfillmentOrderSourcePort {
+
+        private final Map<Long, Instant> approvals = new TreeMap<>();
+        final List<FulfillmentEvidenceQuery> requests = new CopyOnWriteArrayList<>();
+        volatile boolean failing;
+        volatile boolean missingApprovalEvidence;
+
+        void reset() {
+            approvals.clear();
+            requests.clear();
+            failing = false;
+            missingApprovalEvidence = false;
+        }
+
+        void put(long orderId, Instant approvedAt) {
+            approvals.put(orderId, approvedAt);
+        }
+
+        void remove(long orderId) {
+            approvals.remove(orderId);
+        }
+
+        @Override
+        public OrderCandidateQueryResult readCandidates(FulfillmentEvidenceQuery query) {
+            requests.add(query);
+            if (failing) {
+                throw new FulfillmentEvidenceSourceException(FulfillmentEvidenceSourceException.Source.ORDER, FulfillmentEvidenceSourceException.Reason.UNAVAILABLE);
+            }
+            var matching = new ArrayList<Map.Entry<Long, Instant>>();
+            approvals.entrySet().stream()
+                .filter(entry -> !entry.getValue().isBefore(query.fromInclusive()) && entry.getValue().isBefore(query.cutoffExclusive()))
+                .sorted(Map.Entry.<Long, Instant>comparingByValue().thenComparing(Map.Entry.comparingByKey(Comparator.naturalOrder())))
+                .forEach(matching::add);
+            var page = matching.subList(0, Math.min(query.limit(), matching.size())).stream()
+                .map(entry -> new OrderCandidate(Long.toString(entry.getKey()), entry.getValue()))
+                .toList();
+            return new OrderCandidateQueryResult(page, matching.size() > page.size(), missingApprovalEvidence);
+        }
+    }
+
+    static final class FakeRecipients implements OperatorNotificationRecipientQueryPort {
+
+        final List<AdminPermission> asked = new CopyOnWriteArrayList<>();
+        volatile List<Long> operators = List.of();
+        volatile boolean failing;
+
+        void reset(List<Long> operators) {
+            this.operators = operators;
+            asked.clear();
+            failing = false;
+        }
+
+        @Override
+        public List<Long> findActiveOperatorIds(AdminPermission authority) {
+            asked.add(authority);
+            if (failing) {
+                throw new NotificationException(NotificationErrorCode.RECIPIENTS_UNAVAILABLE);
+            }
+            return operators;
+        }
+    }
+
+    static final class CapturingPush implements OperatorSummaryNotificationPushPort {
+
+        final List<List<Notification>> batches = new CopyOnWriteArrayList<>();
+
+        @Override
+        public void enqueue(List<Notification> notifications) {
+            batches.add(List.copyOf(notifications));
+        }
+    }
+
+    static final class SampleClock extends Clock {
+
+        volatile Instant now = NOW;
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return Clock.fixed(now, zone);
+        }
+
+        @Override
+        public Instant instant() {
+            return now;
+        }
+    }
+}

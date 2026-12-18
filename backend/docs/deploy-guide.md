@@ -1010,8 +1010,25 @@ operations 서비스 토큰 허용)를 배포한다 — 없으면 주기마다 4
 `operations.assistant_finding_scan`(PK `type`, CHECK `ck_assistant_finding_scan_state` 1개 — 완전 스캔이면 `last_complete_scan_at is not null` 까지 본다)의
 `create table` · 인덱스 · 주석만 만든다 — 기존 테이블 · 행은 건드리지 않는다. 정본은
 `AssistantFindingEntity` · `AssistantFindingScanEntity` 와 스냅숏 `ddl/operations-schema.sql` 이다. `type` 열에는 CHECK 가 없어 탐지 종류를 더해도 DDL 이 필요 없다.
-P1-2 에는 두 테이블을 쓰는 실행 경로가 없다(탐지 스캔 연결은 P1-3) — 기능 플래그 · 새 Vault 비밀 · FE 계약 변경은 없다. 롤백은 이전 이미지이며 테이블은 남겨도 무해하다.
+P1-2 에는 두 테이블을 쓰는 실행 경로가 없다(탐지 스캔 연결은 P1-3, 아래 절 — 플래그 기본 OFF) — 새 Vault 비밀 · FE 계약 변경은 없다. 롤백은 이전 이미지이며 테이블은 남겨도 무해하다.
 P1-3 이 쓰는 auth `GET /internal/v1/operator-notification-recipients` 는 auth 배포가 먼저다. 규칙은 [operations-assistant.md](operations-assistant.md) "탐지 결과 저장".
+
+### 운영 비서 미출고 탐지 활성화 (#224 P1-3)
+
+새 DDL 은 없다(P1-2 두 테이블과 기존 `operations.notification` · `operations.shedlock` 을 쓴다). 게이트 두 개가 모두 기본 OFF 라 배포만으로는 아무것도 돌지 않는다 —
+`OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED`(스케줄러 · 전용 스레드 등록)와 `OPERATIONS_ASSISTANT_OVERDUE_FULFILLMENT_ENABLED`(미출고 탐지). 비밀이 아니다.
+
+순서: ① auth 운영자 권한별 수신자 API(`GET /internal/v1/operator-notification-recipients`, #1762)를 모든 auth 인스턴스에 배포 →
+② 위 절의 P1-2 운영 DDL(`assistant_finding` · `assistant_finding_scan`) 적용 → ③ 새 operations 를 모든 인스턴스에 배포(게이트 OFF 그대로) →
+④ **운영자가** operations 프로세스에 두 값을 `true` 로 주입하고 재기동 → ⑤ 첫 주기(기동 2분 뒤) 로그 `assistant_finding_scan_recorded type=OVERDUE_FULFILLMENT` 와
+스캔 행(`operations.assistant_finding_scan`)의 `last_scan_at` · `incomplete_reason` 을 확인한다. 켜는 것은 운영자가 한다 — 이 PR 은 값을 바꾸지 않는다.
+order 원천(`GET /internal/v1/orders/overdue-fulfillment-candidates`)은 이미 배포돼 있어야 한다(operations 서비스 토큰 허용).
+
+①이 빠지면 수신자 조회가 실패해 탐지 결과만 쌓이고 알림은 미뤄진다(`assistant_finding_recipient_failed`) — auth 배포 뒤 다음 주기에 한 번에 알린다.
+②가 빠지면 저장 트랜잭션이 실패해(`assistant_finding_scan_failed reason=storage`) 아무것도 남지 않는다. 락은 기존 `operations.shedlock` 의 이름 `operations-assistant-finding-scan` 이다.
+나머지 키(`operations.assistant.findings.*` — 2m · 10m · 5m · 48h · 31d · 50 × 10 · 재알림 0s)는 application.yml 기본값을 쓰고 범위는
+[operations-assistant.md](operations-assistant.md) "업무 할 일 탐지 실행" 표를 따른다. 롤백은 게이트 OFF(스케줄러 빈이 사라진다)이며 탐지 결과 · 알림 행은 남겨도 무해하다.
+새 Vault 비밀 · FE 계약 변경은 없다(알림은 기존 `ANOMALY` 종류 · 기존 알림 API 로 보인다).
 
 ### SKU 재주문 설정 테이블 (#229 ② R1)
 

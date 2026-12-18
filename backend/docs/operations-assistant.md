@@ -109,10 +109,10 @@
 완료 알림 링크, 종료 후 동일 키, 질문 쿼터와 보관 정책은 공개 접수 전 별도 확정이 필요하다.
 배포 롤백 중에도 공용 임대 만료 처리는 기존 질문 행을 재예약할 수 있으므로, 이미 대기·실행 중인 질문과 실행 신호의 처리 순서를 함께 정해야 한다.
 
-## 탐지 결과 저장 (P1-2, 미연결)
+## 탐지 결과 저장 (P1-2)
 
-업무 할 일 탐지(첫 종류 `OVERDUE_FULFILLMENT` — 결제 승인 뒤 오래 출고되지 않은 주문)의 저장 기반이다. **아직 아무 실행 경로도 부르지 않는다** — 스캔 스케줄러 ·
-원천 조회 · 알림 발송 연결은 P1-3 이다. 기능 플래그가 없고 기존 동작은 바뀌지 않는다. 운영 DDL 은 [deploy-guide.md](deploy-guide.md) "운영 비서 탐지 결과 테이블".
+업무 할 일 탐지(첫 종류 `OVERDUE_FULFILLMENT` — 결제 승인 뒤 오래 출고되지 않은 주문)의 저장 기반이다. 부르는 쪽은 아래 "업무 할 일 탐지 실행"(P1-3)의 스캔 Facade 하나이고,
+그 게이트가 기본 OFF 라 켜기 전에는 기존 동작이 바뀌지 않는다. 운영 DDL 은 [deploy-guide.md](deploy-guide.md) "운영 비서 탐지 결과 테이블".
 
 | 테이블 | 한 행의 뜻 | 핵심 열 |
 |--------|------------|---------|
@@ -143,3 +143,64 @@ OPEN 조회(종류 · 상태, 아이디 순)는 `idx_assistant_finding_status_ty
 - 알림은 notification 컨텍스트의 수신자별 요약 알림으로 보낸다([anomaly-notifications.md](anomaly-notifications.md) "운영자 권한별 수신자 · 수신자별 요약 알림").
 - 닫힌 결과(`RESOLVED` · `EXPIRED`) 보존 정책은 아직 없다 — 행은 원천마다 하나라 다시 보이면 같은 행을 새 회차로 쓰고, 정리 작업은 후속 과제다.
   정리를 더할 때는 그 종류의 스캔 행 잠금(NOWAIT) 아래에서 지운다 — 잠금 없이 지우면 같은 원천을 다시 여는 `record` 와 엇갈린다. 스캔 행 자체는 지우지 않는다.
+
+## 업무 할 일 탐지 실행 (P1-3)
+
+미출고 주문 탐지를 정기 실행한다. **AI 를 부르지 않고**, 금액을 계산하지 않으며, 주문 상태를 바꾸지 않는다 — order 의 읽기 전용 후보 조회
+([api-design-guide.md](api-design-guide.md) §1-5d)를 읽어 위 저장 경계에 반영하고, `FULFILLMENT_READ` 운영자에게 건수만 담은 요약 알림을 남긴다.
+배포 · 활성화 순서는 [deploy-guide.md](deploy-guide.md) "운영 비서 미출고 탐지 활성화".
+
+```text
+AssistantFindingScanScheduler(@Scheduled, 전용 1스레드) → AssistantFindingScanSchedulerUseCase
+  → AssistantFindingScanSchedulerFacade (NOT_SUPPORTED)
+      ShedLock operations-assistant-finding-scan
+      ① 수신자   OperatorNotificationRecipientProcessor.findRecipients(FULFILLMENT_READ)        — auth, 트랜잭션 밖
+      ② 원천     FulfillmentEvidenceComparisonProcessor.readOverdueCandidates(from, cutoff, size) — order, 트랜잭션 밖, 쪽마다
+      ③ 저장     TransactionTemplate(15초) { record → (대기 알림 · 수신자 ≥ 1) fanOut → markAlerted }
+      ④ 전달     커밋 뒤 OperatorSummaryNotificationPushProcessor.push(저장된 알림)                  — 최선 전달
+```
+
+| 설정 (`operations.assistant.findings.*`) | 기본 | 범위 | 뜻 |
+|------------------------------------------|------|------|----|
+| `scan.enabled` | `false` (`OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED`) | | 꺼져 있으면 스케줄러 · 전용 스레드 빈을 만들지 않는다 |
+| `scan.initial-delay` · `scan.fixed-delay` | 2분 · 10분 | 1초~1일 | 기동 뒤 첫 스캔 · 스캔이 끝난 뒤 다음 스캔까지 |
+| `scan.lock-at-most` | 5분 | 1초~30분 | ShedLock 최대 보유. 넘겨 겹친 스캔은 스캔 행 NOWAIT · 관측 시각 증가가 다시 거른다 |
+| `overdue-fulfillment.enabled` | `false` (`OPERATIONS_ASSISTANT_OVERDUE_FULFILLMENT_ENABLED`) | | 미출고 탐지. 꺼져 있으면 스캔이 락도 잡지 않는다 |
+| `overdue-fulfillment.threshold` | 48시간 | 1분~30일, 분 단위 | 결제 승인 뒤 기준 시간. 제목에 "48시간" · "90분" 으로 보인다 |
+| `overdue-fulfillment.lookback` | 31일 | 1시간~31일 | 조회 창 길이(원천 계약 상한). 창보다 오래된 OPEN 은 `EXPIRED` |
+| `overdue-fulfillment.page-size` · `max-pages` | 50 · 10 | 1~50 · 1 이상, 곱 ≤ 1,000 | 쪽 크기 · 쪽 수 상한(확인 조회 포함) |
+| `overdue-fulfillment.reminder-interval` | `0s` | 0 또는 1분~30일 | 0 이면 재알림 없음. 아니면 새 대기가 없고 OPEN 이 남았을 때 마지막 알림에서 이만큼 지나면 남은 건수로 다시 알린다 |
+
+- **조회 창 · 순회** — 관측 시작(락을 잡은 뒤 원천을 읽기 전의 로컬 시각) 기준 `[관측 − 기준 − 조회 기간, 관측 − 기준)`. 원천은 승인 시각 · 주문 아이디 오름차순이고
+  커서가 포함 시작 시각뿐이라, 잘린 쪽 다음은 그 쪽 마지막 `approvedAt` 부터 다시 읽고 겹친 주문은 아이디로 거른다(`AssistantFindingSourceWalk`).
+  잘린 쪽 전체가 한 승인 시각이면 같은 쪽이 다시 오므로 `[t, t + 1µs)` 확인 조회로 그 시각의 묶음을 다 읽었는지 본다 — 다 읽었으면 `t + 1µs` 부터 잇고(쪽 크기 1 도 끝까지 간다),
+  묶음이 한 쪽보다 크면 `NO_PROGRESS` 로 멈춘다. 쪽 수 상한이면 `MAX_PAGES`. 배송 원천은 부르지 않는다.
+- **관측 완전성** — 순회가 끝까지 가면 완전 스캔이다. 잘린 관측의 사유는 스캔 행 `incomplete_reason` 에 남고 보이지 않은 결과를 해소로 보지 않는다.
+
+  | 사유 | 언제 | 탐지 결과 | 알림 |
+  |------|------|-----------|------|
+  | (없음) | 끝까지 읽음 | 본 주문 OPEN · 창 안의 안 보인 OPEN `RESOLVED` · 창보다 오래된 OPEN `EXPIRED` | 새 대기 있으면 보냄 |
+  | `MAX_PAGES` · `NO_PROGRESS` | 순회 중단 | 본 주문 OPEN, 안 보인 것은 그대로(만료는 함) | 보냄 |
+  | `SOURCE_UNAVAILABLE` | order 호출 실패 · 서킷 열림 · 응답 계약 위반 | **바꾸지 않는다**(`recordSourceFailure`) | 보내지 않음 |
+
+  원천의 `missingApprovalEvidence=true`(승인 근거 없는 출고 대기 주문이 있음, 날짜 범위와 무관)는 사유로 남기지 않는다. 그런 주문은 후보로 오지 않아 탐지 결과가 될 수 없으므로
+  본 후보로 하는 해소 판정은 그대로 맞고, 사각으로 두면 그런 주문 하나가 남는 동안 모든 결과가 `RESOLVED` 되지 않는다. 스캔마다 경고 로그
+  `assistant_finding_source_gap reason=missing_approval_evidence` 한 줄만 남긴다 — 그 주문 자체는 이 탐지가 찾지 못하는 사각이다.
+- **알림** — 종류 `ANOMALY`, 심각도는 대기 결과 중 가장 높은 것(미출고는 단계 1 · `WARNING` 하나), 출처 `ASSISTANT_OVERDUE_FULFILLMENT`(수신자마다 새 아이디 — 주문 아이디가 알림 행에 남지 않는다),
+  링크 `/admin/orders?status=PREPARING` 고정. 제목은 건수 · 기준 시간만 — "결제 후 48시간이 지나도록 출고되지 않은 주문 N건을 새로 확인했습니다. 상품 준비중 주문을 확인해 주세요."
+  (재알림은 "… N건이 아직 남아 있습니다 …", N 은 OPEN 수). 주문번호 · 고객 정보 · 금액을 넣지 않는다. 수신자는 같은 스캔에서
+  `findRecipients(FULFILLMENT_READ)` 로 받은 목록뿐이다(ADMIN · OWNER · MANAGER · STAFF 중 그 권한을 가진 활성 운영자). 운영자별 읽음은 알림 행이 따로 갖는다.
+  한 스캔의 새 대기는 수신자마다 한 건으로 묶인다 — 다시 돌려도 같은 단계는 알리지 않는다.
+- **실패 처리** — 수신자 조회 실패 · 수신자 0명이면 탐지 결과는 저장하되 알림을 저장 · 표시하지 않는다(`alerted_stage` null 유지 → 수신자를 읽은 다음 주기에 그때까지 쌓인 대기를 한 번에 알린다).
+  스캔 행 NOWAIT 잠금 실패(`55P03` → `PessimisticLockingFailureException`)는 다른 저장이 진행 중이라는 뜻이다 — 중단된 트랜잭션은 롤백된 뒤 Facade 가 **트랜잭션 밖에서** 조용히 건너뛰고
+  다음 주기를 기다린다. 그 밖의 저장 실패는 전체 롤백 · 고정 사유 로그다. 커밋 뒤 전달 실패는 저장을 되돌리지 않는다(목록 조회로 따라잡는다). Facade 는 다른 컨텍스트 예외 타입을 모르므로(H8)
+  원격 실패를 고정 사유로 묶는다. 로그는 종류 · 건수 · 고정 사유만(`assistant_finding_scan_recorded` · `…_failed reason=` · `…_skipped reason=`), 주문 아이디 · 예외 원문은 넣지 않는다.
+- **저장 트랜잭션 시간 상한** — 15초(`TransactionTemplate`). operations 에는 JDBC 배치(`hibernate.jdbc.batch_size`)가 없어 쓰기가 한 건씩 나간다. 한 스캔 원천은 설정상 최대 1,000건
+  (기본 500건 — 쪽 경계마다 한 행이 겹쳐 새로 보는 주문은 최대 50 + 49 × 9 = 491건, 상한 설정 50 × 20쪽이면 981건)이고 수신자는 최대 1,000명이라,
+  최악의 첫 스캔이 결과 INSERT ≤ 1,000 + 알림 INSERT ≤ 1,000 +
+  알림 표시 UPDATE ≤ 1,000 + 조회 · 스캔 행 몇 문장 ≈ 3,000문장이다. 같은 리전 PostgreSQL 왕복 1ms 안팎이면 3초대로 상한의 1/5 이다.
+  `AssistantFindingScanH2Test.theLargestAllowedScanFitsInTheWriteTransaction` 가 이 상한 설정(50 × 20쪽 · 1,000명)으로 한 트랜잭션 커밋을 확인한다(H2 라 시간 자체의 근거는 위 계산이다).
+  상한을 넘기면 트랜잭션이 시간 초과로 롤백되고 다음 주기에 다시 한다 — 쪽 크기 × 쪽 수 상한(1,000)은 이 계산을 지키려고 둔다.
+- 시험: `AssistantFindingSourceWalkTest`(순회 · 확인 조회 · 중단), `OverdueFulfillmentFindingProcessorTest`(제목 · 재알림), `AssistantFindingScanSchedulerFacadeTest`(트랜잭션 경계 · 잠금 실패),
+  `AssistantFindingScanH2Test`(49시간 미출고 → OPEN 1 · 수신자 수만큼 알림, 재실행 무알림, 운영자별 읽음, 해소, 쪽 크기 1, auth · order 실패, 상한),
+  `AssistantFindingScanSchedulerTest` · `OperationsServiceApplicationTests`(게이트 OFF 면 스케줄러 빈 없음), `FulfillmentEvidenceComparisonHttpTest`(원천 한 쪽 · NEVER).
