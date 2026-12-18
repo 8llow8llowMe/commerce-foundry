@@ -31,6 +31,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -152,15 +153,22 @@ class RepeatedCancellationMemberInternalControllerTest {
         verifyNoInteractions(queryPort);
     }
 
-    @Test
-    void requiresMinOrdersAndLimit() {
-        var withoutMinOrders = validRequest("1").header(HttpHeaders.AUTHORIZATION, operationsToken()).exchange();
-        assertBadRequest(withoutMinOrders, "ORDER_199");
-        assertThat(withoutMinOrders).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].field").isEqualTo("minOrders");
-        var withoutLimit = mvc.get().uri(PATH).param("fromInclusive", FROM.toString()).param("cutoffExclusive", CUTOFF.toString()).param("minOrders", "2")
-            .header(HttpHeaders.AUTHORIZATION, operationsToken()).exchange();
-        assertBadRequest(withoutLimit, "ORDER_199");
-        assertThat(withoutLimit).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].field").isEqualTo("limit");
+    @ParameterizedTest
+    @ValueSource(strings = {"fromInclusive", "cutoffExclusive", "minOrders", "limit"})
+    void requiresEveryArgumentExceptTheCursor(String missing) {
+        Map<String, String> params = new LinkedHashMap<>();
+        params.put("fromInclusive", FROM.toString());
+        params.put("cutoffExclusive", CUTOFF.toString());
+        params.put("minOrders", "2");
+        params.put("limit", "1");
+        params.remove(missing);
+        var request = mvc.get().uri(PATH);
+        params.forEach(request::param);
+
+        var result = request.header(HttpHeaders.AUTHORIZATION, operationsToken()).exchange();
+
+        assertBadRequest(result, "ORDER_199");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].field").isEqualTo(missing);
         verifyNoInteractions(queryPort);
     }
 
