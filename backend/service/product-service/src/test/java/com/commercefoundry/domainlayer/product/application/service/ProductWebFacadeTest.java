@@ -60,7 +60,11 @@ class ProductWebFacadeTest {
 
     @BeforeEach
     void setUp() {
-        facade = new ProductWebFacade(categoryProcessor, productListProcessor, productDetailProcessor, productWebPresenter);
+        // 통화 판정은 실제 Processor — 선택 통화 KRW · USD (판정 자체는 StoreCurrencyProcessorTest 가 본다)
+        var storeCurrencyProcessor = new com.commercefoundry.domainlayer.product.application.service.processor.StoreCurrencyProcessor(
+            new com.commercefoundry.global.properties.StoreProperties(null,
+                List.of(com.commercefoundry.shared.commerce.CurrencyCode.KRW, com.commercefoundry.shared.commerce.CurrencyCode.USD)));
+        facade = new ProductWebFacade(categoryProcessor, productListProcessor, productDetailProcessor, storeCurrencyProcessor, productWebPresenter);
     }
 
     @Test
@@ -132,22 +136,19 @@ class ProductWebFacadeTest {
     void detailSelectsCurrencyBeforeReadingTheProduct() {
         Product product = ProductFixtures.product(7L, 1111L);
         ProductDetailInfo detail = mock(ProductDetailInfo.class);
-        given(productDetailProcessor.selectCurrency("USD")).willReturn(java.util.Optional.of(com.commercefoundry.shared.commerce.CurrencyCode.USD));
-        given(productDetailProcessor.selectCurrency("usd"))
-            .willThrow(new com.commercefoundry.domainlayer.product.application.exception.ProductException(
-                com.commercefoundry.domainlayer.product.application.exception.ProductErrorCode.CURRENCY_UNSUPPORTED));
         given(productDetailProcessor.getVisibleProduct(7L)).willReturn(product);
         given(categoryProcessor.visiblePathOf(1111L)).willReturn(VISIBLE_PATH);
         given(productDetailProcessor.getDetail(any(), any(), any(), any())).willReturn(detail);
 
         org.assertj.core.api.Assertions.assertThatThrownBy(() -> facade.getProduct(7L, "usd"))
-            .isInstanceOf(com.commercefoundry.domainlayer.product.application.exception.ProductException.class);
+            .isInstanceOf(com.commercefoundry.domainlayer.product.application.exception.ProductException.class)
+            .extracting(error -> ((com.commercefoundry.domainlayer.product.application.exception.ProductException) error).getErrorCode())
+            .isEqualTo(com.commercefoundry.domainlayer.product.application.exception.ProductErrorCode.CURRENCY_UNSUPPORTED);
         org.mockito.Mockito.verify(productDetailProcessor, org.mockito.Mockito.never()).getVisibleProduct(7L);
 
         facade.getProduct(7L, "USD");
 
         InOrder order = inOrder(productDetailProcessor);
-        order.verify(productDetailProcessor).selectCurrency("USD");
         order.verify(productDetailProcessor).getVisibleProduct(7L);
         order.verify(productDetailProcessor).getDetail(product, VISIBLE_PATH, LocaleContextHolder.getLocale(), com.commercefoundry.shared.commerce.CurrencyCode.USD);
     }

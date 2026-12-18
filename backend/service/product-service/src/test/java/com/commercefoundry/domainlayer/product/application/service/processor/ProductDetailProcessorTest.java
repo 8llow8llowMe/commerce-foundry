@@ -702,22 +702,6 @@ class ProductDetailProcessorTest {
 
         private static final CurrencyCode USD = CurrencyCode.USD;
 
-        @Test
-        @DisplayName("selectCurrency — null 은 미지정, 목록에 있는 이름과 정확히 같으면 그 통화, 그 밖에는 PRODUCT_009")
-        void selectCurrency() {
-            ProductDetailProcessor processor = currencyProcessor(PriceSourceProperties.Mode.LEGACY);
-
-            assertThat(processor.selectCurrency(null)).isEmpty();
-            assertThat(processor.selectCurrency("USD")).contains(USD);
-            assertThat(processor.selectCurrency("KRW")).contains(KRW);
-            for (String rejected : List.of("", " ", "usd", " USD", "EUR")) {
-                assertThatThrownBy(() -> processor.selectCurrency(rejected)).as(rejected).isInstanceOf(ProductException.class)
-                    .extracting(error -> ((ProductException) error).getErrorCode()).isEqualTo(ProductErrorCode.CURRENCY_UNSUPPORTED);
-            }
-            assertThatThrownBy(() -> processor(features(false, false, false)).selectCurrency("KRW")).as("목록이 비면 꺼짐")
-                .extracting(error -> ((ProductException) error).getErrorCode()).isEqualTo(ProductErrorCode.CURRENCY_UNSUPPORTED);
-        }
-
         @org.junit.jupiter.params.ParameterizedTest
         @org.junit.jupiter.params.provider.EnumSource(PriceSourceProperties.Mode.class)
         @DisplayName("기준통화와 다른 통화 — 모드와 상관없이 snapshot 한 번으로 그 통화 상단 가격 · SKU 가격을 내고, 팔지 않는 SKU 만 가격 null · soldInCurrency=false 다")
@@ -742,23 +726,45 @@ class ProductDetailProcessorTest {
             verify(priceSourceSnapshotRepositoryPort, times(1)).readByProductIdsInCurrentTransaction(List.of(PRODUCT_ID));
         }
 
+        /**
+         * 그 통화로 파는 보이는 SKU 가 하나도 없으면 상품 가격행이 있어도 404 다 — "그 통화로 팔지 않음" 을 판매 종료로 섞지 않는다.
+         * ① USD 상품 가격행만 있고 USD SKU 행 0개 ② USD 가 은퇴 옵션 SKU(3)에만 있음. 두 모드 같고, 재고 · 이미지는 읽지 않는다.
+         */
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.EnumSource(PriceSourceProperties.Mode.class)
+        @DisplayName("그 통화로 파는 보이는 SKU 가 없으면(SKU 행 0개 · 은퇴 SKU 만 지원) 404 PRODUCT_001 이다")
+        void noVisibleSoldSkuIsNotFound(PriceSourceProperties.Mode mode) {
+            for (List<SkuCurrencyPrice> usdSkuRows : List.of(List.<SkuCurrencyPrice>of(), List.of(skuPrice(213, 3, USD, 0)))) {
+                givenSkus();
+                given(priceSourceSnapshotRepositoryPort.readByProductIdsInCurrentTransaction(List.of(PRODUCT_ID)))
+                    .willReturn(snapshot(List.of(usdProductPrice()), usdSkuRows));
+
+                assertThatThrownBy(() -> currencyProcessor(mode).getDetail(ProductFixtures.product(PRODUCT_ID), PATH, Locale.KOREAN, USD))
+                    .as("USD SKU 행 %s", usdSkuRows.size()).isInstanceOf(ProductException.class)
+                    .extracting(error -> ((ProductException) error).getErrorCode()).isEqualTo(ProductErrorCode.NOT_FOUND_PRODUCT);
+            }
+            verifyNoInteractions(stockRepositoryPort, productImageRepositoryPort);
+        }
+
         @Test
-        @DisplayName("그 통화 지원 SKU 가 은퇴 SKU 뿐이면 보이는 SKU 는 모두 미지원이고 상단은 그 통화 기본가 · 판매 종료다 — SKU 판매 상태는 실제 값이다")
-        void onlyRetiredSkuSupported() {
+        @DisplayName("그 통화로 파는 SKU 가 모두 품절이면 200 이고 상단 · SKU 모두 실제 상태 SOLD_OUT 이다 — 미지원 SKU 는 판정에 넣지 않는다")
+        void soldSkusAllOutOfStockIsSoldOut() {
             givenSkus();
             given(priceSourceSnapshotRepositoryPort.readByProductIdsInCurrentTransaction(List.of(PRODUCT_ID)))
-                .willReturn(snapshot(List.of(usdProductPrice()), List.of(skuPrice(213, 3, USD, 0))));
-            given(stockRepositoryPort.findAllBySkuIds(List.of(1L, 2L))).willReturn(ProductFixtures.stocks(1, 2));
+                .willReturn(snapshot(List.of(usdProductPrice()), List.of(skuPrice(211, 1, USD, 0))));
+            // SKU 1(USD 지원)은 재고 0, SKU 2(USD 미지원)는 재고 있음
+            given(stockRepositoryPort.findAllBySkuIds(List.of(1L, 2L))).willReturn(List.of(new Stock(1, true, 0), new Stock(2, true, 5)));
             given(productImageRepositoryPort.findAllByProductId(PRODUCT_ID)).willReturn(List.of());
 
             ProductDetailInfo detail = currencyProcessor(PriceSourceProperties.Mode.LEGACY)
                 .getDetail(ProductFixtures.product(PRODUCT_ID), PATH, Locale.KOREAN, USD);
 
+            assertThat(detail.saleStatus()).isEqualTo(SaleAvailability.SOLD_OUT);
             assertThat(detail.salePrice()).isEqualTo(Money.of(3_000, USD));
-            assertThat(detail.saleStatus()).isEqualTo(SaleAvailability.STOP_SELLING);
-            assertThat(detail.skus()).extracting(ProductSkuInfo::saleStatus).containsOnly(SaleAvailability.ON_SALE);
-            assertThat(detail.skus()).extracting(ProductSkuInfo::soldInCurrency).containsOnly(false);
-            assertThat(detail.skus()).extracting(ProductSkuInfo::salePrice).containsOnlyNulls();
+            assertThat(detail.skus()).extracting(ProductSkuInfo::skuId, ProductSkuInfo::saleStatus, ProductSkuInfo::soldInCurrency)
+                .containsExactly(
+                    org.assertj.core.groups.Tuple.tuple(1L, SaleAvailability.SOLD_OUT, true),
+                    org.assertj.core.groups.Tuple.tuple(2L, SaleAvailability.ON_SALE, false));
         }
 
         @org.junit.jupiter.params.ParameterizedTest

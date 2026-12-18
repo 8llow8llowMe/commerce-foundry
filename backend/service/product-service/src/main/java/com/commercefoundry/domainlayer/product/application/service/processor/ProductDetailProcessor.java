@@ -50,7 +50,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -100,22 +99,6 @@ public class ProductDetailProcessor {
     }
 
     /**
-     * 고객이 고른 통화(#20 C1). 통화를 안 보냈으면(null) 빈 값 — 지금 응답 그대로다. 보냈으면 {@link CurrencyCode} 이름과 정확히 같고
-     * {@code store.selectable-currencies} 에 있어야 한다. 앞뒤 공백 · 소문자도 고치지 않는다 — 같은 통화를 여러 URL 로 받으면 캐시 키가 갈라진다.
-     *
-     * @throws ProductException {@link ProductErrorCode#CURRENCY_UNSUPPORTED} — 빈 값 · 소문자 · 모르는 통화 · 목록 밖 통화 · 목록이 비어 꺼진 기능
-     */
-    public Optional<CurrencyCode> selectCurrency(String requested) {
-        if (requested == null) {
-            return Optional.empty();
-        }
-        return Optional.of(storeProperties.selectableCurrencies().stream()
-            .filter(currency -> currency.name().equals(requested))
-            .findFirst()
-            .orElseThrow(() -> new ProductException(ProductErrorCode.CURRENCY_UNSUPPORTED)));
-    }
-
-    /**
      * @param categoryPath 대표 카테고리 경로 중 메뉴에서 닿는 부분 — 처음 숨긴 카테고리에서 끊긴다 ({@code CategoryProcessor#visiblePathOf} — Facade 가 넘긴다, #164).
      *                     대표 카테고리가 없는 데이터 오류 · 최상위가 숨김이면 빈 목록
      */
@@ -128,9 +111,10 @@ public class ProductDetailProcessor {
     }
 
     /**
-     * @param requestedCurrency 고객이 고른 통화({@link #selectCurrency}). null 이면 통화 미지정 — 지금 경로 그대로이고 응답에 {@code soldInCurrency} 가 없다.
+     * @param requestedCurrency 고객이 고른 통화({@link StoreCurrencyProcessor#select}). null 이면 통화 미지정 — 지금 경로 그대로이고 응답에 {@code soldInCurrency} 가 없다.
      *                          상품 기준통화와 같으면 미지정과 같은 가격 경로(LEGACY 는 legacy 값, PRICE_BOOK 은 투영)에 모든 SKU 가 {@code soldInCurrency=true} 다.
-     *                          다르면 {@link #currencyPrices} — 그 통화 상품 가격행이 없으면 404 {@code PRODUCT_001}, 있으면 그 통화로 팔지 않는 SKU 만 가격이 null 이다
+     *                          다르면 {@link #currencyPrices} — 그 통화 상품 가격행이나 그 통화로 파는 보이는 SKU 가 없으면 404 {@code PRODUCT_001},
+     *                          있으면 그 통화로 팔지 않는 SKU 만 가격이 null 이다
      */
     public ProductDetailInfo getDetail(Product product, List<Category> categoryPath, Locale locale, CurrencyCode requestedCurrency) {
         List<OptionGroup> allGroups = productOptionRepositoryPort.findGroupsByProductId(product.id());
@@ -155,7 +139,7 @@ public class ProductDetailProcessor {
      * 가격이 정해진 상품 · SKU 로 응답 정보를 조립한다. 재고 · 이미지 · (맞춤 제작이면) 입력 항목은 여기서 읽는다.
      *
      * @param explicit 명시 통화 가격. null 이면 통화 미지정 — 상품 · SKU 의 가격을 그대로 쓴다. 있으면 상단 판매가 · 정가 · 할인율 · 판매 상태를
-     *                 그 통화로 파는 SKU 만으로 같은 규칙({@link ProductSaleSummary#ofSkus})에 넣어 계산하고, SKU 마다 그 통화 가격과 {@code soldInCurrency} 를 싣는다
+     *                 그 통화로 파는 SKU 만으로 같은 규칙({@link ProductSaleSummary#ofSkuPrices})에 넣어 계산하고, SKU 마다 그 통화 가격과 {@code soldInCurrency} 를 싣는다
      */
     private ProductDetailInfo assemble(
         Product product, List<Category> categoryPath, Locale locale, List<OptionGroup> groups, List<OptionValue> values, List<Sku> skus,
@@ -166,7 +150,7 @@ public class ProductDetailProcessor {
 
         ProductSaleSummary summary = explicit == null
             ? ProductSaleSummary.ofSkus(product.saleStatus(), product.salePrice(), product.listPrice(), skus, stocks)
-            : ProductSaleSummary.ofSkus(product.saleStatus(), explicit.salePrice(), explicit.listPrice(), explicit.soldSkus(skus), stocks);
+            : ProductSaleSummary.ofSkuPrices(product.saleStatus(), explicit.salePrice(), explicit.listPrice(), explicit.soldSkuPrices(skus), stocks);
         Map<Long, List<OptionValue>> valuesByGroupId = values.stream()
             .collect(Collectors.groupingBy(OptionValue::optionGroupId, LinkedHashMap::new, Collectors.toList()));
 
@@ -246,6 +230,8 @@ public class ProductDetailProcessor {
      * 그 통화 상품 가격행이 없으면 해석 전에 404 {@code PRODUCT_001} 이다 — 기준통화 행이 아직 없는 이행 전(backfill 전) 상품도 여기서 404 로 끝나 500 이 되지 않는다.
      * 있으면 {@link PriceSourceSnapshotResolver#resolve} 로 전체 통화 불변식과 legacy drift 를 검증한 뒤 {@link PriceBook#skuSalePrice} 로 SKU 판매가를 얻는다
      * (빈 값 = 그 통화로 팔지 않음). 읽기 · 해석 실패와 상세 SKU 가 가격 원천에 없음은 기준통화 PRICE_BOOK 경로와 같은 고정 내부 오류(500 {@code COMMON_000})다.
+     * 상세에 보이는 SKU(은퇴 제외) 중 그 통화로 파는 SKU 가 하나도 없으면 — 상품 가격행만 있고 SKU 행이 0개이거나 은퇴 옵션 SKU 만 지원 — 역시 404 다.
+     * "그 통화로 팔지 않음" 을 판매 종료와 섞지 않는다. 파는 SKU 가 있으면 그 SKU 들이 모두 판매 중지 · 품절이어도 200 이고 상단은 실제 상태다.
      * SKU 판매 상태 · 비가격 필드는 상세가 이미 읽은 값을 쓴다.
      */
     private CurrencyPrices currencyPrices(Product product, List<Sku> visibleSkus, CurrencyCode currency) {
@@ -283,6 +269,9 @@ public class ProductDetailProcessor {
             }
             book.skuSalePrice(sku.id(), currency).ifPresent(salePrice -> saleBySku.put(sku.id(), salePrice));
         }
+        if (saleBySku.isEmpty()) {
+            throw new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT);
+        }
         additionalBySku.keySet().retainAll(saleBySku.keySet());
         return new CurrencyPrices(productPrice.salePrice(), productPrice.listPrice(), additionalBySku, saleBySku);
     }
@@ -307,12 +296,15 @@ public class ProductDetailProcessor {
             return saleBySku.containsKey(skuId);
         }
 
-        /** 상단 요약에 넣을 SKU — 그 통화로 파는 SKU 만, 추가금을 그 통화 값으로 바꿔서. 판매 상태 · 아이디는 그대로다. */
-        List<Sku> soldSkus(List<Sku> skus) {
-            return skus.stream()
-                .filter(sku -> sells(sku.id()))
-                .map(sku -> sku.withEditableProperties(additionalBySku.get(sku.id()), sku.saleStatus(), sku.weightGrams(), sku.hsCode()))
-                .toList();
+        /** 상단 요약에 넣을 SKU 가격 — 그 통화로 파는 SKU 만, 그 통화 추가금과 실제 판매 상태. SKU 모델에 다른 통화 금액을 끼우지 않는다. */
+        Map<Long, ProductPricing.SkuPrice> soldSkuPrices(List<Sku> skus) {
+            Map<Long, ProductPricing.SkuPrice> prices = new LinkedHashMap<>();
+            for (Sku sku : skus) {
+                if (sells(sku.id())) {
+                    prices.put(sku.id(), new ProductPricing.SkuPrice(additionalBySku.get(sku.id()), sku.saleStatus()));
+                }
+            }
+            return prices;
         }
     }
 
