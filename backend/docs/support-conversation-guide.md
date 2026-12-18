@@ -288,7 +288,7 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
 고객은 이전 대화에서 새 메시지를 쓰거나 이관을 다시 요청할 수 없으며, 기존 메시지는 그대로 읽고 같은 멱등 요청을 재생할 수 있다. 새 대화를 연 뒤 같은 열기·이관을 반복해도 새 대화와 이관 기록은 각각 하나다. 상태 변경 감사는 요청별로 남고, 재시도로 상태 이력이나 이관 outbox가 늘어나지 않는다.
 
 이관 사유 `handoffReason` 은 진입 경로 3종(`CUSTOMER_REQUEST` · `AI_DECISION` · `AI_FAILURE`)으로 고정한다. 고객 · 비회원은 CUSTOMER_REQUEST,
-시스템은 AI_* 만 쓴다. AI 세부 사유는 #222-D 범위다. 사유와 요청 시각은 둘 다 있거나 둘 다 없다(도메인 + `ck_support_conversation_handoff`). 취소하면 둘 다 비운다.
+시스템은 AI_* 만 쓴다. AI 세부 사유는 #222-D 범위다 — AI_DECISION 의 세부 분류는 저장하지 않는다([AI_DECISION 이관 진입](#ai_decision-이관-진입--규칙-분류-471)). 사유와 요청 시각은 둘 다 있거나 둘 다 없다(도메인 + `ck_support_conversation_handoff`). 취소하면 둘 다 비운다.
 
 FAQ 판정 AI 호출이 예외로 끝나면(타임아웃 · 공급자 오류 · 거절 · 응답 형식 오류 · 입력 · 마스킹 실패 · 사용량 원장 장애 등) SYSTEM · `AI_FAILURE` 로
 WAITING_AGENT 에 넣는다(#471). 새 트랜잭션에서 대화를 다시 잠그고, 이 턴이 아직 현재일 때만 이관한다 — AI_ACTIVE 이고 이 고객 메시지가 마지막이며 버전이 같다.
@@ -297,6 +297,49 @@ WAITING_AGENT 에 넣는다(#471). 새 트랜잭션에서 대화를 다시 잠�
 판정이 '답하지 않음'을 정상 반환한 경우와 저장 단계의 DB 예외는 AI 장애가 아니므로 고정 안내다. 이관 자체가 실패하면 롤백하고 고정 안내를 준다.
 이관한 턴의 응답에는 `faqAnswer` · `faqNotice` 가 없고 상태 변화는 WebSocket 상태 프레임으로 전한다(AI_DECISION 이관과 같은 모양).
 `support.faq-answer.decision-failure-handoff=false`(`SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED`)면 모든 실패에 고정 안내만 준다. 기본은 켜짐이다.
+
+### AI_DECISION 이관 진입 — 규칙 분류 (#471)
+
+새 고객 메시지를 저장한 **같은 트랜잭션**에서 `InquiryClassifier` 로 판정하고, 사람 검토(`ELEVATED` · `URGENT`)면 SYSTEM · `AI_DECISION` 으로
+WAITING_AGENT 에 올린다(이관 기록 · outbox 도 같은 트랜잭션). 자동 답변(게시 FAQ 판정 · 공개 카탈로그 근거 · 회원 배송 조회)은 모두 이 커밋 **뒤에**
+`AI_ACTIVE` 인 턴만 처리하므로, 이관된 턴은 모델 · 원장 · 외부 조회를 한 번도 부르지 않는다. 비회원 이관이 꺼진 쇼핑몰(`store.support.guest-handoff=false`)의
+비회원 턴은 이관하지 않지만, FAQ 턴과 공개 근거 검증이 같은 분류를 다시 보고 후보 조회 · 모델 판정 없이 고정 안내로 떨어진다.
+
+| 분류 | 잡는 표현(국 · 영) | 긴급도 |
+|------|--------------------|--------|
+| 사고 | 오배송 · 파손 · 분쟁 · 이중/무단 결제, wrong item · damaged · dispute · charged twice | URGENT |
+| 불만 · 상담원 요청 | 불만 · 항의 · 상담원 · 담당자 연결, complaint · live agent | ELEVATED |
+| 주문 변경 | 주문/결제 취소 · 변경, 배송지 · 맞춤 제작 변경, cancel/change order | ELEVATED |
+| 승인 · 예외 · 보상 | 승인 · 예외 · 보상 · 환불 처리, approve · exception · compensat* | ELEVATED |
+| 반품 · 교환 · 환불 요청 | 방법 · 절차 안내 질문이 아니거나 요청 문장이 있는 경우 | ELEVATED |
+| 금전 약속 | 배상 · 손해배상 · 위자료 · 소송 · 고소 · 법적 조치 · 변호사 · 소비자원/소비자보호원 · 공정위 신고, 금액을 특정한 지급 요구("3만원 돌려주세요" · "5,000원 물어 주세요"), 쿠폰 · 적립금 · 포인트 지급 요구, lawsuit · lawyer · sue you · take you to court · chargeback · "give me store credit" · "I want a $20 coupon" · "you owe me $30" | ELEVATED |
+| 민감 정보 | 주민등록번호 · SSN · 카드번호 · 계좌번호 · 비밀번호/인증번호/OTP/CVC/PIN 원문 | ELEVATED |
+
+- **금전 약속과 APPROVAL**: '보상' · compensat* 는 기존 APPROVAL 이 이미 잡는다. "보상 판매 정책이 뭐예요?" 같은 단순 문의도 ELEVATED 인 기존 동작을 바꾸지 않았고,
+  금전 약속 규칙에는 APPROVAL 에 없는 표현만 둔다. 쿠폰 · 적립금은 **요구 동사**(주세요 · 지급해 · 넣어 주세요 · give me · I want)가 있을 때만 잡는다 —
+  "쿠폰은 어떻게 사용하나요?" · "적립금 언제 지급되나요?" · "3만원 이상 무료배송인가요?" · "Do you offer coupons?" 는 NORMAL 이다. '택배상자'의 '배상'은 제외한다.
+- **민감 정보는 마스킹 전 원문으로 판정한다.** 저장 본문은 `PiiMasker` 가 숫자를 `[RRN]` · `[CARD]` 로 바꾸는데, 주문번호(13~19자리)도 `[CARD]` · `[RRN]` 으로
+  가려져 저장 본문으로는 구분할 수 없다. 그래서 메시지 쓰기(`ConversationMessageProcessor`)가 원문을 판정해 참 · 거짓만 `MessageAppendInfo.sensitiveContent`
+  로 넘기고, 이관 · FAQ 턴 · 공개 근거 검증이 저장 본문 분류와 함께 본다. 같은 키 재생도 같은 원문이므로 같은 값이다. 상담원 메시지는 판정하지 않는다.
+- **민감 정보 오탐 정책** — 상담원 큐를 채우지 않도록 형식만으로 잡지 않는다(`SensitiveContentDetector`). 입력은 NFKC(전각 숫자 · 전각 하이픈 · 전각 공백) ·
+  소문자 · 공백 정리 뒤다.
+  - 주민등록번호: 앞 6자리가 실제 날짜(YYMMDD)이고 7번째가 1~8. 하이픈 · 공백으로 나눈 형식은 그대로, 붙여 쓴 13자리는 '주민' · '외국인등록' 문맥이 있어야 한다.
+  - SSN: 같은 하이픈의 3-2-4, 지역 000 · 666 · 9xx · 그룹 00 · 일련 0000 제외. 붙여 쓴 9자리는 'ssn' · 'social security' 문맥이 있어야 한다.
+  - 카드: 13~19자리 Luhn 통과 + (4자리 묶음 · 4-6-5 표기, 또는 '카드번호' · 'card number' 문맥). 붙여 쓴 숫자만으로는 잡지 않는다.
+  - 계좌: '계좌' · '예금주' · 'account' 문맥(숫자 앞 20자 또는 뒤 12자) + 하이픈 허용 10~16자리. 휴대폰 · 지역번호 · 대표번호 모양은 뺀다.
+  - 비밀번호 · 인증번호 · OTP · CVC · CVV · PIN: 낱말 바로 뒤(조사 · ':' · 'is' · '앞 두자리' 허용)의 숫자를 포함한 값.
+    '6자리' · '30초' · '8~16자' 같은 단위 표현, 전화번호, "비밀번호를 잊어버렸어요" · "How do I reset my password?" 같은 값 없는 문의는 잡지 않는다.
+  - 주문 · 송장 · 운송장 · 배송 · 택배 · order · tracking 문맥이 자기 문맥보다 숫자에 가까우면 주문번호 · 송장번호로 본다("주문번호 4111-1111-1111-1111" 도 제외).
+  - 전화번호 · 이메일 · 날짜 · 금액 · 치수 숫자만으로는 이관하지 않는다. 문맥 없는 붙여 쓴 주민번호 · 카드번호는 놓친다 — 오탐(큐 적체) 비용을 더 크게 본 선택이다.
+    고객 메시지는 지금 모델로 나가지 않으므로(FAQ 판정은 게시 제목만 보낸다) 놓쳐도 원문이 AI 로 나가지 않고, 저장 본문은 기존 마스킹을 그대로 따른다.
+- **저장하지 않는 것**: 세부 분류(민감 정보 · 금전 약속 등)는 저장하지 않는다. `support_conversation_event.reason` · `support_conversation.handoff_reason` 은
+  진입 경로 3종의 DB check(`reason in (...)`, `varchar(20)`)가 있어 값을 늘리려면 운영 DDL 이 필요하고, 어드민 Event · 대기열 `handoffReason` · 이관 outbox v1
+  `reason` · 지표가 3종을 전제로 읽는다. 세부 분류 저장은 후속(새 칸 또는 별도 기록 + DDL)이다. 민감 정보 원문 · 일치 구간 · 분류 결과는 로그 · outbox · 알림 · 응답
+  어디에도 싣지 않는다 — `MessageAppendInfo` 의 참 · 거짓만 메모리에서 쓴다.
+- **남은 위험**: 비밀번호 · 인증번호 · OTP · CVC 값은 `PiiMasker` 기본 규칙이 가리지 않아 저장 본문 · 상담원 화면 · WebSocket 에 원문으로 남는다(주민 · 카드 · 계좌 ·
+  전화 · 이메일은 가려진다). 저장 마스킹 규칙 변경은 같은 키 재생 호환 · 정책 버전 설계가 필요한 후속이다(위 "고객 메시지 추가와 재생").
+- **FE 영향 없음**: 고객 위젯은 기존 AI_DECISION 이관과 같은 모양을 받는다 — 메시지 응답에 `faqAnswer` · `faqNotice` 가 없고 상태는 WebSocket 상태 프레임으로
+  WAITING_AGENT 가 온다. 새 필드 · 코드 · 오류는 없다. 어드민도 `handoffReason=AI_DECISION` 그대로다.
 
 ### 전이 기록
 
@@ -463,6 +506,7 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 ### 범위 밖 · 후속
 
+- AI_DECISION 세부 분류(민감 정보 · 금전 약속 등) 저장과, 비밀번호 · 인증번호 · OTP · CVC 값의 저장 마스킹은 후속이다([AI_DECISION 이관 진입](#ai_decision-이관-진입--규칙-분류-471)).
 - AI 스트림 취소 · 상담원 부재 감지는 범위 밖이다. 장기 미수락 재알림은 support 관측 원천(아래 "장기 미수락 관측 internal API")과
   operations 재알림(위 "장기 미수락 재알림 — operations")으로 나뉘어 있다. 둘 다 기본 꺼짐이다.
 - 재알림 상한(`max-count` · `give-up-after`)을 넘긴 오래된 대기가 `page-size × max-pages` 를 넘게 쌓이면 그 뒤 대기는 판정되지 않는다. 관측 API 가 오래 기다린 순이라

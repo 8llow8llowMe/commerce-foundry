@@ -64,7 +64,7 @@ class ConversationFaqTurnFacadeTest {
     private static final Instant NOW = Instant.parse("2026-11-03T00:00:00Z");
     private static final KnowledgeFaqEvidence CANDIDATE = new KnowledgeFaqEvidence(31L, 1, TITLE);
     private static final MessageAppendInfo WRITE = new MessageAppendInfo(
-        new MessageInfo(SOURCE, CONVERSATION, 2, MessageAuthorType.CUSTOMER, MessageStatus.COMPLETED, QUESTION), true, VERSION);
+        new MessageInfo(SOURCE, CONVERSATION, 2, MessageAuthorType.CUSTOMER, MessageStatus.COMPLETED, QUESTION), true, VERSION, false);
 
     private final ConversationMessageProcessor messages = mock(ConversationMessageProcessor.class);
     private final FaqDecisionProcessor decisions = mock(FaqDecisionProcessor.class);
@@ -107,6 +107,18 @@ class ConversationFaqTurnFacadeTest {
             .thenThrow(new IllegalStateException("wrapper", new AiException(AiException.Reason.BUDGET_EXCEEDED, "synthetic")));
 
         assertThat(facade(true).answer(CONVERSATION, MEMBER, null, WRITE)).isEqualTo(new FaqTurnResult(null, KO_NOTICE));
+        verify(handoffs, never()).requestForAutomationFailure(any());
+    }
+
+    /** 민감 정보 원문이 있던 턴(#471)은 이관되지 않고 남아도(비회원 이관 꺼짐 등) 후보 조회 · 모델 판정 없이 고정 안내만 준다. */
+    @Test
+    void sensitiveTurnSkipsTheCandidateLookupAndTheModelDecision() {
+        stubPreparedMemberTurn(member(ConversationStatus.AI_ACTIVE, 2, VERSION));
+        var sensitive = new MessageAppendInfo(WRITE.message(), true, VERSION, true);
+
+        assertThat(facade(true).answer(CONVERSATION, MEMBER, null, sensitive)).isEqualTo(new FaqTurnResult(null, KO_NOTICE));
+        verify(knowledge, never()).exactFaq(any(), any(), any());
+        verify(decisions, never()).permitsAnswer(anyLong(), anyLong(), any());
         verify(handoffs, never()).requestForAutomationFailure(any());
     }
 

@@ -91,7 +91,7 @@ public class ConversationWebFacade implements ConversationWebUseCase {
             : messages.appendTrackedForGuest(conversationId, guest, key, content);
         streams.publishAfterCommit(ConversationStreamProcessor.messageCreated(write.message()));
         if (write.inserted()) {
-            handoffs.requestForInquiry(memberId, guest, write.message())
+            handoffs.requestForInquiry(memberId, guest, write)
                 .ifPresent(conversation -> streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(conversation)));
         }
         return write;

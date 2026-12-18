@@ -155,7 +155,7 @@ class ConversationCatalogFactTurnPostgresTest {
         var active = append(id, member, null, UUID.randomUUID().toString(), QUESTION);
         var source = active.message();
         var forged = new MessageAppendInfo(new MessageInfo(old.message().id(), id, source.seq(),
-            source.authorType(), source.status(), source.content()), true, active.conversationVersion());
+            source.authorType(), source.status(), source.content()), true, active.conversationVersion(), false);
 
         assertThat(facts.read(member, null, old, approve(old), CALL)).isEmpty();
         assertThat(facts.read(member, null, forged, approve(forged), CALL)).isEmpty();
@@ -166,6 +166,17 @@ class ConversationCatalogFactTurnPostgresTest {
     void humanReviewClassificationBlocksReadBeforeAnyExternalCall() {
         long id = open(member, null);
         var write = append(id, member, null, UUID.randomUUID().toString(), "Please refund my order.");
+        assertThat(facts.read(member, null, write, approve(write), CALL)).isEmpty();
+        verifyNoInteractions(catalog, publisher);
+    }
+
+    /** 저장 본문은 [CARD] 로 가려져 규칙 분류가 못 보지만, 마스킹 전 원문 판정(#471)이 공개 조회를 막는다. 카드 값은 합성 테스트 번호다. */
+    @Test
+    void sensitiveRawContentBlocksReadEvenAfterMasking() {
+        long id = open(member, null);
+        var write = append(id, member, null, UUID.randomUUID().toString(), "What size is this? My card number is 4012888888881881");
+        assertThat(write.sensitiveContent()).isTrue();
+        assertThat(write.message().content()).doesNotContain("4012888888881881");
         assertThat(facts.read(member, null, write, approve(write), CALL)).isEmpty();
         verifyNoInteractions(catalog, publisher);
     }

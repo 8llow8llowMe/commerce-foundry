@@ -40,7 +40,8 @@ public class ConversationCatalogFactTurnProcessor {
 
     private boolean canReadFacts(Conversation conversation, MessageAppendInfo write) {
         var expected = write.message();
-        if (conversation.id() != expected.conversationId() || conversation.status() != ConversationStatus.AI_ACTIVE
+        // 민감 정보 원문이 있던 턴(#471)은 비회원 이관이 꺼져 AI_ACTIVE 로 남아도 공개 근거를 열지 않는다
+        if (write.sensitiveContent() || conversation.id() != expected.conversationId() || conversation.status() != ConversationStatus.AI_ACTIVE
             || write.conversationVersion() == null || !Objects.equals(conversation.version(), write.conversationVersion())
             || conversation.lastSeq() != expected.seq()) {
             return false;

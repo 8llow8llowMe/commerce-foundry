@@ -125,7 +125,8 @@ public class ConversationFaqTurnFacade {
         if (source.isEmpty()) {
             return null;
         }
-        if (decisions.requiresHumanReview(source.get().content())) {
+        // 민감 정보(마스킹 전 원문 판정)는 비회원 이관이 꺼져 이관되지 않은 턴에서도 후보 조회 · 모델 판정 없이 고정 안내로 보낸다(#471)
+        if (write.sensitiveContent() || decisions.requiresHumanReview(source.get().content())) {
             return receivesNewAnswer(conversation, write) ? new Preparation(null, null) : null;
         }
 

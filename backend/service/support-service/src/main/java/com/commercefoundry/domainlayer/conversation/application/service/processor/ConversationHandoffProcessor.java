@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationHandoffEventPort;
@@ -58,9 +59,15 @@ public class ConversationHandoffProcessor {
         return apply(conversation, current -> current.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_FAILURE, clock.instant()));
     }
 
-    /** 새 고객 메시지를 저장한 트랜잭션에서만 판정한다. 이관과 알림도 같은 트랜잭션에 기록한다. */
-    public Optional<ConversationInfo> requestForInquiry(Long memberId, GuestSessionIdentity guest, MessageInfo source) {
-        if ((guest != null && !store.guestHandoff()) || !InquiryClassifier.classify(source.content()).requiresHuman()) {
+    /**
+     * 새 고객 메시지를 저장한 트랜잭션에서만 판정한다. 이관과 알림도 같은 트랜잭션에 기록한다. 자동 답변(FAQ 판정 · 공개 근거 · 배송 조회)보다 먼저 돈다.
+     * 저장(마스킹) 본문의 규칙 분류와 마스킹 전 원문의 민감 정보 판정({@link MessageAppendInfo#sensitiveContent()}) 중 하나라도 사람 검토면 AI_DECISION 으로 올린다.
+     * 세부 분류(민감 정보 · 금전 약속 등)는 저장하지 않는다 — 이관 사유는 진입 경로 3종으로 고정이다.
+     */
+    public Optional<ConversationInfo> requestForInquiry(Long memberId, GuestSessionIdentity guest, MessageAppendInfo write) {
+        MessageInfo source = write.message();
+        if ((guest != null && !store.guestHandoff())
+            || !(write.sensitiveContent() || InquiryClassifier.classify(source.content()).requiresHuman())) {
             return Optional.empty();
         }
         Conversation conversation = guest == null ? lockForMember(source.conversationId(), memberId)
