@@ -250,7 +250,7 @@ keyset 커서 `afterHandoffRequestedAt`(ISO-8601 시각, 오프셋 포함) · `a
 파라미터 검증(400)이 권한 판정보다 먼저다(metrics 와 같은 순서) — 인자 바인딩 · 메서드 검증 단계라 허용되지 않은 서비스 토큰도 잘못된 파라미터면 400 을 받는다.
 성공은 공통 봉투의 `{observedAt, businessHours{code,name,description}, items:[{conversationId(문자열), handoffRequestedAt, waitingSince}], hasMore}`다.
 조회 장애는 전역 처리기의 5xx(`COMMON_000`)이고 성공 봉투로 바꾸지 않는다 — 호출자는 다음 주기에 다시 조회한다.
-대기 시작점 · 영업시간 밖 처리 · 정렬 규칙은 [상담 가이드](support-conversation-guide.md#장기-미수락-관측-internal-api-471)가 정본이다. 재알림 판정 · 알림 생성은 operations(PR-2b) 몫이다.
+대기 시작점 · 영업시간 밖 처리 · 정렬 규칙은 [상담 가이드](support-conversation-guide.md#장기-미수락-관측-internal-api-471)가 정본이다. 재알림 판정 · 알림 생성은 operations 몫이다([재알림](support-conversation-guide.md#장기-미수락-재알림--operations-471-pr-2b)).
 
 ### 1-5. 서비스 outbox 원천 관측 (payment-service · order-service, #477)
 
