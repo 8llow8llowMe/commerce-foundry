@@ -20,6 +20,10 @@ public interface ProductCustomRepository {
 
     List<ProductListQueryResult> findVisibleListRowsByIds(Collection<Long> productIds);
 
+    Slice<ProductListQueryResult> searchVisibleSoldIn(ProductSearchCriteria criteria, CurrencyCode currency);
+
+    List<ProductListQueryResult> findVisibleListRowsByIdsSoldIn(Collection<Long> productIds, CurrencyCode currency);
+
     Optional<ProductEntity> findVisibleById(long productId);
 
     Page<ProductAdminListQueryResult> searchForAdmin(ProductAdminSearchCriteria criteria);

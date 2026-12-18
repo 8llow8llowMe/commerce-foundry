@@ -1,9 +1,12 @@
 package com.commercefoundry.domainlayer.product.application.service.processor;
 
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
+import static com.commercefoundry.shared.commerce.CurrencyCode.USD;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -23,6 +26,7 @@ import com.commercefoundry.domainlayer.product.support.ProductFixtures;
 import com.commercefoundry.global.properties.StoreProperties;
 import com.commercefoundry.shared.commerce.Money;
 import java.util.List;
+import java.util.Locale;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -218,6 +222,77 @@ class ProductListProcessorTest {
 
         given(productRepositoryPort.findVisibleListRowsByIds(List.of(9L))).willReturn(List.of());
         assertThat(processor(true).summarizeVisible(List.of(9L))).isEmpty();
+        verifyNoInteractions(skuRepositoryPort, productImageRepositoryPort);
+    }
+
+    @Test
+    @DisplayName("명시 통화(#20 C2) 목록은 통화 질의 셋(상품 행 · SKU 집계)과 이미지 둘로 카드를 만들고 기존 질의는 부르지 않는다 — 계산은 같은 ProductSaleSummary.of 다")
+    void explicitCurrencySearchUsesTheCurrencyQueries() {
+        given(productRepositoryPort.searchVisibleSoldIn(CRITERIA, USD)).willReturn(new SliceImpl<>(List.of(
+            new ProductListQueryResult(1, "상품1", 3_000, USD, 4_000L, USD, SaleStatus.ON_SALE, false, false)), PageRequest.of(0, 20), true));
+        given(skuRepositoryPort.aggregateByProductIdsSoldIn(List.of(1L), USD)).willReturn(List.of(new SkuAggregateQueryResult(1, true, false, 100L, 900L, 3)));
+        given(productImageRepositoryPort.findThumbnailsByProductIds(List.of(1L))).willReturn(List.of());
+
+        Slice<ProductListItemInfo> result = processor(true).search(CRITERIA, Locale.KOREAN, USD);
+
+        assertThat(result.hasNext()).isTrue();
+        ProductListItemInfo item = result.getContent().getFirst();
+        assertThat(item.salePrice()).isEqualTo(Money.of(3_100, USD));
+        assertThat(item.listPrice()).isEqualTo(Money.of(4_000, USD));
+        assertThat(item.discountRate()).isEqualTo(22);
+        assertThat(item.hasOptionSurcharge()).isTrue();
+        assertThat(item.saleStatus()).isEqualTo(SaleAvailability.SOLD_OUT);
+        verify(productRepositoryPort, never()).searchVisible(any());
+        verify(skuRepositoryPort, never()).aggregateByProductIds(anyCollection());
+        verify(productImageRepositoryPort, times(1)).findStillImagesByProductIds(List.of(1L));
+    }
+
+    @Test
+    @DisplayName("통화 null 은 기존 search · summarizeVisible 그대로다 — 통화 질의를 부르지 않는다")
+    void nullCurrencyKeepsTheExistingQueries() {
+        givenRows(false, row(1, SaleStatus.ON_SALE, false));
+        given(productRepositoryPort.findVisibleListRowsByIds(List.of(1L))).willReturn(List.of(row(1, SaleStatus.ON_SALE, false)));
+        given(skuRepositoryPort.aggregateByProductIds(anyCollection())).willReturn(List.of());
+        given(productImageRepositoryPort.findThumbnailsByProductIds(anyCollection())).willReturn(List.of());
+        ProductListProcessor processor = processor(true);
+
+        assertThat(processor.search(CRITERIA, Locale.KOREAN, null).getContent()).isEqualTo(processor.search(CRITERIA, Locale.KOREAN).getContent());
+        assertThat(processor.summarizeVisible(List.of(1L), Locale.KOREAN, null)).isEqualTo(processor.summarizeVisible(List.of(1L), Locale.KOREAN));
+        verify(productRepositoryPort, never()).searchVisibleSoldIn(any(), any());
+        verify(productRepositoryPort, never()).findVisibleListRowsByIdsSoldIn(anyCollection(), any());
+        verify(skuRepositoryPort, never()).aggregateByProductIdsSoldIn(anyCollection(), any());
+    }
+
+    @Test
+    @DisplayName("명시 통화 목록이 비면 집계 · 이미지 포트를 부르지 않는다")
+    void explicitCurrencyEmptyPageSkipsFollowUpQueries() {
+        given(productRepositoryPort.searchVisibleSoldIn(CRITERIA, USD)).willReturn(new SliceImpl<>(List.of(), PageRequest.of(0, 20), false));
+
+        assertThat(processor(true).search(CRITERIA, Locale.KOREAN, USD).getContent()).isEmpty();
+        verifyNoInteractions(skuRepositoryPort, productImageRepositoryPort);
+    }
+
+    @Test
+    @DisplayName("명시 통화 summarizeVisible 은 통화 행 · 통화 집계로 search 와 같은 카드를 만들고, 빈 아이디 · 그 통화로 파는 상품 없음이면 후속 조회가 없다")
+    void explicitCurrencySummarizeVisibleMatchesSearch() {
+        ProductListQueryResult usdRow = new ProductListQueryResult(1, "상품1", 3_000, USD, null, null, SaleStatus.ON_SALE, false, false);
+        given(productRepositoryPort.searchVisibleSoldIn(CRITERIA, USD)).willReturn(new SliceImpl<>(List.of(usdRow), PageRequest.of(0, 20), false));
+        given(productRepositoryPort.findVisibleListRowsByIdsSoldIn(List.of(1L, 2L), USD)).willReturn(List.of(usdRow));
+        given(skuRepositoryPort.aggregateByProductIdsSoldIn(List.of(1L), USD)).willReturn(List.of(new SkuAggregateQueryResult(1, true, true, 0L, 0L, 1)));
+        given(productImageRepositoryPort.findThumbnailsByProductIds(anyCollection())).willReturn(List.of());
+        ProductListProcessor processor = processor(true);
+
+        List<ProductListItemInfo> listed = processor.search(CRITERIA, Locale.KOREAN, USD).getContent();
+        var summaries = processor.summarizeVisible(List.of(1L, 2L), Locale.KOREAN, USD);
+
+        assertThat(summaries.keySet()).as("그 통화로 팔지 않는 상품(2)은 빠진다").containsExactly(1L);
+        assertThat(summaries.values().stream().map(ProductListItemInfo::from).toList()).isEqualTo(listed);
+        assertThat(listed.getFirst().salePrice()).isEqualTo(Money.of(3_000, USD));
+
+        org.mockito.Mockito.clearInvocations(skuRepositoryPort, productImageRepositoryPort);
+        assertThat(processor.summarizeVisible(List.of(), Locale.KOREAN, USD)).isEmpty();
+        given(productRepositoryPort.findVisibleListRowsByIdsSoldIn(List.of(9L), USD)).willReturn(List.of());
+        assertThat(processor.summarizeVisible(List.of(9L), Locale.KOREAN, USD)).isEmpty();
         verifyNoInteractions(skuRepositoryPort, productImageRepositoryPort);
     }
 

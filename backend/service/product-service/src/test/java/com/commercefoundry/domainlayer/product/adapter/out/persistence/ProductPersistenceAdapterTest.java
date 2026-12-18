@@ -60,6 +60,7 @@ import com.commercefoundry.domainlayer.product.domain.model.SkuOptionKey;
 import com.commercefoundry.domainlayer.product.domain.model.Stock;
 import com.commercefoundry.global.config.ProductServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigDecimal;
@@ -619,6 +620,124 @@ class ProductPersistenceAdapterTest {
 
         assertThat(skuRepositoryPort.aggregateByProductIds(List.of(103L)))
             .containsExactly(new SkuAggregateQueryResult(103L, true, true, 0L, 1_000L, 2));
+    }
+
+    // #20 C2 명시 통화 — USD 가격행을 더한다. KRW 순서(103 · 101 · 102 · 105)와 USD 가격 순서가 다르다.
+    //   상품  USD 상품 가격행        USD SKU 가격행                 USD 로 파는가
+    //   101   800 (정가 1,000)    1001 0 · 1002(판매 종료) 50    O
+    //   102   500                1003 0                      O (판매 종료 상품도 목록에 있다)
+    //   103   800                1005 300 (1004 없음)         O
+    //   104   700 (숨김)           1006 0                      X 숨김
+    //   105 2,000                SKU 없음                      X 지원 SKU 없음
+    //   107   USD 기준 1,200        1007 legacy                 O (기준통화)
+    private void seedUsdRows() {
+        persistAll(product(107L, 1_200L, true, SaleStatus.ON_SALE).salePriceCurrency(CurrencyCode.USD).build(), displayedIn(9007L, 107L, 12L),
+            skuBuilder(1007L, 107L, "", 0L, SaleStatus.ON_SALE).additionalPriceCurrency(CurrencyCode.USD).build(), stock(1007L, true, 1L));
+        sql("insert into product.product_price (id, product_id, sale_price_amount, sale_price_currency, list_price_amount, list_price_currency, created_at, updated_at)"
+            + " values (7101, 101, 800, 'USD', 1000, 'USD', now(), now()), (7102, 102, 500, 'USD', null, null, now(), now()),"
+            + " (7103, 103, 800, 'USD', null, null, now(), now()), (7104, 104, 700, 'USD', null, null, now(), now()),"
+            + " (7105, 105, 2000, 'USD', null, null, now(), now())");
+        sql("insert into product.sku_price (id, sku_id, additional_price_amount, additional_price_currency, created_at, updated_at)"
+            + " values (8001, 1001, 0, 'USD', now(), now()), (8002, 1002, 50, 'USD', now(), now()), (8003, 1003, 0, 'USD', now(), now()),"
+            + " (8005, 1005, 300, 'USD', now(), now()), (8006, 1006, 0, 'USD', now(), now())");
+        entityManager.clear();
+    }
+
+    private List<Long> soldInIds(Set<Long> categoryIds, ProductSortType sortType, int page, int size, CurrencyCode currency) {
+        return productRepositoryPort.searchVisibleSoldIn(criteria(categoryIds, sortType, page, size), currency).getContent().stream()
+            .map(ProductListQueryResult::productId).toList();
+    }
+
+    @Test
+    @DisplayName("명시 통화 목록(#20 C2): 그 통화로 파는 상품만 그 통화 금액으로 읽고, 가격순은 그 통화 기본 판매가 · 동률은 최신순이며 거른 뒤 페이지를 자른다")
+    void searchVisibleSoldIn() {
+        seedUsdRows();
+
+        assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).containsExactly(107L, 103L, 102L, 101L);
+        assertThat(soldInIds(null, ProductSortType.PRICE_ASC, 0, 20, CurrencyCode.USD)).as("USD 500 · 800(동률 103 > 101) · 1,200")
+            .containsExactly(102L, 103L, 101L, 107L);
+        assertThat(soldInIds(null, ProductSortType.PRICE_DESC, 0, 20, CurrencyCode.USD)).containsExactly(107L, 103L, 101L, 102L);
+        assertThat(soldInIds(Set.of(10L, 11L), ProductSortType.PRICE_ASC, 0, 20, CurrencyCode.USD)).containsExactly(102L, 103L, 101L);
+        assertThat(soldInIds(Set.of(12L), ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).as("105 는 SKU 가 없어 USD 로 팔지 않는다").containsExactly(107L);
+        assertThat(productRepositoryPort.searchVisibleSoldIn(new ProductSearchCriteria("상품 10", null, ProductSortType.NEWEST, 0, 20), CurrencyCode.USD)
+            .getContent()).extracting(ProductListQueryResult::productId).containsExactly(107L, 103L, 102L, 101L);
+
+        Slice<ProductListQueryResult> first = productRepositoryPort.searchVisibleSoldIn(criteria(null, ProductSortType.PRICE_ASC, 0, 3), CurrencyCode.USD);
+        Slice<ProductListQueryResult> second = productRepositoryPort.searchVisibleSoldIn(criteria(null, ProductSortType.PRICE_ASC, 1, 3), CurrencyCode.USD);
+        assertThat(first.getContent()).extracting(ProductListQueryResult::productId).containsExactly(102L, 103L, 101L);
+        assertThat(first.hasNext()).as("USD 로 파는 상품은 4개 — 숨김 · 지원 SKU 없음은 offset 전에 빠진다").isTrue();
+        assertThat(second.getContent()).extracting(ProductListQueryResult::productId).containsExactly(107L);
+        assertThat(second.hasNext()).isFalse();
+
+        List<ProductListQueryResult> rows = productRepositoryPort.searchVisibleSoldIn(criteria(null, ProductSortType.NEWEST, 0, 20), CurrencyCode.USD).getContent();
+        assertThat(rows).extracting(ProductListQueryResult::productId, ProductListQueryResult::salePrice, ProductListQueryResult::listPrice).containsExactly(
+            tuple(107L, Money.of(1_200, CurrencyCode.USD), null),
+            tuple(103L, Money.of(800, CurrencyCode.USD), null),
+            tuple(102L, Money.of(500, CurrencyCode.USD), null),
+            tuple(101L, Money.of(800, CurrencyCode.USD), Money.of(1_000, CurrencyCode.USD)));
+        assertThat(rows.get(2).saleStatus()).isEqualTo(SaleStatus.STOP_SELLING);
+
+        // KRW 명시: KRW 기준 상품은 legacy 그대로(기준 목록과 같다), USD 기준 상품(107)은 KRW 가격행이 없어 빠진다
+        for (ProductSortType sortType : ProductSortType.values()) {
+            List<ProductListQueryResult> krw = productRepositoryPort.searchVisibleSoldIn(criteria(null, sortType, 0, 20), KRW).getContent();
+            assertThat(krw).as(sortType.name()).isEqualTo(productRepositoryPort.searchVisible(criteria(null, sortType, 0, 20)).getContent().stream()
+                .filter(row -> row.productId() != 107L).toList());
+        }
+    }
+
+    @Test
+    @DisplayName("명시 통화 목록: 은퇴 값 · 은퇴 그룹의 값을 쓰는 SKU 만 그 통화로 팔면 빠진다 — 키는 쉼표 토큰으로 대조해 값 1 과 키 11 이 맞지 않는다")
+    void searchVisibleSoldInExcludesRetiredOptionSkus() {
+        seedUsdRows();
+        assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).contains(103L, 101L);
+
+        // 103 의 USD SKU 1005(키 2004)는 값 2004 를 쓴다. 다른 상품(101)의 같은 아이디 은퇴는 상관없다
+        persistAll(ProductOptionValueEntity.builder().id(200L).optionGroupId(3003L).productId(103L).name("가짜").displayOrder(9).retiredAt(DELETED_AT).build());
+        sql("update product.sku set option_value_key = '2004,20041' where id = 1005");
+        assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).as("값 200 은퇴가 키 2004,20041 에 맞지 않는다").contains(103L);
+
+        sql("update product.product_option_value set retired_at = now() where id = 2004");
+        assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).as("은퇴 값 2004").doesNotContain(103L).contains(101L);
+        assertThat(productRepositoryPort.findVisibleListRowsByIdsSoldIn(List.of(103L, 101L), CurrencyCode.USD))
+            .extracting(ProductListQueryResult::productId).containsExactly(101L);
+
+        sql("update product.product_option_value set retired_at = null where id = 2004");
+        sql("update product.product_option_group set retired_at = now() where id = 3003");
+        assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).as("은퇴 그룹 3003 의 값 2004").doesNotContain(103L);
+        assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, KRW)).as("기준통화 명시는 은퇴와 무관하다(상세도 200)").contains(103L);
+    }
+
+    @Test
+    @DisplayName("명시 통화 아이디 묶음 행: 숨김 · 삭제 · 없는 아이디 · 그 통화로 팔지 않는 상품이 빠지고 아이디 오름차순이며 그 통화 금액이다")
+    void findVisibleListRowsByIdsSoldIn() {
+        seedUsdRows();
+
+        assertThat(productRepositoryPort.findVisibleListRowsByIdsSoldIn(List.of(107L, 105L, 104L, 108L, 102L, 999L, 101L), CurrencyCode.USD))
+            .extracting(ProductListQueryResult::productId, ProductListQueryResult::salePrice)
+            .containsExactly(tuple(101L, Money.of(800, CurrencyCode.USD)), tuple(102L, Money.of(500, CurrencyCode.USD)),
+                tuple(107L, Money.of(1_200, CurrencyCode.USD)));
+        assertThat(productRepositoryPort.findVisibleListRowsByIdsSoldIn(List.of(107L, 102L), KRW))
+            .isEqualTo(productRepositoryPort.findVisibleListRowsByIds(List.of(102L)));
+    }
+
+    @Test
+    @DisplayName("명시 통화 SKU 집계: 그 통화로 파는 SKU 만 그 통화 추가금으로 세고, 기준통화가 그 통화면 legacy 전체다 — 판매 종료 · 재고 규칙은 기준 집계와 같다")
+    void aggregateSkusSoldIn() {
+        seedUsdRows();
+
+        assertThat(skuRepositoryPort.aggregateByProductIdsSoldIn(List.of(101L, 102L, 103L, 105L, 107L), CurrencyCode.USD)).containsExactlyInAnyOrder(
+            // 판매 종료 1002 의 USD 50 은 섞이지 않는다
+            new SkuAggregateQueryResult(101L, true, true, 0L, 0L, 2),
+            new SkuAggregateQueryResult(102L, false, false, null, null, 1),
+            // USD 로 파는 SKU 는 1005(재고 행 없음)뿐 — 1004 의 KRW 0 은 최소에 들지 않는다
+            new SkuAggregateQueryResult(103L, true, false, 300L, 300L, 2),
+            new SkuAggregateQueryResult(107L, true, true, 0L, 0L, 1));
+        assertThat(skuRepositoryPort.aggregateByProductIdsSoldIn(List.of(101L, 102L, 103L, 104L), KRW))
+            .as("기준통화 명시는 기준 집계와 같다")
+            .containsExactlyInAnyOrderElementsOf(skuRepositoryPort.aggregateByProductIds(List.of(101L, 102L, 103L, 104L)));
+        assertThat(skuRepositoryPort.aggregateByProductIdsSoldIn(List.of(107L), KRW))
+            .as("KRW 행이 없는 USD 기준 상품은 판매중 SKU 가 없다")
+            .containsExactly(new SkuAggregateQueryResult(107L, false, false, null, null, 1));
     }
 
     // 어드민 목록 — 판매 가능 상태: 101 판매중 · 102 판매 종료(상품) · 103 품절(수량 0 · 재고 행 없음) · 104 판매중(숨김, 무제한) · 105 판매 종료(SKU 없음)

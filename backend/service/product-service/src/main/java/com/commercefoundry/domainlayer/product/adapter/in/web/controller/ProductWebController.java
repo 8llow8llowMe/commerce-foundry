@@ -46,7 +46,9 @@ public class ProductWebController {
         summary = "상품 목록 조회",
         description = "숨긴 상품은 빠지고 판매 종료 상품은 포함한다(saleStatus 로 뱃지). 카테고리 조건은 하위 카테고리를 포함하며 없는 카테고리면 빈 목록이다. "
             + "keyword 는 상품명 검색어로 국문명 또는 영문명 부분 일치(대소문자 무시)이고, 앞뒤 공백을 빼고 비면 조건 없음이다. "
-            + "전체 건수를 세지 않는 Slice 다. hoverImage 는 정지 이미지 정렬의 두 번째이고 1장 이하면 null 이다. 로그인 없이 호출할 수 있다."
+            + "전체 건수를 세지 않는 Slice 다. hoverImage 는 정지 이미지 정렬의 두 번째이고 1장 이하면 null 이다. 로그인 없이 호출할 수 있다. "
+            + "currency 를 보내면 그 통화로 파는 상품만(같은 통화 상세가 404 가 아닌 상품) 그 통화 가격으로 답하고, 가격 정렬도 그 통화 기본 판매가다. "
+            + "고를 수 없는 통화는 400(PRODUCT_009)이다. 명시 통화는 조회 전용이며 구매 통화를 바꾸지 않는다."
     )
     @PreAuthorize("permitAll()")
     @GetMapping
@@ -59,6 +61,8 @@ public class ProductWebController {
         @Parameter(description = "페이지 (0부터)") @RequestParam(defaultValue = "0") @PositiveOrZero(message = ProductValidationMessage.PAGE_MIN) int page,
         @Parameter(description = "페이지 크기 (1~100)") @RequestParam(defaultValue = "20")
         @Min(value = 1, message = ProductValidationMessage.SIZE_RANGE) @Max(value = MAX_PAGE_SIZE, message = ProductValidationMessage.SIZE_RANGE) int size,
+        @Parameter(description = "가격 통화 — 스토어가 허용한 통화 코드(대문자, 예: USD). 생략하면 상품마다 기준통화로 지금 응답 그대로다", example = "USD")
+        @RequestParam(required = false) String currency,
         @RequestHeader(value = "Accept-Language", required = false) String acceptLanguage
     ) {
         LocaleContext previous = LocaleContextHolder.getLocaleContext();
@@ -67,7 +71,7 @@ public class ProductWebController {
         }
         try {
             return ResponseEntity.ok().varyBy("Accept-Language")
-                .body(Response.success(productWebUseCase.searchProducts(keyword, categoryId, sortType, page, size)));
+                .body(Response.success(productWebUseCase.searchProducts(keyword, categoryId, sortType, page, size, currency)));
         } finally {
             LocaleContextHolder.setLocaleContext(previous);
         }

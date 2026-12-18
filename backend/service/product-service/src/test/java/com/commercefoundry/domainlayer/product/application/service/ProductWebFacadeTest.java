@@ -114,6 +114,37 @@ class ProductWebFacadeTest {
     }
 
     @Test
+    @DisplayName("목록 명시 통화(#20 C2)는 카테고리 · 상품을 읽기 전에 판정한다 — 고를 수 없으면 아무 Processor 도 부르지 않고, 고르면 통화 오버로드로 넘긴다")
+    void searchSelectsCurrencyBeforeAnyRead() {
+        assertThatThrownBy(() -> facade.searchProducts(null, 11L, ProductSortType.NEWEST, 0, 20, "usd"))
+            .isInstanceOf(ProductException.class)
+            .extracting(error -> ((ProductException) error).getErrorCode())
+            .isEqualTo(ProductErrorCode.CURRENCY_UNSUPPORTED);
+        verifyNoInteractions(categoryProcessor, productListProcessor, productWebPresenter);
+
+        given(categoryProcessor.subtreeIdsOf(11L)).willReturn(Set.of(11L));
+        given(productListProcessor.search(any(), any(), any())).willReturn(EMPTY);
+
+        facade.searchProducts(" 저고리 ", 11L, ProductSortType.PRICE_DESC, 1, 30, "USD");
+
+        ProductSearchCriteria criteria = new ProductSearchCriteria("저고리", Set.of(11L), ProductSortType.PRICE_DESC, 1, 30);
+        verify(productListProcessor).search(criteria, LocaleContextHolder.getLocale(), com.commercefoundry.shared.commerce.CurrencyCode.USD);
+        verify(productListProcessor, org.mockito.Mockito.never()).search(any(), any());
+        verify(productWebPresenter).toListResponse(EMPTY, LocaleContextHolder.getLocale());
+    }
+
+    @Test
+    @DisplayName("목록 통화 미지정(null)은 기존 Processor 메서드 그대로다 — 통화 오버로드를 부르지 않는다")
+    void searchWithoutCurrencyKeepsTheExistingPath() {
+        given(productListProcessor.search(any(), any())).willReturn(EMPTY);
+
+        facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20, null);
+
+        verify(productListProcessor).search(new ProductSearchCriteria(null, null, ProductSortType.NEWEST, 0, 20), LocaleContextHolder.getLocale());
+        verify(productListProcessor, org.mockito.Mockito.never()).search(any(), any(), any());
+    }
+
+    @Test
     @DisplayName("상세는 상품을 먼저 읽고, 대표 카테고리의 보이는 경로(CategoryProcessor.visiblePathOf)를 넘긴다")
     void detailPassesVisiblePath() {
         Product product = ProductFixtures.product(7L, 1111L);

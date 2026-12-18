@@ -27,6 +27,20 @@ public interface ProductRepositoryPort {
      */
     List<ProductListQueryResult> findVisibleListRowsByIds(Collection<Long> productIds);
 
+    /**
+     * 고객이 고른 통화 {@code currency} 로 파는 상품만의 목록(#20 C2) — {@link #searchVisible} 과 같은 조건에 "그 통화로 판다" 를 WHERE 로 더해 offset 전에 거른다.
+     * 그 통화로 판다 = 기준통화가 그 통화이거나, 그 통화 상품 가격행이 있고 그 통화 SKU 가격행이 있으면서 은퇴 옵션 값(은퇴 그룹의 값 포함)을 쓰지 않는 SKU 가 하나 이상이다 —
+     * 같은 통화 상세가 404 가 아닌 조건과 같다. 행의 금액은 그 통화 값이다(기준통화면 legacy 컬럼, 아니면 그 통화 상품 가격행).
+     * 가격 정렬은 그 통화 기본 판매가, 같은 값끼리는 최신순이다. 카테고리 조건이 빈 집합이면 쿼리 없이 빈 Slice 다.
+     */
+    Slice<ProductListQueryResult> searchVisibleSoldIn(ProductSearchCriteria criteria, CurrencyCode currency);
+
+    /**
+     * {@link #findVisibleListRowsByIds} 의 명시 통화판(#20 C2) — 그 통화로 팔지 않는 상품은 빠지고, 행의 금액은 그 통화 값이다.
+     * 판정 · 금액 규칙은 {@link #searchVisibleSoldIn} 과 같다. 순서는 아이디 오름차순이고 빈 컬렉션이면 쿼리 없이 빈 목록이다.
+     */
+    List<ProductListQueryResult> findVisibleListRowsByIdsSoldIn(Collection<Long> productIds, CurrencyCode currency);
+
     /** 고객에게 보이는 상품 한 건. 숨김 · 삭제 상품은 없는 것으로 본다. */
     Optional<Product> findVisibleById(long productId);
 
