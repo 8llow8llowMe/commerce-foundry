@@ -29,6 +29,7 @@ import com.commercefoundry.domainlayer.notification.domain.model.NotificationReq
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
@@ -99,10 +100,12 @@ class AssistantFindingScanSchedulerFacadeTest {
     }
 
     private AssistantFindingScanSchedulerFacade facade(boolean overdueEnabled, boolean returnsEnabled, Clock clock, AssistantFindingScanProcessor scans) {
-        var properties = new AssistantFindingProperties(null, new AssistantFindingProperties.OverdueFulfillment(overdueEnabled, null, null, null, null, null),
+        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
+            new AssistantFindingProperties.OverdueFulfillment(overdueEnabled, null, null, null, null, null),
             new AssistantFindingProperties.UnresolvedReturn(returnsEnabled, null, null, null, null, null, null));
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
-            new UnresolvedReturnFindingProcessor(properties, clock), states, evidence, returnSource, recipients, summaries, push, transactions);
+            new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource, recipients, summaries,
+            push, transactions);
     }
 
     /** 실패 로그가 고정 사유만 담는다 — 예외 원문 · 주문 아이디 · 스택 트레이스가 없다. */

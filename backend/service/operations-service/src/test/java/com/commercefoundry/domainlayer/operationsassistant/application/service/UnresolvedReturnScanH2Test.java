@@ -20,6 +20,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.A
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantFindingScanH2Test.SampleClock;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
@@ -275,10 +276,10 @@ class UnresolvedReturnScanH2Test {
 
     /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. */
     private AssistantFindingScanSchedulerUseCase facade(OverdueFulfillment overdueSettings, UnresolvedReturn returnSettings) {
-        var properties = new AssistantFindingProperties(null, overdueSettings, returnSettings);
+        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), overdueSettings, returnSettings);
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
-            new UnresolvedReturnFindingProcessor(properties, clock), states, evidence, returnSource, recipientProcessor, summaries, pushProcessor,
-            transactionManager);
+            new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource, recipientProcessor,
+            summaries, pushProcessor, transactionManager);
     }
 
     private Map<String, Object> onlyFinding() {

@@ -13,24 +13,32 @@ import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.pres
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingQueryPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantFindingAdminFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingQueryProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.security.error.SecurityErrorCode;
+import com.commercefoundry.security.principal.AdminAuthority;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.resourceserver.ResourceServerSecurityConfigurer;
+import com.commercefoundry.security.support.AuthorizationExpressions;
 import com.commercefoundry.security.support.SecurityEnvelopeAssertions;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -48,12 +56,12 @@ import org.springframework.transaction.CannotCreateTransactionException;
 
 /**
  * 어드민 운영 비서 탐지 결과 목록 API 의 HTTP 계약 (#224 P3-1). 실제 Facade · Processor · Presenter · 예외 핸들러를 쓰고 조회 포트만 대역으로 둔다 —
- * 역할별 200 · 401 · 403, 기본 조건, 응답 칸(문자열 아이디 · 메타데이터 · 콘솔 경로 · 내부 칸 없음), 검증 코드, 저장소 실패 503, {@code no-store} 를 본다.
+ * 역할별 200 · 401 · 403, URL 단계 권한 식(종류별 조회 권한 전체), 기본 조건, 응답 칸(문자열 아이디 · 메타데이터 · 콘솔 경로 · 내부 칸 없음), 검증 코드, 저장소 실패 503, {@code no-store} 를 본다.
  * 실제 질의는 {@code AssistantFindingPersistenceContract} 가 본다. 값은 모두 가짜다.
  */
 @WebMvcTest(AssistantFindingAdminController.class)
 @Import({ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class, AssistantFindingAdminFacade.class, AssistantFindingQueryProcessor.class,
-    AssistantFindingAdminPresenter.class, AssistantFindingExceptionHandler.class, AssistantFindingAdminControllerTest.Fixtures.class})
+    AssistantFindingTypePolicy.class, AssistantFindingAdminPresenter.class, AssistantFindingExceptionHandler.class, AssistantFindingAdminControllerTest.Fixtures.class})
 class AssistantFindingAdminControllerTest {
 
     private static final String PATH = "/api/v1/admin/assistant/findings";
@@ -152,6 +160,48 @@ class AssistantFindingAdminControllerTest {
         }
         assertThat(result).bodyJson().extractingPath("$.dataBody.totalElements").asNumber().isEqualTo(1);
         assertThat(result).bodyJson().extractingPath("$.dataBody.page").asNumber().isEqualTo(0);
+    }
+
+    @Test
+    @DisplayName("URL 단계 식은 운영자 역할 ∧ (모든 종류의 조회 권한 or) 이다 — 종류를 더해 새 권한을 쓰면 식을 고치지 않는 한 실패한다")
+    void readAuthorityCoversEveryTypesReadPermission() {
+        Set<String> expected = new TreeSet<>();
+        for (AssistantFindingType type : AssistantFindingType.values()) {
+            expected.add("hasAuthority('" + AssistantFindingTypePolicy.readPermission(type).authority() + "')");
+        }
+        Set<String> actual = new TreeSet<>();
+        Matcher authorities = Pattern.compile("hasAuthority\\('[A-Z_]+'\\)").matcher(AssistantFindingAdminController.READ_AUTHORITY);
+        while (authorities.find()) {
+            actual.add(authorities.group());
+        }
+
+        assertThat(actual).as("식의 기능 권한 = 종류별 조회 권한 전체").isEqualTo(expected);
+        assertThat(AssistantFindingAdminController.READ_AUTHORITY).startsWith(AdminAuthority.OPERATOR + " and (").endsWith(")");
+        assertThat(AuthorizationExpressions.requiresOperatorAuthority(AssistantFindingAdminController.READ_AUTHORITY)).as("정적 식 규칙 R2").isTrue();
+    }
+
+    @ParameterizedTest(name = "type=\"{0}\"")
+    @ValueSource(strings = {"", " ", "  "})
+    @DisplayName("빈 값 · 공백뿐인 type 은 생략과 같다 — 보이는 종류 전체를 읽는다")
+    void blankTypeIsNoFilter(String type) {
+        givenFindings();
+
+        MvcTestResult result = mvc.get().uri(PATH).param("type", type).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.STAFF)).exchange();
+
+        assertThat(result).hasStatusOk();
+
+        verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.allOf(AssistantFindingType.class), 0, 20);
+    }
+
+    @Test
+    @DisplayName("page × size 가 int 를 넘으면 400 · ASSISTANT_FINDING_101 이고 조회하지 않는다 — 경계값은 받는다")
+    void pageOffsetBeyondIntIsBadRequest() {
+        assertFail(get(PATH + "?page=21474837&size=100", MemberRole.ADMIN), HttpStatus.BAD_REQUEST, "ASSISTANT_FINDING_101");
+        verifyNoInteractions(queryPort);
+
+        givenFindings();
+        assertThat(get(PATH + "?page=21474836&size=100", MemberRole.ADMIN)).hasStatusOk();
+        verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.allOf(AssistantFindingType.class), 21474836, 100);
     }
 
     @Test

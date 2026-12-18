@@ -2932,14 +2932,19 @@ commit;
 ### 7-6. 어드민 운영 비서 탐지 결과 (operations-service, #224 P3-1)
 
 운영 비서 정기 스캔이 찾은 업무 할 일(출고 지연 주문 · 미처리 반품)을 운영자가 목록으로 본다. 동작 · 숨김 규칙의 정본은 [operations-assistant.md](operations-assistant.md) "탐지 결과 조회"다.
-권한은 `AdminAuthority.OPERATOR`(운영자 역할 전체) + 유스케이스의 종류별 조회 권한이다(`security-guide.md` §3-1). 게이트웨이는 정확 경로 GET 하나만 operations-service 로 보낸다.
+권한은 URL 단계 `OPERATOR and (FULFILLMENT_READ or ORDER_READ)`(운영자 역할 ∧ 종류별 조회 권한 중 하나) + 유스케이스의 종류별 조회 권한 거름이다(`security-guide.md` §3-1).
+게이트웨이는 정확 경로 GET 하나만 operations-service 로 보낸다.
 
 | API | 응답 | 오류 |
 |-----|------|------|
-| `GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20` | `PageResponse<{findingId, type, status, severity, sourceId, linkPath, occurredAt, firstDetectedAt, lastSeenAt, resolvedAt}>` — 아이디 내림차순(최신 탐지 행) 고정, `Cache-Control: no-store` | 400 `ASSISTANT_FINDING_100`(없는 status · 접두어 없는 검증) · `101`(page) · `102`(size 1~100) · `103`(type `[A-Z][A-Z0-9_]{0,47}`) · `198`(숫자 아닌 page · size), 503 `ASSISTANT_FINDING_501`(저장소 · 트랜잭션) |
+| `GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20` | `PageResponse<{findingId, type, status, severity, sourceId, linkPath, occurredAt, firstDetectedAt, lastSeenAt, resolvedAt}>` — 탐지 결과 행 생성순(최근 생성 먼저, 아이디 내림차순) 고정, `Cache-Control: no-store` | 400 `ASSISTANT_FINDING_100`(없는 status · 접두어 없는 검증) · `101`(page 범위 — page < 0 또는 page × size > 2147483647, 후자는 DB 를 읽지 않고 거절) · `102`(size 1~100) · `103`(type `[A-Z][A-Z0-9_]{0,47}`) · `198`(숫자 아닌 page · size), 503 `ASSISTANT_FINDING_501`(저장소 · 트랜잭션) |
 
-- `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 은 종류 코드 문자열이고, 모르는 종류 · 권한 밖 종류 · 꺼진 종류를 고르면 403 이 아니라 빈 페이지다(작업 목록 §7-1 과 같다).
-- 보이는 종류 = 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ`) ∩ 켜진 종류(공통 스캔 플래그와 종류 플래그 모두 켜짐). 보이는 종류가 없으면 DB 를 읽지 않는다.
+- `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 은 종류 코드 문자열이고 생략할 수 있다 — `type=`(빈 값) · 공백뿐인 값은 생략과 같이 필터 없음이다.
+  모르는 종류 · 권한 밖 종류 · (OPEN 에서) 꺼진 종류를 고르면 403 이 아니라 빈 페이지다(작업 목록 §7-1 과 같다).
+- 보이는 종류 = 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ`). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
+  종류 플래그 모두 켜짐)만 남긴다 — 꺼진 종류의 OPEN 은 닫히지 않고 남기 때문이다. `RESOLVED` · `EXPIRED` 이력은 꺼져도 권한만 맞으면 보인다. 보이는 종류가 없으면 DB 를 읽지 않는다.
+- 정렬은 탐지 결과 행 생성순(최근 생성 먼저)이지 최신 탐지순이 아니다 — 닫혔다가 다시 열린 결과는 원래 자리에 남으므로 화면은 `firstDetectedAt`(이번 회차 첫 탐지 시각)을
+  함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다(`resolvedAt` 을 함께 보여 준다). 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
 - `type` · `status` · `severity` 는 `{code, name, description}` 다. `findingId` · `sourceId` 는 문자열이고 `sourceId` 는 미출고면 주문 아이디, 미처리 반품이면 클레임 아이디다.
   `linkPath` 는 원천 상세 콘솔 경로(`/admin/orders/{orderId}` · `/admin/claims/{claimId}`, 알림 `linkPath` 와 같은 `/admin` 아래 형태)다.
 - 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다. 조회는 감사 로그를 남기지 않는다.

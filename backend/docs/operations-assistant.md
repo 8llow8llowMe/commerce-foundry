@@ -307,27 +307,35 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 종류마다 따�
 
 ```text
 GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이트웨이: 정확 경로 GET 하나)
-  AssistantFindingAdminController (@PreAuthorize OPERATOR, no-store)
+  AssistantFindingAdminController (@PreAuthorize OPERATOR and (FULFILLMENT_READ or ORDER_READ), no-store)
     → AssistantFindingAdminUseCase → AssistantFindingAdminFacade (readOnly 트랜잭션, 감사 없음)
-        → AssistantFindingQueryProcessor (보이는 종류 = 역할 권한 ∩ 켜진 종류) → AssistantFindingQueryPort → AssistantFindingQueryAdapter
+        → AssistantFindingQueryProcessor (보이는 종류 = 역할 권한 ∩ OPEN 이면 켜진 종류, 판정은 AssistantFindingTypePolicy)
+            → AssistantFindingQueryPort → AssistantFindingQueryAdapter
         → AssistantFindingAdminPresenter (아이디 문자열 · {code, name, description})
 ```
 
-- **보이는 종류** — 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ` — 그 종류의 알림 수신자 권한과 같다)과
-  켜진 종류(공통 `scan.enabled` 와 그 종류의 `enabled` 가 모두 켜짐)의 교집합이다. **꺼진 종류는 숨긴다** — 플래그를 끄면 스캔이 그 종류를 건드리지 않아
-  OPEN 행이 닫히지 않고 남으므로, 보여 주면 이미 처리된 건이 할 일로 보인다. 다시 켜면 다음 완전 스캔이 해소 · 만료를 판정한 뒤의 상태가 보인다.
-- **조건** — `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 을 주면 보이는 종류 중 그 하나만 읽고, 모르는 종류 · 권한 밖 · 꺼진 종류면 403 이 아니라 빈 페이지다.
+- **보이는 종류** — 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ` — 그 종류의 알림 수신자 권한과 같다)이고,
+  `status=OPEN` 이면 그중 켜진 종류(공통 `scan.enabled` 와 그 종류의 `enabled` 가 모두 켜짐)만 남긴다. **OPEN 에서 꺼진 종류는 숨긴다** — 플래그를 끄면 스캔이
+  그 종류를 건드리지 않아 OPEN 행이 닫히지 않고 남으므로, 보여 주면 이미 처리된 건이 할 일로 보인다. 다시 켜면 다음 완전 스캔이 해소 · 만료를 판정한 뒤의 상태가 보인다.
+  `RESOLVED` · `EXPIRED` 는 닫힌 이력이라 꺼져도 권한만 맞으면 보인다.
+  조회 권한 · 켜짐 · 콘솔 경로는 `AssistantFindingTypePolicy` 한 곳이 정하고 정기 스캔(켜짐 · 알림 수신자 권한)도 같은 판정을 쓴다.
+- **조건** — `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 은 생략할 수 있고 `type=`(빈 값) · 공백뿐인 값도 생략과 같다. `type` 을 주면 보이는 종류 중
+  그 하나만 읽고, 모르는 종류 · 권한 밖 · (OPEN 에서) 꺼진 종류면 403 이 아니라 빈 페이지다. page × size 가 2147483647 을 넘으면 DB 를 읽지 않고 400 `ASSISTANT_FINDING_101` 이다.
   보이는 종류가 없으면 DB 를 읽지 않는다. 질의는 언제나 `status = ? and type in (보이는 종류)` 이고 아이디 내림차순 고정이다 — 인덱스
   `idx_assistant_finding_status_type_id (status, type, id)` 의 앞 두 칸으로 거른다(DDL 없음). 조건 밖 종류의 행(다른 버전이 남긴 모르는 종류 포함)은 읽지 않는다.
+- **정렬** — 탐지 결과 행 생성순(최근 생성 먼저)이다. 행은 `(type, source_id)` 마다 하나라 닫혔다가 다시 열린 결과는 원래 자리에 남는다 — 화면은 `firstDetectedAt`
+  (이번 회차 첫 탐지 시각)을 함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다. 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
 - **응답 칸** — `findingId`, `type` · `status` · `severity`(`{code, name, description}`), `sourceId`(미출고 주문 아이디 · 미처리 반품 클레임 아이디, 문자열),
   `linkPath`(원천 상세 콘솔 경로 `/admin/orders/{orderId}` · `/admin/claims/{claimId}` — 알림 링크와 같이 `/admin` 아래로 적고 콘솔이 앞 마디를 뗀다),
   `occurredAt` · `firstDetectedAt` · `lastSeenAt` · `resolvedAt`. 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다.
   단계 문구(예: "환불 실패")는 후속이다 — 지금은 `severity` 로만 구분한다.
-- **오류** — 400 `ASSISTANT_FINDING_100`(없는 status · 접두어 없는 검증) · `101`(page) · `102`(size 1~100) · `103`(type 형식) · `198`(숫자 아닌 page · size),
+- **오류** — 400 `ASSISTANT_FINDING_100`(없는 status · 접두어 없는 검증) · `101`(page 범위 — 음수 · page × size 초과) · `102`(size 1~100) · `103`(type 형식) · `198`(숫자 아닌 page · size),
   저장소 · 트랜잭션 실패 503 `ASSISTANT_FINDING_501`. 모든 응답은 `Cache-Control: no-store` 이고 예외 원문을 싣지 않는다.
-- **종류를 더할 때** — `AssistantFindingType` 에 표시 이름 · 설명을, `AssistantFindingQueryProcessor` 의 세 switch(조회 권한 · 플래그 · 콘솔 경로)에 한 줄씩 더한다 —
-  switch 식이라 빠뜨리면 컴파일이 깨진다.
-- 시험: `AssistantFindingQueryProcessorTest`(역할별 종류 · 권한 밖 · 모르는 종류 빈 페이지 · 꺼진 종류 숨김 · 읽지 않음 · 응답 칸),
-  `AssistantFindingAdminControllerTest`(역할별 200 · 401 · 403, 기본 조건, 내부 칸 없음, 검증 코드, 503, no-store),
-  `AssistantFindingPersistenceContract`(H2 · PG — 상태 · 종류 IN · 아이디 내림차순 · 총건수 · 모르는 종류 행 제외), `OperationsAdminAuthorizationMappingTest`,
+- **종류를 더할 때** — `AssistantFindingType` 에 표시 이름 · 설명을, `AssistantFindingTypePolicy` 의 세 switch(조회 권한 · 플래그 · 콘솔 경로)에 한 줄씩 더한다 —
+  switch 식이라 빠뜨리면 컴파일이 깨진다. 조회 권한은 그 `linkPath` 화면의 권한을 포함해야 하고, 새 권한이면 컨트롤러 `READ_AUTHORITY` 의 `or` 에도 더한다
+  (`AssistantFindingAdminControllerTest` · `OperationsAdminAuthorizationMappingTest` 가 대조한다).
+- 시험: `AssistantFindingTypePolicyTest`(켜짐 = 스캔 ∧ 종류 플래그 · 조회 권한 · 콘솔 경로),
+  `AssistantFindingQueryProcessorTest`(역할별 종류 · 권한 밖 · 모르는 종류 빈 페이지 · OPEN 만 꺼진 종류 숨김 · 빈 type · page × size 초과 · 읽지 않음 · 응답 칸),
+  `AssistantFindingAdminControllerTest`(역할별 200 · 401 · 403, 권한 식 = 종류별 조회 권한 전체 · R2, 기본 조건, 빈 type, 내부 칸 없음, 검증 코드 · page × size 초과, 503, no-store),
+  `AssistantFindingPersistenceContract`(H2 · PG — 상태 · 종류 IN · 아이디 내림차순 · 총건수 · 모르는 종류 행 제외 · 다시 열린 행의 자리), `OperationsAdminAuthorizationMappingTest`,
   게이트웨이 `GatewayRouteCoverageTest` · `GatewaySecurityTest`.

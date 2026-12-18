@@ -3,9 +3,13 @@ package com.commercefoundry.domainlayer.operationsassistant.application.service.
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.UNRESOLVED_RETURN;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.groups.Tuple.tuple;
 
 import com.commercefoundry.domainlayer.operationsassistant.application.command.AssistantFindingSearchCommand;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantFindingErrorCode;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantFindingException;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantFindingValidationMessage;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantFindingSummaryInfo;
 import com.commercefoundry.domainlayer.operationsassistant.application.model.AssistantFindingStatusFilter;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingQueryPort;
@@ -28,8 +32,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
 
-/** 어드민 탐지 결과 목록의 보이는 종류(역할 권한 ∩ 켜진 종류) · 종류 조건 · 응답 칸 (#224 P3-1). 값은 모두 가짜다. */
+/** 어드민 탐지 결과 목록의 보이는 종류(역할 권한 ∩ OPEN 이면 켜진 종류) · 종류 조건 · 페이지 범위 · 응답 칸 (#224 P3-1). 값은 모두 가짜다. */
 class AssistantFindingQueryProcessorTest {
 
     private static final Instant NOW = Instant.parse("2026-12-17T03:00:00Z");
@@ -43,7 +48,7 @@ class AssistantFindingQueryProcessorTest {
     }
 
     private AssistantFindingQueryProcessor processor(boolean scan, boolean overdue, boolean unresolvedReturn) {
-        return new AssistantFindingQueryProcessor(port, properties(scan, overdue, unresolvedReturn));
+        return new AssistantFindingQueryProcessor(port, new AssistantFindingTypePolicy(properties(scan, overdue, unresolvedReturn)));
     }
 
     private static AssistantFindingSearchCommand command(String type) {
@@ -89,7 +94,7 @@ class AssistantFindingQueryProcessorTest {
     }
 
     @Test
-    @DisplayName("꺼진 종류는 숨긴다 — 종류 플래그가 꺼졌거나 공통 스캔 플래그가 꺼지면 그 종류의 OPEN 이 남아 있어도 보이지 않는다")
+    @DisplayName("OPEN 은 꺼진 종류를 숨긴다 — 종류 플래그가 꺼졌거나 공통 스캔 플래그가 꺼지면 그 종류의 OPEN 이 남아 있어도 보이지 않는다")
     void disabledTypesAreHidden() {
         processor(true, true, false).search(command(null), AdminPermission.grantedTo(MemberRole.OWNER));
         processor(true, false, true).search(command(null), AdminPermission.grantedTo(MemberRole.OWNER));
@@ -97,6 +102,49 @@ class AssistantFindingQueryProcessorTest {
         processor(true, false, true).search(command("OVERDUE_FULFILLMENT"), AdminPermission.grantedTo(MemberRole.OWNER));
 
         assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.of(OVERDUE_FULFILLMENT), EnumSet.of(UNRESOLVED_RETURN));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = AssistantFindingStatusFilter.class, names = {"RESOLVED", "EXPIRED"})
+    @DisplayName("닫힌 이력(RESOLVED · EXPIRED)은 꺼진 종류도 권한만 맞으면 보인다 — 숨김 근거가 닫히지 않고 남는 OPEN 이라서다")
+    void closedHistoryIgnoresTheFlags(AssistantFindingStatusFilter status) {
+        processor(false, false, false).search(new AssistantFindingSearchCommand(status, null, 0, 20), AdminPermission.grantedTo(MemberRole.OWNER));
+        processor(true, false, true).search(new AssistantFindingSearchCommand(status, "OVERDUE_FULFILLMENT", 0, 20), Set.of(AdminPermission.FULFILLMENT_READ));
+        var outside = processor(false, false, false).search(new AssistantFindingSearchCommand(status, "OVERDUE_FULFILLMENT", 0, 20),
+            Set.of(AdminPermission.ORDER_READ));
+
+        assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.of(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN), EnumSet.of(OVERDUE_FULFILLMENT));
+        assertThat(outside.getContent()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "\t "})
+    @DisplayName("빈 문자열 · 공백뿐인 종류 조건은 필터 없음(null)이다 — 보이는 종류 전체를 읽는다")
+    void blankTypeMeansNoFilter(String type) {
+        assertThat(command(type).type()).isNull();
+
+        processor(true, true, true).search(command(type), AdminPermission.grantedTo(MemberRole.STAFF));
+
+        assertThat(port.calls).singleElement().satisfies(call -> assertThat(call.types()).containsExactlyInAnyOrder(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN));
+    }
+
+    @Test
+    @DisplayName("page × size 가 int 를 넘으면 조건을 만들 때 400 ASSISTANT_FINDING_101 로 거절해 DB 를 읽지 않는다 — 경계값은 받는다")
+    void pageOffsetBeyondIntIsRejected() {
+        assertThatThrownBy(() -> new AssistantFindingSearchCommand(AssistantFindingStatusFilter.OPEN, null, Integer.MAX_VALUE / 100 + 1, 100))
+            .isInstanceOfSatisfying(AssistantFindingException.class, exception -> {
+                assertThat(exception.getErrorCode()).isEqualTo(AssistantFindingErrorCode.PAGE_OUT_OF_RANGE);
+                assertThat(exception.getErrorCode().getCode()).isEqualTo("ASSISTANT_FINDING_101");
+                assertThat(exception.getErrorCode().getHttpStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+            });
+        assertThatThrownBy(() -> new AssistantFindingSearchCommand(AssistantFindingStatusFilter.OPEN, null, Integer.MAX_VALUE, 2))
+            .isInstanceOf(AssistantFindingException.class);
+        assertThat(AssistantFindingErrorCode.PAGE_OUT_OF_RANGE.getCode() + ":" + AssistantFindingErrorCode.PAGE_OUT_OF_RANGE.getMessage())
+            .as("page 하한 검증과 같은 코드 · 문구").isEqualTo(AssistantFindingValidationMessage.PAGE_RANGE);
+
+        processor(true, true, true).search(new AssistantFindingSearchCommand(AssistantFindingStatusFilter.OPEN, null, Integer.MAX_VALUE, 1),
+            AdminPermission.grantedTo(MemberRole.OWNER));
+        assertThat(port.calls).singleElement().satisfies(call -> assertThat(call.page()).isEqualTo(Integer.MAX_VALUE));
     }
 
     @Test
@@ -158,15 +206,6 @@ class AssistantFindingQueryProcessorTest {
             assertThat(info.lastSeenAt()).isEqualTo(NOW);
             assertThat(info.resolvedAt()).isEqualTo(NOW.plusSeconds(60));
         });
-    }
-
-    @Test
-    @DisplayName("모든 종류가 조회 권한 · 콘솔 경로를 가진다 — 종류를 더하면 switch 가 컴파일로 요구한다")
-    void everyTypeHasAReadPermissionAndALink() {
-        for (AssistantFindingType type : AssistantFindingType.values()) {
-            assertThat(AssistantFindingQueryProcessor.readPermission(type)).isNotNull();
-            assertThat(AssistantFindingQueryProcessor.linkPath(type, 1L)).startsWith("/admin/").endsWith("/1");
-        }
     }
 
     private static AssistantFinding finding(long id, AssistantFindingType type, long sourceId, AssistantFinding.Severity severity) {

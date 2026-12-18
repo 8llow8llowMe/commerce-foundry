@@ -42,9 +42,9 @@ class OperationsAdminAuthorizationMappingTest {
      *   <li>백그라운드 작업 = REPORT. 지금 등록되는 작업 종류는 리포트 · 집계다. 정산 · 원가 · 개인정보를 담는 작업 종류가 생기면 종류별로 따로 정한다.</li>
      *   <li>법적 문서 · 상점 프로필 · 푸터 · 상단 메뉴 = SETTINGS — 공개 설정 변경은 대표만(SETTINGS_MANAGE).</li>
      *   <li>알림 · 온보딩 = OPERATOR — 본인 수신함 · 본인 진행만 다룬다(유스케이스가 토큰의 memberId 로 거른다).</li>
-     *   <li>운영 비서 탐지 결과 목록 = OPERATOR — {@code AdminAuthority.OPERATOR} 의 "본인 API" 용도 밖의 예외다(#224 P3-1). 탐지 종류마다 조회 권한이 달라
-     *       (출고 지연 FULFILLMENT_READ · 미처리 반품 ORDER_READ) 한 기능 상수로 묶을 수 없어, URL 단계는 운영자 역할 전체만 보고 유스케이스가 토큰 역할의
-     *       종류별 조회 권한으로 보이는 종류를 거른다(작업 목록이 종류별 읽기 권한을 거르는 모양과 같다). 볼 종류가 없으면 빈 목록이다.</li>
+     *   <li>운영 비서 탐지 결과 목록 = OPERATOR ∧ (FULFILLMENT_READ ∨ ORDER_READ) — 종류별 조회 권한(출고 지연 FULFILLMENT_READ · 미처리 반품 ORDER_READ)
+     *       중 하나라도 있어야 URL 을 통과하고, 유스케이스가 토큰 역할의 종류별 조회 권한으로 보이는 종류를 다시 거른다(#224 P3-1, 작업 목록과 같은 모양).
+     *       괄호 안 or 라 운영자 역할이 필요조건이다(정적 식 규칙 R2). 종류를 더해 새 권한을 쓰면 or 에 더한다.</li>
      *   <li>정산 재대사 등록 = SETTLEMENT_MANAGE — payment 의 정산 어드민(불일치 해소 등)과 같은 기능 권한이다. 진행 · 결과는 작업 API 가 작업 종류의
      *       조회 권한(SETTLEMENT_READ)으로 거른다.</li>
      * </ul>
@@ -76,8 +76,9 @@ class OperationsAdminAuthorizationMappingTest {
         // 운영 비서 질문 — 현재 리포트 권한과 저장된 요청자가 모두 필요하다
         Map.entry("POST /api/v1/admin/assistant/questions", AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/assistant/questions/{questionId}", AdminAuthority.REPORT_READ),
-        // 운영 비서 탐지 결과 — 운영자 역할 전체 + 종류별 조회 권한은 유스케이스가 거른다 (#224 P3-1)
-        Map.entry("GET /api/v1/admin/assistant/findings", AdminAuthority.OPERATOR),
+        // 운영 비서 탐지 결과 — 운영자 역할 ∧ 종류별 조회 권한 중 하나, 보이는 종류는 유스케이스가 다시 거른다 (#224 P3-1)
+        Map.entry("GET /api/v1/admin/assistant/findings",
+            AdminAuthority.OPERATOR + " and (" + AdminAuthority.FULFILLMENT_READ + " or " + AdminAuthority.ORDER_READ + ")"),
         // 법적 문서
         Map.entry("GET /api/v1/admin/store/customer-care-guides/{locale}", AdminAuthority.SETTINGS_READ),
         Map.entry("PUT /api/v1/admin/store/customer-care-guides/{locale}/draft", AdminAuthority.SETTINGS_MANAGE),
