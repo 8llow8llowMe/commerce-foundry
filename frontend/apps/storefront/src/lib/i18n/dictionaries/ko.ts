@@ -425,8 +425,15 @@ export const ko = {
       closeSheet: '옵션 선택 닫기',
       /** 모바일 하단 바의 옵션 요약 버튼(화면 낭독용 덧붙임) */
       chooseOptions: '옵션 선택',
+      /** 그 통화로 팔지 않는 SKU 가 있을 때 옵션 아래 안내(#20 C3) */
+      someOptionsNotSold: '일부 옵션은 선택한 통화로 판매하지 않습니다.',
     },
-    option: { soldOut: '품절', unavailable: '선택 불가' },
+    option: {
+      soldOut: '품절',
+      unavailable: '선택 불가',
+      /** 명시 통화 조회에서 그 통화로 팔지 않는 옵션(#20 C3) — 품절 · 선택 불가와 다른 문구 */
+      notSold: '이 통화로 판매하지 않음',
+    },
     restock: {
       title: '재입고 알림',
       defaultOption: '기본 옵션',

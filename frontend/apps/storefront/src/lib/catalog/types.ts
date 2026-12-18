@@ -99,10 +99,19 @@ export type ProductSku = {
   skuId: string;
   /** optionGroups 순서로 정렬된 옵션값 id. 옵션 없는 상품은 빈 배열인 SKU 1개다 */
   optionValueIds: string[];
-  additionalPrice: Money;
-  /** 기본 판매가 + 추가금 — 서버가 계산한 값 */
-  salePrice: Money;
+  /**
+   * 옵션 추가금. 명시 통화(`?currency=`) 요청에서 그 통화로 팔지 않는 SKU 만 null 이다(실제 0 과 다르다, #20 C1).
+   * 통화 미지정 응답(지금 스토어프론트의 모든 조회)에서는 언제나 값이 있다
+   */
+  additionalPrice: Money | null;
+  /** 기본 판매가 + 추가금 — 서버가 계산한 값. null 인 경우는 additionalPrice 와 같다 */
+  salePrice: Money | null;
   saleStatus: SaleStatus;
+  /**
+   * 명시 통화 요청에만 있다. false 면 그 통화로 팔지 않는 SKU 라 가격이 null 이고 고를 수 없다 —
+   * saleStatus(품절 · 판매 종료)와 별개다. 없으면(통화 미지정) 판매 통화 판정이 없는 지금 응답이다
+   */
+  soldInCurrency?: boolean;
 };
 
 export type CustomOrderField = {

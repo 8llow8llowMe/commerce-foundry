@@ -101,6 +101,22 @@ describe('guestLineView', () => {
     expect(guestLineView(local, null).preorder).toBeNull();
   });
 
+  it('SKU 가격이 null(그 통화로 팔지 않음, #20 C3)이면 던지지 않고 단가 · 상태를 비운 담을 수 없는 줄이다', () => {
+    const notSold = {
+      ...product().skus[0]!,
+      additionalPrice: null,
+      salePrice: null,
+      saleStatus: status('ON_SALE'),
+      soldInCurrency: false,
+    };
+    expect(guestLineView(local, product({ skus: [notSold] }))).toMatchObject({
+      name: '저고리',
+      optionName: '아이보리 / L',
+      unitPrice: null,
+      status: null,
+    });
+  });
+
   it('상품이 없거나(404) SKU 가 사라졌으면 판매하지 않는 줄이다', () => {
     expect(guestLineView(local, null)).toMatchObject({ name: null, status: null, unitPrice: null });
     expect(guestLineView(local, product({ skus: [] }))).toMatchObject({

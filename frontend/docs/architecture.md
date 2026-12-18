@@ -297,6 +297,18 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
 SHOP의 선택지에서 해당 진입점을 숨긴다. 국제 배송을 안내하는 영문 화면과 시장 판정 실패·ID 누락에는 기존 공개 규칙을 적용한다.
 SHOP의 직접 링크는 기존 URL로 상품을 조회하고 선택 경로·제목·정렬을 유지한다.
 
+### 가격 통화 — 그 통화로 팔지 않는 SKU (#20 C3-1)
+
+언어는 가격 통화를 바꾸지 않는다. 상품 상세의 명시 통화(`?currency=`, BE C1 — `backend/docs/api-design-guide.md` "고객 상품 상세 명시 통화")
+응답에서는 그 통화로 팔지 않는 SKU 의 `salePrice` · `additionalPrice` 가 `null` 이고 `soldInCurrency: false` 다. 스토어프론트는 아직 `currency` 를 보내지 않아
+지금 응답에는 `soldInCurrency` 가 없고 가격이 늘 있다 — 화면 · 동작은 그대로다(통화 읽기 · 선택 UI · 구매 차단은 C3-2 · C3-3).
+
+- 타입: `ProductSku.salePrice` · `additionalPrice` 는 `Money | null`, `soldInCurrency?: boolean`. 판정은 `isSoldInCurrency`(`lib/catalog/option-selection.ts`) 한 곳 —
+  `soldInCurrency === false` 이거나 가격이 `null` 이면 팔지 않는다.
+- 옵션 상태 우선순위(`optionValueState`): 그 통화로 파는 SKU 의 판매중 → `available`, 품절 → `soldOut`, 남은 것이 판매 종료가 아닌 미지원 SKU 면 `notSold`, 그 밖은 `unavailable`.
+  `notSold` 만 남은 값은 라디오를 막고 "(이 통화로 판매하지 않음)" 을 붙인다(품절 · 선택 불가와 다른 문구). 미지원 SKU 가 있으면 옵션 아래에 "일부 옵션은 선택한 통화로 판매하지 않습니다." 한 줄.
+- 가격이 `null` 인 SKU 는 담지 않고(상세 담기 · Shop the Look 줄 · 비회원 장바구니 줄 모두), 표시가 · 가격 범위(`~`) · 추가금 줄에 쓰지 않는다. 다른 통화 값으로 채우거나 환산하지 않는다.
+
 ## 6. 장바구니 (#26)
 
 BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)는 **회원 전용**이다. 비회원 줄은 브라우저에 두고 로그인 직후 병합한다.
