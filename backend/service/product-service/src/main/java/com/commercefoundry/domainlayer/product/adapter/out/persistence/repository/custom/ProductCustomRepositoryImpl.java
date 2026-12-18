@@ -140,6 +140,8 @@ public class ProductCustomRepositoryImpl implements ProductCustomRepository {
      * 라 상품 행이 늘지 않는다. 금액은 CASE 프로젝션 대신 원시 컬럼으로 읽어 {@link #currencyRow} 가 고른다.
      *
      * <p>가격 정렬({@link #currencyOrderOf})은 그 통화 기본 판매가 CASE 식이라 인덱스를 타지 않는다 — 거른 행의 top-N 정렬을 상품 수 규모에서 받아들인다.
+     * PostgreSQL 은 {@link #soldIn} 의 EXISTS 를 그 통화 SKU 가격행 전체의 hashed SubPlan 으로 풀어 비용이 페이지 크기가 아니라 그 통화 SKU 수에 비례한다
+     * (상품 2,000 · SKU 2만 로컬 실측 약 30 ms, {@code usd-pricing-guide.md} §7 "C2 구현 범위").
      */
     @Override
     public Slice<ProductListQueryResult> searchVisibleSoldIn(ProductSearchCriteria criteria, CurrencyCode currency) {
@@ -279,6 +281,9 @@ public class ProductCustomRepositoryImpl implements ProductCustomRepository {
      * 고객이 고른 통화로 파는 상품 — 같은 통화 상세가 404 가 아닌 조건과 같다(#20 C2, {@code ProductDetailProcessor#getDetail}).
      * 기준통화가 그 통화면 판다. 아니면 그 통화 상품 가격행(left join 된 {@code price})이 있고 {@link #hasVisibleSkuPricedIn} 이다.
      * 판매 상태 · 재고는 조건이 아니다 — 카드의 판매 상태로 알린다.
+     *
+     * <p>같은 규칙의 Java 구현이 {@code ProductDetailProcessor#getDetail} 의 은퇴 판정({@code retiredValueIds}) · {@code currencyPrices} 의 404 다 — 한쪽을 바꾸면
+     * 다른 쪽도 함께 바꾼다. 둘이 갈라지면 {@code PriceSourceSnapshotIntegrationTest} 의 대조 행렬이 깨진다.
      */
     private static BooleanExpression soldIn(CurrencyCode currency, QProductPriceEntity price) {
         return productEntity.salePriceCurrency.eq(currency).or(price.id.isNotNull().and(hasVisibleSkuPricedIn(currency)));
@@ -289,8 +294,9 @@ public class ProductCustomRepositoryImpl implements ProductCustomRepository {
      * (상세의 은퇴 판정과 같다: 같은 상품의 값만 보고, 그룹은 같은 상품의 그룹일 때만 본다).
      *
      * <p>{@code sku.option_value_key} 는 값 아이디를 쉼표로 이은 문자열이라, 양쪽을 쉼표로 감싼 키에 {@code ,값아이디,} 토큰이 있는지 {@code like} 로 본다 —
-     * 값 1 과 키 {@code 11} 은 맞지 않는다. 아이디는 숫자라 {@code %} · {@code _} 가 섞이지 않는다. EXISTS 둘은 sku PK · sku_price 유니크 ·
-     * {@code idx_product_option_value_product_id} 로 상품 단위로 좁혀진다.
+     * 값 1 과 키 {@code 11} 은 맞지 않는다. 아이디는 숫자라 {@code %} · {@code _} 가 섞이지 않는다. 바깥 EXISTS 의 SKU 는
+     * {@code uk_sku_product_id_option_value_key}(선두 product_id)로 상품 단위로 찾고, 그 통화 SKU 가격행은 {@code uk_sku_price_sku_id_additional_price_currency} 로 붙인다.
+     * 안쪽 EXISTS 의 옵션 값은 {@code idx_product_option_value_product_id} 로 상품 단위로 읽고, 그룹은 PK 로 붙인다.
      */
     private static BooleanExpression hasVisibleSkuPricedIn(CurrencyCode currency) {
         QSkuEntity sku = new QSkuEntity("currencySku");

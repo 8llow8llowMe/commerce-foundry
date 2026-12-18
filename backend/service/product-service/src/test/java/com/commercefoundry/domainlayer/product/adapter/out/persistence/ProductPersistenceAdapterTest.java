@@ -691,7 +691,7 @@ class ProductPersistenceAdapterTest {
         seedUsdRows();
         assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).contains(103L, 101L);
 
-        // 103 의 USD SKU 1005(키 2004)는 값 2004 를 쓴다. 다른 상품(101)의 같은 아이디 은퇴는 상관없다
+        // 103 의 USD SKU 1005(키 2004)는 값 2004 를 쓴다. 값 아이디는 전역 PK 다 — 같은 상품(103)의 은퇴 값 200 은 키 2004,20041 의 어느 토큰과도 같지 않다(앞자리 부분 일치 오탐 없음)
         persistAll(ProductOptionValueEntity.builder().id(200L).optionGroupId(3003L).productId(103L).name("가짜").displayOrder(9).retiredAt(DELETED_AT).build());
         sql("update product.sku set option_value_key = '2004,20041' where id = 1005");
         assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).as("값 200 은퇴가 키 2004,20041 에 맞지 않는다").contains(103L);
@@ -705,6 +705,31 @@ class ProductPersistenceAdapterTest {
         sql("update product.product_option_group set retired_at = now() where id = 3003");
         assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).as("은퇴 그룹 3003 의 값 2004").doesNotContain(103L);
         assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, KRW)).as("기준통화 명시는 은퇴와 무관하다(상세도 200)").contains(103L);
+    }
+
+    @Test
+    @DisplayName("명시 통화 목록: 키는 값 아이디 오름차순이라 은퇴 토큰이 끝 · 가운데에 있어도 은퇴 SKU 이고, 다른 상품의 은퇴 값 아이디를 가리키는 키는 은퇴가 아니다")
+    void searchVisibleSoldInMatchesRetiredTokensAnywhereInTheKey() {
+        seedUsdRows();
+        persistAll(optionValue(2006L, 3003L, 103L, "L", 2));
+        sql("update product.product_option_value set retired_at = now() where id = 2004");
+
+        sql("update product.sku set option_value_key = '2003,2004' where id = 1005");
+        assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).as("끝 토큰 2004 은퇴").doesNotContain(103L).contains(101L);
+
+        sql("update product.sku set option_value_key = '2003,2004,2006' where id = 1005");
+        assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).as("가운데 토큰 2004 은퇴").doesNotContain(103L);
+        assertThat(productRepositoryPort.findVisibleListRowsByIdsSoldIn(List.of(103L), CurrencyCode.USD)).isEmpty();
+
+        sql("update product.product_option_value set retired_at = null where id = 2004");
+        assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).as("은퇴를 풀면 다시 보인다").contains(103L);
+
+        // 값 2005 는 101 의 값이다. 103 의 키가 그 아이디를 가리키는 데이터 오류여도 103 의 은퇴 값이 아니다 — 상세도 그 SKU 를 남긴다(경고만 남긴다)
+        sql("update product.product_option_value set retired_at = now() where id = 2005");
+        sql("update product.sku set option_value_key = '2004,2005' where id = 1005");
+        assertThat(soldInIds(null, ProductSortType.NEWEST, 0, 20, CurrencyCode.USD)).as("다른 상품(101)의 은퇴 값 2005").contains(103L, 101L);
+        assertThat(productRepositoryPort.findVisibleListRowsByIdsSoldIn(List.of(103L), CurrencyCode.USD)).extracting(ProductListQueryResult::productId)
+            .containsExactly(103L);
     }
 
     @Test
@@ -738,6 +763,23 @@ class ProductPersistenceAdapterTest {
         assertThat(skuRepositoryPort.aggregateByProductIdsSoldIn(List.of(107L), KRW))
             .as("KRW 행이 없는 USD 기준 상품은 판매중 SKU 가 없다")
             .containsExactly(new SkuAggregateQueryResult(107L, false, false, null, null, 1));
+    }
+
+    @Test
+    @DisplayName("명시 통화가 기준통화면 그 통화 가격행이 legacy 와 어긋나도(drift) legacy 금액이다 — 상품 행 · SKU 집계 모두 CASE 의 기준통화 분기를 탄다")
+    void explicitBaseCurrencyReadsLegacyEvenWhenPriceRowsDrift() {
+        seedUsdRows();
+        // 103 legacy: 판매가 10,000 · SKU 1004 추가금 0 · 1005 추가금 1,000. KRW 가격행은 일부러 다른 값이다
+        sql("insert into product.product_price (id, product_id, sale_price_amount, sale_price_currency, list_price_amount, list_price_currency, created_at, updated_at)"
+            + " values (7203, 103, 12345, 'KRW', null, null, now(), now())");
+        sql("insert into product.sku_price (id, sku_id, additional_price_amount, additional_price_currency, created_at, updated_at)"
+            + " values (8104, 1004, 7777, 'KRW', now(), now()), (8105, 1005, 9999, 'KRW', now(), now())");
+
+        assertThat(productRepositoryPort.findVisibleListRowsByIdsSoldIn(List.of(103L), KRW)).extracting(ProductListQueryResult::salePrice)
+            .containsExactly(Money.of(10_000, KRW));
+        assertThat(skuRepositoryPort.aggregateByProductIdsSoldIn(List.of(103L), KRW))
+            .containsExactly(new SkuAggregateQueryResult(103L, true, false, 0L, 1_000L, 2))
+            .isEqualTo(skuRepositoryPort.aggregateByProductIds(List.of(103L)));
     }
 
     // 어드민 목록 — 판매 가능 상태: 101 판매중 · 102 판매 종료(상품) · 103 품절(수량 0 · 재고 행 없음) · 104 판매중(숨김, 무제한) · 105 판매 종료(SKU 없음)

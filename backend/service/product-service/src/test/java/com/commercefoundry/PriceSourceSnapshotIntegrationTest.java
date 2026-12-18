@@ -115,6 +115,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class PriceSourceSnapshotIntegrationTest {
     @Autowired PriceSourceSnapshotRepositoryPort port;
     @Autowired ProductWebUseCase productWebUseCase;
+    @Autowired ProductListProcessor productListProcessor;
     @Autowired ProductDetailProcessor productDetailProcessor;
     @Autowired StoreCurrencyProcessor storeCurrencyProcessor;
     @Autowired SkuInternalUseCase skuInternalUseCase;
@@ -518,6 +519,7 @@ class PriceSourceSnapshotIntegrationTest {
     /**
      * #20 C2a 대조 행렬 — 사례마다 "USD(또는 KRW) 명시 목록에 있다 ⇔ 같은 통화 상세가 404 가 아니다" 를 실제 상세 Facade 로 단언한다.
      * 목록은 SQL 한 문장, 상세는 PriceBook 이라 두 구현이 갈라지면 여기서 깨진다. 두 모드 모두 같은 목록이고, 목록 카드와 상세 상단 값(판매가 · 정가 · 할인율 · 판매 상태)이 같다.
+     * 카드의 {@code hasOptionSurcharge} 는 상세 SKU 중 그 통화로 파는 판매중 SKU 의 추가금 최소 ≠ 최대와 같다. 전시 · 룩이 쓸 카드 조회({@code summarizeVisible})도 같은 상품만 낸다.
      * PRICE_BOOK 에서 가격행이 어긋난 상품(12 의 KRW · 18 의 KRW)은 상세가 500 이다 — 404 가 아니므로 목록에 있는 것과 맞다(D9 한계).
      */
     @ParameterizedTest
@@ -525,12 +527,16 @@ class PriceSourceSnapshotIntegrationTest {
     void explicitCurrencyListMatchesTheSameCurrencyDetailNotFoundRule(PriceSourceProperties.Mode mode) {
         seedCurrencyMatrix();
         var storedBefore = storedRows();
+        var surchargeSeen = new java.util.HashSet<Boolean>();
 
         for (CurrencyCode currency : List.of(USD, KRW)) {
             var list = inMode(mode, () -> withSelectableCurrencies(() -> productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 100, currency.name())));
             var listed = list.contents().stream().collect(java.util.stream.Collectors.toMap(item -> Long.parseLong(item.productId()), item -> item));
             assertThat(list.hasNext()).isFalse();
             assertThat(listed.keySet()).as("%s 목록", currency).containsExactlyInAnyOrderElementsOf(MatrixCase.listedIn(currency));
+            List<Long> allIds = java.util.Arrays.stream(MatrixCase.values()).map(matrixCase -> matrixCase.productId).toList();
+            assertThat(productListProcessor.summarizeVisible(allIds, Locale.KOREAN, currency).keySet()).as("%s 카드 조회(전시 · 룩)", currency)
+                .isEqualTo(listed.keySet());
             for (MatrixCase matrixCase : MatrixCase.values()) {
                 Throwable failure = catchThrowable(() -> inMode(mode, () -> withSelectableCurrencies(() -> productWebUseCase.getProduct(matrixCase.productId, currency.name()))));
                 boolean notFound = failure instanceof ProductException exception && exception.getErrorCode() == ProductErrorCode.NOT_FOUND_PRODUCT;
@@ -543,17 +549,25 @@ class PriceSourceSnapshotIntegrationTest {
                     assertThat(card.listPrice()).as("%s %s 정가", currency, matrixCase).isEqualTo(detail.listPrice());
                     assertThat(card.discountRate()).as("%s %s 할인율", currency, matrixCase).isEqualTo(detail.discountRate());
                     assertThat(card.saleStatus().code()).as("%s %s 판매 상태", currency, matrixCase).isEqualTo(detail.saleStatus().code());
+                    // 판매중 SKU = SKU 판매 상태 ON_SALE — 상세 코드로는 ON_SALE · SOLD_OUT(품절도 판매중 SKU 다). 판매 종료 상품(9)은 SKU 가 하나라 어느 쪽도 차이가 없다
+                    List<Long> soldOnSale = detail.skus().stream()
+                        .filter(sku -> Boolean.TRUE.equals(sku.soldInCurrency()) && !"STOP_SELLING".equals(sku.saleStatus().code()))
+                        .map(sku -> sku.additionalPrice().amount())
+                        .toList();
+                    boolean surcharge = !soldOnSale.isEmpty() && !java.util.Collections.min(soldOnSale).equals(java.util.Collections.max(soldOnSale));
+                    assertThat(card.hasOptionSurcharge()).as("%s %s 옵션 추가금 차이 — 그 통화로 파는 판매중 SKU 의 추가금 최소 ≠ 최대", currency, matrixCase)
+                        .isEqualTo(surcharge);
+                    surchargeSeen.add(surcharge);
                 }
             }
         }
+        assertThat(surchargeSeen).as("행렬에 추가금 차이가 있는 사례(2 USD 0 · 40)와 없는 사례가 함께 있다").containsExactlyInAnyOrder(true, false);
 
         var usd = withSelectableCurrencies(() -> productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 100, "USD")).contents().stream()
             .collect(java.util.stream.Collectors.toMap(ProductListItemResponse::productId, item -> item));
         assertThat(usd.get("2").salePrice()).isEqualTo(new MoneyItem(1_237, "USD"));
         assertThat(usd.get("2").listPrice()).isEqualTo(new MoneyItem(1_500, "USD"));
         assertThat(usd.get("2").discountRate()).isEqualTo(17);
-        assertThat(usd.get("2").hasOptionSurcharge()).as("USD 추가금 0 · 40").isTrue();
-        assertThat(usd.get("3").hasOptionSurcharge()).as("지원 SKU 둘 다 USD 0 — 미지원 SKU 의 KRW 5,000 · 지원 SKU 의 KRW 추가금은 섞이지 않는다").isFalse();
         assertThat(usd.get("7").saleStatus().code()).isEqualTo("STOP_SELLING");
         assertThat(usd.get("8").saleStatus().code()).isEqualTo("SOLD_OUT");
         assertThat(usd.get("9").saleStatus().code()).isEqualTo("STOP_SELLING");
@@ -583,7 +597,10 @@ class PriceSourceSnapshotIntegrationTest {
         NO_OPTIONS(15, true, true),
         RETIRED_VALUE_1_KEY_11(16, true, true),
         RETIRED_VALUE_2_KEY_2_22(17, false, true),
-        BEFORE_BACKFILL(18, false, true);
+        BEFORE_BACKFILL(18, false, true),
+        RETIRED_LAST_TOKEN_KEY_190_199(19, false, true),
+        RETIRED_MIDDLE_TOKEN_KEY_200_205_209(20, false, true),
+        OTHER_PRODUCTS_RETIRED_VALUE_IN_KEY(21, true, true);
 
         final long productId;
         final boolean usd;
@@ -682,6 +699,29 @@ class PriceSourceSnapshotIntegrationTest {
         seedVisibleProduct(18);
         sku(181, 18, "KRW", false);
         stock(181, 5);
+        // 키는 값 아이디 오름차순이다 — 은퇴 토큰이 맨 끝(199) · 가운데(205)여도 은퇴 SKU 다
+        krwProduct(19, 191, 192);
+        option(19, 190, false, false);
+        option(19, 199, true, false);
+        option(19, 192, false, false);
+        jdbc.update("update product.sku set option_value_key='190,199' where id=191");
+        stopSku(191);
+        usdProduct(19, 1_237);
+        usdSku(191, 0);
+        krwProduct(20, 201, 202);
+        option(20, 200, false, false);
+        option(20, 205, true, false);
+        option(20, 209, false, false);
+        option(20, 202, false, false);
+        jdbc.update("update product.sku set option_value_key='200,205,209' where id=201");
+        stopSku(201);
+        usdProduct(20, 1_237);
+        usdSku(201, 0);
+        // 값 아이디는 전역 PK 다 — 키가 다른 상품(17)의 은퇴 값 2 를 가리켜도(데이터 오류) 이 상품의 은퇴 값이 아니라 SKU 는 보인다. 상세도 그 SKU 를 남긴다
+        krwProduct(21, 211);
+        jdbc.update("update product.sku set option_value_key='2' where id=211");
+        usdProduct(21, 1_237);
+        usdSku(211, 0);
     }
 
     /** offset 전에 거른다 — 5개 중 USD 로 파는 1 · 3 · 5 만 세서 size=2 면 첫 페이지 2개 + hasNext, 다음 페이지 1개다. */

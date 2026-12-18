@@ -248,7 +248,7 @@ class ProductListProcessorTest {
     }
 
     @Test
-    @DisplayName("통화 null 은 기존 search · summarizeVisible 그대로다 — 통화 질의를 부르지 않는다")
+    @DisplayName("통화 null 은 기존 search · summarizeVisible 그대로다 — 기존 질의(searchVisible · findVisibleListRowsByIds · aggregateByProductIds)만 부른다")
     void nullCurrencyKeepsTheExistingQueries() {
         givenRows(false, row(1, SaleStatus.ON_SALE, false));
         given(productRepositoryPort.findVisibleListRowsByIds(List.of(1L))).willReturn(List.of(row(1, SaleStatus.ON_SALE, false)));
@@ -256,8 +256,14 @@ class ProductListProcessorTest {
         given(productImageRepositoryPort.findThumbnailsByProductIds(anyCollection())).willReturn(List.of());
         ProductListProcessor processor = processor(true);
 
-        assertThat(processor.search(CRITERIA, Locale.KOREAN, null).getContent()).isEqualTo(processor.search(CRITERIA, Locale.KOREAN).getContent());
-        assertThat(processor.summarizeVisible(List.of(1L), Locale.KOREAN, null)).isEqualTo(processor.summarizeVisible(List.of(1L), Locale.KOREAN));
+        // Facade 는 통화를 늘 3 인자로 넘긴다 — null 위임은 여기 한 곳이다
+        List<ProductListItemInfo> viaNull = processor.search(CRITERIA, Locale.KOREAN, null).getContent();
+        verify(productRepositoryPort).searchVisible(CRITERIA);
+        verify(skuRepositoryPort).aggregateByProductIds(List.of(1L));
+        assertThat(viaNull).isEqualTo(processor.search(CRITERIA, Locale.KOREAN).getContent());
+        var summariesViaNull = processor.summarizeVisible(List.of(1L), Locale.KOREAN, null);
+        verify(productRepositoryPort).findVisibleListRowsByIds(List.of(1L));
+        assertThat(summariesViaNull).isEqualTo(processor.summarizeVisible(List.of(1L), Locale.KOREAN));
         verify(productRepositoryPort, never()).searchVisibleSoldIn(any(), any());
         verify(productRepositoryPort, never()).findVisibleListRowsByIdsSoldIn(anyCollection(), any());
         verify(skuRepositoryPort, never()).aggregateByProductIdsSoldIn(anyCollection(), any());

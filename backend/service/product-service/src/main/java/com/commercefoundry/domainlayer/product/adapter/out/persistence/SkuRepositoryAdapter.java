@@ -10,6 +10,7 @@ import com.commercefoundry.domainlayer.product.domain.model.Sku;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -67,6 +68,7 @@ public class SkuRepositoryAdapter implements SkuRepositoryPort {
 
     @Override
     public List<SkuAggregateQueryResult> aggregateByProductIdsSoldIn(Collection<Long> productIds, CurrencyCode currency) {
+        Objects.requireNonNull(currency, "currency");
         if (productIds.isEmpty()) {
             return List.of();
         }

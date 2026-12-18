@@ -494,24 +494,31 @@ class ProductWebControllerTest {
         verify(productWebUseCase).getProduct(7301L, null);
     }
 
-    /** #20 C2 — 목록도 상세와 같은 판정이다. 고를 수 없는 통화는 카테고리 · 상품을 읽기 전에 400 {@code PRODUCT_009} 다. */
+    /**
+     * #20 C2 — 목록도 상세와 같은 판정이다. 고를 수 없는 통화는 카테고리 · 상품을 읽기 전에 400 {@code PRODUCT_009} 다.
+     * {@code +} 로 나눈 값은 같은 이름의 파라미터를 여러 번 보낸다 — Spring 이 {@code String} 하나로 쉼표로 이어 묶으므로({@code "USD,KRW"}) 고를 수 없는 통화다.
+     */
     @ParameterizedTest(name = "목록 [{0}] · currency=\"{1}\" → 400 PRODUCT_009")
     @CsvSource(value = {
         "KRW;USD | ''",
         "KRW;USD | usd",
         "KRW;USD | ' USD'",
         "KRW;USD | EUR",
+        "KRW;USD | USD+KRW",
         "KRW | USD",
         "'' | KRW"
     }, delimiter = '|')
-    @DisplayName("목록 — 고를 수 없는 통화는 400 · PRODUCT_009 이고 상품을 읽지 않는다")
+    @DisplayName("목록 — 고를 수 없는 통화(반복 파라미터 포함)는 400 · PRODUCT_009 이고 상품을 읽지 않는다")
     void listUnsupportedCurrency(String selectable, String currency) {
         var products = mock(ProductRepositoryPort.class);
         var facade = currencyFacade(products, selectable);
+        String[] values = currency.split("\\+", -1);
         given(productWebUseCase.searchProducts(any(), any(), any(), anyInt(), anyInt(), any()))
             .willAnswer(invocation -> facade.searchProducts(null, 101L, ProductSortType.NEWEST, 0, 20, invocation.getArgument(5)));
 
-        MvcTestResult result = mvc.get().uri("/api/v1/products").param("categoryId", "101").param("currency", currency).exchange();
+        MvcTestResult result = mvc.get().uri("/api/v1/products").param("categoryId", "101").param("currency", values).exchange();
+
+        verify(productWebUseCase).searchProducts(null, 101L, ProductSortType.NEWEST, 0, 20, String.join(",", values));
 
         assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("PRODUCT_009");
