@@ -66,15 +66,15 @@ pnpm workspace + Turborepo. 앱 둘과 패키지 넷이다.
   질문이 바뀌거나 화면을 떠나면 예약과 진행 중인 요청을 취소한다. 탭에 돌아오면 현재 세션으로 같은 결과를 다시 읽는다.
   다른 문서로 이동하면 `pagehide`에서 이전 결과를 지운다. 뒤로/앞으로 캐시에서 돌아오면 `pageshow`의 `persisted`와 탭 표시 상태를 확인하고 현재 세션으로 같은 결과를 한 번 다시 읽는다.
   404는 단일 안내를 사용한다.
-- 질문이 `SUCCEEDED`이고 근거가 `AVAILABLE` 또는 `PARTIAL`이며 서버의 기간 순매출이 있을 때만 근거 위에 답 문장을 둔다(#224 P4-2, `questionAnswerOf`).
+- 질문이 `SUCCEEDED`이고 근거가 `AVAILABLE`이며 서버의 기간 순매출이 있을 때만 근거 위에 답 문장을 둔다(#224 P4-2, `questionAnswerOf`).
   문장은 기간 · 날짜 · 통화와 서버 합계를 `formatAdminMoney`로 표시만 한다. 일별 값을 더하지 않으며, 그 밖의 상태에서는 답 문장을 만들지 않는다.
 
 ### 운영 비서 탐지 결과 목록 (#224)
 
 - 콘솔의 `/assistant/findings`는 BE `GET /api/v1/admin/assistant/findings`를 클라이언트 `apiFetch`로 읽는다. 주소(상태 · 종류 · 페이지)가 조건의 정본이고 한 쪽 20건, 자동 조회는 없다.
 - 진입 권한은 `FULFILLMENT_READ` · `ORDER_READ` · `SETTLEMENT_READ` 중 하나다(아래 역할별 메뉴의 any-of). 보이는 종류는 서버가 권한별로 거른다.
-- 종류 · 심각도 · 상태는 서버 `name`을 쓰고 `description`을 title로 단다. `sourceId`는 표시하지 않는다(결제 결과 미확정은 PG 주문번호와 같은 값이다).
-  원천 링크는 `linkPath`를 `consolePathOf`로 바꾸고, 지금 역할로 들어갈 수 없는 화면이면 링크를 두지 않는다.
+- 종류 · 심각도는 서버 `name`을 쓰고 `description`을 title로 단다(표에 상태 열은 없다). `sourceId`는 표시하지 않는다(결제 결과 미확정은 PG 주문번호와 같은 값이다).
+  원천 링크는 `linkPath`를 `consolePathOf`로 바꾸고, 지금 역할로 들어갈 수 없는 화면이면 링크를 두지 않는다. 링크 이름에는 발생 시각을 붙여 행을 구분한다.
 - 정렬은 탐지 결과 행 생성순이므로 이번 회차 첫 탐지 시각을 함께 보여 준다. 닫힌 시각 열은 `RESOLVED` · `EXPIRED`에서만 보인다.
 
 ### 운영 비서 질문 접수 (#225)
