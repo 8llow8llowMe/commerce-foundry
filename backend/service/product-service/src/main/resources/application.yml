@@ -195,6 +195,12 @@ price-backfill:
 price-source:
   mode: LEGACY
 
+# 추가 통화 가격 어드민 조회 · 편집 (#20 B2, usd-pricing-guide.md §7-2). 끄면 GET · PATCH /currency-prices 가 409 PRODUCT_PRICE_001 이다.
+# 가격 정본 모드와 따로 켠다(추가 통화 행의 불변식 위반은 PRICE_BOOK reader 의 INVALID_PRICE_BOOK 이 된다). 운영 · dev 는 FE 화면과
+# compose 보간(INFRA 승인)이 준비된 뒤 켜고, 추가 통화 행이 있는 상품이 생긴 뒤에는 끄지 않는다(usd-pricing-guide.md §4-1)
+additional-currency-pricing:
+  admin-edit-enabled: ${ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED:false}
+
 security:
   jwt:
     # access 토큰 검증 공개키 — PEM 본문 한 줄 (security-guide.md §5-3 · §6). 비었거나 풀리지 않으면 기동하지 않는다.

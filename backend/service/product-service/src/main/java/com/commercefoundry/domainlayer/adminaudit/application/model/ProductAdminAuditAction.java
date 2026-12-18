@@ -29,6 +29,9 @@ public enum ProductAdminAuditAction {
     /** 상품 기본 판매가 · 정가 전체 교체. 대상 {@code product:<id>} */
     PRODUCT_PRICING_REPLACE,
 
+    /** 추가 통화 가격 병합 편집 (#20 B2). 대상 {@code product:<id>} — 통화 · 금액 · SKU 아이디는 싣지 않는다 */
+    PRODUCT_CURRENCY_PRICES_UPDATE,
+
     /** 상품 대표·진열 카테고리 전체 교체. 대상 {@code product:<id>} */
     PRODUCT_CATEGORIES_REPLACE,
 

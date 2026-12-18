@@ -78,7 +78,8 @@ com.commercefoundry
   |  |  |- in/admin             어드민 콘솔 API — /api/v1/admin/** (운영자 역할 전용)
   |  |  |  |- controller
   |  |  |  |- dto/{request,response,item}
-  |  |  |  |- exception         (*ExceptionHandler — 그 컨텍스트에 in/web 이 없을 때만. 예: operations-service job)
+  |  |  |  |- exception         (*ExceptionHandler — 그 컨텍스트에 in/web 이 없을 때만. 예: operations-service job.
+  |  |  |  |                     또는 어드민 진입만 던지는 업무 예외 — product SkuAdmin · ProductPrice)
   |  |  |  \- presenter
   |  |  |- in/internal          서비스 간 전용 — /internal/v1/** (게이트웨이가 라우팅하지 않는다)
   |  |  |  |- controller

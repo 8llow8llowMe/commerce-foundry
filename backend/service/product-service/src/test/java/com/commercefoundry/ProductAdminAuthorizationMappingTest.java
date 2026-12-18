@@ -42,6 +42,8 @@ class ProductAdminAuthorizationMappingTest {
         Map.entry("PUT /api/v1/admin/products/{productId}/images", AdminAuthority.CATALOG_MANAGE),
         Map.entry("PUT /api/v1/admin/products/{productId}/content-blocks", AdminAuthority.CATALOG_MANAGE),
         Map.entry("PUT /api/v1/admin/products/{productId}/pricing", AdminAuthority.CATALOG_MANAGE),
+        Map.entry("GET /api/v1/admin/products/{productId}/currency-prices", AdminAuthority.CATALOG_READ),
+        Map.entry("PATCH /api/v1/admin/products/{productId}/currency-prices", AdminAuthority.CATALOG_MANAGE),
         Map.entry("PUT /api/v1/admin/products/{productId}/categories", AdminAuthority.CATALOG_MANAGE),
         Map.entry("PUT /api/v1/admin/products/{productId}/header", AdminAuthority.CATALOG_MANAGE),
         Map.entry("DELETE /api/v1/admin/products/{productId}", AdminAuthority.CATALOG_MANAGE),

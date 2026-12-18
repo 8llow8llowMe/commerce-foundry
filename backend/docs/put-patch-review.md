@@ -49,3 +49,10 @@
 `PUT /api/v1/admin/products/{productId}/options`는 한국어 이름·전체 ID 집합·순서를 교체하면서 선택적 `nameEn`만 미지정/null 보존을 허용한다.
 영문 빈 값은 삭제한다. 기존 FE의 한국어 편집이 번역을 지우지 않도록 둔 PUT 호환 예외이며, 위 기존 15개 경로 판단은 바꾸지 않는다.
 번역만 바뀌어도 기존 상품 버전 CAS·감사·전체 응답을 재사용한다. 메서드 전환·새 PATCH와 FE 번역 UI는 후속 범위다.
+
+## 후속 추가 — 추가 통화 가격 PATCH (#20 B2)
+
+`PATCH /api/v1/admin/products/{productId}/currency-prices`는 처음부터 PATCH다. 통화와 SKU를 키로 둔 맵을 기존 가격행에 병합한다.
+키가 없으면 보존, 명시 null은 삭제(통화 전체 · SKU 행), 값은 저장이라 요청 표현으로 리소스 전체를 교체하는 계약이 아니다.
+JSON Merge Patch 형식은 아니며 `application/json`을 받는다. 통화 안의 판매가·정가 한 쌍은 `/pricing`과 같이 통째로 교체한다.
+기준통화 가격은 계속 `PUT /pricing`이 전체 교체하며, 위 기존 15개 경로 판단은 바꾸지 않는다. 계약 정본은 `api-design-guide.md` "상품 추가 통화 가격" 절이다.

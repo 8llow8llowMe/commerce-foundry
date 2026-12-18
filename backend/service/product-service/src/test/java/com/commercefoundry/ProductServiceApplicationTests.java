@@ -13,6 +13,7 @@ import com.commercefoundry.domainlayer.product.application.port.in.StockSchedule
 import com.commercefoundry.domainlayer.product.application.service.SkuInternalFacade;
 import com.commercefoundry.domainlayer.product.application.service.StockInternalFacade;
 import com.commercefoundry.domainlayer.product.application.service.StockSchedulerFacade;
+import com.commercefoundry.global.properties.AdditionalCurrencyPricingProperties;
 import com.commercefoundry.global.properties.StockProperties;
 import com.commercefoundry.global.properties.StoreProperties;
 import com.commercefoundry.messaging.consume.ProcessedEventStore;
@@ -84,6 +85,12 @@ class ProductServiceApplicationTests {
     void storePropertiesBound() {
         assertThat(applicationContext.getBean(StoreProperties.class).features().customOrder()).isTrue();
         assertThat(applicationContext.getBean(StoreProperties.class).features().looks()).isTrue();
+    }
+
+    @Test
+    @DisplayName("additional-currency-pricing.* 는 기본 꺼짐이다 — application.yml 의 환경 변수 기본값(false)을 test 프로파일이 바꾸지 않는다 (#20 B2)")
+    void additionalCurrencyPricingDisabledByDefault() {
+        assertThat(applicationContext.getBean(AdditionalCurrencyPricingProperties.class).isAdminEditEnabled()).isFalse();
     }
 
     @Test

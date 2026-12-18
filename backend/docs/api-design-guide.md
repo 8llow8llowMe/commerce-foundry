@@ -895,6 +895,10 @@ FE는 메일 링크 `#token=...`을 읽은 뒤 URL에서 제거하고 JSON 본�
 
   2026-10-20 에 승인한 업로드 `050~054` · 검증 `131~` 은 그 사이 메인 전시 · 카테고리 · 사이즈표가 먼저 써서 2026-11-01 에 `032~036` · `074~099` 로 옮겼다. 그 뒤 모자란 검증 두 개는 비어 있던 `037` · `038` 을 쓴다.
 
+  이 번호 공간 밖의 상품 접두어는 편집 검증 `PRODUCT_EDIT_`(§2-13) 과 추가 통화 가격 `PRODUCT_PRICE_`(#20 B2 — `001~005` 도메인 · `101~105` 검증, §2-13 "상품 추가 통화 가격")다.
+  `PRODUCT_0xx` 의 빈 번호 `009` 는 #20 C 몫으로 남긴다. `ProductErrorCodeUniquenessTest` 는 `PRODUCT_PRICE_` 까지 함께 본다.
+  가격 이행 사전 점검의 Finding 이름(`PRODUCT_PRICE_BASE_MISSING` 등, 숫자 없음, API 응답 코드 아님 — [usd-pricing-guide.md](usd-pricing-guide.md) B1c-B)과는 번호 유무로 갈린다.
+
 #### 어드민 상품 이미지 업로드 발급 (#9 F1)
 
 `POST /api/v1/admin/products/image-uploads` — `AdminAuthority.CATALOG_MANAGE`. 본문 `{contentType, contentLength}` → 201 `{uploadKey, uploadUrl, method, headers, expiresAt}`.
@@ -1368,13 +1372,76 @@ Idempotency-Key 는 없다(같은 시작 시각의 재전송은 유니크 키가
 현재 상품의 통화를 유지한다(기존 USD 상품도 편집 가능). 모든 SKU 추가금의 통화가 판매가와 같아야 하며, 판매중 SKU가 있으면 그중 추가금 0인 SKU가 하나 이상이어야 한다.
 위 가격 규칙 위반은 400 `PRODUCT_016`이다.
 #20 A의 [USD 고정 가격 정책](usd-pricing-guide.md)은 상품×통화 기본가·정가 + SKU×통화 추가금이며 환산은 하지 않는다.
-가격행·명시 통화·nullable SKU는 구현 전 목표다. 위 기존 API와 통화 없는 internal의 금액 필수 계약은 아직 바뀌지 않는다.
-후속 명시 통화는 언어와 독립적이고 미지원 통화 400·미등록 상품 상세 404를 적용할 예정이며, 정확한 경로·필드·오류 코드는 B~D 승인 명세에서 정한다.
+이 API 는 기준통화만 다룬다. 추가 통화는 아래 "상품 추가 통화 가격"(#20 B2) 이 따로 편집하며, 이 API 는 추가 통화 행을 지우거나 바꾸지 않는다.
+고객·internal 의 명시 통화와 nullable SKU 는 구현 전 목표다. 위 기존 API와 통화 없는 internal의 금액 필수 계약은 아직 바뀌지 않는다.
+후속 명시 통화는 언어와 독립적이고 미지원 통화 400·미등록 상품 상세 404를 적용할 예정이며, 정확한 경로·필드·오류 코드는 C~D 승인 명세에서 정한다.
 숨김 상품도 편집할 수 있으며 없거나 삭제된 상품은 404 `PRODUCT_001`이다. 오래된 버전은 값이 같아도 409 `PRODUCT_010`이다.
 조회 시 이미 오래된 버전이면 동일 가격이어도 거절한다. 현재 버전으로 동일한 가격을 보내면 저장을 생략하고 버전을 유지한다(동일 요청도 버전을 올리는 카테고리 교체와 다름). 실제 가격 쓰기 경합은 409 `PRODUCT_010`이며 실제 변경 시 상품 버전이 증가한다.
 200 응답은 기존 편집용 상세 스냅숏이며 식별자는 문자열이다. 목록·고객 상세·internal SKU 조회는 변경된 판매가를 즉시 사용한다.
 기존 주문 항목은 주문 시점의 가격 스냅숏을 유지한다. SKU 추가금·원가·재고·기존 선점·카테고리·주문/결제 데이터는 변경하지 않는다.
 감사 action은 `PRODUCT_PRICING_REPLACE`이며 대상 상품 식별자와 성공/실패만 기록하고 금액은 기록하지 않는다. FE 계약 검토자는 `seonghoho`다.
+
+#### 상품 추가 통화 가격 (#20 B2)
+
+기준통화(어드민 상세의 가격 통화) 밖의 통화 가격을 편집한다. 정책 정본은 [usd-pricing-guide.md](usd-pricing-guide.md) §2 · §7-2 다.
+
+| 메서드 | 경로 | 권한 | 감사 |
+|---|---|---|---|
+| `GET` | `/api/v1/admin/products/{productId}/currency-prices` | `CATALOG_READ`(STAFF 이상) | 없음 |
+| `PATCH` | 같은 경로 | `CATALOG_MANAGE`(ADMIN · OWNER) | `PRODUCT_CURRENCY_PRICES_UPDATE`, 대상 `product:<id>` 와 성공/실패만(통화 · 금액 · SKU 없음) |
+
+- **기능 플래그** — `additional-currency-pricing.admin-edit-enabled`(기본 false, `local` 만 true)다. 꺼지면 GET · PATCH 모두 409 `PRODUCT_PRICE_001` 이다.
+  인가는 플래그보다 먼저라 익명 401 · 권한 부족 403 은 그대로다. FE 는 GET 이 409 `PRODUCT_PRICE_001` 이면 섹션을 숨긴다.
+- **PATCH 본문** — 통화와 SKU 를 키로 둔 병합 맵이다. 배열 항목은 생략과 null 을 구분하지 못해 맵을 쓴다.
+
+  ```json
+  { "version": 7,
+    "currencyPrices": {
+      "USD": { "salePrice": 1237, "listPrice": null,
+               "skuAdditionalAmounts": { "101": 0, "102": 350, "103": null } } } }
+  ```
+
+  | 위치 | 키 없음 | 명시 null | 값 |
+  |---|---|---|---|
+  | `currencyPrices.<통화>` | 그 통화 전체 보존 | 상품 가격행과 그 통화 SKU 행 전부 삭제 | 아래 규칙으로 저장 |
+  | `skuAdditionalAmounts.<skuId>` | 그 SKU 보존 | 그 SKU 행 삭제(그 통화 미지원) | upsert, `0` 은 실제 0 |
+  | `skuAdditionalAmounts` 자체 | SKU 집합 보존 | 보존 | — |
+  | `salePrice` / `listPrice` | 판매가 필수 / 정가 없음 | 400 / 정가 없음 | 한 쌍 전체 교체(`PUT /pricing` 과 같음) |
+
+  금액은 그 통화의 최소 화폐 단위 정수(USD 는 센트)이며 통화는 맵 키가 정한다. 소수(`12.37`)는 절삭하지 않고 400 `PRODUCT_100` 이다.
+  기본가 0 은 허용한다. 유효한 PATCH 는 같은 값이어도 버전을 1 올린다(`PUT /skus` 와 같음). 없는 통화 · 행에 보낸 null 은 오류가 아니다.
+- **응답**(GET · PATCH 공통, 200)
+
+  ```json
+  { "productId": "...", "version": 8, "baseCurrency": "KRW", "editableCurrencies": ["USD"],
+    "currencyPrices": [ { "currency": "USD", "salePrice": {"amount": 1237, "currency": "USD"}, "listPrice": null,
+                          "skus": [ {"skuId": "...", "registered": true, "additionalPrice": {"amount": 0, "currency": "USD"}},
+                                    {"skuId": "...", "registered": false, "additionalPrice": null} ] } ] }
+  ```
+
+  `currencyPrices` 는 저장된 추가 통화만 통화 순서로 싣는다. `skus` 는 판매 중지 · 은퇴를 포함한 전체 SKU 를 아이디 오름차순으로 낸다.
+  기준통화 금액은 싣지 않는다(어드민 상세가 정본). `editableCurrencies` 는 기준통화를 뺀 지원 통화이며 FE 는 통화를 하드코딩하지 않는다.
+  읽기는 가격 규칙을 검증하지 않아 어긋난 데이터도 열어 볼 수 있다. 깨진 상태의 편집은 500 이며 B7 점검 절차로 복구한다. FE 는 PATCH 응답의 `version` 을 다른 섹션 저장에 쓴다.
+- **오류**
+
+  | 코드 | 상태 | 뜻 |
+  |---|---|---|
+  | `PRODUCT_PRICE_001` | 409 | 기능 꺼짐 |
+  | `PRODUCT_PRICE_002` | 400 | 기준통화를 이 API 로 편집 · 삭제 |
+  | `PRODUCT_PRICE_003` | 400 | 이 상품 SKU 가 아님(다른 상품 · 없는 SKU) |
+  | `PRODUCT_PRICE_004` | 400 | 편집 결과 그 통화 지원 SKU 가 0개(통째로 끄려면 `"<통화>": null`) |
+  | `PRODUCT_PRICE_005` | 400 | 정가 ≤ 판매가, 지원 판매중 SKU 중 추가금 0 없음, 합산 overflow |
+  | `PRODUCT_PRICE_101~105` | 400 | `currencyPrices` 1개 이상 / 판매가 필수 · 0~1억 / 정가 범위 / SKU 맵 100개 · 키 양수 / 추가금 0~1억 |
+
+  재사용 — 없는 · 삭제 상품 404 `PRODUCT_001`, 버전 충돌 409 `PRODUCT_010`, `version` 필드 `PRODUCT_EDIT_101`, 경로 양수 `PRODUCT_105`,
+  깨진 JSON · 소수 · 모르는 통화 키 `PRODUCT_100`. 같은 통화 · SKU 키 중복은 JSON 객체라 표현할 수 없고 파서는 마지막 값을 쓴다.
+- **트랜잭션** — 외부 I/O 없는 단일 TX(5초)다. 상품 버전 CAS 가 모든 가격 쓰기보다 먼저이고, 기준통화 포함(`002`)은 CAS 전에, 소속(`003`) · 0개(`004`) ·
+  규칙(`005`)은 CAS 뒤에 판정해 버전까지 전체 롤백한다. 기준통화 행이 빠진 이행 전 상품은 `LEGACY` 에서 같은 TX 로 보완하고 `PRICE_BOOK` 에서는 500 으로 거절한다.
+- **기존 API 불변** — 어드민 상세 · `PUT /pricing` · `PUT /skus` · 옵션 · SKU 추가 · 고객 상세 · 고객 목록 · internal 응답은 추가 통화가 있어도 바뀌지 않으며, 추가 통화 행을 지우지 않는다.
+  **예외 하나(플래그와 무관)**: 추가 통화 행이 있는 상품에서 그 통화 추가금 0 인 마지막 판매중 SKU 를 `PUT /skus` 로 판매 중지하거나 옵션 은퇴로 멈추면
+  그 통화의 "판매중 지원 SKU 중 추가금 0" 조건이 깨져 400 `SKU_ADMIN_004` 다(같은 요청이 추가 통화 없는 상품에서는 200). 규칙은 유지한다 —
+  먼저 이 PATCH 로 그 통화 가격을 고치거나(다른 판매중 SKU 추가금을 0 으로) `"<통화>": null` 로 통화를 지운 뒤 다시 보낸다.
+  그래서 추가 통화 행이 있는 상품이 있는 동안에는 플래그를 켜 둔다. 끄면 이 PATCH 도 409 `PRODUCT_PRICE_001` 이라 거절을 풀 길이 없다([usd-pricing-guide.md](usd-pricing-guide.md) §4-1).
 
 #### 어드민 상품 카테고리 수정 API (#9 후속)
 

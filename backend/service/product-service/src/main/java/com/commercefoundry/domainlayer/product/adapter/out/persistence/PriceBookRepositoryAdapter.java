@@ -88,4 +88,35 @@ public class PriceBookRepositoryAdapter implements PriceBookRepositoryPort {
             products.flush();
         }
     }
+
+    /**
+     * em.remove 로 지워 persistence context 와 DB 를 맞춘다(JPQL 벌크 삭제는 context 를 거치지 않는다). Hibernate 는 한 flush 안에서
+     * INSERT 를 DELETE 보다 먼저 내보내므로 여기서 바로 flush 한다.
+     * DELETE 는 행마다 PK 한 문장이고 {@code hibernate.jdbc.batch_size}(50) 단위 JDBC 배치로 나간다 — 한 상품 · 한 통화라 SKU 100개 이내다.
+     */
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void deleteAll(Collection<ProductCurrencyPrice> productPrices, Collection<SkuCurrencyPrice> skuPrices) {
+        var productInputs = productPrices.stream().collect(Collectors.toMap(ProductCurrencyPrice::id, Function.identity()));
+        var skuInputs = skuPrices.stream().collect(Collectors.toMap(SkuCurrencyPrice::id, Function.identity()));
+        var productRows = productInputs.isEmpty() ? List.<ProductPriceEntity>of()
+            : products.findAllById(productInputs.keySet());
+        var skuRows = skuInputs.isEmpty() ? List.<SkuPriceEntity>of()
+            : skus.findAllById(skuInputs.keySet());
+        if (productRows.size() != productInputs.size() || skuRows.size() != skuInputs.size()) {
+            throw new IllegalStateException("삭제할 가격행이 없습니다");
+        }
+        // 전체 identity를 먼저 검사해 일부 행만 지우는 상태를 만들지 않는다.
+        try {
+            productRows.forEach(row -> row.requireIdentity(productInputs.get(row.getId())));
+            skuRows.forEach(row -> row.requireIdentity(skuInputs.get(row.getId())));
+        } catch (IllegalArgumentException exception) {
+            throw new IllegalStateException("삭제할 가격행의 식별자·소속·통화가 다릅니다", exception);
+        }
+        skus.deleteAll(skuRows);
+        products.deleteAll(productRows);
+        if (!productRows.isEmpty() || !skuRows.isEmpty()) {
+            products.flush();
+        }
+    }
 }

@@ -6,7 +6,9 @@
 **A는 정책·명세 문서만 확정한다. B~E의 코드·DDL·설정·운영 적용은 별도 승인 대상이다.**
 가격행을 사용하는 서비스 흐름, 명시 통화 조회, 통화 미지원 SKU의 nullable 가격은 아직 구현되지 않은 목표 계약이다.
 (갱신: 가격행 저장·호환 writer·backfill 과 `PRICE_BOOK` reader 분기는 B1a~B7 에서 구현됐다. 기본 모드가 `LEGACY` 라 운영 응답은 바뀌지 않았고,
-명시 통화 조회와 통화 미지원 SKU 의 nullable 가격은 여전히 목표 계약이다. 각 단계 범위는 아래 절이 정본이다.)
+명시 통화 조회와 통화 미지원 SKU 의 nullable 가격은 여전히 목표 계약이다. 각 단계 범위는 아래 절이 정본이다.
+B2 관리자 추가 통화 편집 API 는 기본 꺼짐 플래그 뒤에 구현됐다(§7-2 "B2 구현 범위"). 켜도 고객·internal 응답과 구매는 바뀌지 않는다.
+예외: 추가 통화 행이 저장된 상품은 플래그와 무관하게 그 통화의 판매중 추가금 0 조건이 기존 SKU 판매 중지·옵션 은퇴를 400 `SKU_ADMIN_004` 로 막을 수 있다(§4-1).)
 이 문서가 작성됐다고 신규 명시 통화 USD 표시·주문·결제가 활성화되거나 기존 API가 바뀌지 않는다.
 
 | 구분 | 현재 구현 | 확정된 목표 정책 |
@@ -31,6 +33,7 @@ B1a는 `product_price`·`sku_price` 엔티티와 가격 값/집합, passive 벌�
 따라서 저장 기반 추가가 기준통화 집합의 실제 DB 완전성이나 USD 판매 지원 완료를 보장하지 않는다.
 `PriceBook`은 전체 legacy SKU 상태와 가격행을 명시 입력받아 불변식을 검증하며 재고를 필터하지 않는다.
 추가 통화 지원 SKU 0개 상태의 허용 여부는 B2 합의 대상이라 B1a에서 새 거절 정책을 확정하지 않는다.
+(B2 확정: 관리자 편집은 이 상태를 만들지 않고 `PRODUCT_PRICE_004` 로 거절한다. `PriceBook` 은 계속 허용한다 — §2-1.)
 구 스키마 확장 테스트는 동결한 product/sku 두 테이블의 모든 컬럼값·구조 보존과 관련 네 매핑만 검증한다.
 나머지 서비스 스키마 검증은 전체 생성 스냅숏과 모듈 검증으로 구분하며 실제 운영 이행 완료를 뜻하지 않는다.
 
@@ -217,14 +220,20 @@ USD 가격 미입력 SKU를 품절로 취급하거나 0원으로 표시하지 �
 신규 SKU 생성도 같은 DB 트랜잭션·부모 CAS 안에서 기준통화 추가금행을 반드시 만든다.
 추가 통화만 삭제할 수 있고, 그 상품의 해당 통화 SKU 가격 집합까지 같은 트랜잭션에서 삭제한다.
 상품 가격만 삭제해 자식 SKU 금액이 남거나 SKU만 별도로 복구되는 상태를 만들지 않는다.
-구체적인 요청 형식과 삭제 오류 코드는 B2 명세에서 확정한다.
-추가 통화 상품 가격행은 있지만 그 통화 지원 SKU가 전혀 없는 상태의 허용 여부는
-B2 진입 명세에서 합의할 세부 조건이며 A에서 임의 확정하지 않는다.
+B2 확정: 추가 통화 삭제는 편집 본문의 `"<통화>": null` 이고, 기준통화를 편집·삭제하려 하면 400 `PRODUCT_PRICE_002` 다.
+요청 형식은 §7-2 "B2 구현 범위"와 [api-design-guide.md](api-design-guide.md) "상품 추가 통화 가격" 절이 정본이다.
+추가 통화 상품 가격행은 있지만 그 통화 지원 SKU가 전혀 없는 상태는 B2 편집으로 만들지 않는다.
+편집 결과가 그 상태면 400 `PRODUCT_PRICE_004` 로 거절하고, 통화를 통째로 끄려면 `"<통화>": null` 을 보낸다.
+판매 상태 변경·옵션 은퇴·SKU 추가는 SKU·가격행을 지우지 않으므로 이 상태를 만들 수 없다.
+다만 `PriceBook` 자체는 이 상태를 허용한다. SQL·시험 fixture 로는 생길 수 있으니 C reader 는 이 상태에서 실패하지 않아야 한다.
+"지원 SKU 는 있지만 전부 판매 중지"는 기존 writer 가 정상적으로 만드는 상태다. C 는 이를 미지원이 아니라 판매 종료로 다룬다.
+은퇴 SKU 만 지원하는 상태도 생길 수 있고(옵션 은퇴는 가격행을 지우지 않는다) C 는 판매 종료로 다룬다.
 
 ### 2-2. 원자 편집과 경쟁
 
 상품 가격과 해당 통화 SKU 추가금 집합은 같은 DB 트랜잭션·부모 상품 version CAS로 저장한다.
-요청 SKU 집합이 실제 상품 소속인지, 중복·누락·잘못된 membership이 없는지 검증한다.
+요청에 실린 SKU 가 실제 상품 소속인지 검증한다(아니면 `PRODUCT_PRICE_003`).
+요청에서 빠진 통화·SKU 는 누락 오류가 아니라 보존이다(키 없음 = 보존). SKU 는 JSON 객체 키라 중복을 표현할 수 없다.
 자식 저장·삭제, 불변식, CAS 중 하나라도 실패하면 전체 가격 편집을 롤백한다.
 중간 상태의 기본가나 zero SKU만 먼저 외부에 보이게 저장하지 않는다.
 
@@ -415,6 +424,13 @@ B 후속은 모든 고객·internal·admin reader, 목록 정렬·페이지/coun
 3. 신규 가격과 부모 CAS를 이해하는 호환 writer로만 복귀한다.
 4. 정본·투영·writer 대조 후 재개 여부를 결정한다. 신규 가격을 모르는 구 binary로 복귀하지 않는다.
 
+B2 관리자 편집 플래그(`additional-currency-pricing.admin-edit-enabled`)를 끄면 GET·PATCH 모두 409 `PRODUCT_PRICE_001` 이고 추가 통화 행은 남는다.
+추가 통화 행의 zero 조건은 **플래그와 무관하게** 기존 writer 에 걸린다. 그 통화의 판매중 지원 SKU 중 추가금 0 인 SKU 를 `PUT /skus` 로 판매 중지하거나
+옵션 은퇴로 멈추면 그 상품만 400 `SKU_ADMIN_004` 다. 같은 요청도 추가 통화가 없는 상품은 200 이다(통합 시험 고정).
+규칙은 유지한다. 운영자는 먼저 B2 PATCH 로 그 통화 가격을 고치거나(다른 판매중 SKU 의 추가금을 0 으로) `"<통화>": null` 로 통화를 지운 뒤 다시 보낸다.
+그래서 **추가 통화 행이 있는 상품이 하나라도 있으면 플래그를 켜 둔다** — 끄면 B2 PATCH 도 409 라 위 거절을 풀 길이 없다.
+행을 SQL 로 지우지 않는다. 꺼야 한다면 먼저 플래그를 켠 채로 추가 통화를 `"<통화>": null` 로 지운 뒤 끈다.
+
 가격행 정본으로 전환한 뒤 `LEGACY` 설정으로 단순 원복하거나 legacy 호환 투영을 원천으로 자동 backfill 복구하지 않는다.
 가격행·부모 버전을 보존하고 별도 승인된 복구·대조 절차를 거친다. 현재 legacy backfill은 전환 전 전용이다.
 
@@ -553,9 +569,52 @@ SKU 소속과 중복은 현재 상품의 전체 SKU에 대해 검사하고, 상�
 갱신 전 버전으로 보낸 기존 편집의 거절, 가격행 쓰기 실패 시 버전·금액 롤백을 다룬다.
 추가 USD 행 쓰기는 기존 저장 포트를 합성 트랜잭션으로 조합하는 시험으로 검증한다.
 
-신규 HTTP 요청·응답 형식과 권한 배정은 B2에서 확정한다. 삭제 표현과 오류, 미지정 필드와 null의 편집 의미,
-지원 SKU가 0개인 상태의 허용 여부, 상품 기본가 0의 등록·판매 정책을 각각 결정해야 한다. 위 시험의 SKU 추가금 0은 기존 가격 집합 불변식이다.
-기준통화 행이 빠진 이행 전 상품의 편집 가능 여부와 처리 방식도 구현 전에 확정한다.
+B2 에서 확정한 결정은 다음과 같다. 위 시험의 SKU 추가금 0은 기존 가격 집합 불변식이다.
+
+| 갈림길 | 확정 |
+|---|---|
+| 요청·응답 형식 | `GET`·`PATCH /api/v1/admin/products/{productId}/currency-prices`, 통화·SKU 를 키로 둔 병합 본문(아래 "B2 구현 범위") |
+| 권한 | GET `CATALOG_READ`(STAFF 이상), PATCH `CATALOG_MANAGE`(ADMIN·OWNER), 감사 `PRODUCT_CURRENCY_PRICES_UPDATE` |
+| 미지정과 null | 키 없음 = 보존, 명시 null = 삭제(통화 null 은 그 통화 전체, SKU null 은 그 SKU 행), 0 = 실제 0 |
+| 삭제 오류 | 기준통화 편집·삭제 `PRODUCT_PRICE_002`, 지원 SKU 0개가 되는 편집 `PRODUCT_PRICE_004` |
+| 지원 SKU 0개 | 편집으로 만들지 않는다(§2-1). `PriceBook` 은 허용한다 |
+| 기본가 0 | 등록 허용(기준통화와 같은 범위). 0원 판매 허용은 D·E 의 구매 검증이다 |
+| 기준통화 행이 빠진 이행 전 상품 | `LEGACY` 는 같은 TX 에서 기준통화 행을 보완(REPAIR)한 뒤 편집, `PRICE_BOOK` 은 다섯 writer 와 같이 거절(500, 전체 롤백) |
+
+#### B2 구현 범위
+
+- **경로**: `GET`·`PATCH /api/v1/admin/products/{productId}/currency-prices`. 계약 정본은 [api-design-guide.md](api-design-guide.md) "상품 추가 통화 가격" 절이다.
+- **플래그**: `additional-currency-pricing.admin-edit-enabled`(환경 변수 `ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED`), 기본 false 다.
+  `local` 프로파일만 켠다(`dev` 는 끔). 꺼지면 GET·PATCH 모두 409 `PRODUCT_PRICE_001` 이다. 컨트롤러는 항상 매핑돼 인가 스모크가 본다.
+  `price-source.mode`(`LEGACY`·`PRICE_BOOK`)와 따로 켠다. legacy 컬럼은 기준통화만 담으므로 추가 통화 행이 drift 를 만들지는 않지만,
+  추가 통화 행의 불변식 위반은 `PRICE_BOOK` reader 에서 그 상품의 `INVALID_PRICE_BOOK` 사유가 된다. B2 는 편집 결과를 최종 `PriceBook` 으로 검증해 그런 행을 만들지 않는다
+  (`PRICE_BOOK` 모드에서 기준행이 있는 상품의 편집이 성공하고 고객 상세·internal SKU 응답이 전후 같음을 통합 시험으로 고정).
+- **트랜잭션 순서**(Facade 단일 TX, 외부 I/O 없음, timeout `LOCKING_TIMEOUT_SECONDS`):
+  1. 플래그 확인
+  2. 상품 조회(404 `PRODUCT_001`)와 버전 대조(409 `PRODUCT_010`)
+  3. 기준통화 포함 거절(`PRODUCT_PRICE_002`)
+  4. `bumpVersion` 으로 부모 행 잠금·CAS
+  5. 전체 SKU 조회와 소속 검사(`PRODUCT_PRICE_003`)
+  6. `LegacyPriceWriteProcessor.prepare(snap, snap)`·`write` 로 기준통화 행 보완(`LEGACY`) 또는 거절(`PRICE_BOOK`)
+  7. 가격행 2회 조회
+  8. 도메인 `AdditionalCurrencyPricePlan` 이 0개(`PRODUCT_PRICE_004`)와 최종 `PriceBook` 규칙(`PRODUCT_PRICE_005`)을 판정
+  9. delete(flush) → insert → update
+  10. 같은 TX 에서 응답 구성
+- **유효한 PATCH 는 항상 버전 +1** 이다(`PUT /skus` 와 같음). 없는 통화·행에 보낸 null 은 오류가 아니다.
+- **삭제 포트**: `PriceBookRepositoryPort.deleteAll` 은 identity(상품·SKU·통화) 를 대조한 뒤 PK 로 지우고 flush 한다. 기준통화 삭제 금지는 도메인 계획이 지킨다.
+- **경합**: 다섯 writer·backfill·B2 가 모두 부모 버전을 먼저 잡는다. 진 쪽은 409(`PRODUCT_010` 또는 `SKU_ADMIN_002`)이고, backfill 이 지면 그 상품을 CONFLICT 로 건너뛴다.
+  backfill 이 이기면(fence 뒤 행 잠금) 편집이 `PRODUCT_010` 이다. 진 쪽은 이긴 쪽의 가격행을 덮지 않는다.
+- **응답**: 기준통화 금액은 싣지 않는다(어드민 상세가 정본). 읽기는 `PriceBook` 검증을 하지 않아 어긋난 데이터도 열어 볼 수 있다.
+  깨진 상태의 편집은 500 이며 B7 점검 절차로 복구한다.
+- **기존 흐름 불변**: 어드민 상세·`PUT /pricing`·`PUT /skus`·옵션·SKU 추가·고객 상세·고객 목록·internal 응답은 바뀌지 않는다.
+  단 하나의 예외는 위 zero 조건이다 — 추가 통화 행이 있는 상품에서 그 통화 추가금 0 인 마지막 판매중 SKU 를 멈추는 `PUT /skus`·옵션 은퇴는
+  플래그와 무관하게 400 `SKU_ADMIN_004` 이고, 먼저 B2 PATCH 로 그 통화 가격을 고치거나 통화를 지운다(§4-1).
+  추가 통화가 있는 상품과 없는 쌍둥이 상품에 같은 FE payload 를 보내 응답이 같고 USD 행의 아이디·금액·생성 시각이 보존되는지를 통합 시험으로 고정했다.
+- **시험**: 도메인 계획 단위, Processor 단계 순서, Controller 검증·인가, H2 HTTP→DB 왕복·롤백·KRW 회귀, 플래그 꺼짐 스모크,
+  PostgreSQL Testcontainers 에서 PATCH 끼리·PATCH 대 기존 writer 네 경로(pricing·SKU 추가·bulk·옵션 은퇴) 양방향·backfill 양방향 경합.
+  저장된 USD 행을 지우거나 고치는 편집(통화 null 대 bulk·옵션 은퇴, SKU null 대 SKU 추가, 금액만 수정 대 pricing)도 양방향으로 보고,
+  진 쪽 409 와 USD 행 수·아이디·금액이 이긴 쪽 결과인지 확인한다. `PRICE_BOOK` 모드 편집·고객 목록 대조·`deleteAll` 계약(PostgreSQL 포함)도 있다.
+- **남은 것**: 사전 점검의 "추가 통화 상품행 + 지원 SKU 0개" 코드는 후속이다. 운영에서 켜려면 compose 보간(INFRA 승인)이 필요하다.
 
 ### 7-3. C·D·E 후속 완료 기준
 

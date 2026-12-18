@@ -256,6 +256,9 @@ product-service 어드민 엔드포인트 → 권한 (#586). 조회(GET)는 `*_R
   단 상품 등록 · SKU 추가의 초기 재고(`initialStock`, 신규 SKU 한정)는 `CATALOG_MANAGE` 로 받는다. 지금은 두 권한이 같은 역할(ADMIN · OWNER)에만 있어 차이가 없다 —
   `CATALOG_MANAGE` 만 가진 역할을 만들 때 이 경로를 다시 본다.
 - 전시 미리보기(`POST /displays/preview`)는 저장하지 않지만 편집 흐름의 일부라 `CATALOG_MANAGE` 다.
+- 상품 추가 통화 가격(`/products/{productId}/currency-prices`, #20 B2)은 조회 GET 이 `CATALOG_READ`, 편집 PATCH 가 `CATALOG_MANAGE` 다.
+  기능 플래그(`additional-currency-pricing.admin-edit-enabled`, 기본 꺼짐)는 인가 뒤에 본다 — 꺼져 있어도 익명 401 · 권한 부족 403 은 그대로고,
+  권한이 있을 때만 409 `PRODUCT_PRICE_001` 이다(`ProductServiceSecuritySmokeTest`).
 - 상품 초안 조회는 작성자와 무관하게 `CATALOG_READ` 전원이 본다(상품 사실 · 공개 미디어 URL). 상품 상세 · 초안의 등록자 memberId, 재고 조정 이력의 운영자 memberId · 메모도
   각 조회 권한자에게 보인다 — 조정 메모에 고객 개인정보를 적지 않는다.
 - 본문 · 경로 값 형식 오류는 MVC 메서드 검증이 `@PreAuthorize` 보다 먼저 돌아 기능 권한이 없어도 400 이다(URL 층이 운영자 역할을 먼저 요구하므로 고객 · 익명은 닿지 않는다).
@@ -1575,7 +1578,7 @@ action=MEMBER_SEARCH actorMemberId=4611686018427387904 target=members?role=ALL&p
 | delivery | `SHIPPING_POLICY_DOMESTIC_REPLACE` (대상 `shipping-policy:domestic`) · `SHIPPING_POLICY_INTERNATIONAL_REPLACE` (대상 `shipping-policy:international`) — 처음 만들기도 같은 행위. 금액 · 구간 · 국가 · 안내 문구는 싣지 않는다. Facade 쓰기 트랜잭션 안에서 불러 커밋 결과로 남는다(롤백 · 커밋 실패는 `FAILURE`). **`FAILURE` 는 "요청이 오류로 끝났다" 이지 "정책이 바뀌지 않았다" 가 아니다** — 커밋 결과를 모르는 경우도 `FAILURE` 이므로, 국내는 이력 표로, 해외는 현재 정책 조회로 실제 반영 여부를 확인한다. 검증 400 · 401/403 은 업무 미도달이라 감사 없음 | 사용 중 — #163 PR-D (국내는 이력 표 + 줄, 해외는 줄만. 해외 교체도 행위자를 access 토큰의 memberId 로 받는다) |
 | delivery | `SHIPMENT_REGISTER` (대상 `order:<id>`, 일괄은 주문마다 · 이미 등록도 `SUCCESS` · 재시도한 관리자도 한 줄. Facade 의 `NEVER` 범위에서는 실제 트랜잭션 없이 각 항목의 확정 결과를 즉시 남긴다) | 사용 중 — #18 PR-B1 (`domainlayer/adminaudit` 의 `DeliveryAdminAuditAction` · `DeliveryAdminAuditProcessor` 를 처음 둔다. 배송 상태 이력 표 + 줄) |
 | delivery | `SHIPMENT_STATUS_CHANGE` (대상 `delivery:<deliveryId>`, 같은 상태라 그대로 둔 것도 `SUCCESS` · 404 · 409 · 5xx 업무 오류는 `FAILURE`. **`FAILURE` 는 "요청이 오류로 끝났다" 이지 "상태가 바뀌지 않았다" 가 아니다** — 결과 모름(`DELIVERY_029` · `030`)은 배송 완료 · 반영 대기로 남고, 응답용 다시 읽기 실패(`031`)는 상태 변경 뒤일 수 있다. 상태 변경 여부의 정본은 배송 상태 이력이다. 바꾼 상태 · 사유도 싣지 않는다). 송장 목록 · 상세 · 고객 배송 조회는 개인정보(받는 분 · 주소 · 회원)를 싣지 않아 열람 감사를 남기지 않는다 | 사용 중 — #18 PR-B2 (배송 상태 이력 표 + 줄) |
-| product | `PRODUCT_CREATE` (`product:<id>`, 커밋 전 실패는 `-`) · `PRODUCT_UPDATE` · `PRODUCT_*_REPLACE` (`product:<id>`) · `PRODUCT_IMAGE_UPLOAD_ISSUE` (`product-image-upload:<token>` — 키 원문 · 서명 URL · 헤더 제외(토큰만), 실패는 `-`) | 사용 중 (#9, `ProductAdminAuditAction`) — 등록은 트랜잭션 밖 Facade 라 등록 트랜잭션 커밋 뒤 바로 `SUCCESS`(응답 조립 실패와 무관), 커밋 결과를 모르는 실패는 `FAILURE` · `-` 로 남는다 — **`FAILURE` 는 "요청이 오류로 끝났다" 이지 "상품이 생기지 않았다" 가 아니다**(정본은 `product.created_by_member_id`) |
+| product | `PRODUCT_CREATE` (`product:<id>`, 커밋 전 실패는 `-`) · `PRODUCT_UPDATE` · `PRODUCT_*_REPLACE` (`product:<id>`) · `PRODUCT_CURRENCY_PRICES_UPDATE` (`product:<id>`, #20 B2 — 통화 · 금액 · SKU 는 싣지 않고, 플래그 꺼짐 409 · 도메인 400 · 롤백도 `FAILURE`) · `PRODUCT_IMAGE_UPLOAD_ISSUE` (`product-image-upload:<token>` — 키 원문 · 서명 URL · 헤더 제외(토큰만), 실패는 `-`) | 사용 중 (#9, `ProductAdminAuditAction`) — 등록은 트랜잭션 밖 Facade 라 등록 트랜잭션 커밋 뒤 바로 `SUCCESS`(응답 조립 실패와 무관), 커밋 결과를 모르는 실패는 `FAILURE` · `-` 로 남는다 — **`FAILURE` 는 "요청이 오류로 끝났다" 이지 "상품이 생기지 않았다" 가 아니다**(정본은 `product.created_by_member_id`) |
 
 - **알려진 한계**
   - 커밋된 뒤 `afterCompletion` 전에 프로세스가 끝나면 그 줄은 유실된다(업무는 커밋됨). 이력 표가 있는 행위는 표가 남는다.
