@@ -371,16 +371,55 @@ describe('상담 인박스 목록', () => {
       expect(target.querySelector('[role="alert"]')).toBeNull();
     });
 
-    it('대기 시간 필터의 기준 시각과 페이지를 바꾸지 않고 같은 조건으로 다시 읽는다', async () => {
+    it('대기 시간 필터가 있으면 다시 읽지 않고 새 이관 안내로 새로고침을 권한다', async () => {
       vi.useFakeTimers();
+      vi.setSystemTime(new Date(LATER));
       fetchMock.mockResolvedValue(page([summary('1', requestedAt)], 1, 3, 41));
       await navigate({ wait: '15-plus', waitAsOf: AS_OF, page: '1' });
-      const first = fetchMock.mock.calls[0]?.[0];
-      expect(first).toContain(`waitAsOf=${AS_OF_ENCODED}`);
+      const notice = () => target.querySelector('[data-handoff-notice]');
+      // 알림 영역은 처음부터 비어 있는 채로 있다
+      expect(notice()?.getAttribute('role')).toBe('status');
+      expect(notice()?.textContent).toBe('');
+
       await announce('2');
-      await act(async () => vi.advanceTimersByTimeAsync(HANDOFF_REFRESH_DELAY_MS));
-      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([first, first]);
+      await announce('3');
+      await act(async () => vi.advanceTimersByTimeAsync(HANDOFF_REFRESH_DELAY_MS * 3));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(notice()?.textContent).toBe(
+        '새 이관 상담이 있습니다. 새로고침하면 지금 시각 기준으로 다시 조회합니다.',
+      );
       expect(replace).not.toHaveBeenCalled();
+
+      // 새로고침은 새 기준 시각의 첫 페이지로 옮기고, 그 화면에서는 안내가 사라진다
+      const asOf = encodeURIComponent(new Date().toISOString());
+      await refresh();
+      const next = `/support/conversations?status=WAITING_AGENT&page=0&wait=15-plus&waitAsOf=${asOf}`;
+      expect(replace).toHaveBeenCalledWith(next);
+      await navigateHref(next);
+      expect(notice()?.textContent).toBe('');
+    });
+
+    it('알림으로 다시 읽어 초점이 있던 행이 사라지면 목록 제목으로 초점을 옮긴다', async () => {
+      vi.useFakeTimers();
+      fetchMock
+        .mockResolvedValueOnce(page([summary('1', requestedAt), summary('2', requestedAt)]))
+        .mockResolvedValueOnce(page([summary('2', requestedAt), summary('3', requestedAt)]))
+        .mockResolvedValueOnce(page([summary('2', requestedAt), summary('4', requestedAt)]));
+      await navigate();
+      target.querySelector<HTMLAnchorElement>('a[href="/support/conversations/1"]')!.focus();
+
+      await announce('3');
+      await act(async () => vi.advanceTimersByTimeAsync(HANDOFF_REFRESH_DELAY_MS));
+      expect(rowLinks()).toEqual(['#2', '#3']);
+      expect(document.activeElement).toBe(target.querySelector('h1'));
+
+      // 남아 있는 행의 초점은 그대로 둔다
+      const kept = target.querySelector<HTMLAnchorElement>('a[href="/support/conversations/2"]')!;
+      kept.focus();
+      await announce('4');
+      await act(async () => vi.advanceTimersByTimeAsync(HANDOFF_REFRESH_DELAY_MS));
+      expect(rowLinks()).toEqual(['#2', '#4']);
+      expect(document.activeElement).toBe(kept);
     });
 
     it('진행 목록은 새 이관 알림으로 다시 읽지 않는다', async () => {

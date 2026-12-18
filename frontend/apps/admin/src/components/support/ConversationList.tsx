@@ -4,7 +4,7 @@ import { apiFetch, type PageResponse } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState, useTransition, type ComponentProps } from 'react';
+import { useEffect, useRef, useState, useTransition, type ComponentProps } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { AreaGuide } from '@/components/member-support-guide/AreaGuide';
 import { SUPPORT_INBOX_TOUR } from '@/components/member-support-guide/guides';
@@ -44,6 +44,10 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
   );
   const [refresh, setRefresh] = useState<Refresh>({ count: 0, background: false });
   const [navigating, startNavigation] = useTransition();
+  /** 대기 시간 필터가 걸린 목록에서 새 이관 알림을 받은 조회 경로. 그 경로를 보는 동안 새로고침을 권한다 */
+  const [handoffNoticePath, setHandoffNoticePath] = useState<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const focusBeforeReload = useRef<Element>(null);
 
   useEffect(() => {
     const reopen = () => setRefresh(({ count }) => ({ count: count + 1, background: false }));
@@ -53,11 +57,17 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
 
   // 새 이관 알림은 대기 목록에만 영향이 있다. 짧은 사이 몰려온 알림은 첫 알림부터 잠시 기다려 한 번만 다시 읽는다.
   // 화면 URL(대기 시간 기준 시각 · 페이지)은 바꾸지 않는다 — 기준 시각 갱신은 새로고침 버튼의 몫이다.
+  // 대기 시간 필터가 있으면 고정된 기준 시각 때문에 다시 읽어도 새 이관이 보이지 않으므로, 읽지 않고 새로고침을 권한다.
   const waitingQueue = query.status === 'WAITING_AGENT';
+  const waitFiltered = waitingQueue && query.wait !== undefined;
   useEffect(() => {
     if (!waitingQueue) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stop = onHandoffReceived(() => {
+      if (waitFiltered) {
+        setHandoffNoticePath(path);
+        return;
+      }
       if (timer !== undefined) return;
       timer = setTimeout(() => {
         timer = undefined;
@@ -68,13 +78,21 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
       stop();
       clearTimeout(timer);
     };
-  }, [waitingQueue]);
+  }, [waitingQueue, waitFiltered, path]);
+
+  // 알림으로 다시 읽어 초점이 있던 행이 사라지면 목록 제목으로 옮긴다
+  useEffect(() => {
+    const focused = focusBeforeReload.current;
+    focusBeforeReload.current = null;
+    if (focused && focused !== document.body && !focused.isConnected) heading.current?.focus();
+  }, [result]);
 
   useEffect(() => {
     const request = new AbortController();
     const { count, background } = refresh;
     const save = (value: LoadResult) => {
       if (request.signal.aborted) return;
+      if (background) focusBeforeReload.current = document.activeElement;
       setResult((previous) =>
         background &&
         value.kind === 'failed' &&
@@ -108,6 +126,10 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
   const current = navigating ? null : matchingResult;
   const active = query.status === 'HUMAN_ACTIVE';
   const wait = active ? undefined : query.wait;
+  const handoffNotice =
+    waitFiltered && handoffNoticePath === path
+      ? '새 이관 상담이 있습니다. 새로고침하면 지금 시각 기준으로 다시 조회합니다.'
+      : '';
 
   function navigate(href: string) {
     startNavigation(() => router.push(href));
@@ -130,13 +152,16 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
         return;
       }
     }
+    setHandoffNoticePath(null);
     setRefresh(({ count }) => ({ count: count + 1, background: false }));
   }
 
   return (
     <div className="flex max-w-6xl flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-semibold">상담 인박스</h1>
+        <h1 ref={heading} tabIndex={-1} className="text-xl font-semibold">
+          상담 인박스
+        </h1>
         <div className="flex flex-wrap items-center gap-3">
           <Link href={SUPPORT_METRICS_HREF} className="text-sm underline underline-offset-4">
             일별 지표
@@ -210,6 +235,10 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
           )}
         </div>
       )}
+      {/* 늘 두는 알림 영역 — 문구를 넣을 때 읽힌다. 비어 있으면 자리를 차지하지 않는다 */}
+      <p role="status" data-handoff-notice className="text-sm font-medium empty:sr-only">
+        {handoffNotice}
+      </p>
 
       {!current && (
         <p role="status" className="text-sm text-muted-fg">

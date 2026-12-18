@@ -211,7 +211,10 @@ export type CustomerInquiry = {
   last: ConversationMessage | null;
   /** 상담원 메시지를 봤다 — 그 뒤 고객 메시지는 문의로 보지 않는다 */
   answered: boolean;
-  /** 마지막으로 읽은 페이지가 끝이었다 */
+  /**
+   * 끝 페이지까지 한 번이라도 읽었다. 그 뒤 따라잡기 중(다음 페이지가 남음)에도 내리지 않는다 —
+   * 아는 마지막 값을 그대로 보이다가 따라잡으면 바꿔, 문구가 "대화 이력에서 확인"으로 깜빡이지 않게
+   */
   complete: boolean;
   /** 한 페이지라도 읽었다 */
   started: boolean;
@@ -239,11 +242,25 @@ export function advanceCustomerInquiry(
     if (message.authorType.code === 'AGENT') answered = true;
     else if (message.authorType.code === 'CUSTOMER') last = message;
   }
-  return { seq, last, answered, complete: !hasNext, started: true };
+  return { seq, last, answered, complete: state.complete || !hasNext, started: true };
 }
 
-/** 개요에 보이는 문의 길이(코드 포인트). 전체 본문은 대화 이력에 있다 */
+/** 개요에 보이는 문의 길이(글자 — 문자소, 없으면 코드 포인트). 전체 본문은 대화 이력에 있다 */
 export const CUSTOMER_INQUIRY_MAX_LENGTH = 80;
+
+type GraphemeSegmenter = Pick<Intl.Segmenter, 'segment'>;
+
+const defaultSegmenter: GraphemeSegmenter | null =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter('ko', { granularity: 'grapheme' })
+    : null;
+
+/** 화면에 보이는 글자 단위로 나눈다(결합 이모지 · 조합 문자를 자르지 않게). Segmenter 가 없으면 코드 포인트 */
+function characters(text: string, segmenter: GraphemeSegmenter | null): string[] {
+  return segmenter
+    ? Array.from(segmenter.segment(text), ({ segment }) => segment)
+    : Array.from(text);
+}
 
 export type CustomerInquirySummary =
   /** 메시지를 아직 읽지 못했거나, 다 읽었는데 고객 메시지가 없다 */
@@ -255,16 +272,17 @@ export type CustomerInquirySummary =
 export function customerInquirySummary(
   state: CustomerInquiry,
   maxLength = CUSTOMER_INQUIRY_MAX_LENGTH,
+  segmenter: GraphemeSegmenter | null = defaultSegmenter,
 ): CustomerInquirySummary {
   if (!state.started) return { kind: 'hidden' };
   if (!state.answered && !state.complete) return { kind: 'elsewhere' };
   if (!state.last) return { kind: 'hidden' };
-  const characters = Array.from(state.last.content.replace(/\s+/g, ' ').trim());
-  if (characters.length === 0) return { kind: 'hidden' };
-  const truncated = characters.length > maxLength;
+  const letters = characters(state.last.content.replace(/\s+/g, ' ').trim(), segmenter);
+  if (letters.length === 0) return { kind: 'hidden' };
+  const truncated = letters.length > maxLength;
   return {
     kind: 'shown',
-    text: truncated ? `${characters.slice(0, maxLength).join('').trimEnd()}…` : characters.join(''),
+    text: truncated ? `${letters.slice(0, maxLength).join('').trimEnd()}…` : letters.join(''),
     truncated,
   };
 }
