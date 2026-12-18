@@ -67,11 +67,13 @@ PG 재조회·수동 처리·결제 복구 API를 추가하지 않는다.
 
 `GET /internal/v1/payment-observations/unknown-candidates?fromInclusive=&cutoffExclusive=&limit=`는 결과 미확정(UNKNOWN) 결제를 하나씩 읽는 읽기 전용 API다.
 `SERVICE_operations-service`만 허용하고(`@Hidden`), 공통 봉투의 200과 `Cache-Control: no-store`를 쓴다. 세 인자는 모두 필수다.
-위의 일곱 버킷(건수 · 최소시각)과 달리 결제 아이디를 내지만, 결제키 · 금액 · 통화 · 주문/회원 아이디 · PG 주문번호 · 실패 코드 · 사유 원문 · PG 응답은 내지 않는다.
+위의 일곱 버킷(건수 · 최소시각)과 달리 결제 아이디를 내지만, 결제키 · 금액 · 통화 · 주문/회원 아이디 · 실패 코드 · 사유 원문 · PG 응답은 내지 않는다.
+**주의: 결제 아이디 문자열은 PG 주문번호(`pg_order_id`, 토스 `orderId`)와 같은 값이다**(`Payment` 가 아이디로 PG 주문번호를 만든다). 소비자는 이 값을 어드민 화면의 식별자로만 쓰고,
+로그 · 알림 제목 · 외부 AI 입력 · 이슈 · 공개 채널에 원문으로 싣지 않는다(건수로만 드러낸다). 366일보다 오래 남은 UNKNOWN 은 이 목록 창 밖이지만 위 `anomalies` 의 `unknownCount` · `unknownOldestAt` 에는 남는다.
 
 | 인자 | 규칙 |
 |------|------|
-| `fromInclusive` · `cutoffExclusive` | 마지막 승인 요청 시작 시각(`approval_started_at`) 구간 [from, cutoff). ISO-8601 Instant, 마이크로초 정밀도(나노초 자리가 있으면 400). from < cutoff ≤ 서버 현재 시각, 기간 최대 366일 |
+| `fromInclusive` · `cutoffExclusive` | 마지막 승인 요청 시작 시각(`approval_started_at`) 구간 [from, cutoff). ISO-8601 Instant, 마이크로초 정밀도(나노초 자리가 있으면 400). 1970-01-01Z ≤ from < cutoff ≤ 서버 현재 시각, 기간 최대 366일. 소비자는 cutoff 를 `관측 시각 − 기준 시간`처럼 자기 현재 시각보다 앞당겨 보낸다(시계 차로 400 이 나지 않게) |
 | `limit` | 반환 상한 1~50 |
 
 응답 `dataBody`는 `{candidates: [{paymentId(문자열), approvalStartedAt, unknownReason}], truncated}`다.
