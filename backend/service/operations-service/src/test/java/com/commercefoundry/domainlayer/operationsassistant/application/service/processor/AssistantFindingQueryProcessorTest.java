@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.operationsassistant.application.service.
 
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.REPEATED_CANCELLATION;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.UNRESOLVED_RETURN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -42,20 +43,30 @@ class AssistantFindingQueryProcessorTest {
 
     private final RecordingPort port = new RecordingPort();
 
-    private static AssistantFindingProperties properties(boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown) {
+    private static AssistantFindingProperties properties(
+        boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown, boolean repeatedCancellation
+    ) {
         return new AssistantFindingProperties(new AssistantFindingProperties.Scan(scan, null, null, null),
             new AssistantFindingProperties.OverdueFulfillment(overdue, null, null, null, null, null),
             new AssistantFindingProperties.UnresolvedReturn(unresolvedReturn, null, null, null, null, null, null),
-            new AssistantFindingProperties.PaymentUnknownStuck(paymentUnknown, null, null));
+            new AssistantFindingProperties.PaymentUnknownStuck(paymentUnknown, null, null),
+            new AssistantFindingProperties.RepeatedCancellation(repeatedCancellation, null, null, null));
     }
 
-    /** 결제 결과 미확정 탐지는 꺼 둔다 — 그 종류의 경우는 4인자 판을 쓴다. */
+    /** 결제 결과 미확정 · 반복 취소 회원 탐지는 꺼 둔다 — 그 종류의 경우는 4 · 5인자 판을 쓴다. */
     private AssistantFindingQueryProcessor processor(boolean scan, boolean overdue, boolean unresolvedReturn) {
         return processor(scan, overdue, unresolvedReturn, false);
     }
 
     private AssistantFindingQueryProcessor processor(boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown) {
-        return new AssistantFindingQueryProcessor(port, new AssistantFindingTypePolicy(properties(scan, overdue, unresolvedReturn, paymentUnknown)));
+        return processor(scan, overdue, unresolvedReturn, paymentUnknown, false);
+    }
+
+    private AssistantFindingQueryProcessor processor(
+        boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown, boolean repeatedCancellation
+    ) {
+        return new AssistantFindingQueryProcessor(port,
+            new AssistantFindingTypePolicy(properties(scan, overdue, unresolvedReturn, paymentUnknown, repeatedCancellation)));
     }
 
     private static AssistantFindingSearchCommand command(String type) {
@@ -94,7 +105,23 @@ class AssistantFindingQueryProcessorTest {
         processor(true, true, true, true).search(command(null), AdminPermission.grantedTo(role));
         processor(true, true, true, true).search(command(null), Set.of(AdminPermission.SETTLEMENT_READ));
 
-        assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.allOf(AssistantFindingType.class), EnumSet.of(PAYMENT_UNKNOWN_STUCK));
+        assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.of(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN, PAYMENT_UNKNOWN_STUCK),
+            EnumSet.of(PAYMENT_UNKNOWN_STUCK));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER", "STAFF"})
+    @DisplayName("반복 취소 회원은 ORDER_READ 로 본다 — 운영자 역할 모두 보고, 켜져 있을 때만 OPEN 에 보이며 FULFILLMENT_READ 만으로는 보이지 않는다")
+    void orderReadersSeeRepeatedCancellations(MemberRole role) {
+        processor(true, true, true, false, true).search(command(null), AdminPermission.grantedTo(role));
+        processor(true, true, true, false, true).search(command("REPEATED_CANCELLATION"), Set.of(AdminPermission.ORDER_READ));
+        var withoutOrderRead = processor(true, true, true, false, true).search(command("REPEATED_CANCELLATION"), Set.of(AdminPermission.FULFILLMENT_READ));
+        var disabled = processor(true, true, true, false, false).search(command("REPEATED_CANCELLATION"), AdminPermission.grantedTo(role));
+
+        assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.of(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN, REPEATED_CANCELLATION),
+            EnumSet.of(REPEATED_CANCELLATION));
+        assertThat(withoutOrderRead.getContent()).isEmpty();
+        assertThat(disabled.getContent()).isEmpty();
     }
 
     @ParameterizedTest
@@ -217,16 +244,20 @@ class AssistantFindingQueryProcessorTest {
         port.result = List.of(
             finding(902L, OVERDUE_FULFILLMENT, 7001L, AssistantFinding.Severity.WARNING),
             finding(901L, UNRESOLVED_RETURN, 8001L, AssistantFinding.Severity.CRITICAL).resolve(NOW.plusSeconds(60)),
-            finding(900L, PAYMENT_UNKNOWN_STUCK, 9001L, AssistantFinding.Severity.CRITICAL));
+            finding(900L, PAYMENT_UNKNOWN_STUCK, 9001L, AssistantFinding.Severity.CRITICAL),
+            finding(899L, REPEATED_CANCELLATION, 9_007_199_254_740_993L, AssistantFinding.Severity.WARNING));
         port.total = 42;
 
-        Page<AssistantFindingSummaryInfo> page = processor(true, true, true, true).search(command(null), AdminPermission.grantedTo(MemberRole.OWNER));
+        Page<AssistantFindingSummaryInfo> page = processor(true, true, true, true, true).search(command(null), AdminPermission.grantedTo(MemberRole.OWNER));
 
         assertThat(page.getTotalElements()).isEqualTo(42);
-        // 결제 결과 미확정은 결제 상세 화면이 없어 결제 목록 결과 미확정 필터로 고정 — 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
+        // 결제 결과 미확정은 결제 상세 화면이 없어 결제 목록의 결과 미확정 필터로 고정 — 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
+        // 반복 취소 회원은 회원 필터 화면이 없어 취소 클레임 목록으로 고정 — 회원 아이디를 경로에 넣지 않는다.
         assertThat(page.getContent()).extracting(AssistantFindingSummaryInfo::findingId, AssistantFindingSummaryInfo::linkPath)
-            .containsExactly(tuple(902L, "/admin/orders/7001"), tuple(901L, "/admin/claims/8001"), tuple(900L, "/admin/payments?status=UNKNOWN"));
+            .containsExactly(tuple(902L, "/admin/orders/7001"), tuple(901L, "/admin/claims/8001"), tuple(900L, "/admin/payments?status=UNKNOWN"),
+                tuple(899L, "/admin/claims?type=CANCELLATION"));
         assertThat(page.getContent().get(2).sourceId()).isEqualTo(9001L);
+        assertThat(page.getContent().get(3).sourceId()).isEqualTo(9_007_199_254_740_993L);
         assertThat(page.getContent().get(1)).satisfies(info -> {
             assertThat(info.type()).isEqualTo(UNRESOLVED_RETURN);
             assertThat(info.status()).isEqualTo(AssistantFinding.Status.RESOLVED);
