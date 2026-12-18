@@ -945,6 +945,19 @@ operations 스키마 스냅숏(`ddl/operations-schema.sql`)에서 신규 `operat
 이름 `operations-low-stock-alert` 로 같이 쓴다. 나머지 설정 키(`operations.notifications.low-stock-alert.*` — 2m · 10m · 20페이지 · 6h · 7d · 5m)는
 application.yml 기본값을 쓰고 범위는 [stock-alert-guide.md](stock-alert-guide.md) 표를 따른다. 새 Vault 비밀 · FE 계약 변경은 없다.
 
+### 상담 장기 미수락 재알림 활성화 (#471 PR-2b)
+
+**새 DDL · Vault 비밀 · 토픽 없음** — 이관 알림(#471-B2)의 `operations.cs_handoff_alert_window` 와 기존 `operations.shedlock`(락 이름 `operations-cs-handoff-reminder`)을 쓴다.
+환경 변수는 `OPERATIONS_CS_HANDOFF_REMINDER_ENABLED`(기본 `false`, 비밀 아님) 하나다. 나머지 키(`operations.notifications.cs-handoff-alert.reminder.*` — 30m · 3회 · 2m · 5m ·
+100 · 10페이지 · 5m)는 application.yml 기본값을 쓰고 범위는 [상담 가이드](support-conversation-guide.md) "장기 미수락 재알림 — operations" 표를 따른다.
+
+순서: ① operations 운영 DDL(`operations-cs-handoff-alert.sql`) 적용 — 이관 알림을 이미 켠 환경은 끝나 있다 ② support 장기 미수락 관측 API(`GET /internal/v1/support/handoff-observations`,
+operations 서비스 토큰 허용)를 배포한다 — 없으면 주기마다 404 로 관측 실패(`reason=observation`) WARN 만 남는다 ③ 새 operations 를 모든 인스턴스에 배포(게이트 OFF 그대로)
+④ `OPERATIONS_CS_HANDOFF_ALERT_ENABLED=true` 인 환경에서 `OPERATIONS_CS_HANDOFF_REMINDER_ENABLED=true` 를 넣고 재기동한다. 이관 알림 게이트가 꺼져 있으면 재알림도 돌지 않는다.
+상담 영업시간(support `STORE_SUPPORT_BUSINESS_HOURS_*`)을 켜 두면 영업시간 밖에는 관측이 빈 목록이라 밤사이 재알림이 없다 — 꺼져 있으면 시각과 무관하게 알린다.
+`suppression-window` 를 `interval`(기본 30분)보다 길게 둔 환경은 재알림을 켜면 기동하지 않는다 — 둘을 같이 맞춘다.
+롤백은 `OPERATIONS_CS_HANDOFF_REMINDER_ENABLED=false` 재기동이다. 스케줄러 · 전용 스레드가 사라지고 이미 남긴 알림 · 억제 행은 그대로 두어도 무해하다.
+
 ### SKU 재주문 설정 테이블 (#229 ② R1)
 
 product 스키마 스냅숏(`ddl/product-schema.sql`)에서 신규 `product.sku_reorder_setting`(PK `sku_id`, CHECK 4개, 보조 인덱스 없음)의 `create table` · 제약 · 주석만

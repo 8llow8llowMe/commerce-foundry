@@ -125,6 +125,10 @@ resilience4j:
       # 장바구니 이탈 발송 직전 회차 판정 (POST /internal/v1/carts/abandonment-eligibility, #230). 열려 있으면 발송을 보류하고 작업이 재시도한다
       order-cart-eligibility:
         base-config: default
+      # 상담 장기 미수락 관측 (GET /internal/v1/support/handoff-observations, #471 PR-2b). operations 의 support 호출 전용이다.
+      # 타임아웃은 default(연결 2초 · 읽기 3초). 열려 있으면 그 주기의 재알림만 건너뛰고(reason=observation) 다음 주기에 다시 읽는다
+      support-service:
+        base-config: default
 
 eureka:
   client:
@@ -371,6 +375,23 @@ operations:
       enabled: ${OPERATIONS_CS_HANDOFF_ALERT_ENABLED:false}
       # 같은 대화에서 이 시간 안에 이미 알렸으면 새 이관 회차도 알림 없이 기록만 한다 (0 초과 · 1일 이하)
       suppression-window: 10m
+      # 장기 미수락 재알림 (#471 PR-2b, support-conversation-guide.md). support 관측 API(GET /internal/v1/support/handoff-observations)를 주기 조회해
+      # 대기 시작점부터 interval 이상 기다린 대화를 interval 마다 한 번, 최대 max-count 번 다시 알린다(영업시간 밖은 support 가 빈 목록을 준다).
+      # 기본 OFF — 위 이관 알림 게이트와 둘 다 켜야 스케줄러가 뜬다. 운영 DDL(cs_handoff_alert_window) · support 관측 API 배포 뒤 켠다. 롤백은 OFF.
+      # 값이 빠지면 아래 기본값, 범위를 벗어나면 기동하지 않는다(CsHandoffAlertProperties)
+      reminder:
+        enabled: ${OPERATIONS_CS_HANDOFF_REMINDER_ENABLED:false}
+        # 재알림 간격이자 관측 최소 대기. 분 단위 · 1분~1일(관측 API minWaitMinutes 상한 1440), 켜면 suppression-window 이상
+        interval: 30m
+        # 한 대기 구간에서 다시 알리는 최대 횟수(1~10). 경과가 interval × (max-count + 1) 이상인 대기는 더 알리지 않는다
+        max-count: 3
+        initial-delay: 2m
+        fixed-delay: 5m
+        # 관측 한 페이지 크기(1~100) · 한 주기에 읽는 최대 페이지(1~50). 상한에 걸리면 WARN 한 줄(reason=page_limit)
+        page-size: 100
+        max-pages: 10
+        # 한 주기의 상한(ShedLock lease, 1초~30분)
+        lock-at-most: 5m
     # 품절 임박 정기 점검 (#229, stock-alert-guide.md). 운영 DDL(low_stock_alert_state · low_stock_alert_sku) 적용 · 배포 뒤 켠다. 롤백은 OFF.
     # 값이 빠지면 아래 기본값, 범위를 벗어나면 기동하지 않는다 (LowStockAlertProperties). max-pages 상한 40 (페이지당 SKU 100개)
     low-stock-alert:

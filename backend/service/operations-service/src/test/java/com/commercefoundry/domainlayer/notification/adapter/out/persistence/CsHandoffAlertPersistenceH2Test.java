@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.notification.adapter.out.persistence;
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.entity.CsHandoffAlertEntity;
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.CsHandoffAlertRepository;
 import com.commercefoundry.domainlayer.notification.application.service.processor.ConversationHandoffAlertProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.CsHandoffReminderProcessor;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -24,7 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
     "spring.sql.init.mode=always", "spring.sql.init.schema-locations=classpath:ddl/operations-schema.sql",
     "spring.jpa.defer-datasource-initialization=false"})
 @Import({OperationsServiceFeaturesConfig.class, CsHandoffAlertAdapter.class, NotificationBatchInsertAdapter.class, ConversationHandoffAlertProcessor.class,
-    CsHandoffAlertPersistenceContract.Config.class})
+    CsHandoffReminderProcessor.class, CsHandoffAlertPersistenceContract.Config.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class CsHandoffAlertPersistenceH2Test extends CsHandoffAlertPersistenceContract {
 }

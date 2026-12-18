@@ -412,6 +412,49 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 - **실패**: 받는 사람 조회 실패 · DB 오류는 재시도 뒤 DLT(`support.conversation-handoff-requested.dlt`, DLT 알림이 구독한다). 형식 오류 · 모르는 버전은 바로 DLT 다.
 - **보존**: 두 테이블은 지우지 않는다(회차당 한 행, 대화당 한 행). 커지면 정리 스케줄을 후속으로 둔다.
 
+### 장기 미수락 재알림 — operations (#471 PR-2b)
+
+이관 알림 뒤에도 상담원이 수락하지 않고 오래 기다리는 대화를 운영자에게 다시 알린다. 원천은 support 의 [장기 미수락 관측 internal API](#장기-미수락-관측-internal-api-471)이고
+판정 · 알림은 operations 가 한다(`architecture-guide.md` §8-1 운영 관측 예외 — 상담 상태를 바꾸지 않는다).
+
+- **게이트**: `operations.notifications.cs-handoff-alert.reminder.enabled`(env `OPERATIONS_CS_HANDOFF_REMINDER_ENABLED`, 기본 false)와 이관 알림 게이트
+  `OPERATIONS_CS_HANDOFF_ALERT_ENABLED` 가 **둘 다** 켜져야 스케줄러 · 전용 1스레드(`cs-handoff-reminder-`)가 뜬다(`CsHandoffReminderScheduler`, Facade 도 같은 조건을 다시 본다).
+  한쪽만 켜면 기동은 하되 아무것도 하지 않는다 — 재알림만 켜서 첫 알림 없이 재알림만 나가거나, 이관 알림을 끈 환경에서 재알림이 도는 조합을 막는다.
+  메시징(`MESSAGING_ENABLED`)은 보지 않는다 — 꺼져 있으면 첫 이관 알림이 없으므로 대기 대화는 `interval` 뒤 재알림으로 처음 알려진다.
+- **한 주기**(`initial-delay` 2분 뒤, `fixed-delay` 5분 간격): ShedLock `operations-cs-handoff-reminder` → 받는 사람(auth, `CS_READ` 보유 활성 대표 관리자 — 이관 알림과 같다)
+  → 관측 API 를 `minWaitMinutes = interval 분`, `size = page-size` 로 첫 페이지부터 직전 마지막 item 을 커서로 `hasMore=false` 또는 `max-pages` 까지 읽는다
+  → 페이지마다 그 응답의 `observedAt` 으로 경과(`observedAt − waitingSince`)를 재 `[interval, interval × (max-count + 1))` 이면 후보(`CsHandoffReminderPolicy`)
+  → 후보마다 한 트랜잭션에서 `cs_handoff_alert_window` 조건부 UPDATE(창 = `interval`, 처음 보는 대화면 INSERT)가 이기면 받는 사람마다 알림 → 커밋 뒤 SSE 전달.
+  원격 호출(auth · support)은 모두 트랜잭션 밖이다(Facade `NOT_SUPPORTED`).
+- **알림**: `CS_HANDOFF`(WARNING), 제목 "상담원 연결을 오래 기다리는 문의가 있습니다", 링크 `/admin/support/conversations/{id}`, `sourceType=CS_HANDOFF_REMINDER`
+  (`sourceId` = 받는 사람별 알림 아이디). 고객 정보 없음. 종류가 같아 FE 는 이관 알림과 같은 링크 · 토스트를 쓴다 — FE 계약 변경 없음.
+- **횟수 · 간격**: 억제 창을 `interval` 로 주므로 한 대화는 `interval` 에 한 번 이하이고, 후보 구간 길이가 `interval × max-count` 라 한 대기 구간에서 최대 `max-count` 번이다
+  (기본 30분 · 3회 → 대기 30 · 60 · 90분 무렵, 120분부터는 알리지 않는다 — 그 뒤는 어드민 상담 큐에서 본다). 주기 간격만큼 늦게 잡히면 횟수가 줄 수 있다.
+  영업시간 밖은 support 가 빈 목록을 줘 밤사이 재알림이 없고, 점심 휴식처럼 영업 구간이 끊기거나 다시 이관하면 대기 시작점이 새로 잡혀 다시 셀 수 있다.
+- **이관 알림과의 맞물림**: 재알림도 같은 억제 행의 마지막 알림 시각을 갱신한다. 그래서 이관 알림 직후 `interval` 안에는 재알림이 없고, 재알림 직후 `suppression-window` 안의
+  새 이관 이벤트는 기록만 한다. 켤 때 `interval ≥ suppression-window` 를 기동 검증한다(재알림이 꺼져 있으면 보지 않는다 — 기존 억제 창 설정을 깨지 않게).
+- **동시성**: 인스턴스 주기가 겹쳐도(lease 만료) 같은 대화는 조건부 UPDATE 가 줄을 세워 한 번만 알린다. 처음 보는 대화의 동시 INSERT 는 한쪽이 기본키 충돌로 실패하고
+  Facade 가 그 대화만 건너뛴다(다음 주기에는 간격 안이라 알리지 않는다). 재알림과 새 이관 이벤트가 동시에 와도 둘 중 하나만 알린다(PostgreSQL 시험).
+- **실패**: 락 · 받는 사람 · 관측(어느 페이지든) 실패는 아무것도 저장하지 않고 고정 사유 WARN(`cs_handoff_reminder_failed reason=lock|recipient|observation`) 뒤 다음 주기에 처음부터 다시 읽는다.
+  관측 응답 계약 위반(봉투 · 아이디 정규형 · 시각 · 커서 뒤 엄격 오름차순 · `waitingSince` 가 요청 시각 이후 · 관측 시각 이전 · `hasMore` 인데 빈 목록 · `CLOSED` 인데 item 있음)도
+  관측 실패다 — 0건으로 바꾸지 않는다. 한 대화의 저장 실패는 그 대화만 건너뛰고(`reason=storage conversations=n`), SSE 실패는 저장을 되돌리지 않는다.
+  `max-pages` 에 걸려 `hasMore=true` 로 끝나면 읽은 범위(가장 오래 기다린 쪽)만 판정하고 WARN 한 줄(`cs_handoff_reminder_truncated reason=page_limit`)을 남긴다 —
+  상한을 넘긴 오래된 대기가 앞을 채우면 그 뒤 대기가 밀리므로 `page-size` · `max-pages` 를 검토한다. 로그에 대화 아이디 · 원격 본문 · 예외 원문을 남기지 않는다.
+- **원격 호출**: `CsHandoffWaitingObservationClient`(Feign 대상 `support-service`, 서비스 토큰 aud `support-service`), 서킷 `support-service`(operations 의 support 호출 전용,
+  4xx 는 실패로 세지 않음), 타임아웃은 Feign 기본(연결 2초 · 읽기 3초). 새 오류 코드는 두지 않는다 — 스케줄러 안에서만 쓰여 HTTP 로 나가지 않으므로 원인 없는 고정 예외로 끝낸다.
+- **설정**(`CsHandoffAlertProperties.Reminder`, 값이 빠지면 기본값, 범위 밖이면 기동 실패 — 재알림이 꺼져 있어도 범위는 본다):
+
+  | 키 | 기본 | 범위 |
+  |----|------|------|
+  | `interval` | 30m | 분 단위, 1분~1일(관측 API `minWaitMinutes` 상한 1440), 켜면 `suppression-window` 이상 |
+  | `max-count` | 3 | 1~10 |
+  | `initial-delay` · `fixed-delay` | 2m · 5m | 1초~1일 |
+  | `page-size` · `max-pages` | 100 · 10 | 1~100 · 1~50 |
+  | `lock-at-most` | 5m | 1초~30분 |
+
+- **저장 · 선행 조건**: 새 테이블 · DDL 없음 — 이관 알림의 `operations.cs_handoff_alert_window` 를 같이 쓴다(운영 DDL `operations-cs-handoff-alert.sql` 선행).
+  새 Kafka 토픽 없음. 켜는 순서는 deploy-guide.md "상담 장기 미수락 재알림 활성화 (#471 PR-2b)".
+
 ### 범위 밖 · 후속
 
 - AI 스트림 취소 · 상담원 부재 감지는 범위 밖이다. 장기 미수락 재알림은 support 관측 원천(아래 "장기 미수락 관측 internal API")까지 있고,
