@@ -4,7 +4,11 @@ import static com.commercefoundry.domainlayer.product.adapter.out.persistence.en
 import static com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QProductEntity.productEntity;
 
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QProductOptionGroupEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QProductOptionValueEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QProductPriceEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QSkuEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QSkuPriceEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QStockEntity;
 import com.commercefoundry.domainlayer.product.application.model.ProductAdminSearchCriteria;
 import com.commercefoundry.domainlayer.product.application.model.ProductAdminSortType;
@@ -16,18 +20,24 @@ import com.commercefoundry.domainlayer.product.application.port.out.query.Produc
 import com.commercefoundry.domainlayer.product.domain.model.SaleAvailability;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.querydsl.core.Tuple;
 import com.querydsl.core.types.ConstructorExpression;
+import com.querydsl.core.types.Expression;
 import com.querydsl.core.types.OrderSpecifier;
 import com.querydsl.core.types.Predicate;
 import com.querydsl.core.types.Projections;
 import com.querydsl.core.types.dsl.BooleanExpression;
 import com.querydsl.core.types.dsl.CaseBuilder;
+import com.querydsl.core.types.dsl.Expressions;
+import com.querydsl.core.types.dsl.NumberExpression;
+import com.querydsl.core.types.dsl.StringExpression;
 import com.querydsl.jpa.JPAExpressions;
 import com.querydsl.jpa.impl.JPAQuery;
 import com.querydsl.jpa.impl.JPAQueryFactory;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -124,6 +134,58 @@ public class ProductCustomRepositoryImpl implements ProductCustomRepository {
             .fetch());
     }
 
+    /**
+     * 명시 통화 목록(#20 C2) — {@link #searchVisible} 의 조건에 "그 통화로 판다"({@link #soldIn})를 WHERE 로 더한다. 거른 뒤 offset · limit 이라
+     * 페이지 크기 · hasNext 가 그 통화로 파는 상품 기준이다. 그 통화 상품 가격행은 left join 한다 — {@code uk_product_price_product_id_sale_price_currency}
+     * 라 상품 행이 늘지 않는다. 금액은 CASE 프로젝션 대신 원시 컬럼으로 읽어 {@link #currencyRow} 가 고른다.
+     *
+     * <p>가격 정렬({@link #currencyOrderOf})은 그 통화 기본 판매가 CASE 식이라 인덱스를 타지 않는다 — 거른 행의 top-N 정렬을 상품 수 규모에서 받아들인다.
+     * PostgreSQL 은 {@link #soldIn} 의 EXISTS 를 그 통화 SKU 가격행 전체의 hashed SubPlan 으로 풀어 비용이 페이지 크기가 아니라 그 통화 SKU 수에 비례한다
+     * (상품 2,000 · SKU 2만 로컬 실측 약 30 ms, {@code usd-pricing-guide.md} §7 "C2 구현 범위").
+     */
+    @Override
+    public Slice<ProductListQueryResult> searchVisibleSoldIn(ProductSearchCriteria criteria, CurrencyCode currency) {
+        PageRequest pageRequest = PageRequest.of(criteria.page(), criteria.size());
+        Set<Long> categoryIds = criteria.categoryIds();
+        if (categoryIds != null && categoryIds.isEmpty()) {
+            return new SliceImpl<>(List.of(), pageRequest, false);
+        }
+
+        QProductPriceEntity price = new QProductPriceEntity("currencyPrice");
+        List<ProductListQueryResult> rows = queryFactory
+            .select(currencyListColumns(price))
+            .from(productEntity)
+            .leftJoin(price).on(price.productId.eq(productEntity.id), price.salePriceCurrency.eq(currency))
+            .where(visibleToCustomer(), soldIn(currency, price), nameOrNameEnContains(criteria.keyword()), displayedInAny(categoryIds))
+            .orderBy(currencyOrderOf(criteria.sortType(), currency, price))
+            .offset(pageRequest.getOffset())
+            .limit(criteria.size() + 1L)
+            .fetch()
+            .stream()
+            .map(row -> currencyRow(row, currency, price))
+            .toList();
+
+        boolean hasNext = rows.size() > criteria.size();
+        List<ProductListQueryResult> contents = hasNext ? rows.subList(0, criteria.size()) : rows;
+        return new SliceImpl<>(List.copyOf(contents), pageRequest, hasNext);
+    }
+
+    /** {@link #findVisibleListRowsByIds} 의 명시 통화판(#20 C2) — 판정 · 금액은 {@link #searchVisibleSoldIn} 과 같다. 빈 컬렉션 검사는 어댑터가 한다. */
+    @Override
+    public List<ProductListQueryResult> findVisibleListRowsByIdsSoldIn(Collection<Long> productIds, CurrencyCode currency) {
+        QProductPriceEntity price = new QProductPriceEntity("currencyPrice");
+        return queryFactory
+            .select(currencyListColumns(price))
+            .from(productEntity)
+            .leftJoin(price).on(price.productId.eq(productEntity.id), price.salePriceCurrency.eq(currency))
+            .where(productEntity.id.in(productIds), visibleToCustomer(), soldIn(currency, price))
+            .orderBy(productEntity.id.asc())
+            .fetch()
+            .stream()
+            .map(row -> currencyRow(row, currency, price))
+            .toList();
+    }
+
     @Override
     public Optional<ProductEntity> findVisibleById(long productId) {
         return Optional.ofNullable(queryFactory
@@ -188,6 +250,83 @@ public class ProductCustomRepositoryImpl implements ProductCustomRepository {
             productEntity.listPriceAmount, productEntity.listPriceCurrency, productEntity.saleStatus, productEntity.customOrder,
             productEntity.preorder, productEntity.nameEn
         );
+    }
+
+    /** 명시 통화 카드 한 행의 원시 컬럼 — {@link #listRow()} 의 칸 순서에 그 통화 상품 가격행 금액을 붙인다. */
+    private static Expression<?>[] currencyListColumns(QProductPriceEntity price) {
+        return new Expression<?>[] {
+            productEntity.id, productEntity.name, productEntity.salePriceAmount, productEntity.salePriceCurrency,
+            productEntity.listPriceAmount, productEntity.listPriceCurrency, productEntity.saleStatus, productEntity.customOrder,
+            productEntity.preorder, productEntity.nameEn, price.salePriceAmount, price.listPriceAmount, price.listPriceCurrency
+        };
+    }
+
+    /**
+     * 기준통화가 그 통화면 legacy 컬럼, 아니면 그 통화 상품 가격행 금액으로 {@link ProductListQueryResult} 를 만든다 — 통화는 늘 요청 통화다.
+     * 가격행이 없는 행은 {@link #soldIn} 이 이미 뺐다.
+     */
+    private static ProductListQueryResult currencyRow(Tuple row, CurrencyCode currency, QProductPriceEntity price) {
+        boolean baseCurrency = row.get(productEntity.salePriceCurrency) == currency;
+        Long saleAmount = baseCurrency ? row.get(productEntity.salePriceAmount) : row.get(price.salePriceAmount);
+        return new ProductListQueryResult(
+            Objects.requireNonNull(row.get(productEntity.id)), row.get(productEntity.name), Objects.requireNonNull(saleAmount, "salePriceAmount"), currency,
+            baseCurrency ? row.get(productEntity.listPriceAmount) : row.get(price.listPriceAmount),
+            baseCurrency ? row.get(productEntity.listPriceCurrency) : row.get(price.listPriceCurrency),
+            row.get(productEntity.saleStatus), Boolean.TRUE.equals(row.get(productEntity.customOrder)), Boolean.TRUE.equals(row.get(productEntity.preorder)),
+            row.get(productEntity.nameEn)
+        );
+    }
+
+    /**
+     * 고객이 고른 통화로 파는 상품 — 같은 통화 상세가 404 가 아닌 조건과 같다(#20 C2, {@code ProductDetailProcessor#getDetail}).
+     * 기준통화가 그 통화면 판다. 아니면 그 통화 상품 가격행(left join 된 {@code price})이 있고 {@link #hasVisibleSkuPricedIn} 이다.
+     * 판매 상태 · 재고는 조건이 아니다 — 카드의 판매 상태로 알린다.
+     *
+     * <p>같은 규칙의 Java 구현이 {@code ProductDetailProcessor#getDetail} 의 은퇴 판정({@code retiredValueIds}) · {@code currencyPrices} 의 404 다 — 한쪽을 바꾸면
+     * 다른 쪽도 함께 바꾼다. 둘이 갈라지면 {@code PriceSourceSnapshotIntegrationTest} 의 대조 행렬이 깨진다.
+     */
+    private static BooleanExpression soldIn(CurrencyCode currency, QProductPriceEntity price) {
+        return productEntity.salePriceCurrency.eq(currency).or(price.id.isNotNull().and(hasVisibleSkuPricedIn(currency)));
+    }
+
+    /**
+     * 그 통화 SKU 가격행이 있으면서 고객에게 보이는 SKU 가 하나 이상인가. 보이는 SKU = 은퇴 옵션 값을 하나도 쓰지 않는다 — 값이 은퇴했거나 값의 그룹이 은퇴했으면 은퇴다
+     * (상세의 은퇴 판정과 같다: 같은 상품의 값만 보고, 그룹은 같은 상품의 그룹일 때만 본다).
+     *
+     * <p>{@code sku.option_value_key} 는 값 아이디를 쉼표로 이은 문자열이라, 양쪽을 쉼표로 감싼 키에 {@code ,값아이디,} 토큰이 있는지 {@code like} 로 본다 —
+     * 값 1 과 키 {@code 11} 은 맞지 않는다. 아이디는 숫자라 {@code %} · {@code _} 가 섞이지 않는다. 바깥 EXISTS 의 SKU 는
+     * {@code uk_sku_product_id_option_value_key}(선두 product_id)로 상품 단위로 찾고, 그 통화 SKU 가격행은 {@code uk_sku_price_sku_id_additional_price_currency} 로 붙인다.
+     * 안쪽 EXISTS 의 옵션 값은 {@code idx_product_option_value_product_id} 로 상품 단위로 읽고, 그룹은 PK 로 붙인다.
+     */
+    private static BooleanExpression hasVisibleSkuPricedIn(CurrencyCode currency) {
+        QSkuEntity sku = new QSkuEntity("currencySku");
+        QSkuPriceEntity skuPrice = new QSkuPriceEntity("currencySkuPrice");
+        QProductOptionValueEntity value = new QProductOptionValueEntity("retiredValue");
+        QProductOptionGroupEntity group = new QProductOptionGroupEntity("retiredGroup");
+        StringExpression wrappedKey = Expressions.asString(",").concat(sku.optionValueKey).concat(",");
+        StringExpression token = Expressions.asString("%,").concat(value.id.stringValue()).concat(",%");
+        BooleanExpression usesRetiredValue = JPAExpressions.selectOne()
+            .from(value)
+            .leftJoin(group).on(group.id.eq(value.optionGroupId), group.productId.eq(value.productId))
+            .where(value.productId.eq(sku.productId), value.retiredAt.isNotNull().or(group.retiredAt.isNotNull()), wrappedKey.like(token))
+            .exists();
+        return JPAExpressions.selectOne()
+            .from(sku)
+            .innerJoin(skuPrice).on(skuPrice.skuId.eq(sku.id), skuPrice.additionalPriceCurrency.eq(currency))
+            .where(sku.productId.eq(productEntity.id), usesRetiredValue.not())
+            .exists();
+    }
+
+    /** 명시 통화 정렬 — 가격순은 그 통화 기본 판매가(기준통화면 legacy, 아니면 가격행), 같은 값끼리는 최신순. 최신순은 {@link #orderOf} 와 같다. */
+    private static OrderSpecifier<?>[] currencyOrderOf(ProductSortType sortType, CurrencyCode currency, QProductPriceEntity price) {
+        NumberExpression<Long> salePrice = new CaseBuilder()
+            .when(productEntity.salePriceCurrency.eq(currency)).then(productEntity.salePriceAmount)
+            .otherwise(price.salePriceAmount);
+        return switch (sortType) {
+            case NEWEST -> new OrderSpecifier<?>[] {productEntity.id.desc()};
+            case PRICE_ASC -> new OrderSpecifier<?>[] {salePrice.asc(), productEntity.id.desc()};
+            case PRICE_DESC -> new OrderSpecifier<?>[] {salePrice.desc(), productEntity.id.desc()};
+        };
     }
 
     /**

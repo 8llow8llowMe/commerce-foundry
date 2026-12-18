@@ -130,7 +130,7 @@ class ProductWebControllerTest {
                 mock(com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort.class)),
             new StoreCurrencyProcessor(store), new ProductWebPresenter());
         // Reuse this MVC slice: only the mocked entry port delegates; the entire customer read/formatting path is real.
-        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20))
+        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20, null))
             .willAnswer(invocation -> facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20));
         given(productWebUseCase.getProduct(1L, null)).willAnswer(invocation -> facade.getProduct(1));
         given(productWebUseCase.getProduct(2L, null)).willAnswer(invocation -> facade.getProduct(2));
@@ -210,7 +210,7 @@ class ProductWebControllerTest {
     @Test
     void acceptLanguageReachesLocaleContextAndResponseVariesByLanguage() {
         AtomicReference<Locale> seen = new AtomicReference<>();
-        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20)).willAnswer(invocation -> {
+        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20, null)).willAnswer(invocation -> {
             seen.set(LocaleContextHolder.getLocale());
             return new SliceResponse<>(List.of(), false);
         });
@@ -225,7 +225,7 @@ class ProductWebControllerTest {
     @Test
     void noLanguageHeaderUsesKoreanByDefault() {
         AtomicReference<Locale> seen = new AtomicReference<>();
-        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20)).willAnswer(invocation -> {
+        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20, null)).willAnswer(invocation -> {
             seen.set(LocaleContextHolder.getLocale());
             return new SliceResponse<>(List.of(), false);
         });
@@ -246,7 +246,7 @@ class ProductWebControllerTest {
             .saleStatus(CodeNameDescriptionMetadata.of("ON_SALE", "판매중", "구매할 수 있습니다."))
             .customOrder(false)
             .build();
-        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20)).willReturn(new SliceResponse<>(List.of(item), true));
+        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20, null)).willReturn(new SliceResponse<>(List.of(item), true));
 
         MvcTestResult result = mvc.get().uri("/api/v1/products").exchange();
 
@@ -275,7 +275,7 @@ class ProductWebControllerTest {
         ProductListItemResponse regular = ProductListItemResponse.builder()
             .productId("2").name("정가").salePrice(MoneyItem.of(39_000, "KRW")).hasOptionSurcharge(false).saleStatus(onSale).customOrder(false)
             .build();
-        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20)).willReturn(new SliceResponse<>(List.of(discounted, regular), false));
+        given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20, null)).willReturn(new SliceResponse<>(List.of(discounted, regular), false));
 
         MvcTestResult result = mvc.get().uri("/api/v1/products").exchange();
 
@@ -344,24 +344,24 @@ class ProductWebControllerTest {
     @Test
     @DisplayName("파라미터를 주면 그대로 넘긴다")
     void listPassesParameters() {
-        given(productWebUseCase.searchProducts(null, 101L, ProductSortType.PRICE_DESC, 3, 100)).willReturn(new SliceResponse<>(List.of(), false));
+        given(productWebUseCase.searchProducts(null, 101L, ProductSortType.PRICE_DESC, 3, 100, null)).willReturn(new SliceResponse<>(List.of(), false));
 
         assertThat(mvc.get().uri("/api/v1/products?categoryId=101&sortType=PRICE_DESC&page=3&size=100")).hasStatusOk();
-        verify(productWebUseCase).searchProducts(null, 101L, ProductSortType.PRICE_DESC, 3, 100);
+        verify(productWebUseCase).searchProducts(null, 101L, ProductSortType.PRICE_DESC, 3, 100, null);
     }
 
     @Test
     @DisplayName("검색어는 원문 그대로 유스케이스에 넘긴다 — 100자는 받는다(공백 정리는 조회 조건이 한다)")
     void listPassesKeyword() {
         String longest = "가".repeat(100);
-        given(productWebUseCase.searchProducts(any(), any(), any(), anyInt(), anyInt()))
+        given(productWebUseCase.searchProducts(any(), any(), any(), anyInt(), anyInt(), any()))
             .willReturn(new SliceResponse<>(List.of(), false));
 
         assertThat(mvc.get().uri("/api/v1/products").param("keyword", " 린넨 저고리 ").param("categoryId", "101")).hasStatusOk();
         assertThat(mvc.get().uri("/api/v1/products").param("keyword", longest)).hasStatusOk();
 
-        verify(productWebUseCase).searchProducts(" 린넨 저고리 ", 101L, ProductSortType.NEWEST, 0, 20);
-        verify(productWebUseCase).searchProducts(longest, null, ProductSortType.NEWEST, 0, 20);
+        verify(productWebUseCase).searchProducts(" 린넨 저고리 ", 101L, ProductSortType.NEWEST, 0, 20, null);
+        verify(productWebUseCase).searchProducts(longest, null, ProductSortType.NEWEST, 0, 20, null);
     }
 
     @Test
@@ -492,6 +492,64 @@ class ProductWebControllerTest {
 
         verify(productWebUseCase).getProduct(7301L, "USD");
         verify(productWebUseCase).getProduct(7301L, null);
+    }
+
+    /**
+     * #20 C2 — 목록도 상세와 같은 판정이다. 고를 수 없는 통화는 카테고리 · 상품을 읽기 전에 400 {@code PRODUCT_009} 다.
+     * {@code +} 로 나눈 값은 같은 이름의 파라미터를 여러 번 보낸다 — Spring 이 {@code String} 하나로 쉼표로 이어 묶으므로({@code "USD,KRW"}) 고를 수 없는 통화다.
+     */
+    @ParameterizedTest(name = "목록 [{0}] · currency=\"{1}\" → 400 PRODUCT_009")
+    @CsvSource(value = {
+        "KRW;USD | ''",
+        "KRW;USD | usd",
+        "KRW;USD | ' USD'",
+        "KRW;USD | EUR",
+        "KRW;USD | USD+KRW",
+        "KRW | USD",
+        "'' | KRW"
+    }, delimiter = '|')
+    @DisplayName("목록 — 고를 수 없는 통화(반복 파라미터 포함)는 400 · PRODUCT_009 이고 상품을 읽지 않는다")
+    void listUnsupportedCurrency(String selectable, String currency) {
+        var products = mock(ProductRepositoryPort.class);
+        var facade = currencyFacade(products, selectable);
+        String[] values = currency.split("\\+", -1);
+        given(productWebUseCase.searchProducts(any(), any(), any(), anyInt(), anyInt(), any()))
+            .willAnswer(invocation -> facade.searchProducts(null, 101L, ProductSortType.NEWEST, 0, 20, invocation.getArgument(5)));
+
+        MvcTestResult result = mvc.get().uri("/api/v1/products").param("categoryId", "101").param("currency", values).exchange();
+
+        verify(productWebUseCase).searchProducts(null, 101L, ProductSortType.NEWEST, 0, 20, String.join(",", values));
+
+        assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("PRODUCT_009");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage").isEqualTo("지원하지 않는 통화입니다.");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors").isNull();
+        assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+        assertThat(result.getResponse().getHeaders("Cache-Control")).noneMatch(value -> value.contains("public"));
+        verifyNoInteractions(products);
+    }
+
+    @Test
+    @DisplayName("목록 — 파라미터 검증 오류가 통화 판정보다 먼저다: 잘못된 page 와 잘못된 통화를 함께 보내면 400 PRODUCT_101 이다")
+    void listValidationComesBeforeCurrency() {
+        MvcTestResult result = mvc.get().uri("/api/v1/products").param("page", "-1").param("currency", "usd").exchange();
+
+        assertBadRequest(result, "PRODUCT_101", "page");
+        verifyNoInteractions(productWebUseCase);
+    }
+
+    @Test
+    @DisplayName("목록 — currency 원문은 그대로 유스케이스에 넘기고 생략하면 null 이다. 명시 통화 성공도 Vary 는 Accept-Language 그대로다 (#20 C2)")
+    void listPassesCurrencyThrough() {
+        given(productWebUseCase.searchProducts(any(), any(), any(), anyInt(), anyInt(), any())).willReturn(new SliceResponse<>(List.of(), false));
+
+        MvcTestResult explicit = mvc.get().uri("/api/v1/products").param("currency", "USD").param("sortType", "PRICE_ASC").exchange();
+        assertThat(mvc.get().uri("/api/v1/products").exchange()).hasStatusOk();
+
+        assertThat(explicit).hasStatusOk();
+        assertThat(explicit.getResponse().getHeader("Vary")).contains("Accept-Language");
+        verify(productWebUseCase).searchProducts(null, null, ProductSortType.PRICE_ASC, 0, 20, "USD");
+        verify(productWebUseCase).searchProducts(null, null, ProductSortType.NEWEST, 0, 20, null);
     }
 
     /**

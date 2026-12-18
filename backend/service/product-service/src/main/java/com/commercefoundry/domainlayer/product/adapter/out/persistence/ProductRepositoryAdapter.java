@@ -17,6 +17,7 @@ import com.commercefoundry.persistence.util.ConstraintViolations;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
@@ -59,6 +60,25 @@ public class ProductRepositoryAdapter implements ProductRepositoryPort {
             return List.of();
         }
         return productRepository.findVisibleListRowsByIds(productIds);
+    }
+
+    @Override
+    public Slice<ProductListQueryResult> searchVisibleSoldIn(ProductSearchCriteria criteria, CurrencyCode currency) {
+        Objects.requireNonNull(currency, "currency");
+        Set<Long> categoryIds = criteria.categoryIds();
+        if (categoryIds != null && categoryIds.isEmpty()) {
+            return new SliceImpl<>(List.of(), PageRequest.of(criteria.page(), criteria.size()), false);
+        }
+        return productRepository.searchVisibleSoldIn(criteria, currency);
+    }
+
+    @Override
+    public List<ProductListQueryResult> findVisibleListRowsByIdsSoldIn(Collection<Long> productIds, CurrencyCode currency) {
+        Objects.requireNonNull(currency, "currency");
+        if (productIds.isEmpty()) {
+            return List.of();
+        }
+        return productRepository.findVisibleListRowsByIdsSoldIn(productIds, currency);
     }
 
     @Override

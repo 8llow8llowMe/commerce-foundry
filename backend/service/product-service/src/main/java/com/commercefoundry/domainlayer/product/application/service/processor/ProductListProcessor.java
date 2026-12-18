@@ -12,6 +12,7 @@ import com.commercefoundry.domainlayer.product.domain.model.ProductImage;
 import com.commercefoundry.domainlayer.product.domain.model.ProductSummary;
 import com.commercefoundry.domainlayer.product.domain.model.ProductText;
 import com.commercefoundry.global.properties.StoreProperties;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -29,6 +30,8 @@ import org.springframework.stereotype.Component;
 /**
  * 고객 상품 카드(목록 항목). 쿼리는 상품 행 → SKU 집계(재고 left join 포함) → 대표 이미지 → 정지 이미지 4번이고,
  * 집계 · 이미지는 읽은 상품 아이디로 한 번에 읽는다 (N+1 금지).
+ *
+ * <p>고객이 통화를 고르면(#20 C2) 같은 4번을 그 통화 질의로 바꿔 탄다 — 그 통화로 파는 상품만, 그 통화 금액으로 같은 계산에 넣는다.
  *
  * <p>카드 값은 {@link #summarize} 한 곳에서 만든다 — 상품 목록({@link #search})과 같은 서비스의 전시 컨텍스트(메인 상품 픽, {@link #summarizeVisible})가
  * 같은 계산({@link ProductSaleSummary#of})을 타서 같은 상품에 같은 가격 · 할인 · 판매 상태를 보인다.
@@ -57,6 +60,25 @@ public class ProductListProcessor {
     }
 
     /**
+     * 명시 통화 목록(#20 C2) — 고객이 고른 통화로 파는 상품만, 그 통화 값으로 카드를 만든다. 계산은 {@link #search(ProductSearchCriteria, Locale)} 와 같은
+     * {@link ProductSaleSummary#of} 이고 입력만 그 통화 값이다. 쿼리는 상품 행 · 그 통화 SKU 집계 · 대표 이미지 · 정지 이미지 4번이다.
+     *
+     * @param currency {@link StoreCurrencyProcessor#select} 가 고른 통화. null 이면 {@link #search(ProductSearchCriteria, Locale)} 와 같다(기존 질의 그대로)
+     */
+    public Slice<ProductListItemInfo> search(ProductSearchCriteria criteria, Locale locale, CurrencyCode currency) {
+        if (currency == null) {
+            return search(criteria, locale);
+        }
+        Slice<ProductListQueryResult> rows = productRepositoryPort.searchVisibleSoldIn(criteria, currency);
+        if (!rows.hasContent()) {
+            return new SliceImpl<>(List.of(), rows.getPageable(), rows.hasNext());
+        }
+
+        List<ProductListItemInfo> items = summarize(rows.getContent(), locale, currency).stream().map(ProductListItemInfo::from).toList();
+        return new SliceImpl<>(items, rows.getPageable(), rows.hasNext());
+    }
+
+    /**
      * 다른 컨텍스트(전시)용 — 아이디 목록 중 <b>고객에게 보이는 상품</b>의 카드. 숨긴 상품 · 없는 아이디는 결과에 없다(호출한 쪽이 뺀다).
      * 쿼리는 상품 행 · SKU 집계 · 대표 이미지 · 정지 이미지 각 1번이고(아이디 in 절), 빈 컬렉션이면 쿼리 없이 빈 맵이다.
      *
@@ -79,10 +101,42 @@ public class ProductListProcessor {
             .collect(Collectors.toMap(ProductSummary::productId, Function.identity(), (left, right) -> left, LinkedHashMap::new));
     }
 
-    /** 행 순서를 지킨다. 집계 · 대표 이미지 · 정지 이미지는 행의 상품 아이디로 한 번씩 읽는다. */
+    /**
+     * 명시 통화 카드(#20 C2) — 전시 · 룩 Facade 가 고른 통화를 넘긴다. 그 통화로 팔지 않는 상품은 숨긴 상품처럼 결과에 없다(호출한 쪽이 뺀다).
+     * 쿼리는 상품 행 · 그 통화 SKU 집계 · 대표 이미지 · 정지 이미지 각 1번이고, 빈 컬렉션이면 쿼리 없이 빈 맵이다.
+     *
+     * @param currency 고른 통화. null 이면 {@link #summarizeVisible(Collection, Locale)} 와 같다(기존 질의 그대로)
+     */
+    public Map<Long, ProductSummary> summarizeVisible(Collection<Long> productIds, Locale locale, CurrencyCode currency) {
+        if (currency == null) {
+            return summarizeVisible(productIds, locale);
+        }
+        if (productIds.isEmpty()) {
+            return Map.of();
+        }
+        List<ProductListQueryResult> rows = productRepositoryPort.findVisibleListRowsByIdsSoldIn(productIds, currency);
+        if (rows.isEmpty()) {
+            return Map.of();
+        }
+        return summarize(rows, locale, currency).stream()
+            .collect(Collectors.toMap(ProductSummary::productId, Function.identity(), (left, right) -> left, LinkedHashMap::new));
+    }
+
     private List<ProductSummary> summarize(List<ProductListQueryResult> rows, Locale locale) {
+        return summarize(rows, locale, null);
+    }
+
+    /**
+     * 행 순서를 지킨다. 집계 · 대표 이미지 · 정지 이미지는 행의 상품 아이디로 한 번씩 읽는다.
+     *
+     * @param currency null 이면 기준통화 집계, 있으면 그 통화로 파는 SKU · 그 통화 추가금의 집계 — 행의 금액도 그 통화다
+     */
+    private List<ProductSummary> summarize(List<ProductListQueryResult> rows, Locale locale, CurrencyCode currency) {
         List<Long> productIds = rows.stream().map(ProductListQueryResult::productId).toList();
-        Map<Long, SkuAggregateQueryResult> aggregates = skuRepositoryPort.aggregateByProductIds(productIds).stream()
+        List<SkuAggregateQueryResult> aggregateRows = currency == null
+            ? skuRepositoryPort.aggregateByProductIds(productIds)
+            : skuRepositoryPort.aggregateByProductIdsSoldIn(productIds, currency);
+        Map<Long, SkuAggregateQueryResult> aggregates = aggregateRows.stream()
             .collect(Collectors.toMap(SkuAggregateQueryResult::productId, Function.identity()));
         // 상품당 대표 이미지는 최대 1건이다. 데이터 오류로 둘 이상이면 아이디가 작은 쪽을 쓴다 — 응답을 실패시키지 않고 결과는 매번 같다
         Map<Long, ProductImage> thumbnails = productImageRepositoryPort.findThumbnailsByProductIds(productIds).stream()

@@ -119,6 +119,7 @@ public class ProductDetailProcessor {
     public ProductDetailInfo getDetail(Product product, List<Category> categoryPath, Locale locale, CurrencyCode requestedCurrency) {
         List<OptionGroup> allGroups = productOptionRepositoryPort.findGroupsByProductId(product.id());
         List<OptionValue> allValues = productOptionRepositoryPort.findValuesByProductId(product.id());
+        // 은퇴 판정(값 은퇴 또는 그 그룹 은퇴, 같은 상품의 값만)과 아래 명시 통화 404 판정은 목록 SQL ProductCustomRepositoryImpl#soldIn 에도 있다 — 둘을 함께 고친다(#20 C2)
         Set<Long> retiredValueIds = retiredValueIds(allGroups, allValues);
         List<OptionGroup> groups = allGroups.stream().filter(group -> !group.isRetired()).toList();
         List<OptionValue> values = allValues.stream().filter(value -> !retiredValueIds.contains(value.id())).toList();
@@ -269,6 +270,7 @@ public class ProductDetailProcessor {
             }
             book.skuSalePrice(sku.id(), currency).ifPresent(salePrice -> saleBySku.put(sku.id(), salePrice));
         }
+        // 같은 판정(상품 가격행 + 보이는 SKU 중 그 통화 SKU 가격행 하나 이상)을 명시 통화 목록이 SQL 로 한다 — ProductCustomRepositoryImpl#soldIn 과 함께 고친다
         if (saleBySku.isEmpty()) {
             throw new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT);
         }

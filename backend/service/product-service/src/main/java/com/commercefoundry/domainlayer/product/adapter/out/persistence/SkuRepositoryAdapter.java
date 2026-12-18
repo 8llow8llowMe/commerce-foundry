@@ -7,8 +7,10 @@ import com.commercefoundry.domainlayer.product.application.port.out.SkuRepositor
 import com.commercefoundry.domainlayer.product.application.port.out.query.SkuAggregateQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.SkuBarcodeQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.Sku;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -62,6 +64,15 @@ public class SkuRepositoryAdapter implements SkuRepositoryPort {
             return List.of();
         }
         return skuRepository.aggregateByProductIds(productIds);
+    }
+
+    @Override
+    public List<SkuAggregateQueryResult> aggregateByProductIdsSoldIn(Collection<Long> productIds, CurrencyCode currency) {
+        Objects.requireNonNull(currency, "currency");
+        if (productIds.isEmpty()) {
+            return List.of();
+        }
+        return skuRepository.aggregateByProductIdsSoldIn(productIds, currency);
     }
 
     /** 엔티티가 {@code Persistable} 이라 새 행은 persist(INSERT) 로 간다 — 같은 조합이면 {@code uk_sku_product_id_option_value_key} 위반이다. */

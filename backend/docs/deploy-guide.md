@@ -125,12 +125,27 @@ product-service 의 `ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED`(#20 B2 어�
 `${…:false}` 로 읽지만 **compose 가 아직 넘기지 않는다** — dev · prod 는 항상 꺼짐(GET · PATCH `/currency-prices` 409 `PRODUCT_PRICE_001`)이다.
 켤 때는 FE 화면 준비를 확인하고 INFRA 승인으로 §4-2 규칙(`:-false`)에 맞춰 product 의 compose environment 에 더한 뒤 이 표에 행을 올린다(`usd-pricing-guide.md` §4-1 · §7-2).
 
-product-service 의 `STORE_SELECTABLE_CURRENCIES`(#20 C1 고객 상세 `?currency=` 허용 통화, 쉼표 구분 · 비밀 아님)는 `application.yml` 이 `${…:}`(빈 목록 = 꺼짐)로 읽고
+product-service 의 `STORE_SELECTABLE_CURRENCIES`(#20 C1 · C2a 고객 상세 · 목록 `?currency=` 허용 통화, 쉼표 구분 · 비밀 아님)는 `application.yml` 이 `${…:}`(빈 목록 = 꺼짐)로 읽고
 **compose 가 넘기지 않는다**. dev 는 `application-dev.yml` 이 `KRW,USD` 로 켠다. prod 는 항상 꺼짐(`?currency=` → 400 `PRODUCT_009`)이다.
 yml 값은 compose 가 이 키를 넘기지 않는 동안만 적용된다. compose 에 키를 더하면 env 가 프로파일 yml 을 덮으므로 dev .env.runtime 에도 값이 필요하다(Spring 은 OS 환경 변수를 프로파일 yml 보다 먼저 본다).
 prod 에서 켜는 조건은 C3 FE 가 통화 선택 UI 와 구매 차단을 **같은 배포**로 냈고, 명시 통화일 때 상세 장바구니 담기 · 바로 구매 · Shop the Look 담기 ·
 C2 목록 · 카드 빠른 담기가 막히는 것을 FE 브라우저 시험이 고정했는지다(`usd-pricing-guide.md` §7-3 C 완료 기준).
 확인한 뒤 INFRA 승인으로 §4-2 규칙(`:-` 빈 값)에 맞춰 product compose environment 에 더하고 이 표에 행을 올린다(`usd-pricing-guide.md` §7 "C1 구현 범위").
+prod 에서 켜기 전에 함께 확인한다(#20 C2a 목록).
+- **CDN · 리버스 프록시 캐시 키** — 고객 상품 API 앞에 캐시가 있으면 쿼리 문자열 전체(`currency` 포함)가 키에 들어가는지 확인한다(§6 "CDN · 리버스 프록시 캐시 키").
+  목록도 통화를 URL 쿼리로만 가르고 통화용 `Vary` 가 없다.
+- **두 유니크 제약이 운영 DB 에 있는가** — `uk_product_price_product_id_sale_price_currency`(product_price) · `uk_sku_price_sku_id_additional_price_currency`(sku_price).
+  명시 통화 목록 · SKU 집계는 그 통화 가격행을 상품 · SKU 에 left join 하므로 행이 늘지 않는다는 전제를 이 둘에 기댄다 — 없으면 같은 상품이 두 번 나오거나 집계가 틀린다.
+  `select conname from pg_constraint where conname in ('uk_product_price_product_id_sale_price_currency', 'uk_sku_price_sku_id_additional_price_currency');` 가 두 행이어야 한다.
+- **은퇴 옵션을 쓰는 판매중 SKU 가 0 인가** — 명시 통화 SKU 집계(카드 가격 · 상태)는 은퇴 옵션 SKU 를 거르지 않고 "은퇴 SKU 는 판매 중지"에 기댄다
+  (`OptionRetirementProcessor` 가 판매 중지로 바꾸고 `SkuBulkUpdateProcessor` 가 다시 판매중으로 돌리는 것을 막는다). 직접 고친 데이터가 있으면 카드가 상세에 없는 SKU 를 센다.
+  읽기 전용 질의(운영자용, 결과가 0 이어야 한다):
+  `select count(*) from product.sku s where s.sale_status = 'ON_SALE' and exists (select 1 from product.product_option_value v left join product.product_option_group g`
+  `on g.id = v.option_group_id and g.product_id = v.product_id where v.product_id = s.product_id and (v.retired_at is not null or g.retired_at is not null)`
+  `and ',' || s.option_value_key || ',' like '%,' || v.id || ',%');` — 0 이 아니면 그 SKU 를 어드민에서 판매 중지로 바꾼 뒤 켠다.
+- **상품 · SKU 규모와 `jit`** — 명시 통화 목록의 상품 행 질의는 그 통화 SKU 가격행 전체를 한 번 해시해 판정하므로 비용이 페이지 크기가 아니라 그 통화 SKU 수에 비례한다.
+  로컬 실측(`usd-pricing-guide.md` §7 "C2 구현 범위")은 상품 2,000 · SKU 2만에서 약 30 ms 였지만, 그보다 커져 계획 비용이 `jit_above_cost`(기본 100,000)를 넘으면
+  PostgreSQL JIT 컴파일이 요청마다 수백 ms 를 더했다. 켜기 전에 운영 상품 · SKU 수와 `show jit;` 를 확인하고, 상품이 2,000 을 넘으면 운영 DB 에서 같은 질의를 `EXPLAIN (ANALYZE, BUFFERS)` 로 잰다.
 
 compose 가 env 파일과 무관하게 고정하는 값:
 
@@ -415,11 +430,12 @@ PYTHON
   다음 중 하나로 막는다 — 클라우드 보안그룹 · 네트워크 ACL, iptables `DOCKER-USER` 체인, 바인드 주소 env(`API_GATEWAY_BIND_*`, Eureka · 서비스는 루프백 고정).
 - **dev 게이트웨이는 IP 제한 뒤에 둔다.** dev 프로파일은 dev 라우트(`/health/**` · `/docs/**`)와 Swagger UI 가 인증 없이 열려 있다.
   dev 게이트웨이 앞단의 IP 제한은 #197 의 완료 기준이다.
-- **CDN · 리버스 프록시 캐시 키 (#20 C1)** — 지금은 서버 캐시도 CDN 도 없다. 상세 컨트롤러는 `Cache-Control` 을 싣지 않는다(Security 기본 헤더는 별개 —
+- **CDN · 리버스 프록시 캐시 키 (#20 C1 · C2a)** — 지금은 서버 캐시도 CDN 도 없다. 상세 · 목록 컨트롤러는 `Cache-Control` 을 싣지 않는다(Security 기본 헤더는 별개 —
   서비스 응답에는 `Cache-Control: no-cache, no-store, max-age=0, must-revalidate` · `Pragma: no-cache` 가 붙는다, `ProductWebControllerTest` 고정).
   고객 상품 API 앞에 캐시를 붙이면(그 헤더를 무시하거나 덮는 설정 포함) **쿼리 문자열 전체를 캐시 키에 넣고** `Vary: Accept-Language` 를 따른다.
-  상품 상세는 `?currency=` 로 가격 통화가 갈리고(목록 · 전시 · 룩은 C2 에서 같은 쿼리를 받는다) 응답에 통화 쿼리용 `Vary` 는 없다 — 쿼리를 키에서 빼면 USD 가격이 통화 미지정 요청에 섞인다.
-  `currency` 생략과 `currency=KRW` 는 다른 키로 둔다(값이 같아도 `soldInCurrency` 유무가 다르다).
+  상품 상세 · 목록은 `?currency=` 로 가격 통화가 갈리고(전시 · 룩은 C2b 에서 같은 쿼리를 받는다) 응답에 통화 쿼리용 `Vary` 는 없다 — 쿼리를 키에서 빼면 USD 가격이 통화 미지정 요청에 섞인다.
+  `currency` 생략과 `currency=KRW` 는 다른 키로 둔다(상세는 값이 같아도 `soldInCurrency` 유무가 다르고, 목록은 담는 상품과 금액 통화도 다르다 —
+  명시 통화 목록은 그 통화로 파는 상품만 그 통화 금액으로 담고, 생략한 목록은 모든 보이는 상품을 각 상품의 기준통화 금액으로 담는다).
 
 ### 6-1. Compose 이름의 합성 검증 (#197)
 

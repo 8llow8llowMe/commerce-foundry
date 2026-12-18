@@ -23,6 +23,7 @@ import com.commercefoundry.domainlayer.product.application.model.ProductSearchCr
 import com.commercefoundry.domainlayer.product.application.model.ProductSortType;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductAdminListQueryResult;
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductListQueryResult;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.querydsl.jpa.impl.JPAQueryFactory;
 import java.util.List;
 import java.util.Set;
@@ -54,6 +55,7 @@ class EmptyCollectionArgumentTest {
         ProductMapper mapper = mock(ProductMapper.class);
 
         assertThat(new ProductRepositoryAdapter(repository, mapper).findVisibleListRowsByIds(List.of())).isEmpty();
+        assertThat(new ProductRepositoryAdapter(repository, mapper).findVisibleListRowsByIdsSoldIn(List.of(), CurrencyCode.USD)).isEmpty();
         verifyNoInteractions(repository, mapper);
     }
 
@@ -70,6 +72,11 @@ class EmptyCollectionArgumentTest {
         assertThat(slice.hasNext()).isFalse();
         assertThat(slice.getNumber()).isEqualTo(2);
         assertThat(slice.getSize()).isEqualTo(20);
+        Slice<ProductListQueryResult> currencySlice = new ProductRepositoryAdapter(repository, mapper)
+            .searchVisibleSoldIn(new ProductSearchCriteria(null, Set.of(), ProductSortType.PRICE_ASC, 2, 20), CurrencyCode.USD);
+        assertThat(currencySlice.getContent()).isEmpty();
+        assertThat(currencySlice.hasNext()).isFalse();
+        assertThat(currencySlice.getNumber()).isEqualTo(2);
         verifyNoInteractions(repository, mapper);
     }
 
@@ -122,6 +129,7 @@ class EmptyCollectionArgumentTest {
         assertThat(adapter.findAllByIds(List.of())).isEmpty();
         assertThat(adapter.findExistingIds(List.of())).isEmpty();
         assertThat(adapter.aggregateByProductIds(List.of())).isEmpty();
+        assertThat(adapter.aggregateByProductIdsSoldIn(List.of(), CurrencyCode.USD)).isEmpty();
         verifyNoInteractions(repository, mapper);
     }
 
@@ -147,6 +155,9 @@ class EmptyCollectionArgumentTest {
         assertThat(slice.getContent()).isEmpty();
         assertThat(slice.hasNext()).isFalse();
         assertThat(new SkuCustomRepositoryImpl(queryFactory).aggregateByProductIds(List.of())).isEmpty();
+        assertThat(new ProductCustomRepositoryImpl(queryFactory)
+            .searchVisibleSoldIn(new ProductSearchCriteria(null, Set.of(), ProductSortType.NEWEST, 0, 20), CurrencyCode.USD).getContent()).isEmpty();
+        assertThat(new SkuCustomRepositoryImpl(queryFactory).aggregateByProductIdsSoldIn(List.of(), CurrencyCode.USD)).isEmpty();
         verifyNoInteractions(queryFactory);
     }
 }
