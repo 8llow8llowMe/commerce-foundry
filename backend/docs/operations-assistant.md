@@ -119,8 +119,17 @@
 | `operations.assistant_finding` | 종류 · 원천 아이디(`uk_assistant_finding_type_source_id`)마다 한 행 | `status`(OPEN · RESOLVED · EXPIRED), `stage` · `severity`, `alerted_stage`, `observed_count`, `occurred_at`(원천 기준 시각), `first_detected_at` · `last_seen_at` · `resolved_at`, `@Version` |
 | `operations.assistant_finding_scan` | 종류마다 한 행 | `last_scan_at`(마지막 반영 관측 시작), `last_complete_scan_at`, `incomplete_reason`, `last_alert_at`, `@Version` |
 
+OPEN 조회(종류 · 상태, 아이디 순)는 `idx_assistant_finding_status_type_id (status, type, id)` 를 탄다. 스캔 행 CHECK 는 완전 스캔(사유 없음)이면
+`last_complete_scan_at` 이 null 이 아니고 `last_scan_at` 과 같아야 한다 — null 비교가 UNKNOWN 으로 통과하지 않게 `is not null` 을 따로 건다.
+
 - 저장 경계는 `AssistantFindingStateProcessor` 이고 세 메서드 모두 호출자 트랜잭션에 합류한다(MANDATORY). 먼저 그 종류의 스캔 행을 **NOWAIT 비관 락**으로 잡는다 —
-  겹친 스캔은 기다리지 않고 바로 실패해 롤백된다. 첫 스캔의 동시 INSERT 는 PK 충돌로 한쪽만 커밋한다(upsert · 재조회 없음).
+  겹친 스캔은 기다리지 않고 바로 실패(PostgreSQL `55P03`)해 롤백된다. 그 실패 뒤 트랜잭션은 중단 상태라 호출자는 같은 트랜잭션에서 다른 쿼리를 이어 가지 말고
+  롤백한 뒤 다음 주기에 다시 한다.
+- 첫 스캔(스캔 행 없음)은 결과 행보다 **스캔 행을 먼저 INSERT · flush** 한다. 동시 첫 스캔의 경합이 스캔 PK 하나에 모인다 — 진 쪽은 결과 행을 쓰기 전에
+  PK 충돌(`23505`)로 끝나 롤백되고, 결과 행 유니크(`uk_assistant_finding_type_source_id`) 대기 · 교착(`40P01`)이 생기지 않는다(upsert · 재조회 없음).
+  이후 스캔은 결과 행을 저장한 뒤 잠근 스캔 행을 갱신한다.
+- 스캔 행 갱신은 이 트랜잭션이 잠갔거나(NOWAIT 조회) 쓴(INSERT · UPDATE flush) 행만 받는다 — 같은 트랜잭션에서 `record` 뒤 `markAlerted` 를 불러도 된다.
+  잠금 없이 읽은 행이면 `IllegalStateException` 이다. 결과 행 저장은 이미 영속성 컨텍스트에 올라온 행을 다시 읽지 않고, 버전 비교(merge)로 낙관적 락을 건다.
 - `record(관측)` — 관측 시작이 로컬 시각보다 미래이거나 마지막 반영보다 늦지 않으면 아무것도 쓰지 않고 거절을 돌려준다. 본 원천은 OPEN 으로 upsert 하고
   (`stage` · `severity` · `occurred_at` · `last_seen_at` · `observed_count` 갱신), 닫혀 있던 원천이 다시 보이면 같은 행을 **새 회차**로 연다(`alerted_stage` · 횟수 초기화).
   보이지 않은 OPEN 중 기준 시각이 조회 창 시작보다 이른 것은 더 관측할 수 없어 `EXPIRED`, **완전 스캔**이면 창 안의 나머지를 `RESOLVED` 로 닫는다.
@@ -132,3 +141,5 @@
 - 시각은 주입한 `Clock` 을 마이크로초로 잘라 쓴다(저장 열 정밀도). `type` 열에는 CHECK 가 없어 종류를 더해도 DDL 이 필요 없다.
   로그에는 종류 · 건수 · 고정 사유만 남기고 원천 아이디(주문 아이디)를 넣지 않는다.
 - 알림은 notification 컨텍스트의 수신자별 요약 알림으로 보낸다([anomaly-notifications.md](anomaly-notifications.md) "운영자 권한별 수신자 · 수신자별 요약 알림").
+- 닫힌 결과(`RESOLVED` · `EXPIRED`) 보존 정책은 아직 없다 — 행은 원천마다 하나라 다시 보이면 같은 행을 새 회차로 쓰고, 정리 작업은 후속 과제다.
+  정리를 더할 때는 그 종류의 스캔 행 잠금(NOWAIT) 아래에서 지운다 — 잠금 없이 지우면 같은 원천을 다시 여는 `record` 와 엇갈린다. 스캔 행 자체는 지우지 않는다.

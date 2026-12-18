@@ -15,11 +15,14 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
-/** 탐지 종류별 스캔 상태 (#224). 저장 트랜잭션이 이 행을 NOWAIT 로 잠가 같은 종류의 저장을 직렬화한다. 알림 보존 정리는 이 행을 지우지 않는다. */
+/**
+ * 탐지 종류별 스캔 상태 (#224). 저장 트랜잭션이 이 행을 NOWAIT 로 잠가 같은 종류의 저장을 직렬화한다. 알림 보존 정리는 이 행을 지우지 않는다.
+ * 상태 CHECK 의 완전 스캔 쪽은 {@code last_complete_scan_at is not null} 을 따로 건다 — 없으면 null 비교가 UNKNOWN 이 되어 CHECK 를 통과한다.
+ */
 @Entity
 @Table(name = "assistant_finding_scan", comment = "운영 비서 탐지 종류별 스캔 상태 (종류마다 한 행)", check = {
     @CheckConstraint(name = "ck_assistant_finding_scan_state",
-        constraint = "(incomplete_reason is null and last_complete_scan_at = last_scan_at)"
+        constraint = "(incomplete_reason is null and last_complete_scan_at is not null and last_complete_scan_at = last_scan_at)"
             + " or (incomplete_reason is not null and (last_complete_scan_at is null or last_complete_scan_at < last_scan_at))")
 })
 @Getter

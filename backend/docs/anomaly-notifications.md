@@ -291,8 +291,8 @@ order 가 기준 횟수(`order.claim-refund-recording-alert.threshold`, 기본 3
   `GET /internal/v1/operator-notification-recipients?authority=&afterId=&size=100`(서비스 토큰, 응답 `{memberIds:[String]}`) 을 `afterId=0` 부터 마지막 아이디로 keyset 순회해
   그 권한을 가진 **활성 운영자 전원**(ADMIN · OWNER · MANAGER · STAFF)을 읽는다. 보내는 권한은 auth 허용 목록
   `FULFILLMENT_READ` · `ORDER_READ` · `CS_READ` · `INVENTORY_READ` · `CATALOG_READ` · `REPORT_READ`(`OperatorNotificationRecipientQueryPort.SUPPORTED_AUTHORITIES`)
-  안이어야 하고, 밖이면 호출 없이 `IllegalArgumentException` 이다(auth 는 400 으로 거절한다).
-  누적 1,000명이 상한이라 1,000명이면 끝 확인 빈 페이지까지 최대 11번 부르고, 넘으면 절삭하지 않고 실패다. 그 권한의 운영자가 없으면 빈 목록이다.
+  안이어야 하고, 밖이면 Processor 가 호출 없이 `IllegalArgumentException` 으로 막는다(auth 는 400 으로 거절한다 — 원격 어댑터도 같은 목록을 다시 확인한다).
+  누적 1,000명(`OperatorNotificationRecipients.MAX_RECIPIENTS`, fan-out 과 같은 상한)이 상한이라 1,000명이면 끝 확인 빈 페이지까지 최대 11번 부르고, 넘으면 절삭하지 않고 실패다. 그 권한의 운영자가 없으면 빈 목록이다.
   페이지마다 성공 봉투 · 100개 이하 · 정규형 양의 long 문자열 · 커서보다 큰 엄격한 오름차순만 받는다. 전송 오류 · 시간 초과 · 열린 `auth-service` 서킷 · 비정상 페이지 ·
   상한 초과는 모두 원인 · 원격 본문 없이 `NOTIFICATION_050`(`RECIPIENTS_UNAVAILABLE`) 하나이고, 앞서 읽은 페이지로 일부만 돌려주지 않는다.
   페이지 조회는 auth DB 전체를 묶은 스냅숏이 아니다.

@@ -93,7 +93,7 @@ create table operations.assistant_finding_scan (
     last_scan_at timestamp(6) with time zone not null,
     version bigint not null,
     primary key (type),
-    constraint ck_assistant_finding_scan_state check ((incomplete_reason is null and last_complete_scan_at = last_scan_at) or (incomplete_reason is not null and (last_complete_scan_at is null or last_complete_scan_at < last_scan_at)))
+    constraint ck_assistant_finding_scan_state check ((incomplete_reason is null and last_complete_scan_at is not null and last_complete_scan_at = last_scan_at) or (incomplete_reason is not null and (last_complete_scan_at is null or last_complete_scan_at < last_scan_at)))
 );
 
 comment on table operations.assistant_finding_scan is
@@ -123,7 +123,7 @@ comment on column operations.assistant_finding_scan.last_scan_at is
 comment on column operations.assistant_finding_scan.version is
     '낙관적 락 버전';
 
-create index idx_assistant_finding_status_type_last_seen_at
-   on operations.assistant_finding (status, type, last_seen_at);
+create index idx_assistant_finding_status_type_id
+   on operations.assistant_finding (status, type, id);
 
 commit;

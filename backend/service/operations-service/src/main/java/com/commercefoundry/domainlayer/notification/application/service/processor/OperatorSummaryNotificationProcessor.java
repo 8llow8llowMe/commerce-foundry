@@ -1,11 +1,11 @@
 package com.commercefoundry.domainlayer.notification.application.service.processor;
 
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationBatchInsertPort;
-import com.commercefoundry.domainlayer.notification.application.port.out.OperatorNotificationRecipientQueryPort;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationKind;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationRequest;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
+import com.commercefoundry.domainlayer.notification.domain.model.OperatorNotificationRecipients;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -51,7 +51,7 @@ public class OperatorSummaryNotificationProcessor {
     }
 
     private static List<Long> recipients(List<Long> recipients) {
-        if (recipients == null || recipients.isEmpty() || recipients.size() > OperatorNotificationRecipientQueryPort.MAX_RECIPIENTS) {
+        if (recipients == null || recipients.isEmpty() || recipients.size() > OperatorNotificationRecipients.MAX_RECIPIENTS) {
             throw new IllegalArgumentException("Invalid operator notification recipients");
         }
         var distinct = new HashSet<Long>();

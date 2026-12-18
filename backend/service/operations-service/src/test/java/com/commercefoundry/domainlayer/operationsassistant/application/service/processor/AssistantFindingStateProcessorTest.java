@@ -298,6 +298,17 @@ class AssistantFindingStateProcessorTest {
     }
 
     @Test
+    void firstScanInsertsTheScanRowBeforeAnyFindingRow() {
+        // 동시 첫 스캔의 경합을 스캔 PK 하나로 모은다 — 진 쪽이 결과 행 유니크에서 기다리거나 교착하지 않게.
+        processor.record(scan(true, item(7L, approvedHoursAgo(T0, 49)), item(8L, approvedHoursAgo(T0, 60))));
+        assertThat(store.writes).containsExactly("insertScan", "saveAll");
+
+        store.writes.clear();
+        next(Duration.ofMinutes(10), true, item(7L, approvedHoursAgo(T0, 49)));
+        assertThat(store.writes).containsExactly("saveAll", "updateScan");
+    }
+
+    @Test
     void everyStorageMethodJoinsTheCallerTransaction() throws NoSuchMethodException {
         for (var method : List.of(
             AssistantFindingStateProcessor.class.getMethod("record", AssistantFindingObservation.class),
@@ -332,6 +343,7 @@ class AssistantFindingStateProcessorTest {
         final Map<AssistantFindingType, AssistantFindingScan> scans = new HashMap<>();
         boolean locked;
         int saveCalls;
+        final List<String> writes = new ArrayList<>();
 
         @Override
         public Optional<AssistantFindingScan> findScanLocked(AssistantFindingType type) {
@@ -346,6 +358,7 @@ class AssistantFindingStateProcessorTest {
             }
             var saved = withVersion(scan, 0L);
             scans.put(scan.type(), saved);
+            writes.add("insertScan");
             return saved;
         }
 
@@ -357,6 +370,7 @@ class AssistantFindingStateProcessorTest {
             }
             var saved = withVersion(scan, scan.version() + 1);
             scans.put(scan.type(), saved);
+            writes.add("updateScan");
             return saved;
         }
 
@@ -376,6 +390,7 @@ class AssistantFindingStateProcessorTest {
                 throw new IllegalStateException("lock");
             }
             saveCalls++;
+            writes.add("saveAll");
             var saved = new ArrayList<AssistantFinding>(findings.size());
             for (var finding : findings) {
                 var current = rows.get(finding.id());

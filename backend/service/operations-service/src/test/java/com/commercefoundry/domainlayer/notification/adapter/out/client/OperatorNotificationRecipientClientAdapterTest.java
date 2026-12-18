@@ -19,6 +19,7 @@ import com.commercefoundry.domainlayer.notification.adapter.out.client.support.O
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationErrorCode;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationException;
 import com.commercefoundry.domainlayer.notification.application.port.out.OperatorNotificationRecipientQueryPort;
+import com.commercefoundry.domainlayer.notification.domain.model.OperatorNotificationRecipients;
 import com.commercefoundry.security.principal.AdminPermission;
 import feign.Feign;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
@@ -62,10 +63,10 @@ class OperatorNotificationRecipientClientAdapterTest {
     void exactlyTheCapNeedsOneMoreEmptyPageToConfirmTheEnd() {
         when(client.page(eq(AUTHORITY), anyLong(), eq(100))).thenAnswer(invocation -> {
             long after = invocation.getArgument(1);
-            return after >= OperatorNotificationRecipientQueryPort.MAX_RECIPIENTS ? page(LongStream.empty()) : page(LongStream.rangeClosed(after + 1, after + 100));
+            return after >= OperatorNotificationRecipients.MAX_RECIPIENTS ? page(LongStream.empty()) : page(LongStream.rangeClosed(after + 1, after + 100));
         });
 
-        assertThat(adapter.findActiveOperatorIds(AdminPermission.ORDER_READ)).hasSize(OperatorNotificationRecipientQueryPort.MAX_RECIPIENTS)
+        assertThat(adapter.findActiveOperatorIds(AdminPermission.ORDER_READ)).hasSize(OperatorNotificationRecipients.MAX_RECIPIENTS)
             .doesNotHaveDuplicates().isSorted();
         verify(client, times(OperatorNotificationRecipientClientAdapter.MAX_PAGES)).page(eq(AUTHORITY), anyLong(), eq(100));
     }
@@ -85,7 +86,7 @@ class OperatorNotificationRecipientClientAdapterTest {
         // 1,000명 뒤 끝 페이지에 한 명만 더 있어도 실패다 — 절삭하지 않는다.
         when(client.page(eq(AUTHORITY), anyLong(), eq(100))).thenAnswer(invocation -> {
             long after = invocation.getArgument(1);
-            return after >= OperatorNotificationRecipientQueryPort.MAX_RECIPIENTS ? page(LongStream.of(after + 1)) : page(LongStream.rangeClosed(after + 1, after + 100));
+            return after >= OperatorNotificationRecipients.MAX_RECIPIENTS ? page(LongStream.of(after + 1)) : page(LongStream.rangeClosed(after + 1, after + 100));
         });
         assertThatThrownBy(() -> adapter.findActiveOperatorIds(AdminPermission.ORDER_READ)).isInstanceOf(NotificationException.class);
         verify(client, times(11)).page(eq(AUTHORITY), anyLong(), eq(100));
