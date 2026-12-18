@@ -5,7 +5,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ConversationsPage from '@/app/(console)/support/conversations/page';
+import type { NotificationItem } from '@/lib/notification/types';
 import type { ConversationSummary } from '@/lib/support/conversations';
+import { announceHandoffs } from '@/lib/support/handoff-events';
+import { HANDOFF_REFRESH_DELAY_MS } from './ConversationList';
 
 const { push, replace } = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 
@@ -297,5 +300,109 @@ describe('상담 인박스 목록', () => {
     expect(target.textContent).toContain(label);
     expect(target.querySelector('table')).toBeNull();
     expect(replace).toHaveBeenCalledTimes(redirects);
+  });
+
+  describe('새 이관 알림 자동 반영', () => {
+    const handoff = (id: string): NotificationItem => ({
+      notificationId: id,
+      kind: metadata('CS_HANDOFF', 'CS 이관'),
+      severity: metadata('WARNING', '주의'),
+      title: '상담원 연결을 기다리는 문의가 있습니다',
+      linkPath: `/admin/support/conversations/${id}`,
+      read: false,
+      createdAt: requestedAt,
+    });
+    const announce = (id: string) => act(async () => void announceHandoffs([handoff(id)]));
+    const rowLinks = () =>
+      Array.from(target.querySelectorAll('tbody th a')).map((link) => link.textContent);
+
+    it('몰려온 알림을 묶어 1초 뒤 한 번만 다시 읽고, 읽는 동안 이전 행을 그대로 둔다', async () => {
+      vi.useFakeTimers();
+      let finish!: (response: Response) => void;
+      fetchMock
+        .mockResolvedValueOnce(page([summary('1', requestedAt)]))
+        .mockReturnValueOnce(new Promise<Response>((resolve) => (finish = resolve)))
+        .mockResolvedValueOnce(page([summary('3', requestedAt)]));
+      await navigate();
+      expect(rowLinks()).toEqual(['#1']);
+
+      await announce('2');
+      await act(async () => vi.advanceTimersByTimeAsync(400));
+      await announce('3');
+      await act(async () => vi.advanceTimersByTimeAsync(HANDOFF_REFRESH_DELAY_MS - 401));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await act(async () => vi.advanceTimersByTimeAsync(1));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenLastCalledWith(
+        WAITING_PATH,
+        expect.objectContaining({ cache: 'no-store' }),
+      );
+      expect(rowLinks()).toEqual(['#1']);
+      expect(target.textContent).not.toContain('불러오는 중…');
+
+      await act(async () => finish(page([summary('2', requestedAt), summary('1', requestedAt)])));
+      expect(rowLinks()).toEqual(['#2', '#1']);
+      expect(target.textContent).toContain('2건');
+
+      // 묶음이 끝난 뒤 온 알림은 새로 묶는다
+      await announce('3');
+      await act(async () => vi.advanceTimersByTimeAsync(HANDOFF_REFRESH_DELAY_MS));
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(rowLinks()).toEqual(['#3']);
+      expect(push).not.toHaveBeenCalled();
+      expect(replace).not.toHaveBeenCalled();
+    });
+
+    it('알림으로 다시 읽다 실패하면 이전 행을 지우지 않는다', async () => {
+      vi.useFakeTimers();
+      fetchMock
+        .mockResolvedValueOnce(page([summary('1', requestedAt)]))
+        .mockResolvedValueOnce(
+          Response.json(
+            { dataHeader: { success: false, resultCode: 'fixture' }, dataBody: null },
+            { status: 503 },
+          ),
+        );
+      await navigate();
+      await announce('2');
+      await act(async () => vi.advanceTimersByTimeAsync(HANDOFF_REFRESH_DELAY_MS));
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(rowLinks()).toEqual(['#1']);
+      expect(target.querySelector('[role="alert"]')).toBeNull();
+    });
+
+    it('대기 시간 필터의 기준 시각과 페이지를 바꾸지 않고 같은 조건으로 다시 읽는다', async () => {
+      vi.useFakeTimers();
+      fetchMock.mockResolvedValue(page([summary('1', requestedAt)], 1, 3, 41));
+      await navigate({ wait: '15-plus', waitAsOf: AS_OF, page: '1' });
+      const first = fetchMock.mock.calls[0]?.[0];
+      expect(first).toContain(`waitAsOf=${AS_OF_ENCODED}`);
+      await announce('2');
+      await act(async () => vi.advanceTimersByTimeAsync(HANDOFF_REFRESH_DELAY_MS));
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([first, first]);
+      expect(replace).not.toHaveBeenCalled();
+    });
+
+    it('진행 목록은 새 이관 알림으로 다시 읽지 않는다', async () => {
+      vi.useFakeTimers();
+      fetchMock.mockResolvedValue(
+        page([summary('1', requestedAt, metadata('HUMAN_ACTIVE', '상담 진행'))]),
+      );
+      await navigate({ status: 'HUMAN_ACTIVE' });
+      await announce('2');
+      await act(async () => vi.advanceTimersByTimeAsync(HANDOFF_REFRESH_DELAY_MS * 3));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('목록을 떠나면 기다리던 다시 읽기를 취소한다', async () => {
+      vi.useFakeTimers();
+      fetchMock.mockResolvedValue(page([summary('1', requestedAt)]));
+      await navigate();
+      await announce('2');
+      await act(async () => root.unmount());
+      root = createRoot(target);
+      await act(async () => vi.advanceTimersByTimeAsync(HANDOFF_REFRESH_DELAY_MS * 2));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
   });
 });

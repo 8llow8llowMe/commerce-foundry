@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  advanceCustomerInquiry,
   conversationHandoffHref,
   conversationHref,
   conversationListHref,
   conversationListPath,
   conversationMessagesPath,
+  customerInquirySummary,
+  NO_CUSTOMER_INQUIRY,
   parseConversationQuery,
   parseHandoffNoticeId,
+  type ConversationMessage,
 } from './conversations';
 
 const AS_OF = '2026-12-01T01:00:00.123456Z';
@@ -117,5 +121,101 @@ describe('상담 인박스 조회 조건', () => {
     expect(conversationMessagesPath(id, 24)).toBe(
       '/api/v1/admin/support/conversations/1234567890123456789/messages?cursor=24&size=20',
     );
+  });
+});
+
+describe('고객 마지막 문의', () => {
+  const message = (
+    seq: number,
+    author: 'CUSTOMER' | 'AGENT' | 'AI',
+    content = `메시지 ${seq}`,
+  ): ConversationMessage => ({
+    id: String(seq),
+    seq,
+    authorType: { code: author, name: author, description: '' },
+    content,
+  });
+  const summaryOf = (...pages: [ConversationMessage[], boolean][]) =>
+    customerInquirySummary(
+      pages.reduce(
+        (state, [messages, hasNext]) => advanceCustomerInquiry(state, messages, hasNext),
+        NO_CUSTOMER_INQUIRY,
+      ),
+    );
+
+  it('메시지를 읽기 전에는 숨긴다', () => {
+    expect(customerInquirySummary(NO_CUSTOMER_INQUIRY)).toEqual({ kind: 'hidden' });
+  });
+
+  it('상담원 첫 메시지 바로 앞의 고객 메시지를 고르고 그 뒤 고객 메시지는 보지 않는다', () => {
+    expect(
+      summaryOf([
+        [message(1, 'CUSTOMER'), message(2, 'AI'), message(3, 'CUSTOMER'), message(4, 'AGENT')],
+        true,
+      ]),
+    ).toEqual({ kind: 'shown', text: '메시지 3', truncated: false });
+    expect(
+      summaryOf(
+        [[message(1, 'CUSTOMER'), message(2, 'AGENT')], true],
+        [[message(3, 'CUSTOMER')], false],
+      ),
+    ).toEqual({ kind: 'shown', text: '메시지 1', truncated: false });
+  });
+
+  it('상담원 메시지가 없으면 끝 페이지까지 읽었을 때만 마지막 고객 메시지를 보인다', () => {
+    expect(summaryOf([[message(1, 'CUSTOMER')], true])).toEqual({ kind: 'elsewhere' });
+    expect(summaryOf([[message(1, 'CUSTOMER')], true], [[message(2, 'CUSTOMER')], false])).toEqual({
+      kind: 'shown',
+      text: '메시지 2',
+      truncated: false,
+    });
+    // 다음 페이지에 상담원 메시지가 있으면 앞 페이지 다음에 와도 경계가 맞다
+    expect(summaryOf([[message(1, 'CUSTOMER')], true], [[message(2, 'AGENT')], true])).toEqual({
+      kind: 'shown',
+      text: '메시지 1',
+      truncated: false,
+    });
+  });
+
+  it('다 읽었는데 고객 메시지가 없거나 본문이 비면 숨긴다', () => {
+    expect(summaryOf([[message(1, 'AGENT'), message(2, 'CUSTOMER')], false])).toEqual({
+      kind: 'hidden',
+    });
+    expect(summaryOf([[message(1, 'CUSTOMER', ' \n ')], false])).toEqual({ kind: 'hidden' });
+    expect(summaryOf([[], false])).toEqual({ kind: 'hidden' });
+  });
+
+  it('이미 본 순번 · 순서가 뒤섞인 페이지를 순번 순으로 한 번만 반영한다', () => {
+    expect(
+      summaryOf(
+        [[message(2, 'AGENT'), message(1, 'CUSTOMER')], true],
+        [[message(1, 'CUSTOMER', '다시 온 1'), message(3, 'CUSTOMER')], false],
+      ),
+    ).toEqual({ kind: 'shown', text: '메시지 1', truncated: false });
+  });
+
+  it('공백을 한 칸으로 줄이고 80자(코드 포인트)를 넘으면 자른다', () => {
+    const exact = '가'.repeat(80);
+    expect(summaryOf([[message(1, 'CUSTOMER', `  ${exact}\n`)], false])).toEqual({
+      kind: 'shown',
+      text: exact,
+      truncated: false,
+    });
+    const emoji = '😀'.repeat(81);
+    expect(summaryOf([[message(1, 'CUSTOMER', emoji)], false])).toEqual({
+      kind: 'shown',
+      text: `${'😀'.repeat(80)}…`,
+      truncated: true,
+    });
+    expect(
+      customerInquirySummary(
+        advanceCustomerInquiry(
+          NO_CUSTOMER_INQUIRY,
+          [message(1, 'CUSTOMER', '줄\n\n바꿈   있는 문의')],
+          false,
+        ),
+        4,
+      ),
+    ).toEqual({ kind: 'shown', text: '줄 바꿈…', truncated: true });
   });
 });

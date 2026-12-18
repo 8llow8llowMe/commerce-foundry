@@ -8,7 +8,9 @@ import {
 } from '@/lib/notification/center-controller';
 import { notificationActionHref } from '@/lib/notification/link';
 import type { NotificationItem } from '@/lib/notification/types';
+import { documentVisibility } from '@/lib/job/detail-controller';
 import { CONVERSATION_HANDOFF_REOPENED } from '@/lib/support/conversations';
+import { announceHandoffs } from '@/lib/support/handoff-events';
 import { NotificationList } from './NotificationList';
 import { NotificationToasts } from './NotificationToasts';
 
@@ -24,7 +26,12 @@ export function unreadBadgeText(count: number | null): string {
  * 콘솔 레이아웃에 붙어 화면을 옮겨도 연결이 이어진다(App Router 레이아웃은 화면 이동에 다시 그려지지 않는다).
  */
 export function NotificationCenter() {
-  const [controller] = useState(() => createNotificationCenterController());
+  // 새 상담 이관 알림은 열린 상담 목록 · 상세가 다시 읽게 알린다(#473)
+  const [controller] = useState(() =>
+    createNotificationCenterController(documentVisibility, {
+      onReceive: (items) => void announceHandoffs(items),
+    }),
+  );
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.getState,

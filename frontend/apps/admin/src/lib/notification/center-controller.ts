@@ -72,6 +72,14 @@ export type NotificationCenterController = {
   holdToasts: (hold: boolean) => void;
 };
 
+export type NotificationCenterOptions = {
+  /**
+   * 새로 들어온 알림을 받는다 — 스트림으로 온 처음 보는 알림, 끊긴 사이를 따라잡아 처음 본 알림(기준보다 새 것).
+   * 읽음 여부와 관계없다. 첫 읽기(기준 잡기)는 알리지 않는다. 상담 이관 알림으로 상담 화면을 다시 읽는 데 쓴다(#473)
+   */
+  onReceive?: (items: NotificationItem[]) => void;
+};
+
 /** 다음 연결까지 기다릴 시간. 정상 종료면 짧게, 연속 실패 n 번이면 2초 × 2^(n-1), 최대 30초 */
 export function reconnectDelay(failures: number): number {
   if (failures <= 0) return RECONNECT_DELAY_MS;
@@ -115,7 +123,9 @@ function mergeItems(current: NotificationItem[], incoming: NotificationItem[]): 
  */
 export function createNotificationCenterController(
   visibility: Visibility = documentVisibility,
+  options: NotificationCenterOptions = {},
 ): NotificationCenterController {
+  const { onReceive } = options;
   let state: NotificationCenterState = {
     unreadCount: null,
     items: [],
@@ -246,13 +256,15 @@ export function createNotificationCenterController(
     apiFetch<PageResponse<NotificationItem>>(listPath(0)).then(
       (page) => {
         if (mine !== listGeneration || !running) return;
-        if (announce && baselineReady) {
-          // 그 사이 스트림으로 와 이미 토스트를 띄운 알림(목록에 있음)은 뺀다
-          const known = new Set(state.items.map((item) => item.notificationId));
-          const missed = page.contents.filter(
-            (item) =>
-              !item.read && idOf(item.notificationId) > baseline && !known.has(item.notificationId),
-          );
+        // 그 사이 스트림으로 와 이미 다룬 알림(목록에 있음)은 뺀다
+        const known = new Set(state.items.map((item) => item.notificationId));
+        const arrived = baselineReady
+          ? page.contents.filter(
+              (item) => idOf(item.notificationId) > baseline && !known.has(item.notificationId),
+            )
+          : [];
+        if (announce) {
+          const missed = arrived.filter((item) => !item.read);
           // 목록은 최신순 — 토스트는 오래된 것부터 쌓아 최신이 맨 아래에 오게 한다
           pushToasts(
             missed.length > MAX_TOASTS
@@ -268,6 +280,7 @@ export function createNotificationCenterController(
           listStatus: 'ready',
           hasMore: loadedPages < page.totalPages,
         });
+        if (arrived.length > 0) onReceive?.(arrived);
       },
       (cause: unknown) => {
         if (mine !== listGeneration || !running) return;
@@ -304,6 +317,7 @@ export function createNotificationCenterController(
           : state.unreadCount,
     });
     if (!known && !item.read) pushToasts([itemToast(item)]);
+    if (!known) onReceive?.([item]);
     // 몰려오는 알림을 한 번에 서버 값으로 맞춘다
     clearTimeout(countTimer);
     countTimer = setTimeout(loadCount, COUNT_SYNC_DELAY_MS);
