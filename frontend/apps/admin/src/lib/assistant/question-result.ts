@@ -165,19 +165,18 @@ export function readQuestionResult(value: unknown, questionId: string): Question
 }
 
 /**
- * 근거가 있는 답 문장. 질문이 끝났고(SUCCEEDED) 저장 근거가 AVAILABLE · PARTIAL 이며 서버가 기간 합계를 줬을 때만 만든다.
- * 금액은 서버 `periodNetSales` 를 포맷만 한다 — 일별 값을 더하지 않는다. 그 밖(UNVERIFIED · 원천 없음 · 진행 중 · 합계 null)은 null 이다.
- * 지금 계약에서 PARTIAL 의 합계는 늘 null 이라(`readQuestionResult` 가 다른 값을 거절한다) PARTIAL 꼬리말은 계약이 바뀔 때를 위한 것이다.
+ * 근거가 있는 답 문장. 질문이 끝났고(SUCCEEDED) 저장 근거가 AVAILABLE 이며 서버가 기간 합계를 줬을 때만 만든다.
+ * 금액은 서버 `periodNetSales` 를 포맷만 한다 — 일별 값을 더하지 않는다. 그 밖(PARTIAL · UNVERIFIED · 원천 없음 · 진행 중 · 합계 null)은 null 이다.
+ * PARTIAL 은 서버가 기간 합계를 주지 않는다(`readQuestionResult` 가 PARTIAL + 합계를 응답 오류로 거절한다).
  */
 export function questionAnswerOf(result: QuestionResult | null): string | null {
   if (result?.status.code !== 'SUCCEEDED') return null;
   const source = result.source;
   const evidence = source?.evidence;
-  if (!source || !evidence || evidence.periodNetSales === null) return null;
-  const evidenceStatus = evidence.status.code;
-  if (evidenceStatus !== 'AVAILABLE' && evidenceStatus !== 'PARTIAL') return null;
-  const answer =
+  if (!source || evidence?.status.code !== 'AVAILABLE' || evidence.periodNetSales === null)
+    return null;
+  return (
     `${PERIOD_LABELS[source.periodType.code]} ${source.startDate} ~ ${source.endDate} ` +
-    `${source.currency} 순매출은 ${formatAdminMoney(evidence.periodNetSales)}입니다.`;
-  return evidenceStatus === 'PARTIAL' ? `${answer} 근거가 확인된 날짜만 합친 값입니다.` : answer;
+    `${source.currency} 순매출은 ${formatAdminMoney(evidence.periodNetSales)}입니다.`
+  );
 }

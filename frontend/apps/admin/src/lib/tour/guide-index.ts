@@ -104,7 +104,7 @@ const SCREEN_GUIDES: Readonly<Partial<Record<string, ScreenGuide>>> = {
     summary: 'AI 운영 비서가 찾은 확인이 필요한 업무를 상태와 종류로 골라 봅니다.',
     actions: [
       '상태와 종류를 고른 뒤 검색을 누릅니다.',
-      '원천 열기로 주문 · 클레임 · 결제 화면에 가서 처리합니다.',
+      '원천 열기로 해당 업무 화면에 가서 처리합니다.',
     ],
   },
 };

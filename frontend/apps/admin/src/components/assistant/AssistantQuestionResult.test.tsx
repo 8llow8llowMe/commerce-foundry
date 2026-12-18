@@ -137,7 +137,6 @@ describe('운영 비서 질문 결과', () => {
       p.textContent?.includes('순매출은'),
     );
     expect(answer?.textContent).toContain('일간 2026-11-21 ~ 2026-11-21 USD 순매출은 $0.00입니다.');
-    expect(answer?.textContent).not.toContain('근거가 확인된 날짜만 합친 값');
     const evidenceTime = node.querySelector('section time');
     const table = node.querySelector('section table');
     expect(evidenceTime && answer?.compareDocumentPosition(evidenceTime)).toBe(
@@ -164,7 +163,7 @@ describe('운영 비서 질문 결과', () => {
     expect(node.textContent).not.toContain('$7.00');
   });
 
-  it('답 문장은 끝난 질문의 확정 · 부분 근거에 서버 합계가 있을 때만 만든다', () => {
+  it('답 문장은 끝난 질문의 확정 근거에 서버 합계가 있을 때만 만든다', () => {
     const base = {
       status: { code: 'SUCCEEDED' },
       retryScheduledAt: null,
@@ -184,26 +183,17 @@ describe('운영 비서 질문 결과', () => {
         },
       },
     } satisfies QuestionResult;
-    const partial = {
-      ...base,
-      source: {
-        ...base.source,
-        evidence: { ...base.source.evidence, status: { code: 'PARTIAL' } },
-      },
-    } satisfies QuestionResult;
 
     expect(questionAnswerOf(base)).toBe(
       '월간 2026-10-01 ~ 2026-10-31 KRW 순매출은 1,250,000원입니다.',
     );
-    expect(questionAnswerOf(partial)).toBe(
-      '월간 2026-10-01 ~ 2026-10-31 KRW 순매출은 1,250,000원입니다. 근거가 확인된 날짜만 합친 값입니다.',
-    );
+    // 부분 근거 — 서버는 기간 합계를 null 로 준다
     expect(
       questionAnswerOf({
-        ...partial,
+        ...base,
         source: {
-          ...partial.source,
-          evidence: { ...partial.source.evidence, periodNetSales: null },
+          ...base.source,
+          evidence: { ...base.source.evidence, status: { code: 'PARTIAL' }, periodNetSales: null },
         },
       }),
     ).toBeNull();
