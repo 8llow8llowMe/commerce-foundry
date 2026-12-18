@@ -44,9 +44,18 @@ public class CsHandoffReminderSchedulerFacade implements CsHandoffReminderSchedu
             return;
         }
         try {
-            observations.runLocked(this::collect);
+            observations.runLocked(this::collectGuarded);
         } catch (RuntimeException ignored) {
             log.warn("cs_handoff_reminder_failed reason=lock");
+        }
+    }
+
+    /** 락을 얻은 뒤의 예상 밖 예외를 락 실패와 구분한다 — 예외 원문(원격 본문이 섞일 수 있다)은 남기지 않는다. */
+    private void collectGuarded() {
+        try {
+            collect();
+        } catch (RuntimeException ignored) {
+            log.warn("cs_handoff_reminder_failed reason=unexpected");
         }
     }
 

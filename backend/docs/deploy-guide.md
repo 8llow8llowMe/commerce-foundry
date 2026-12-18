@@ -948,7 +948,7 @@ application.yml 기본값을 쓰고 범위는 [stock-alert-guide.md](stock-alert
 ### 상담 장기 미수락 재알림 활성화 (#471 PR-2b)
 
 **새 DDL · Vault 비밀 · 토픽 없음** — 이관 알림(#471-B2)의 `operations.cs_handoff_alert_window` 와 기존 `operations.shedlock`(락 이름 `operations-cs-handoff-reminder`)을 쓴다.
-환경 변수는 `OPERATIONS_CS_HANDOFF_REMINDER_ENABLED`(기본 `false`, 비밀 아님) 하나다. 나머지 키(`operations.notifications.cs-handoff-alert.reminder.*` — 30m · 3회 · 2m · 5m ·
+환경 변수는 `OPERATIONS_CS_HANDOFF_REMINDER_ENABLED`(기본 `false`, 비밀 아님) 하나다. 나머지 키(`operations.notifications.cs-handoff-alert.reminder.*` — 30m · 3회 · 3d · 2m · 5m ·
 100 · 10페이지 · 5m)는 application.yml 기본값을 쓰고 범위는 [상담 가이드](support-conversation-guide.md) "장기 미수락 재알림 — operations" 표를 따른다.
 
 순서: ① operations 운영 DDL(`operations-cs-handoff-alert.sql`) 적용 — 이관 알림을 이미 켠 환경은 끝나 있다 ② support 장기 미수락 관측 API(`GET /internal/v1/support/handoff-observations`,
@@ -956,6 +956,7 @@ operations 서비스 토큰 허용)를 배포한다 — 없으면 주기마다 4
 ④ `OPERATIONS_CS_HANDOFF_ALERT_ENABLED=true` 인 환경에서 `OPERATIONS_CS_HANDOFF_REMINDER_ENABLED=true` 를 넣고 재기동한다. 이관 알림 게이트가 꺼져 있으면 재알림도 돌지 않는다.
 상담 영업시간(support `STORE_SUPPORT_BUSINESS_HOURS_*`)을 켜 두면 영업시간 밖에는 관측이 빈 목록이라 밤사이 재알림이 없다 — 꺼져 있으면 시각과 무관하게 알린다.
 `suppression-window` 를 `interval`(기본 30분)보다 길게 둔 환경은 재알림을 켜면 기동하지 않는다 — 둘을 같이 맞춘다.
+`give-up-after`(기본 3일)는 `interval × (max-count + 1)` 이상이어야 기동한다(꺼져 있어도 본다). 이관 요청 뒤 이 시간이 지난 대기 대화는 더 알리지 않으므로 방치 대화는 어드민이 종료한다.
 롤백은 `OPERATIONS_CS_HANDOFF_REMINDER_ENABLED=false` 재기동이다. 스케줄러 · 전용 스레드가 사라지고 이미 남긴 알림 · 억제 행은 그대로 두어도 무해하다.
 
 ### SKU 재주문 설정 테이블 (#229 ② R1)
