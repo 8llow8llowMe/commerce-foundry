@@ -328,7 +328,7 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
 - **정렬** — 탐지 결과 행 생성순(최근 생성 먼저)이다. 행은 `(type, source_id)` 마다 하나라 닫혔다가 다시 열린 결과는 원래 자리에 남는다 — 화면은 `firstDetectedAt`
   (이번 회차 첫 탐지 시각)을 함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다. 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
 - **응답 칸** — `findingId`, `type` · `status` · `severity`(`{code, name, description}`), `sourceId`(미출고 주문 아이디 · 미처리 반품 클레임 아이디 · 결제 결과 미확정 결제 아이디, 문자열),
-  `linkPath`(원천 상세 콘솔 경로 `/admin/orders/{orderId}` · `/admin/claims/{claimId}` · 결제는 상세 화면이 없어 목록 `/admin/payments` 고정 — 알림 링크와 같이 `/admin` 아래로 적고
+  `linkPath`(원천 상세 콘솔 경로 `/admin/orders/{orderId}` · `/admin/claims/{claimId}` · 결제는 상세 화면이 없어 목록 결과 미확정 필터 `/admin/payments?status=UNKNOWN` 고정 — 알림 링크와 같이 `/admin` 아래로 적고
   콘솔이 앞 마디를 뗀다),
   `occurredAt` · `firstDetectedAt` · `lastSeenAt` · `resolvedAt`. 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다.
   단계 문구(예: "환불 실패")는 후속이다 — 지금은 `severity` 로만 구분한다.
@@ -373,7 +373,7 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
   `alerted_stage` 는 늘 null 이고 스캔 행 `last_alert_at` 도 비어 있다. 운영자는 결제 이상 알림을 받은 뒤 이 목록에서 어떤 결제인지 본다.
 - **권한** — 조회 권한은 `SETTLEMENT_READ`(ADMIN · OWNER) — 콘솔 결제 화면(`/payments`)의 권한과 같다. 컨트롤러 `READ_AUTHORITY` 의 `or` 에 들어 있다.
   `SETTLEMENT_READ` 는 auth 수신자 조회 허용 목록 밖이지만 이 종류는 수신자를 묻지 않으므로 문제가 없다(`AssistantFindingTypePolicyTest` · `AssistantFindingScanSchedulerFacadeTest` 가 고정).
-  `linkPath` 는 결제 상세 화면이 없어 결제 목록 `/admin/payments` 고정이고 결제 아이디를 경로에 넣지 않는다.
+  `linkPath` 는 결제 상세 화면이 없어 결제 목록 결과 미확정 필터 `/admin/payments?status=UNKNOWN` 고정이고 결제 아이디를 경로에 넣지 않는다.
 - **결제 아이디 취급 (경고)** — 결제 아이디는 PG 주문번호(`pg_order_id`, 토스 `orderId`)와 같은 값이다. 탐지 결과 행의 `source_id` 와 권한 있는 운영자의 어드민 목록
   `sourceId` 에만 남기고 **로그 · 알림 · 외부 AI 입력 · 예외 메시지 · 이슈에 싣지 않는다**. 원천 응답 검증 실패는 원인 없이 고정 사유(`PaymentUnknownSourceException.Reason`)만,
   스캔 로그는 종류 · 건수 · 쪽 수 · 고정 사유 코드만 남긴다(`PaymentUnknownCandidate.toString` 도 아이디를 내지 않는다).
@@ -397,12 +397,15 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
 | `threshold` | 1시간 | 1분~30일 | 수동 검토가 아닌 UNKNOWN 이 후보가 되는 승인 요청 뒤 시간 |
 | `lookback` | 90일 | 1시간~366일, `threshold` 보다 길게 | 승인 요청 시작 시각 조회 창(원천 계약 상한 366일). 기준 시간 이하이면 수동 검토가 아닌 결제가 영영 기준에 닿지 않으므로 기동하지 않는다 |
 
+`threshold` 를 올리면 새 기준에 못 미치는 OPEN 결과(아직 UNKNOWN 인 결제)가 다음 스캔에서 RESOLVED 로 닫혔다가 새 기준을 넘을 때 다시 열린다
+(`firstDetectedAt` · 관측 횟수가 새로 시작한다). 이 경우 RESOLVED 는 결제 확정을 뜻하지 않으므로 기준을 올린 직후의 해소는 결제 목록에서 다시 확인한다.
+
 - **배포 순서** — ① payment 결과 미확정 후보 조회(PR #1785)를 모든 payment 인스턴스에 배포 → ② 이 operations 를 모든 인스턴스에 배포(플래그 OFF 그대로) →
   ③ 운영자가 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동한다
   ([deploy-guide.md](deploy-guide.md) "운영 비서 결제 결과 미확정 탐지 활성화"). ①이 빠지면 주기마다 404 로 `reason=source source_reason=REQUEST_REJECTED` 와 `SOURCE_UNAVAILABLE` 만 남는다.
 - 시험: `PaymentUnknownStuckFindingProcessorTest`(수동 검토 즉시 CRITICAL · 기준 경계 · 사유별 기준 · 창 · 알림 없음 · 겹침 중복 제거 · 같은 시각 몰림 `NO_PROGRESS` · `MAX_PAGES` 의 `coveredUntil`),
   `PaymentUnknownSourceProcessorTest`(계약 밖 요청 차단 · 366일), `PaymentUnknownSourceClientAdapterTest`(경로 · 질의, 일곱 사유, 모르는 사유 · 계약 위반, 상태 코드 사유, 서킷 분리 · 열림,
   예외 · 로그에 결제 아이디 없음), `AssistantFindingScanSchedulerFacadeTest`(수신자 · 알림 없음, 원천 실패 고정 사유, 다른 종류 실패와 독립), `AssistantFindingTypePolicyTest`
-  (`SETTLEMENT_READ` · 알림 여부 · 수신자 허용 목록 · `/admin/payments`), `AssistantFindingQueryProcessorTest` · `AssistantFindingAdminControllerTest`(ADMIN · OWNER 만 보임, 권한 식),
+  (`SETTLEMENT_READ` · 알림 여부 · 수신자 허용 목록 · `/admin/payments?status=UNKNOWN`), `AssistantFindingQueryProcessorTest` · `AssistantFindingAdminControllerTest`(ADMIN · OWNER 만 보임, 권한 식),
   `PaymentUnknownStuckScanH2Test`(OPEN · 알린 단계 null · 알림 행 0, 재실행, 해소, `NO_PROGRESS` 부분 해소, payment 실패 시 무변경 · 다른 종류 정상, 플래그 OFF, NEVER),
   `AssistantFindingPropertiesTest` · `OperationsServiceApplicationTests`(기본 OFF · 기본값 · 범위).

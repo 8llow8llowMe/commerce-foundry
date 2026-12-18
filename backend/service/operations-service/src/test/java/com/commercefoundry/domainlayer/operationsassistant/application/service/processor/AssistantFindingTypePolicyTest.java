@@ -59,7 +59,7 @@ class AssistantFindingTypePolicyTest {
         assertThat(AssistantFindingTypePolicy.notifiesOperators(OVERDUE_FULFILLMENT)).isTrue();
         assertThat(AssistantFindingTypePolicy.notifiesOperators(UNRESOLVED_RETURN)).isTrue();
         assertThat(AssistantFindingTypePolicy.notifiesOperators(PAYMENT_UNKNOWN_STUCK)).isFalse();
-        // auth 수신자 조회(#224 P1-1, auth OperatorNotificationRecipientQueryProcessor.ALLOWED_AUTHORITIES 사본)가 받는 권한 — SETTLEMENT_READ 는 없다.
+        // auth 수신자 조회(#224 P1-1, auth OperatorNotificationRecipientQueryProcessor.ALLOWED_AUTHORITIES 사본, 손으로 맞춘다 — auth 목록을 바꾸면 여기도 고친다)가 받는 권한 — SETTLEMENT_READ 는 없다.
         // 알림을 보내는 종류만 이 목록 안의 권한으로 수신자를 묻는다.
         var recipientAllowList = EnumSet.of(AdminPermission.FULFILLMENT_READ, AdminPermission.ORDER_READ, AdminPermission.CS_READ,
             AdminPermission.INVENTORY_READ, AdminPermission.CATALOG_READ, AdminPermission.REPORT_READ);
@@ -76,8 +76,8 @@ class AssistantFindingTypePolicyTest {
     void everyTypeHasAReadPermissionAndALink() {
         assertThat(AssistantFindingTypePolicy.linkPath(OVERDUE_FULFILLMENT, 7001L)).isEqualTo("/admin/orders/7001");
         assertThat(AssistantFindingTypePolicy.linkPath(UNRESOLVED_RETURN, 8001L)).isEqualTo("/admin/claims/8001");
-        // 결제 상세 화면이 없어 결제 목록 고정 — 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
-        assertThat(AssistantFindingTypePolicy.linkPath(PAYMENT_UNKNOWN_STUCK, 9_007_199_254_740_993L)).isEqualTo("/admin/payments");
+        // 결제 상세 화면이 없어 결제 목록의 결과 미확정 필터로 고정 — 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
+        assertThat(AssistantFindingTypePolicy.linkPath(PAYMENT_UNKNOWN_STUCK, 9_007_199_254_740_993L)).isEqualTo("/admin/payments?status=UNKNOWN");
         for (AssistantFindingType type : AssistantFindingType.values()) {
             assertThat(AssistantFindingTypePolicy.readPermission(type)).isNotNull();
             assertThat(AssistantFindingTypePolicy.linkPath(type, 1L)).startsWith("/admin/");

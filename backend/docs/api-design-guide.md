@@ -2949,7 +2949,7 @@ commit;
 - `type` · `status` · `severity` 는 `{code, name, description}` 다. `findingId` · `sourceId` 는 문자열이고 `sourceId` 는 미출고면 주문 아이디, 미처리 반품이면 클레임 아이디,
   결제 결과 미확정이면 결제 아이디다 — **결제 아이디는 PG 주문번호와 같은 값이라 FE 는 화면 표시 · 검색에만 쓰고 로그 · 분석 이벤트 · 외부 전송에 싣지 않는다.**
   `linkPath` 는 원천 상세 콘솔 경로(`/admin/orders/{orderId}` · `/admin/claims/{claimId}`, 알림 `linkPath` 와 같은 `/admin` 아래 형태)다. 결제 결과 미확정은 결제 상세 화면이 없어
-  결제 목록 `/admin/payments` 고정이다(아이디를 경로에 넣지 않는다). `occurredAt` 은 결제 결과 미확정이면 마지막 승인 요청 시작 시각이다.
+  결제 목록 결과 미확정 필터 `/admin/payments?status=UNKNOWN` 고정이다(아이디를 경로에 넣지 않는다). `occurredAt` 은 결제 결과 미확정이면 마지막 승인 요청 시작 시각이다.
   `PAYMENT_UNKNOWN_STUCK` 의 `severity` 는 수동 검토면 `CRITICAL`, 기준 시간(기본 1시간)이 지난 그 밖의 UNKNOWN 이면 `WARNING` 이다. 이 종류는 알림이 없다.
 - 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다. 조회는 감사 로그를 남기지 않는다.
 
