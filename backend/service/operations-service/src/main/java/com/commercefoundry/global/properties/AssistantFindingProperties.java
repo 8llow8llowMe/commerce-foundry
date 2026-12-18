@@ -101,6 +101,10 @@ public record AssistantFindingProperties(Scan scan, OverdueFulfillment overdueFu
             pendingThreshold = minutes(bounded(pendingThreshold, Duration.ofHours(24), Duration.ofMinutes(1), Duration.ofDays(30), "pending-threshold"),
                 "pending-threshold");
             lookback = bounded(lookback, Duration.ofDays(31), Duration.ofHours(1), Duration.ofDays(31), "lookback");
+            // 창은 접수 시각 축이라 기준 시간보다 짧으면 그 상태는 영영 기준에 닿지 않는다 — 조용히 탐지가 줄지 않게 기동을 막는다.
+            if (lookback.compareTo(requestedThreshold) <= 0 || lookback.compareTo(pendingThreshold) <= 0) {
+                throw new IllegalArgumentException("운영 비서 미처리 반품 탐지 lookback 은 requested-threshold · pending-threshold 보다 길어야 합니다.");
+            }
             pageSize = pageSize == null ? MAX_PAGE_SIZE : pageSize;
             maxPages = maxPages == null ? 10 : maxPages;
             if (pageSize < 1 || pageSize > MAX_PAGE_SIZE || maxPages < 1 || (long) pageSize * maxPages > MAX_ITEMS_PER_SCAN) {

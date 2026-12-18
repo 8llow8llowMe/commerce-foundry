@@ -76,7 +76,7 @@ class AssistantFindingPropertiesTest {
         "overdue-fulfillment.reminder-interval, 30s", "overdue-fulfillment.reminder-interval, 31d",
         "unresolved-return.requested-threshold, 30s", "unresolved-return.requested-threshold, 61s", "unresolved-return.requested-threshold, 31d",
         "unresolved-return.pending-threshold, 30s", "unresolved-return.pending-threshold, 61s", "unresolved-return.pending-threshold, 31d",
-        "unresolved-return.lookback, 59m", "unresolved-return.lookback, 32d",
+        "unresolved-return.lookback, 59m", "unresolved-return.lookback, 32d", "unresolved-return.lookback, 48h", "unresolved-return.lookback, 2h",
         "unresolved-return.page-size, 0", "unresolved-return.page-size, 51", "unresolved-return.max-pages, 0", "unresolved-return.max-pages, 21",
         "unresolved-return.reminder-interval, 30s", "unresolved-return.reminder-interval, 31d"
     })
