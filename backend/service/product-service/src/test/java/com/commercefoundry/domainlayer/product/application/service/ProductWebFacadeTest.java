@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.product.application.service;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -115,15 +116,40 @@ class ProductWebFacadeTest {
         ProductDetailInfo detail = mock(ProductDetailInfo.class);
         given(productDetailProcessor.getVisibleProduct(7L)).willReturn(product);
         given(categoryProcessor.visiblePathOf(1111L)).willReturn(VISIBLE_PATH);
-        given(productDetailProcessor.getDetail(any(), any(), any())).willReturn(detail);
+        given(productDetailProcessor.getDetail(any(), any(), any(), isNull())).willReturn(detail);
 
         facade.getProduct(7L);
 
         InOrder order = inOrder(productDetailProcessor, categoryProcessor);
         order.verify(productDetailProcessor).getVisibleProduct(7L);
         order.verify(categoryProcessor).visiblePathOf(1111L);
-        order.verify(productDetailProcessor).getDetail(product, VISIBLE_PATH, LocaleContextHolder.getLocale());
+        order.verify(productDetailProcessor).getDetail(product, VISIBLE_PATH, LocaleContextHolder.getLocale(), null);
         verify(productWebPresenter).toDetailResponse(detail, LocaleContextHolder.getLocale());
+    }
+
+    @Test
+    @DisplayName("명시 통화(#20 C1)는 상품을 읽기 전에 판정하고, 고른 통화를 상세 Processor 에 넘긴다. 고를 수 없으면 상품을 읽지 않는다")
+    void detailSelectsCurrencyBeforeReadingTheProduct() {
+        Product product = ProductFixtures.product(7L, 1111L);
+        ProductDetailInfo detail = mock(ProductDetailInfo.class);
+        given(productDetailProcessor.selectCurrency("USD")).willReturn(java.util.Optional.of(com.commercefoundry.shared.commerce.CurrencyCode.USD));
+        given(productDetailProcessor.selectCurrency("usd"))
+            .willThrow(new com.commercefoundry.domainlayer.product.application.exception.ProductException(
+                com.commercefoundry.domainlayer.product.application.exception.ProductErrorCode.CURRENCY_UNSUPPORTED));
+        given(productDetailProcessor.getVisibleProduct(7L)).willReturn(product);
+        given(categoryProcessor.visiblePathOf(1111L)).willReturn(VISIBLE_PATH);
+        given(productDetailProcessor.getDetail(any(), any(), any(), any())).willReturn(detail);
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> facade.getProduct(7L, "usd"))
+            .isInstanceOf(com.commercefoundry.domainlayer.product.application.exception.ProductException.class);
+        org.mockito.Mockito.verify(productDetailProcessor, org.mockito.Mockito.never()).getVisibleProduct(7L);
+
+        facade.getProduct(7L, "USD");
+
+        InOrder order = inOrder(productDetailProcessor);
+        order.verify(productDetailProcessor).selectCurrency("USD");
+        order.verify(productDetailProcessor).getVisibleProduct(7L);
+        order.verify(productDetailProcessor).getDetail(product, VISIBLE_PATH, LocaleContextHolder.getLocale(), com.commercefoundry.shared.commerce.CurrencyCode.USD);
     }
 
     @Test
@@ -137,13 +163,13 @@ class ProductWebFacadeTest {
             given(productListProcessor.search(any(), any())).willReturn(EMPTY);
             given(productDetailProcessor.getVisibleProduct(7L)).willReturn(product);
             given(categoryProcessor.visiblePathOf(1111L)).willReturn(VISIBLE_PATH);
-            given(productDetailProcessor.getDetail(product, VISIBLE_PATH, Locale.ENGLISH)).willReturn(detail);
+            given(productDetailProcessor.getDetail(product, VISIBLE_PATH, Locale.ENGLISH, null)).willReturn(detail);
 
             facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20);
             facade.getProduct(7L);
 
             verify(productListProcessor).search(any(), org.mockito.ArgumentMatchers.eq(Locale.ENGLISH));
-            verify(productDetailProcessor).getDetail(product, VISIBLE_PATH, Locale.ENGLISH);
+            verify(productDetailProcessor).getDetail(product, VISIBLE_PATH, Locale.ENGLISH, null);
             verify(productWebPresenter).toListResponse(EMPTY, Locale.ENGLISH);
             verify(productWebPresenter).toDetailResponse(detail, Locale.ENGLISH);
         } finally {

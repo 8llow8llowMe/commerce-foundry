@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.product.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.verify;
 
@@ -88,7 +89,7 @@ class ProductDetailBreadcrumbTest {
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Category>> path = ArgumentCaptor.forClass(List.class);
-        verify(productDetailProcessor).getDetail(eq(product), path.capture(), any(Locale.class));
+        verify(productDetailProcessor).getDetail(eq(product), path.capture(), any(Locale.class), isNull());
         List<Long> expected = expectedIds.isEmpty() ? List.of() : List.of(expectedIds.split(";")).stream().map(Long::valueOf).toList();
         assertThat(path.getValue()).extracting(Category::id).as(scenario).containsExactlyElementsOf(expected);
     }

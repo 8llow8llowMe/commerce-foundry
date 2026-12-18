@@ -121,6 +121,11 @@ public enum ProductErrorCode {
 
     CATEGORY_MARKET_UNSUPPORTED("PRODUCT_007", "지원하는 카테고리 판매 시장은 KR입니다.", HttpStatus.BAD_REQUEST),
     CATEGORY_AVAILABILITY_PRICE_INVALID("PRODUCT_008", "카테고리 판매 가능 여부를 확인할 수 없습니다.", HttpStatus.INTERNAL_SERVER_ERROR),
+    /**
+     * 고객이 고른 통화({@code ?currency=}, #20 C1)가 이 스토어의 선택 통화({@code store.selectable-currencies})에 없다 — 빈 값 · 소문자 · 모르는 통화 ·
+     * 목록 밖 통화 · 목록이 비어 기능이 꺼진 경우 모두다. 다른 통화나 환산으로 대신하지 않는다. 메시지에 요청 원문을 싣지 않는다.
+     */
+    CURRENCY_UNSUPPORTED("PRODUCT_009", "지원하지 않는 통화입니다.", HttpStatus.BAD_REQUEST),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("PRODUCT_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),

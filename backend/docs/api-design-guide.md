@@ -1054,7 +1054,23 @@ JSON 모양 `{code, name, description}`과 판매 가능 판정 · code는 유�
 
 공개 전시의 `itemType` · `mediaType`, 상품 상세의 `images[].mediaType` · `customOrder.fields[].inputType`은 화면 분기용 문자열 코드다.
 표시형 enum에서 FE는 `code`로 분기하고 `name`과 `description`을 표시한다(계약 검토자 `seonghoho`). [Enum 메타데이터 규약](coding-conventions.md#11-enum-metadata)
-가격 · 통화 · 재고는 바뀌지 않으며 USD 가격은 #20 후속이다.
+언어는 가격 · 통화 · 재고를 바꾸지 않는다. 가격 통화는 아래 "고객 상품 상세 명시 통화"의 `currency` 쿼리로만 고른다(언어와 독립).
+
+**고객 상품 상세 명시 통화 (#20 C1)** — 정책 정본은 [usd-pricing-guide.md](usd-pricing-guide.md) §7 "C1 구현 범위"다. 목록 · 전시 · 룩은 C2 이고 아직 `currency` 를 받지 않는다.
+
+| 항목 | 계약 |
+|---|---|
+| 요청 | `GET /api/v1/products/{productId}?currency=USD` — 선택. 생략하면 지금 응답 그대로(바이트 동일, `soldInCurrency` 키 없음) |
+| 허용 값 | `store.selectable-currencies` 에 있는 `CurrencyCode` 이름과 정확히 같은 값(대문자). 기본 빈 목록 = 꺼짐, local · dev 는 `KRW,USD` |
+| 400 `PRODUCT_009` | 빈 값 · 공백 · 소문자 · 모르는 통화 · 목록 밖 · 목록이 빔(꺼짐). 상품 존재와 무관하게 먼저 판정하고 메시지에 원문을 싣지 않는다 |
+| 404 `PRODUCT_001` | 기존(없거나 숨긴 상품)과 함께, 그 통화 상품 가격이 없는 상품 |
+| `skus[].salePrice` · `additionalPrice` | 명시 통화 요청에서 그 통화로 팔지 않는 SKU 만 `null`(실제 0 과 다름). FE 는 `MoneyItem \| null` 로 받는다 |
+| `skus[].soldInCurrency: boolean` | 명시 통화 요청에만 있다. `false` 면 가격이 null 이고 그 통화로 고를 수 없다. `saleStatus`(품절 · 판매 종료)와 별개다 |
+| 상단 `salePrice` · `listPrice` · `discountRate` · `saleStatus` | 그 통화로 파는 SKU 만으로 미지정과 같은 규칙으로 계산한다. 지원 SKU 가 모두 판매 중지 · 은퇴면 판매 종료 |
+| 기준통화와 같은 통화 | 미지정과 같은 값에 모든 SKU `soldInCurrency=true` |
+| 구매 | 조회 전용. 장바구니 · 주문은 통화를 받지 않아 KRW 기준 상품은 KRW 로 주문된다 — FE 는 명시 통화일 때 담기 · 구매를 비활성화한다(C3). 명시 통화 주문은 #20 D |
+| 캐시 | 서버 캐시 없음, `Cache-Control` 없음 · `Vary: Accept-Language`. `currency` 는 URL 쿼리라 캐시 키를 가른다(CDN 은 쿼리 포함 키, deploy-guide.md) |
+| 해석 실패 | 가격 원천 drift · 손상은 기존 B4 와 같은 500 `COMMON_000` |
 
 | 응답 | 필드 | 뜻 |
 |------|------|----|
@@ -1378,8 +1394,8 @@ Idempotency-Key 는 없다(같은 시작 시각의 재전송은 유니크 키가
 위 가격 규칙 위반은 400 `PRODUCT_016`이다.
 #20 A의 [USD 고정 가격 정책](usd-pricing-guide.md)은 상품×통화 기본가·정가 + SKU×통화 추가금이며 환산은 하지 않는다.
 이 API 는 기준통화만 다룬다. 추가 통화는 아래 "상품 추가 통화 가격"(#20 B2) 이 따로 편집하며, 이 API 는 추가 통화 행을 지우거나 바꾸지 않는다.
-고객·internal 의 명시 통화와 nullable SKU 는 구현 전 목표다. 위 기존 API와 통화 없는 internal의 금액 필수 계약은 아직 바뀌지 않는다.
-후속 명시 통화는 언어와 독립적이고 미지원 통화 400·미등록 상품 상세 404를 적용할 예정이며, 정확한 경로·필드·오류 코드는 C~D 승인 명세에서 정한다.
+고객 상품 상세의 명시 통화와 nullable SKU 는 C1 로 구현됐다(§2-7 "고객 상품 상세 명시 통화" — 미지원 통화 400 `PRODUCT_009` · 그 통화 가격 없는 상품 404 `PRODUCT_001`).
+목록 · 전시 · 룩(C2)과 internal 명시 통화(D)는 아직 목표다. 위 기존 API와 통화 없는 internal의 금액 필수 계약은 바뀌지 않는다.
 숨김 상품도 편집할 수 있으며 없거나 삭제된 상품은 404 `PRODUCT_001`이다. 오래된 버전은 값이 같아도 409 `PRODUCT_010`이다.
 조회 시 이미 오래된 버전이면 동일 가격이어도 거절한다. 현재 버전으로 동일한 가격을 보내면 저장을 생략하고 버전을 유지한다(동일 요청도 버전을 올리는 카테고리 교체와 다름). 실제 가격 쓰기 경합은 409 `PRODUCT_010`이며 실제 변경 시 상품 버전이 증가한다.
 200 응답은 기존 편집용 상세 스냅숏이며 식별자는 문자열이다. 목록·고객 상세·internal SKU 조회는 변경된 판매가를 즉시 사용한다.
@@ -1442,7 +1458,8 @@ Idempotency-Key 는 없다(같은 시작 시각의 재전송은 유니크 키가
   깨진 JSON · 소수 · 모르는 통화 키 `PRODUCT_100`. 같은 통화 · SKU 키 중복은 JSON 객체라 표현할 수 없고 파서는 마지막 값을 쓴다.
 - **트랜잭션** — 외부 I/O 없는 단일 TX(5초)다. 상품 버전 CAS 가 모든 가격 쓰기보다 먼저이고, 기준통화 포함(`002`)은 CAS 전에, 소속(`003`) · 0개(`004`) ·
   규칙(`005`)은 CAS 뒤에 판정해 버전까지 전체 롤백한다. 기준통화 행이 빠진 이행 전 상품은 `LEGACY` 에서 같은 TX 로 보완하고 `PRICE_BOOK` 에서는 500 으로 거절한다.
-- **기존 API 불변** — 어드민 상세 · `PUT /pricing` · `PUT /skus` · 옵션 · SKU 추가 · 고객 상세 · 고객 목록 · internal 응답은 추가 통화가 있어도 바뀌지 않으며, 추가 통화 행을 지우지 않는다.
+- **기존 API 불변** — 어드민 상세 · `PUT /pricing` · `PUT /skus` · 옵션 · SKU 추가 · 고객 상세(통화 미지정) · 고객 목록 · internal 응답은 추가 통화가 있어도 바뀌지 않으며, 추가 통화 행을 지우지 않는다.
+  추가 통화 행은 고객 상세의 `?currency=`(C1, §2-7)로만 보인다.
   **예외 하나(플래그와 무관)**: 추가 통화 행이 있는 상품에서 그 통화 추가금 0 인 마지막 판매중 SKU 를 `PUT /skus` 로 판매 중지하거나 옵션 은퇴로 멈추면
   그 통화의 "판매중 지원 SKU 중 추가금 0" 조건이 깨져 400 `SKU_ADMIN_004` 다(같은 요청이 추가 통화 없는 상품에서는 200). 규칙은 유지한다 —
   먼저 이 PATCH 로 그 통화 가격을 고치거나(다른 판매중 SKU 추가금을 0 으로) `"<통화>": null` 로 통화를 지운 뒤 다시 보낸다.

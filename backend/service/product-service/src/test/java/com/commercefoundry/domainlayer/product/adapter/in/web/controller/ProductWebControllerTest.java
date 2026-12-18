@@ -130,8 +130,8 @@ class ProductWebControllerTest {
         // Reuse this MVC slice: only the mocked entry port delegates; the entire customer read/formatting path is real.
         given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20))
             .willAnswer(invocation -> facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20));
-        given(productWebUseCase.getProduct(1L)).willAnswer(invocation -> facade.getProduct(1));
-        given(productWebUseCase.getProduct(2L)).willAnswer(invocation -> facade.getProduct(2));
+        given(productWebUseCase.getProduct(1L, null)).willAnswer(invocation -> facade.getProduct(1));
+        given(productWebUseCase.getProduct(2L, null)).willAnswer(invocation -> facade.getProduct(2));
 
         for (String language : new String[]{"en-US", null, "en-GB", "fr", "ko", "", null}) {
             boolean english = language != null && language.startsWith("en");
@@ -291,7 +291,7 @@ class ProductWebControllerTest {
     @DisplayName("상세 JSON 타입 계약 — fields[].min · step 은 JSON 숫자, optionValueIds 는 문자열 배열, thumbnail.imageId 는 문자열")
     void detailJsonContract() {
         CodeNameDescriptionMetadata onSale = CodeNameDescriptionMetadata.of("ON_SALE", "판매중", "구매할 수 있습니다.");
-        given(productWebUseCase.getProduct(7301L)).willReturn(ProductDetailResponse.builder()
+        given(productWebUseCase.getProduct(7301L, null)).willReturn(ProductDetailResponse.builder()
             .productId("4611686018427387904")
             .name("저고리")
             .categoryPath(List.of(CategoryPathItem.builder().categoryId("101").name("상의").build()))
@@ -320,6 +320,9 @@ class ProductWebControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataBody.thumbnail.height").isNull();
         assertThat(result).bodyJson().extractingPath("$.dataBody.skus[0].skuId").asString().isEqualTo("9001");
         assertThat(result).bodyJson().extractingPath("$.dataBody.skus[0].optionValueIds").asArray().containsExactly("5011", "5021");
+        // 통화를 안 보낸 응답에는 soldInCurrency 키 자체가 없다(NON_NULL) — 기존 FE · 캐시 바이트가 그대로다 (#20 C1)
+        assertThat(result).bodyJson().extractingPath("$.dataBody.skus[0]").asMap()
+            .containsOnlyKeys("skuId", "optionValueIds", "additionalPrice", "salePrice", "saleStatus");
         assertThat(result).bodyJson().extractingPath("$.dataBody.maxQuantityPerOrder").asNumber().isEqualTo(10);
         assertThat(result).bodyJson().extractingPath("$.dataBody.customOrder.leadTimeDays").asNumber().isEqualTo(14);
         assertThat(result).bodyJson().extractingPath("$.dataBody.customOrder.fields[0].inputType").asString().isEqualTo("NUMBER");
@@ -384,7 +387,7 @@ class ProductWebControllerTest {
     @Test
     @DisplayName("상세는 익명으로 200 이고 Response 봉투다")
     void detailEnvelope() {
-        given(productWebUseCase.getProduct(7301L)).willReturn(ProductDetailResponse.builder()
+        given(productWebUseCase.getProduct(7301L, null)).willReturn(ProductDetailResponse.builder()
             .productId("7301")
             .name("저고리")
             .categoryPath(List.of())
@@ -408,7 +411,7 @@ class ProductWebControllerTest {
     @Test
     @DisplayName("없거나 숨긴 상품은 404 · PRODUCT_001 이고 fieldErrors · dataBody 는 null 이다")
     void detailNotFound() {
-        given(productWebUseCase.getProduct(7301L)).willThrow(new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT));
+        given(productWebUseCase.getProduct(7301L, null)).willThrow(new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT));
 
         MvcTestResult result = mvc.get().uri("/api/v1/products/7301").exchange();
 
@@ -424,7 +427,7 @@ class ProductWebControllerTest {
     @DisplayName("기준통화 가격행 누락으로 상세 유스케이스가 실패하면 공개 HTTP는 500 · COMMON_000 봉투를 반환한다")
     void detailPriceSourceFailureUsesTheCommonErrorEnvelope() {
         // 가격행 누락에서 예외가 발생하는 경로는 PriceSourceSnapshotIntegrationTest가 검증한다.
-        given(productWebUseCase.getProduct(7301L)).willThrow(new IllegalStateException("synthetic price source failure"));
+        given(productWebUseCase.getProduct(7301L, null)).willThrow(new IllegalStateException("synthetic price source failure"));
 
         MvcTestResult result = mvc.get().uri("/api/v1/products/7301").header("Accept-Language", "en-US").exchange();
 
@@ -435,6 +438,67 @@ class ProductWebControllerTest {
             .isEqualTo("일시적인 오류가 발생했습니다. 잠시 후 다시 시도해주세요.");
         assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors").isNull();
         assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+    }
+
+    /**
+     * #20 C1 — {@code ?currency=} 판정은 실제 Facade · Processor 가 한다(목록은 {@code store.selectable-currencies}). 고를 수 없는 통화는 상품을 읽기 전에
+     * 400 {@code PRODUCT_009} 다 — 빈 값 · 소문자 · 앞뒤 공백 · 모르는 통화 · 목록 밖 통화 · 목록이 비어 꺼진 기능 모두.
+     */
+    @ParameterizedTest(name = "목록 [{0}] · currency=\"{1}\" → 400 PRODUCT_009")
+    @CsvSource(value = {
+        "KRW;USD | ''",
+        "KRW;USD | ' '",
+        "KRW;USD | usd",
+        "KRW;USD | Usd",
+        "KRW;USD | ' USD'",
+        "KRW;USD | EUR",
+        "KRW;USD | USD,KRW",
+        "KRW | USD",
+        "'' | USD",
+        "'' | KRW"
+    }, delimiter = '|')
+    @DisplayName("고를 수 없는 통화는 400 · PRODUCT_009 이고 상품을 읽지 않는다")
+    void detailUnsupportedCurrency(String selectable, String currency) {
+        var products = mock(ProductRepositoryPort.class);
+        var facade = currencyFacade(products, selectable);
+        given(productWebUseCase.getProduct(org.mockito.ArgumentMatchers.eq(7301L), any()))
+            .willAnswer(invocation -> facade.getProduct(7301L, invocation.getArgument(1)));
+
+        MvcTestResult result = mvc.get().uri("/api/v1/products/7301").param("currency", currency).exchange();
+
+        assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.success").isEqualTo(false);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("PRODUCT_009");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage").isEqualTo("지원하지 않는 통화입니다.");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors").isNull();
+        assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+        verifyNoInteractions(products);
+    }
+
+    @Test
+    @DisplayName("currency 원문은 그대로 유스케이스에 넘기고, 생략하면 null 이다 (#20 C1)")
+    void detailPassesCurrencyThrough() {
+        given(productWebUseCase.getProduct(org.mockito.ArgumentMatchers.eq(7301L), any())).willThrow(new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT));
+
+        mvc.get().uri("/api/v1/products/7301").param("currency", "USD").exchange();
+        mvc.get().uri("/api/v1/products/7301").exchange();
+
+        verify(productWebUseCase).getProduct(7301L, "USD");
+        verify(productWebUseCase).getProduct(7301L, null);
+    }
+
+    /** 선택 통화 목록(';' 구분, 빈 문자열은 빈 목록)만 다른 실제 Facade. 통화 판정이 상품 조회보다 먼저라 나머지 포트는 부르지 않는다. */
+    private static ProductWebFacade currencyFacade(ProductRepositoryPort products, String selectable) {
+        List<CurrencyCode> currencies = selectable.isEmpty()
+            ? List.of()
+            : java.util.Arrays.stream(selectable.split(";")).map(CurrencyCode::valueOf).toList();
+        var store = new StoreProperties(null, currencies);
+        var skus = mock(SkuRepositoryPort.class);
+        var images = mock(ProductImageRepositoryPort.class);
+        return new ProductWebFacade(mock(CategoryProcessor.class), new ProductListProcessor(products, skus, images, store),
+            new ProductDetailProcessor(products, mock(ProductOptionRepositoryPort.class), skus, mock(StockRepositoryPort.class), images,
+                mock(ProductCustomOrderFieldRepositoryPort.class), store, mock(PriceSourceSnapshotRepositoryPort.class), new PriceSourceProperties(null),
+                mock(com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort.class)), new ProductWebPresenter());
     }
 
     @Test

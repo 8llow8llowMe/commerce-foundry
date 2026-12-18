@@ -23,20 +23,26 @@ import com.commercefoundry.domainlayer.product.application.port.out.ProductOptio
 import com.commercefoundry.domainlayer.product.application.port.out.ProductRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.SkuRepositoryPort;
 import com.commercefoundry.domainlayer.product.application.port.out.StockRepositoryPort;
+import com.commercefoundry.domainlayer.product.application.port.out.query.PriceSourceSnapshotQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.BaseCurrencyPriceProjection;
 import com.commercefoundry.domainlayer.product.domain.model.CustomOrderField;
 import com.commercefoundry.domainlayer.product.domain.model.ImageType;
 import com.commercefoundry.domainlayer.product.domain.model.OptionGroup;
 import com.commercefoundry.domainlayer.product.domain.model.OptionValue;
+import com.commercefoundry.domainlayer.product.domain.model.PriceBook;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
+import com.commercefoundry.domainlayer.product.domain.model.ProductCurrencyPrice;
 import com.commercefoundry.domainlayer.product.domain.model.ProductImage;
 import com.commercefoundry.domainlayer.product.domain.model.ProductPricing;
 import com.commercefoundry.domainlayer.product.domain.model.ProductText;
 import com.commercefoundry.domainlayer.product.domain.model.SaleAvailability;
 import com.commercefoundry.domainlayer.product.domain.model.Sku;
+import com.commercefoundry.domainlayer.product.domain.model.SkuCurrencyPrice;
 import com.commercefoundry.domainlayer.product.domain.model.SkuStocks;
 import com.commercefoundry.global.properties.PriceSourceProperties;
 import com.commercefoundry.global.properties.StoreProperties;
+import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -44,6 +50,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -60,6 +67,8 @@ import org.springframework.stereotype.Component;
  * <p>{@code price-source.mode=PRICE_BOOK} 이면 SKU 다음에 가격 원천 snapshot 을 호출자 TX 안에서 한 번 더 읽는다 — 상품 아이디 하나로 상품 → 전체 SKU →
  * 상품 가격행 → SKU 가격행 최대 4 SELECT(SKU 가 없으면 3), 각각 in 절 한 번이라 N+1 이 없다. Facade 의 REPEATABLE_READ read-only TX 라 앞의 읽기와 한 시점이다.
  * LEGACY(기본)는 snapshot 포트를 부르지 않는다 — 쿼리 · 응답이 전과 같다.
+ *
+ * <p>고객이 기준통화와 다른 통화를 고르면(#20 C1) 모드와 상관없이 같은 snapshot 을 한 번 읽어 그 통화 가격행으로 계산한다 — {@link #getDetail(Product, List, Locale, CurrencyCode)}.
  */
 @Slf4j
 @Component
@@ -67,6 +76,7 @@ import org.springframework.stereotype.Component;
 public class ProductDetailProcessor {
 
     private static final String PRICE_SOURCE_SKU_MISMATCH = "SKU_NOT_IN_PROJECTION";
+    private static final String PRICE_SOURCE_CURRENCY_MISSING = "CURRENCY_ROW_NOT_IN_PRICE_BOOK";
     private static final String PRICE_SOURCE_FAILURE_MESSAGE = "상품 상세 가격 원천을 사용할 수 없습니다";
 
     private final ProductRepositoryPort productRepositoryPort;
@@ -90,6 +100,22 @@ public class ProductDetailProcessor {
     }
 
     /**
+     * 고객이 고른 통화(#20 C1). 통화를 안 보냈으면(null) 빈 값 — 지금 응답 그대로다. 보냈으면 {@link CurrencyCode} 이름과 정확히 같고
+     * {@code store.selectable-currencies} 에 있어야 한다. 앞뒤 공백 · 소문자도 고치지 않는다 — 같은 통화를 여러 URL 로 받으면 캐시 키가 갈라진다.
+     *
+     * @throws ProductException {@link ProductErrorCode#CURRENCY_UNSUPPORTED} — 빈 값 · 소문자 · 모르는 통화 · 목록 밖 통화 · 목록이 비어 꺼진 기능
+     */
+    public Optional<CurrencyCode> selectCurrency(String requested) {
+        if (requested == null) {
+            return Optional.empty();
+        }
+        return Optional.of(storeProperties.selectableCurrencies().stream()
+            .filter(currency -> currency.name().equals(requested))
+            .findFirst()
+            .orElseThrow(() -> new ProductException(ProductErrorCode.CURRENCY_UNSUPPORTED)));
+    }
+
+    /**
      * @param categoryPath 대표 카테고리 경로 중 메뉴에서 닿는 부분 — 처음 숨긴 카테고리에서 끊긴다 ({@code CategoryProcessor#visiblePathOf} — Facade 가 넘긴다, #164).
      *                     대표 카테고리가 없는 데이터 오류 · 최상위가 숨김이면 빈 목록
      */
@@ -98,6 +124,15 @@ public class ProductDetailProcessor {
     }
 
     public ProductDetailInfo getDetail(Product product, List<Category> categoryPath, Locale locale) {
+        return getDetail(product, categoryPath, locale, null);
+    }
+
+    /**
+     * @param requestedCurrency 고객이 고른 통화({@link #selectCurrency}). null 이면 통화 미지정 — 지금 경로 그대로이고 응답에 {@code soldInCurrency} 가 없다.
+     *                          상품 기준통화와 같으면 미지정과 같은 가격 경로(LEGACY 는 legacy 값, PRICE_BOOK 은 투영)에 모든 SKU 가 {@code soldInCurrency=true} 다.
+     *                          다르면 {@link #currencyPrices} — 그 통화 상품 가격행이 없으면 404 {@code PRODUCT_001}, 있으면 그 통화로 팔지 않는 SKU 만 가격이 null 이다
+     */
+    public ProductDetailInfo getDetail(Product product, List<Category> categoryPath, Locale locale, CurrencyCode requestedCurrency) {
         List<OptionGroup> allGroups = productOptionRepositoryPort.findGroupsByProductId(product.id());
         List<OptionValue> allValues = productOptionRepositoryPort.findValuesByProductId(product.id());
         Set<Long> retiredValueIds = retiredValueIds(allGroups, allValues);
@@ -106,20 +141,32 @@ public class ProductDetailProcessor {
         List<Sku> visibleSkus = skuRepositoryPort.findAllByProductId(product.id()).stream()
             .filter(sku -> sku.optionKey().valueIds().stream().noneMatch(retiredValueIds::contains))
             .toList();
+        if (requestedCurrency != null && requestedCurrency != product.salePrice().currency()) {
+            return assemble(product, categoryPath, locale, groups, values, visibleSkus, currencyPrices(product, visibleSkus, requestedCurrency));
+        }
         PricedSource priced = priceSourceProperties.mode() == PriceSourceProperties.Mode.PRICE_BOOK
             ? priceBookSource(product, visibleSkus)
             : new PricedSource(product, visibleSkus);
-        return assemble(priced.product(), categoryPath, locale, groups, values, priced.skus());
+        CurrencyPrices explicit = requestedCurrency == null ? null : CurrencyPrices.ofBase(priced.product(), priced.skus());
+        return assemble(priced.product(), categoryPath, locale, groups, values, priced.skus(), explicit);
     }
 
-    /** 가격이 정해진 상품 · SKU 로 응답 정보를 조립한다. 재고 · 이미지 · (맞춤 제작이면) 입력 항목은 여기서 읽는다. */
+    /**
+     * 가격이 정해진 상품 · SKU 로 응답 정보를 조립한다. 재고 · 이미지 · (맞춤 제작이면) 입력 항목은 여기서 읽는다.
+     *
+     * @param explicit 명시 통화 가격. null 이면 통화 미지정 — 상품 · SKU 의 가격을 그대로 쓴다. 있으면 상단 판매가 · 정가 · 할인율 · 판매 상태를
+     *                 그 통화로 파는 SKU 만으로 같은 규칙({@link ProductSaleSummary#ofSkus})에 넣어 계산하고, SKU 마다 그 통화 가격과 {@code soldInCurrency} 를 싣는다
+     */
     private ProductDetailInfo assemble(
-        Product product, List<Category> categoryPath, Locale locale, List<OptionGroup> groups, List<OptionValue> values, List<Sku> skus
+        Product product, List<Category> categoryPath, Locale locale, List<OptionGroup> groups, List<OptionValue> values, List<Sku> skus,
+        CurrencyPrices explicit
     ) {
         SkuStocks stocks = SkuStocks.of(stockRepositoryPort.findAllBySkuIds(skus.stream().map(Sku::id).toList()));
         List<ProductImage> images = productImageRepositoryPort.findAllByProductId(product.id());
 
-        ProductSaleSummary summary = ProductSaleSummary.ofSkus(product.saleStatus(), product.salePrice(), product.listPrice(), skus, stocks);
+        ProductSaleSummary summary = explicit == null
+            ? ProductSaleSummary.ofSkus(product.saleStatus(), product.salePrice(), product.listPrice(), skus, stocks)
+            : ProductSaleSummary.ofSkus(product.saleStatus(), explicit.salePrice(), explicit.listPrice(), explicit.soldSkus(skus), stocks);
         Map<Long, List<OptionValue>> valuesByGroupId = values.stream()
             .collect(Collectors.groupingBy(OptionValue::optionGroupId, LinkedHashMap::new, Collectors.toList()));
 
@@ -137,7 +184,7 @@ public class ProductDetailProcessor {
             .saleStatus(summary.saleStatus())
             .maxQuantityPerOrder(product.maxQuantityPerOrder())
             .optionGroups(groups.stream().map(group -> toGroupInfo(group, valuesByGroupId.getOrDefault(group.id(), List.of()), locale)).toList())
-            .skus(toSkuInfos(product, skus, stocks, optionValueRanks(groups, valuesByGroupId)))
+            .skus(toSkuInfos(product, skus, stocks, optionValueRanks(groups, valuesByGroupId), explicit))
             .customOrder(customOrderOf(product))
             .preorder(preorderOf(product))
             .contentBlocks(contentBlocksOf(product, images, locale))
@@ -192,6 +239,81 @@ public class ProductDetailProcessor {
 
     /** 응답 계산에 쓸 가격이 반영된 상품 · SKU. LEGACY 는 읽은 값 그대로다. */
     private record PricedSource(Product product, List<Sku> skus) {
+    }
+
+    /**
+     * 기준통화와 다른 명시 통화(#20 C1) — 모드(LEGACY · PRICE_BOOK)와 상관없이 호출자(Facade) TX 에 참여한 snapshot 을 한 번 읽는다(최대 4 SELECT, N+1 없음).
+     * 그 통화 상품 가격행이 없으면 해석 전에 404 {@code PRODUCT_001} 이다 — 기준통화 행이 아직 없는 이행 전(backfill 전) 상품도 여기서 404 로 끝나 500 이 되지 않는다.
+     * 있으면 {@link PriceSourceSnapshotResolver#resolve} 로 전체 통화 불변식과 legacy drift 를 검증한 뒤 {@link PriceBook#skuSalePrice} 로 SKU 판매가를 얻는다
+     * (빈 값 = 그 통화로 팔지 않음). 읽기 · 해석 실패와 상세 SKU 가 가격 원천에 없음은 기준통화 PRICE_BOOK 경로와 같은 고정 내부 오류(500 {@code COMMON_000})다.
+     * SKU 판매 상태 · 비가격 필드는 상세가 이미 읽은 값을 쓴다.
+     */
+    private CurrencyPrices currencyPrices(Product product, List<Sku> visibleSkus, CurrencyCode currency) {
+        PriceSourceSnapshotQueryResult snapshot;
+        try {
+            snapshot = priceSourceSnapshotRepositoryPort.readByProductIdsInCurrentTransaction(List.of(product.id()));
+        } catch (PriceSourceSnapshotReadException exception) {
+            throw priceSourceFailure(exception.reason().name());
+        }
+        boolean hasCurrencyRow = snapshot.productPrices().stream()
+            .anyMatch(row -> row.productId() == product.id() && row.salePrice().currency() == currency);
+        if (!hasCurrencyRow) {
+            throw new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT);
+        }
+        PriceBook book;
+        try {
+            book = PriceSourceSnapshotResolver.resolve(snapshot).getFirst().priceBook();
+        } catch (PriceSourceSnapshotResolver.ResolutionException exception) {
+            throw priceSourceFailure(exception.reason().name());
+        }
+        ProductCurrencyPrice productPrice = book.productPrices().stream()
+            .filter(row -> row.salePrice().currency() == currency)
+            .findFirst()
+            .orElseThrow(() -> priceSourceFailure(PRICE_SOURCE_CURRENCY_MISSING));
+        Map<Long, Money> additionalBySku = new HashMap<>();
+        for (SkuCurrencyPrice row : book.skuPrices()) {
+            if (row.additionalPrice().currency() == currency) {
+                additionalBySku.put(row.skuId(), row.additionalPrice());
+            }
+        }
+        Map<Long, Money> saleBySku = new HashMap<>();
+        for (Sku sku : visibleSkus) {
+            if (!book.skuStatuses().containsKey(sku.id())) {
+                throw priceSourceFailure(PRICE_SOURCE_SKU_MISMATCH);
+            }
+            book.skuSalePrice(sku.id(), currency).ifPresent(salePrice -> saleBySku.put(sku.id(), salePrice));
+        }
+        additionalBySku.keySet().retainAll(saleBySku.keySet());
+        return new CurrencyPrices(productPrice.salePrice(), productPrice.listPrice(), additionalBySku, saleBySku);
+    }
+
+    /**
+     * 명시 통화 가격 — 상품 기본 판매가 · 정가와, 그 통화로 파는 SKU 의 추가금 · 판매가. 맵에 없는 SKU 가 그 통화로 팔지 않는 SKU 다.
+     */
+    private record CurrencyPrices(Money salePrice, Money listPrice, Map<Long, Money> additionalBySku, Map<Long, Money> saleBySku) {
+
+        /** 기준통화를 명시한 요청 — 미지정 경로가 정한 상품 · SKU 가격을 그대로 쓴다. 기준통화 추가금은 모든 SKU 에 있다. */
+        static CurrencyPrices ofBase(Product product, List<Sku> skus) {
+            Map<Long, Money> additional = new HashMap<>();
+            Map<Long, Money> sale = new HashMap<>();
+            for (Sku sku : skus) {
+                additional.put(sku.id(), sku.additionalPrice());
+                sale.put(sku.id(), ProductPricing.skuSalePrice(product.salePrice(), sku.additionalPrice()));
+            }
+            return new CurrencyPrices(product.salePrice(), product.listPrice(), additional, sale);
+        }
+
+        boolean sells(long skuId) {
+            return saleBySku.containsKey(skuId);
+        }
+
+        /** 상단 요약에 넣을 SKU — 그 통화로 파는 SKU 만, 추가금을 그 통화 값으로 바꿔서. 판매 상태 · 아이디는 그대로다. */
+        List<Sku> soldSkus(List<Sku> skus) {
+            return skus.stream()
+                .filter(sku -> sells(sku.id()))
+                .map(sku -> sku.withEditableProperties(additionalBySku.get(sku.id()), sku.saleStatus(), sku.weightGrams(), sku.hsCode()))
+                .toList();
+        }
     }
 
     /**
@@ -252,15 +374,20 @@ public class ProductDetailProcessor {
         return ranks;
     }
 
-    private static List<ProductSkuInfo> toSkuInfos(Product product, List<Sku> skus, SkuStocks stocks, Map<Long, Integer> optionValueRanks) {
+    private static List<ProductSkuInfo> toSkuInfos(
+        Product product, List<Sku> skus, SkuStocks stocks, Map<Long, Integer> optionValueRanks, CurrencyPrices explicit
+    ) {
         return skus.stream()
-            .map(sku -> new ProductSkuInfo(
-                sku.id(),
-                orderedOptionValueIds(sku, optionValueRanks),
-                sku.additionalPrice(),
-                ProductPricing.skuSalePrice(product.salePrice(), sku.additionalPrice()),
-                SaleAvailability.ofSku(product.saleStatus(), sku.saleStatus(), stocks.snapshotOf(sku.id()))
-            ))
+            .map(sku -> {
+                List<Long> optionValueIds = orderedOptionValueIds(sku, optionValueRanks);
+                SaleAvailability saleStatus = SaleAvailability.ofSku(product.saleStatus(), sku.saleStatus(), stocks.snapshotOf(sku.id()));
+                if (explicit == null) {
+                    return new ProductSkuInfo(
+                        sku.id(), optionValueIds, sku.additionalPrice(), ProductPricing.skuSalePrice(product.salePrice(), sku.additionalPrice()), saleStatus);
+                }
+                return new ProductSkuInfo(sku.id(), optionValueIds, explicit.additionalBySku().get(sku.id()), explicit.saleBySku().get(sku.id()),
+                    saleStatus, explicit.sells(sku.id()));
+            })
             .toList();
     }
 

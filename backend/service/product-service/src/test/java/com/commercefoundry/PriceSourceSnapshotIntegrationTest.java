@@ -27,6 +27,8 @@ import com.commercefoundry.domainlayer.product.adapter.out.persistence.ProductRe
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.SkuRepositoryAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.StockRepositoryAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
+import com.commercefoundry.domainlayer.product.application.exception.ProductErrorCode;
+import com.commercefoundry.domainlayer.product.application.exception.ProductException;
 import com.commercefoundry.domainlayer.product.application.mapper.CurrencyPriceMapperImpl;
 import com.commercefoundry.domainlayer.product.application.mapper.ProductCustomOrderFieldMapperImpl;
 import com.commercefoundry.domainlayer.product.application.mapper.ProductImageMapperImpl;
@@ -157,6 +159,8 @@ class PriceSourceSnapshotIntegrationTest {
     void clean() {
         SqlProbe.SQL.remove();
         SqlProbe.BEFORE_EXECUTION.remove();
+        // 재고 행은 명시 통화 시험(#20 C1)만 넣는다 — 기본 키가 sku_id 라 storedRows 대조 표(TABLES)에는 넣지 않는다
+        jdbc.update("delete from product.stock");
         TABLES.forEach(table -> jdbc.update("delete from product." + table));
     }
 
@@ -409,6 +413,103 @@ class PriceSourceSnapshotIntegrationTest {
             tuple("10", new MoneyItem(1_500, "KRW"), new MoneyItem(500, "KRW")),
             tuple("11", new MoneyItem(1_000, "KRW"), new MoneyItem(0, "KRW")));
         assertThat(excludedProducts("LEGACY_DRIFT") - driftBefore).isEqualTo(1.0);
+    }
+
+    /**
+     * #20 C1 명시 통화 상세 — KRW 기준 상품 1(1,000 · SKU 10 추가금 0 · SKU 11 추가금 500)에 USD 가격행(상품 1,237, SKU 10 만 0)이 있다.
+     * 모드(LEGACY · PRICE_BOOK)와 상관없이 실제 Facade 프록시 TX 에 참여한 snapshot 으로 USD 가격을 내고, USD 로 팔지 않는 SKU 11 만 가격 null 이다.
+     * 기준통화(KRW) 명시는 미지정과 값이 같고 soldInCurrency 만 true 다. 미지정 응답에는 soldInCurrency 가 없다. 서비스 간 SKU 응답(order 주문 금액 원천)은 KRW 그대로다.
+     */
+    @ParameterizedTest
+    @EnumSource(PriceSourceProperties.Mode.class)
+    void explicitCurrencyDetailUsesTheCurrencyRowsAndLeavesInternalSkusUnchanged(PriceSourceProperties.Mode mode) {
+        seedUsdPricedProduct();
+        var storedBefore = storedRows();
+
+        var unspecified = inMode(mode, () -> productWebUseCase.getProduct(1L));
+        var usd = inMode(mode, () -> withSelectableCurrencies(() -> productWebUseCase.getProduct(1L, "USD")));
+        var krw = inMode(mode, () -> withSelectableCurrencies(() -> productWebUseCase.getProduct(1L, "KRW")));
+
+        assertThat(usd.salePrice()).isEqualTo(new MoneyItem(1_237, "USD"));
+        assertThat(usd.listPrice()).isNull();
+        assertThat(usd.discountRate()).isNull();
+        assertThat(usd.saleStatus().code()).isEqualTo("ON_SALE");
+        assertThat(usd.skus()).extracting(ProductSkuItem::skuId, ProductSkuItem::additionalPrice, ProductSkuItem::salePrice, ProductSkuItem::soldInCurrency)
+            .containsExactly(tuple("10", new MoneyItem(0, "USD"), new MoneyItem(1_237, "USD"), true), tuple("11", null, null, false));
+        assertThat(usd.skus()).extracting(sku -> sku.saleStatus().code()).as("판매 상태는 실제 값 — 미지원을 품절로 바꾸지 않는다")
+            .containsExactlyElementsOf(unspecified.skus().stream().map(sku -> sku.saleStatus().code()).toList());
+
+        assertThat(unspecified.salePrice()).isEqualTo(new MoneyItem(1_000, "KRW"));
+        assertThat(unspecified.skus()).extracting(ProductSkuItem::soldInCurrency).containsOnlyNulls();
+        assertThat(krw.skus()).extracting(ProductSkuItem::soldInCurrency).containsOnly(true);
+        assertThat(krw).usingRecursiveComparison().ignoringFields("skus").isEqualTo(unspecified);
+        assertThat(krw.skus()).usingRecursiveFieldByFieldElementComparatorIgnoringFields("soldInCurrency").containsExactlyElementsOf(unspecified.skus());
+
+        var internal = inPriceBookOrLegacy(mode, () -> skuInternalUseCase.getSkus(List.of(10L, 11L)));
+        assertThat(internal.skus()).extracting(SkuInternalItem::skuId, SkuInternalItem::salePrice, SkuInternalItem::additionalPrice).containsExactly(
+            tuple("10", new MoneyItem(1_000, "KRW"), new MoneyItem(0, "KRW")),
+            tuple("11", new MoneyItem(1_500, "KRW"), new MoneyItem(500, "KRW")));
+        assertThat(storedRows()).isEqualTo(storedBefore);
+    }
+
+    /**
+     * 그 통화 가격행이 없는 상품은 404 {@code PRODUCT_001} 이다 — 기준통화 가격행조차 없는 이행 전(backfill 전) LEGACY 상품도 500 이 아니다.
+     * 선택 통화 목록이 비면(기본 = 꺼짐) 가격행이 있어도 400 {@code PRODUCT_009} 다.
+     */
+    @ParameterizedTest
+    @EnumSource(PriceSourceProperties.Mode.class)
+    void explicitCurrencyWithoutACurrencyRowIsNotFoundAndAnEmptyListIsUnsupported(PriceSourceProperties.Mode mode) {
+        seedUsdPricedProduct();
+        seedVisibleProduct(2);
+        sku(20, 2, "KRW", false);
+        productPrice(110, 2, "KRW", 1_000);
+        skuPrice(220, 20, "KRW", 0);
+        seedVisibleProduct(3);
+        sku(30, 3, "KRW", false);
+
+        for (long productId : mode == PriceSourceProperties.Mode.LEGACY ? new long[]{2L, 3L} : new long[]{2L}) {
+            Throwable notFound = catchThrowable(() -> inMode(mode, () -> withSelectableCurrencies(() -> productWebUseCase.getProduct(productId, "USD"))));
+            assertThat(notFound).as("상품 %d", productId).isInstanceOf(ProductException.class);
+            assertThat(((ProductException) notFound).getErrorCode()).isEqualTo(ProductErrorCode.NOT_FOUND_PRODUCT);
+        }
+        Throwable disabled = catchThrowable(() -> inMode(mode, () -> productWebUseCase.getProduct(1L, "USD")));
+        assertThat(disabled).isInstanceOf(ProductException.class);
+        assertThat(((ProductException) disabled).getErrorCode()).isEqualTo(ProductErrorCode.CURRENCY_UNSUPPORTED);
+    }
+
+    /** 상품 1 — KRW 1,000, SKU 10(추가금 0) · 11(500) 판매중 · 재고 있음, 기준통화 가격행 완비와 USD 상품 1,237 · SKU 10 USD 0. */
+    void seedUsdPricedProduct() {
+        seedVisibleProduct(1);
+        sku(10, 1, "KRW", false);
+        sku(11, 1, "KRW", false);
+        jdbc.update("update product.sku set additional_price_amount=500 where id=11");
+        jdbc.update("insert into product.stock (sku_id,available_quantity,stock_managed,created_at,updated_at)"
+            + " values (10,5,true,current_timestamp,current_timestamp),(11,5,true,current_timestamp,current_timestamp)");
+        productPrice(100, 1, "KRW", 1_000);
+        skuPrice(200, 10, "KRW", 0);
+        skuPrice(201, 11, "KRW", 500);
+        productPrice(101, 1, "USD", 1_237);
+        skuPrice(202, 10, "USD", 0);
+    }
+
+    <T> T inMode(PriceSourceProperties.Mode mode, Supplier<T> call) {
+        return mode == PriceSourceProperties.Mode.PRICE_BOOK ? inPriceBookMode(call) : call.get();
+    }
+
+    <T> T inPriceBookOrLegacy(PriceSourceProperties.Mode mode, Supplier<T> call) {
+        return mode == PriceSourceProperties.Mode.PRICE_BOOK ? inPriceBookMode(skuInternalProcessor, call) : call.get();
+    }
+
+    /** 싱글턴 상세 Processor 의 선택 통화 목록만 잠깐 KRW · USD 로 바꿔 부른다 — 컨텍스트 프로퍼티를 바꾸지 않고, 끝나면 원래 값으로 되돌린다. */
+    <T> T withSelectableCurrencies(Supplier<T> call) {
+        Object target = AopTestUtils.getUltimateTargetObject(productDetailProcessor);
+        StoreProperties original = (StoreProperties) ReflectionTestUtils.getField(target, "storeProperties");
+        ReflectionTestUtils.setField(target, "storeProperties", new StoreProperties(original.features(), List.of(KRW, USD)));
+        try {
+            return call.get();
+        } finally {
+            ReflectionTestUtils.setField(target, "storeProperties", original);
+        }
     }
 
     double excludedProducts(String reason) {

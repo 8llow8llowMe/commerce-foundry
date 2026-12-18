@@ -75,12 +75,16 @@ public class ProductWebController {
 
     @Operation(
         summary = "상품 상세 조회",
-        description = "없거나 숨긴 상품은 404(PRODUCT_001)다. 판매 종료 상품은 200 이고 saleStatus 가 STOP_SELLING 이다. 로그인 없이 호출할 수 있다."
+        description = "없거나 숨긴 상품은 404(PRODUCT_001)다. 판매 종료 상품은 200 이고 saleStatus 가 STOP_SELLING 이다. 로그인 없이 호출할 수 있다. "
+            + "currency 를 보내면 그 통화 가격으로 답한다(언어와 독립). 고를 수 없는 통화는 400(PRODUCT_009), 그 통화 가격이 없는 상품은 404(PRODUCT_001)이고, "
+            + "그 통화로 팔지 않는 SKU 는 salePrice · additionalPrice 가 null · soldInCurrency=false 다. 명시 통화는 조회 전용이며 구매 통화를 바꾸지 않는다."
     )
     @PreAuthorize("permitAll()")
     @GetMapping("/{productId}")
     public ResponseEntity<Response<ProductDetailResponse>> getProduct(
         @Parameter(description = "상품 아이디") @PathVariable long productId,
+        @Parameter(description = "가격 통화 — 스토어가 허용한 통화 코드(대문자, 예: USD). 생략하면 상품 기준통화로 지금 응답 그대로다", example = "USD")
+        @RequestParam(required = false) String currency,
         @RequestHeader(value = "Accept-Language", required = false) String acceptLanguage
     ) {
         LocaleContext previous = LocaleContextHolder.getLocaleContext();
@@ -88,7 +92,7 @@ public class ProductWebController {
             LocaleContextHolder.setLocale(Locale.KOREAN);
         }
         try {
-            return ResponseEntity.ok().varyBy("Accept-Language").body(Response.success(productWebUseCase.getProduct(productId)));
+            return ResponseEntity.ok().varyBy("Accept-Language").body(Response.success(productWebUseCase.getProduct(productId, currency)));
         } finally {
             LocaleContextHolder.setLocaleContext(previous);
         }

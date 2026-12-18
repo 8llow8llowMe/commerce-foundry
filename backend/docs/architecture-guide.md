@@ -438,6 +438,8 @@ store:
   플래그가 꺼지면 데이터는 그대로 두고 응답에서만 숨긴다 (맞춤 제작: 목록 `customOrder=false`, 상세 `customOrder=null`).
   product-service 는 `preorder`(목록 `preorder=false`, 상세 `preorder=null`) · `product-video`(상세 `images[]` 에서 VIDEO 제외)도 같은 방식으로 읽는다(#61).
   `looks`(#62)는 고객 룩 조회만 본다(판정은 고객 조회 `LookWebProcessor` 한 곳 — 꺼지면 목록 빈 쪽 · 상세 404 · 상품별 빈 목록) — 어드민 룩 관리는 플래그와 무관하게 동작해 켜기 전에 룩을 미리 만들어 둘 수 있다.
+  고객이 고를 수 있는 가격 통화는 `store.selectable-currencies`(#20 C1, 기본 빈 목록 = 꺼짐, local · dev 만 `KRW,USD`)다. 통화 목록은 코드에 고정하지 않고 스토어 설정으로 둔다 —
+  판정은 `ProductDetailProcessor.selectCurrency` 한 곳이고(C2 목록 · 전시 · 룩도 같은 판정을 쓴다), 언어(`Accept-Language`)와 독립이다([usd-pricing-guide.md](usd-pricing-guide.md) §3 · §7 "C1 구현 범위").
 - 메인 화면 구성 · 문구는 코드가 아니라 **전시 데이터**(product-service 메인 전시, #63 — `api-design-guide.md` §2-9)다. 섹션 유형은 브랜드 무관한 블록 이름이고
   고객사 문구는 제목 값으로만 들어간다. 미디어 주소의 허용 범위는 `store.media.public-base-url`(스토리지 공개 주소, 비면 미디어 쓰기를 닫는다)로 정한다.
 - 쇼핑몰 이름·상호·대표자·사업자 식별 번호·공개 주소·CS 연락처는 operations-service `storeprofile`의 **런타임 DB 정본**으로 관리한다(#566).

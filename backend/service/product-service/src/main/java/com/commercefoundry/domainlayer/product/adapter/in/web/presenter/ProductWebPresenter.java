@@ -163,6 +163,7 @@ public class ProductWebPresenter {
             .additionalPrice(MoneyItems.of(sku.additionalPrice()))
             .salePrice(MoneyItems.of(sku.salePrice()))
             .saleStatus(sku.saleStatus().toMetadata(locale))
+            .soldInCurrency(sku.soldInCurrency())
             .build();
     }
 
