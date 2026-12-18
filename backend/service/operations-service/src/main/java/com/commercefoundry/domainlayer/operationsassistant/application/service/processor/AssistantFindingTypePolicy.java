@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
  * 어드민 목록({@link AssistantFindingQueryProcessor} 의 보이는 종류 · 콘솔 경로)이 같은 판정을 쓴다 — 두 곳이 따로 판정하면 스캔이 돌지 않는 종류가 목록에 보이거나
  * 알림 수신자와 목록 조회자가 어긋난다.
  *
- * <p>종류를 더할 때 아래 세 switch 가 컴파일 오류로 조회 권한 · 플래그 · 콘솔 경로를 정하라고 요구한다. 조회 권한은 그 종류의 {@code linkPath} 화면을 여는 권한을
+ * <p>종류를 더할 때 아래 네 switch 가 컴파일 오류로 조회 권한 · 알림 여부 · 플래그 · 콘솔 경로를 정하라고 요구한다. 조회 권한은 그 종류의 {@code linkPath} 화면을 여는 권한을
  * 포함해야 한다(출고 지연 → 주문 상세는 {@code ORDER_READ} 도 필요, {@code security-guide.md} §3-1). 어드민 목록 컨트롤러의 {@code @PreAuthorize} 식은
  * 모든 종류의 조회 권한을 {@code or} 로 담는다 — 새 권한을 쓰는 종류를 더하면 그 식도 고친다({@code AssistantFindingAdminControllerTest} 가 대조한다).
  */
@@ -21,11 +21,27 @@ public class AssistantFindingTypePolicy {
 
     private final AssistantFindingProperties properties;
 
-    /** 종류별 조회 권한 = 그 종류의 알림 수신자 권한(출고 지연 {@code FULFILLMENT_READ} · 미처리 반품 {@code ORDER_READ}). */
+    /**
+     * 종류별 조회 권한(출고 지연 {@code FULFILLMENT_READ} · 미처리 반품 {@code ORDER_READ} · 결제 결과 미확정 {@code SETTLEMENT_READ}).
+     * 알림을 보내는 종류({@link #notifiesOperators})에서는 알림 수신자 권한이기도 하다. 결제 결과 미확정은 알림이 없어 이 권한으로 수신자를 묻지 않는다 —
+     * auth 수신자 조회 허용 목록(#224 P1-1)에 {@code SETTLEMENT_READ} 가 없으므로 묻지 않아야 한다.
+     */
     public static AdminPermission readPermission(AssistantFindingType type) {
         return switch (type) {
             case OVERDUE_FULFILLMENT -> AdminPermission.FULFILLMENT_READ;
             case UNRESOLVED_RETURN -> AdminPermission.ORDER_READ;
+            case PAYMENT_UNKNOWN_STUCK -> AdminPermission.SETTLEMENT_READ;
+        };
+    }
+
+    /**
+     * 정기 스캔이 이 종류의 운영자 요약 알림을 보내는가(그래서 수신자를 auth 에 묻는가). 결제 결과 미확정은 notification 의 결제 이상 알림(ADMIN · OWNER)이
+     * 이미 같은 사건을 알리므로 목록 전용이다 — 수신자 조회 · 알림 저장 · 전달을 모두 하지 않는다.
+     */
+    public static boolean notifiesOperators(AssistantFindingType type) {
+        return switch (type) {
+            case OVERDUE_FULFILLMENT, UNRESOLVED_RETURN -> true;
+            case PAYMENT_UNKNOWN_STUCK -> false;
         };
     }
 
@@ -40,14 +56,19 @@ public class AssistantFindingTypePolicy {
         return switch (type) {
             case OVERDUE_FULFILLMENT -> properties.overdueFulfillment().enabled();
             case UNRESOLVED_RETURN -> properties.unresolvedReturn().enabled();
+            case PAYMENT_UNKNOWN_STUCK -> properties.paymentUnknownStuck().enabled();
         };
     }
 
-    /** 원천 상세 콘솔 경로. 알림 링크와 같이 {@code /admin} 아래로 적는다 — 콘솔은 앞의 {@code /admin} 한 마디를 떼어 연다. */
+    /**
+     * 원천 상세 콘솔 경로. 알림 링크와 같이 {@code /admin} 아래로 적는다 — 콘솔은 앞의 {@code /admin} 한 마디를 떼어 연다.
+     * 결제 결과 미확정은 콘솔에 결제 상세 화면이 없어 결제 목록 {@code /admin/payments} 로 고정하고 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
+     */
     public static String linkPath(AssistantFindingType type, long sourceId) {
         return switch (type) {
             case OVERDUE_FULFILLMENT -> "/admin/orders/" + sourceId;
             case UNRESOLVED_RETURN -> "/admin/claims/" + sourceId;
+            case PAYMENT_UNKNOWN_STUCK -> "/admin/payments";
         };
     }
 }

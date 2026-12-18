@@ -13,7 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
-/** 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2) — 닫힌 기본값 · yml 표기 바인딩 · 범위 밖 거절. */
+/** 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C) — 닫힌 기본값 · yml 표기 바인딩 · 범위 밖 거절. */
 class AssistantFindingPropertiesTest {
 
     private static final String PREFIX = "operations.assistant.findings";
@@ -34,6 +34,23 @@ class AssistantFindingPropertiesTest {
         assertThat(properties.unresolvedReturn()).isEqualTo(new AssistantFindingProperties.UnresolvedReturn(
             false, Duration.ofHours(48), Duration.ofHours(24), Duration.ofDays(31), 50, 10, Duration.ZERO));
         assertThat(properties.unresolvedReturn().remindersEnabled()).isFalse();
+        assertThat(properties.paymentUnknownStuck()).isEqualTo(new AssistantFindingProperties.PaymentUnknownStuck(false, Duration.ofHours(1), Duration.ofDays(90)));
+    }
+
+    @Test
+    @DisplayName("결제 결과 미확정 키(enabled · threshold · lookback)를 그대로 읽고, 다른 종류 설정과 섞이지 않는다 — 조회 기간은 원천 상한 366일까지 받는다")
+    void bindsThePaymentUnknownStuckKeys() {
+        var properties = bind(Map.of(
+            PREFIX + ".payment-unknown-stuck.enabled", "true", PREFIX + ".payment-unknown-stuck.threshold", "90m",
+            PREFIX + ".payment-unknown-stuck.lookback", "366d"));
+
+        assertThat(properties.paymentUnknownStuck()).isEqualTo(new AssistantFindingProperties.PaymentUnknownStuck(true, Duration.ofMinutes(90), Duration.ofDays(366)));
+        assertThat(properties.overdueFulfillment().enabled()).isFalse();
+        assertThat(properties.unresolvedReturn().enabled()).isFalse();
+        assertThat(new AssistantFindingProperties.PaymentUnknownStuck(true, Duration.ofMinutes(59), Duration.ofHours(1)).lookback())
+            .as("조회 기간이 기준 시간보다 길면 하한 1시간도 받는다").isEqualTo(Duration.ofHours(1));
+        assertThatIllegalArgumentException().as("조회 기간 ≤ 기준 시간이면 수동 검토가 아닌 결제가 영영 기준에 닿지 않는다")
+            .isThrownBy(() -> new AssistantFindingProperties.PaymentUnknownStuck(true, Duration.ofDays(2), Duration.ofDays(2)));
     }
 
     @Test
@@ -78,7 +95,9 @@ class AssistantFindingPropertiesTest {
         "unresolved-return.pending-threshold, 30s", "unresolved-return.pending-threshold, 61s", "unresolved-return.pending-threshold, 31d",
         "unresolved-return.lookback, 59m", "unresolved-return.lookback, 32d", "unresolved-return.lookback, 48h", "unresolved-return.lookback, 2h",
         "unresolved-return.page-size, 0", "unresolved-return.page-size, 51", "unresolved-return.max-pages, 0", "unresolved-return.max-pages, 21",
-        "unresolved-return.reminder-interval, 30s", "unresolved-return.reminder-interval, 31d"
+        "unresolved-return.reminder-interval, 30s", "unresolved-return.reminder-interval, 31d",
+        "payment-unknown-stuck.threshold, 59s", "payment-unknown-stuck.threshold, 31d",
+        "payment-unknown-stuck.lookback, 59m", "payment-unknown-stuck.lookback, 367d", "payment-unknown-stuck.lookback, 1h"
     })
     @DisplayName("범위 밖이면 기동하지 않는다 — 한 스캔 원천은 1,000건(쪽 크기 × 쪽 수) 이하다")
     void outOfRangeValuesStopTheStartup(String key, String value) {
