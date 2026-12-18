@@ -74,6 +74,22 @@ class AssistantFindingTest {
     }
 
     @Test
+    void aLowerStageLowersTheAlertedStageSoAReEscalationAlertsAgain() {
+        // 환불 실패(3) 알림 → 재시도로 대기(2) → 다시 실패(3): 재실패를 같은 회차에서 다시 알린다.
+        var failed = opened().observe(item(7L, 3, Severity.CRITICAL), NOW.plusSeconds(60)).markAlerted();
+
+        var retried = failed.observe(item(7L, 2, Severity.WARNING), NOW.plusSeconds(120));
+
+        assertThat(retried.alertedStage()).isEqualTo(2);
+        assertThat(retried.alertPending()).as("내려간 것은 알리지 않는다").isFalse();
+
+        var failedAgain = retried.observe(item(7L, 3, Severity.CRITICAL), NOW.plusSeconds(180));
+
+        assertThat(failedAgain.alertPending()).isTrue();
+        assertThat(failedAgain.markAlerted().alertedStage()).isEqualTo(3);
+    }
+
+    @Test
     void lowerStageDoesNotWaitForAnAlert() {
         var escalated = opened().observe(item(7L, 3, Severity.CRITICAL), NOW).markAlerted();
 

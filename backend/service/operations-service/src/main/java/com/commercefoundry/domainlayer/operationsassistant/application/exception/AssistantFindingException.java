@@ -1,0 +1,20 @@
+package com.commercefoundry.domainlayer.operationsassistant.application.exception;
+
+import lombok.Getter;
+
+@Getter
+public class AssistantFindingException extends RuntimeException {
+
+    private final AssistantFindingErrorCode errorCode;
+
+    public AssistantFindingException(AssistantFindingErrorCode errorCode) {
+        super(errorCode.getMessage());
+        this.errorCode = errorCode;
+    }
+
+    /** 원인은 진단용으로만 남긴다. 응답은 오류 코드의 고정 문구만 쓴다. */
+    public AssistantFindingException(AssistantFindingErrorCode errorCode, Throwable cause) {
+        super(errorCode.getMessage(), cause);
+        this.errorCode = errorCode;
+    }
+}

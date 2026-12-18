@@ -5,15 +5,22 @@ import com.commercefoundry.domainlayer.notification.application.service.processo
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationPushProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingAlert;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
-import com.commercefoundry.security.principal.AdminPermission;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
+import java.util.function.Function;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Service;
@@ -23,7 +30,11 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 운영 비서 업무 할 일 탐지 스캔 한 번 (#224 P1-3): 락 → 수신자 → 원천 순회 → 저장(15초 트랜잭션) → 커밋 뒤 SSE 전달.
+ * 운영 비서 업무 할 일 탐지 스캔 한 번 (#224 P1-3 · P2): 종류마다 락 → 수신자 → 원천 순회 → 저장(15초 트랜잭션) → 커밋 뒤 SSE 전달.
+ *
+ * <p>종류(미출고 {@code FULFILLMENT_READ} · 미처리 반품 {@code ORDER_READ})는 서로 독립이다 — 락 · 스캔 행 · 저장 트랜잭션이 종류별이고
+ * 한 종류의 원천 · 저장 · 락 실패는 그 종류에서 끝나 다음 종류를 막지 않는다. 종류를 더할 때는 {@link #scan()} 에 한 줄과 그 종류의 순회 메서드를 더한다.
+ * 켜짐(공통 스캔 플래그 ∧ 종류 플래그) · 수신자 권한은 어드민 목록과 같은 {@link AssistantFindingTypePolicy} 판정을 쓴다.
  *
  * <p>원격 호출(auth 수신자 · order 원천)은 모두 DB 트랜잭션 밖이다. 저장 트랜잭션 하나에서 탐지 결과 반영 · 수신자별 알림 저장 · 알림 표시를 함께 커밋하거나
  * 함께 롤백하고, 커밋된 뒤에만 전달한다. 실패 처리:
@@ -47,22 +58,29 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
 
     private final AssistantFindingScanProcessor scans;
     private final OverdueFulfillmentFindingProcessor overdue;
+    private final UnresolvedReturnFindingProcessor unresolvedReturns;
     private final AssistantFindingStateProcessor states;
+    private final AssistantFindingTypePolicy policy;
     private final FulfillmentEvidenceComparisonProcessor fulfillmentEvidence;
+    private final UnresolvedReturnSourceProcessor returnSource;
     private final OperatorNotificationRecipientProcessor recipients;
     private final OperatorSummaryNotificationProcessor summaries;
     private final OperatorSummaryNotificationPushProcessor push;
     private final TransactionTemplate write;
 
     public AssistantFindingScanSchedulerFacade(
-        AssistantFindingScanProcessor scans, OverdueFulfillmentFindingProcessor overdue, AssistantFindingStateProcessor states,
-        FulfillmentEvidenceComparisonProcessor fulfillmentEvidence, OperatorNotificationRecipientProcessor recipients,
-        OperatorSummaryNotificationProcessor summaries, OperatorSummaryNotificationPushProcessor push, PlatformTransactionManager transactions
+        AssistantFindingScanProcessor scans, OverdueFulfillmentFindingProcessor overdue, UnresolvedReturnFindingProcessor unresolvedReturns,
+        AssistantFindingStateProcessor states, AssistantFindingTypePolicy policy, FulfillmentEvidenceComparisonProcessor fulfillmentEvidence,
+        UnresolvedReturnSourceProcessor returnSource, OperatorNotificationRecipientProcessor recipients, OperatorSummaryNotificationProcessor summaries,
+        OperatorSummaryNotificationPushProcessor push, PlatformTransactionManager transactions
     ) {
         this.scans = scans;
         this.overdue = overdue;
+        this.unresolvedReturns = unresolvedReturns;
         this.states = states;
+        this.policy = policy;
         this.fulfillmentEvidence = fulfillmentEvidence;
+        this.returnSource = returnSource;
         this.recipients = recipients;
         this.summaries = summaries;
         this.push = push;
@@ -77,37 +95,36 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void scan() {
-        if (!overdue.enabled()) {
+        scanLocked(AssistantFindingType.OVERDUE_FULFILLMENT, this::scanOverdueFulfillment);
+        scanLocked(AssistantFindingType.UNRESOLVED_RETURN, this::scanUnresolvedReturn);
+    }
+
+    /** 꺼진 종류({@link AssistantFindingTypePolicy#enabled})는 락도 잡지 않는다. 한 종류의 실패는 여기서 끝나 다음 종류로 넘어간다. */
+    private void scanLocked(AssistantFindingType type, Runnable scan) {
+        if (!policy.enabled(type)) {
             return;
         }
         try {
-            scans.runLocked(this::runGuarded);
+            scans.runLocked(type, () -> runGuarded(type, scan));
         } catch (RuntimeException ignored) {
             // 실행 중 예외는 runGuarded 가 먼저 받으므로 여기 오는 것은 락 획득 단계의 실패다(ShedLock 저장소 등).
-            log.warn("assistant_finding_scan_failed reason=lock");
+            log.warn("assistant_finding_scan_failed type={} reason=lock", type);
         }
     }
 
     /** 락 안의 실행. 단계별로 잡지 못한 예외(예상 밖)를 락 실패와 나눠 남긴다 — 예외 원문은 남기지 않는다. */
-    private void runGuarded() {
+    private void runGuarded(AssistantFindingType type, Runnable scan) {
         try {
-            scanOverdueFulfillment();
+            scan.run();
         } catch (RuntimeException ignored) {
-            log.warn("assistant_finding_scan_failed type={} reason=unexpected", AssistantFindingType.OVERDUE_FULFILLMENT);
+            log.warn("assistant_finding_scan_failed type={} reason=unexpected", type);
         }
     }
 
     private void scanOverdueFulfillment() {
         var type = AssistantFindingType.OVERDUE_FULFILLMENT;
-        // 1) 수신자 — auth 원격 조회. 실패해도 탐지 결과는 저장하고 알림만 다음 주기로 미룬다. fanOut 에는 이 목록만 넘긴다.
-        List<Long> operators;
-        try {
-            operators = recipients.findRecipients(AdminPermission.FULFILLMENT_READ);
-        } catch (RuntimeException ignored) {
-            log.warn("assistant_finding_recipient_failed type={} reason=recipient", type);
-            operators = null;
-        }
-        var fulfillmentOperators = operators;
+        // 1) 수신자 — 종류 조회 권한(FULFILLMENT_READ) 운영자, auth 원격 조회. 실패해도 탐지 결과는 저장하고 알림만 다음 주기로 미룬다. fanOut 에는 이 목록만 넘긴다.
+        var fulfillmentOperators = findRecipients(type);
 
         // 2) 원천 순회 — order 원격 조회. 실패하면 탐지 결과를 그대로 두고 스캔 행에 사유만 남긴다.
         var walk = overdue.startWalk();
@@ -119,11 +136,49 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
             } while (more);
         } catch (RuntimeException ignored) {
             log.warn("assistant_finding_scan_failed type={} reason=source pages={}", type, walk.pages());
-            recordSourceFailure(type, walk.observedAt());
+            recordSourceFailure(type, walk.observedAt(), OverdueFulfillmentFindingProcessor.SOURCE_UNAVAILABLE);
             return;
         }
-        var observation = walk.observation();
+        record(type, walk.observation(), fulfillmentOperators, overdue::alert);
+    }
 
+    private void scanUnresolvedReturn() {
+        var type = AssistantFindingType.UNRESOLVED_RETURN;
+        // 1) 수신자 — 종류 조회 권한(클레임 화면 /claims 을 여는 ORDER_READ) 운영자. 실패하면 알림만 다음 주기로 미룬다.
+        var orderOperators = findRecipients(type);
+
+        // 2) 원천 순회 — order 원격 조회(접수 시각 창). 실패하면 반품 탐지 결과를 그대로 두고 스캔 행에 사유만 남긴다.
+        var walk = unresolvedReturns.startWalk();
+        try {
+            boolean more;
+            do {
+                var page = returnSource.readCandidates(walk.nextFrom(), walk.nextCutoff(), walk.pageSize());
+                more = unresolvedReturns.accept(walk, page);
+            } while (more);
+        } catch (RuntimeException failure) {
+            // 고정 사유 코드만 남긴다(인증 설정 사고 · 계약 위반 · 장애 구분) — 예외 원문은 남기지 않는다.
+            var sourceReason = failure instanceof UnresolvedReturnSourceException source ? source.reason().name() : "UNEXPECTED";
+            log.warn("assistant_finding_scan_failed type={} reason=source source_reason={} pages={}", type, sourceReason, walk.pages());
+            recordSourceFailure(type, walk.observedAt(), UnresolvedReturnFindingProcessor.SOURCE_UNAVAILABLE);
+            return;
+        }
+        record(type, walk.observation(), orderOperators, unresolvedReturns::alert);
+    }
+
+    /** 수신자 원격 조회(auth) — 그 종류의 조회 권한을 가진 운영자. 실패하면 null — 탐지 결과는 저장하고 알림만 미룬다. */
+    private List<Long> findRecipients(AssistantFindingType type) {
+        try {
+            return recipients.findRecipients(AssistantFindingTypePolicy.readPermission(type));
+        } catch (RuntimeException ignored) {
+            log.warn("assistant_finding_recipient_failed type={} reason=recipient", type);
+            return null;
+        }
+    }
+
+    private void record(
+        AssistantFindingType type, AssistantFindingObservation observation, List<Long> operators,
+        Function<AssistantFindingRecordResult, Optional<AssistantFindingAlert>> planAlert
+    ) {
         // 3) 상태 반영 → (대기 알림이 있고 수신자 ≥ 1 일 때만) 수신자별 알림 저장 → 알림 표시. 한 트랜잭션, 15초 상한.
         Stored stored;
         try {
@@ -133,17 +188,17 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
                     // 겹친 스캔이 먼저 반영했거나(STALE) 시계가 어긋났다(FUTURE). 아무것도 쓰지 않았다.
                     return new Stored(result.rejection(), List.of());
                 }
-                var alert = overdue.alert(result).orElse(null);
+                var alert = planAlert.apply(result).orElse(null);
                 if (alert == null) {
                     return Stored.accepted(List.of());
                 }
-                if (fulfillmentOperators == null || fulfillmentOperators.isEmpty()) {
+                if (operators == null || operators.isEmpty()) {
                     // 표시하지 않는다 — alerted_stage 가 null 로 남아 수신자를 읽은 다음 주기에 알린다.
                     log.warn("assistant_finding_alert_deferred type={} reason={} pending={}", type,
-                        fulfillmentOperators == null ? "recipient" : "no_recipient", alert.alerted().size());
+                        operators == null ? "recipient" : "no_recipient", alert.alerted().size());
                     return Stored.accepted(List.of());
                 }
-                var notifications = summaries.fanOut(fulfillmentOperators, alert.kind(), alert.severity(), alert.title(), alert.linkPath(),
+                var notifications = summaries.fanOut(operators, alert.kind(), alert.severity(), alert.title(), alert.linkPath(),
                     alert.sourceType());
                 states.markAlerted(type, alert.alerted());
                 return Stored.accepted(notifications);
@@ -187,9 +242,9 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         }
     }
 
-    private void recordSourceFailure(AssistantFindingType type, Instant observedAt) {
+    private void recordSourceFailure(AssistantFindingType type, Instant observedAt, String reason) {
         try {
-            write.executeWithoutResult(status -> states.recordSourceFailure(type, observedAt, OverdueFulfillmentFindingProcessor.SOURCE_UNAVAILABLE));
+            write.executeWithoutResult(status -> states.recordSourceFailure(type, observedAt, reason));
         } catch (PessimisticLockingFailureException busy) {
             log.info("assistant_finding_scan_skipped type={} reason=scan_busy", type);
         } catch (RuntimeException ignored) {

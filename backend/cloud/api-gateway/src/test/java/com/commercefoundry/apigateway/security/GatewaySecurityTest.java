@@ -76,6 +76,7 @@ class GatewaySecurityTest {
     private static final String ADMIN_JOBS_PATH = "/api/v1/admin/jobs/1";
     private static final String ADMIN_ASSISTANT_QUESTION_PATH = "/api/v1/admin/assistant/questions/1";
     private static final String ADMIN_ASSISTANT_QUESTIONS_PATH = "/api/v1/admin/assistant/questions";
+    private static final String ADMIN_ASSISTANT_FINDINGS_PATH = "/api/v1/admin/assistant/findings";
     private static final String ADMIN_NOTIFICATIONS_PATH = "/api/v1/admin/notifications/1";
     private static final String SUPPORT_PATH = "/api/v1/support/conversations";
     private static final String ADMIN_SUPPORT_PATH = "/api/v1/admin/support/conversations/1";
@@ -334,6 +335,18 @@ class GatewaySecurityTest {
         get(ADMIN_ASSISTANT_QUESTION_PATH, token(MemberRole.MANAGER)).expectStatus().isOk();
 
         assertThat(UPSTREAM_REQUESTS).singleElement().satisfies(request -> assertThat(request.path()).isEqualTo(ADMIN_ASSISTANT_QUESTION_PATH));
+    }
+
+    @Test
+    @DisplayName("운영 비서 탐지 결과 목록(GET, #224 P3-1)은 무토큰 401(001) · CUSTOMER 403(005)이고, STAFF 는 질의가 붙어도 경로를 그대로 operations-service 에 넘긴다")
+    void assistantFindingListUsesTheAdminGateAndPreservesTheRequest() {
+        String query = ADMIN_ASSISTANT_FINDINGS_PATH + "?status=OPEN&type=UNRESOLVED_RETURN&page=0&size=20";
+        assertRejected(webTestClient.get().uri(query).exchange(), SecurityErrorCode.UNAUTHORIZED, "Bearer");
+        assertRejected(get(query, token(MemberRole.CUSTOMER)), SecurityErrorCode.FORBIDDEN, null);
+
+        get(query, token(MemberRole.STAFF)).expectStatus().isOk();
+
+        assertThat(UPSTREAM_REQUESTS).singleElement().satisfies(request -> assertThat(request.path()).isEqualTo(ADMIN_ASSISTANT_FINDINGS_PATH));
     }
 
     @Test
