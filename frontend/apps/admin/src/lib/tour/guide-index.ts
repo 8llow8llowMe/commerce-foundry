@@ -99,6 +99,14 @@ const SCREEN_GUIDES: Readonly<Partial<Record<string, ScreenGuide>>> = {
   '/store/navigation': { keywords: ['스토어 메뉴', '헤더', '메뉴 게시'] },
   '/store/legal-documents': { keywords: ['약관', '개인정보 처리방침'] },
   '/jobs': { keywords: ['알림', '작업 결과', '실패 작업'] },
+  '/assistant/findings': {
+    keywords: ['운영 비서', '탐지', '출고 지연', '미처리 반품'],
+    summary: 'AI 운영 비서가 찾은 확인이 필요한 업무를 상태와 종류로 골라 봅니다.',
+    actions: [
+      '상태와 종류를 고른 뒤 검색을 누릅니다.',
+      '원천 열기로 해당 업무 화면에 가서 처리합니다.',
+    ],
+  },
 };
 
 const PAGE_EDITOR_GUIDE: Omit<ScreenGuide, 'keywords'> = {

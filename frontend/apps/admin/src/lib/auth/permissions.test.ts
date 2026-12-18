@@ -136,6 +136,35 @@ describe('canAccessPath', () => {
     expect(canAccessPath(manager, '/account')).toBe(true);
   });
 
+  it.each(['ADMIN', 'OWNER', 'MANAGER', 'STAFF'] as const)(
+    '탐지 결과는 출고 · 주문 · 정산 조회 중 하나면 들어간다 (%s)',
+    (role) => {
+      const nav = [
+        { title: 'AI 운영 비서', items: [{ label: '탐지 결과', href: '/assistant/findings' }] },
+      ];
+      expect(canAccessPath(permissionsOf(role), '/assistant/findings', role)).toBe(true);
+      expect(visibleNav(nav, permissionsOf(role), role)).toEqual(nav);
+    },
+  );
+
+  it('탐지 결과의 any-of 는 세 권한 중 하나만 있어도 맞고 셋 다 없으면 막는다', () => {
+    expect(requiredPermissionOf('/assistant/findings')).toEqual([
+      'FULFILLMENT_READ',
+      'ORDER_READ',
+      'SETTLEMENT_READ',
+    ]);
+    for (const permission of ['FULFILLMENT_READ', 'ORDER_READ', 'SETTLEMENT_READ'] as const) {
+      expect(canAccessPath([permission], '/assistant/findings')).toBe(true);
+    }
+    expect(canAccessPath(['CATALOG_READ', 'REPORT_READ', 'CS_READ'], '/assistant/findings')).toBe(
+      false,
+    );
+    expect(canAccessPath([], '/assistant/findings')).toBe(false);
+    // 질문 결과는 여전히 REPORT_READ 하나다 — STAFF 는 탐지 결과만 들어간다
+    expect(canAccessPath(permissionsOf('STAFF'), '/assistant/questions/1', 'STAFF')).toBe(false);
+    expect(requiredPermissionOf('/assistant/findings-other')).toBeNull();
+  });
+
   it('권한을 모르면 막지 않는다', () => {
     expect(canAccessPath(null, '/admins')).toBe(true);
   });

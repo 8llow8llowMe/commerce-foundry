@@ -137,6 +137,28 @@ describe('HomeTaskCards', () => {
     ).not.toContain('기준 건수');
   });
 
+  it('확인할 탐지 결과는 건 단위 건수와 탐지 결과 목록 링크를 보이고, 권한이 없으면 링크를 숨긴다', () => {
+    const findings: HomeTask = {
+      id: 'findings',
+      title: '확인할 탐지 결과',
+      description: 'AI 운영 비서가 찾은 출고 지연 주문 · 미처리 반품 등 확인이 필요한 업무입니다.',
+      unit: '건',
+      href: '/assistant/findings',
+      state: { kind: 'ready', count: 12 },
+    };
+    const html = renderToStaticMarkup(<HomeTaskCards tasks={[findings]} />);
+    expect(html).toContain('확인할 탐지 결과');
+    expect(html).toContain('12건');
+    expect(html).toContain('href="/assistant/findings"');
+    expect(html).toContain('aria-label="확인할 탐지 결과 목록 보기"');
+
+    const denied = renderToStaticMarkup(
+      <HomeTaskCards tasks={[{ ...findings, href: null, state: { kind: 'forbidden' } }]} />,
+    );
+    expect(denied).toContain('조회 권한이 없습니다.');
+    expect(denied).not.toContain('href="/assistant/findings"');
+  });
+
   it('카드마다 확인해야 하는 이유를 한 줄로 보여 준다', () => {
     const html = renderToStaticMarkup(<HomeTaskCards tasks={[paid, preparing, handoff]} />);
     expect(html).toContain('제작 또는 상품 준비를 시작해야 하는 주문입니다.');
