@@ -42,13 +42,15 @@ class AssistantFindingScanLockAdapterTest {
     private final SimpleLock lock = mock(SimpleLock.class);
     private final AtomicInteger runs = new AtomicInteger();
     private final AssistantFindingScanLockAdapter adapter = new AssistantFindingScanLockAdapter(locks, Clock.fixed(NOW, ZoneOffset.UTC),
-        new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, Duration.ofMinutes(7)), null, null));
+        new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, Duration.ofMinutes(7)), null, null, null));
 
     @Test
     void eachTypeHasItsOwnLockNameAndTheOverdueNameIsUnchanged() {
         assertThat(AssistantFindingScanLockAdapter.lockName(AssistantFindingType.OVERDUE_FULFILLMENT)).isEqualTo("operations-assistant-finding-scan");
         assertThat(AssistantFindingScanLockAdapter.lockName(AssistantFindingType.UNRESOLVED_RETURN))
             .isEqualTo("operations-assistant-finding-scan-unresolved-return");
+        assertThat(AssistantFindingScanLockAdapter.lockName(AssistantFindingType.PAYMENT_UNKNOWN_STUCK))
+            .isEqualTo("operations-assistant-finding-scan-payment-unknown-stuck");
         var names = Arrays.stream(AssistantFindingType.values()).map(AssistantFindingScanLockAdapter::lockName).toList();
         // shedlock.name 은 varchar(64) 다.
         assertThat(names).doesNotHaveDuplicates().allSatisfy(name -> assertThat(name.length()).isLessThanOrEqualTo(64));

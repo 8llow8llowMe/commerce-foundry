@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service.processor;
 
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.UNRESOLVED_RETURN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -41,14 +42,20 @@ class AssistantFindingQueryProcessorTest {
 
     private final RecordingPort port = new RecordingPort();
 
-    private static AssistantFindingProperties properties(boolean scan, boolean overdue, boolean unresolvedReturn) {
+    private static AssistantFindingProperties properties(boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown) {
         return new AssistantFindingProperties(new AssistantFindingProperties.Scan(scan, null, null, null),
             new AssistantFindingProperties.OverdueFulfillment(overdue, null, null, null, null, null),
-            new AssistantFindingProperties.UnresolvedReturn(unresolvedReturn, null, null, null, null, null, null));
+            new AssistantFindingProperties.UnresolvedReturn(unresolvedReturn, null, null, null, null, null, null),
+            new AssistantFindingProperties.PaymentUnknownStuck(paymentUnknown, null, null));
     }
 
+    /** 결제 결과 미확정 탐지는 꺼 둔다 — 그 종류의 경우는 4인자 판을 쓴다. */
     private AssistantFindingQueryProcessor processor(boolean scan, boolean overdue, boolean unresolvedReturn) {
-        return new AssistantFindingQueryProcessor(port, new AssistantFindingTypePolicy(properties(scan, overdue, unresolvedReturn)));
+        return processor(scan, overdue, unresolvedReturn, false);
+    }
+
+    private AssistantFindingQueryProcessor processor(boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown) {
+        return new AssistantFindingQueryProcessor(port, new AssistantFindingTypePolicy(properties(scan, overdue, unresolvedReturn, paymentUnknown)));
     }
 
     private static AssistantFindingSearchCommand command(String type) {
@@ -78,6 +85,27 @@ class AssistantFindingQueryProcessorTest {
         processor.search(command(null), Set.of(AdminPermission.ORDER_READ));
 
         assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.of(OVERDUE_FULFILLMENT), EnumSet.of(UNRESOLVED_RETURN));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER"})
+    @DisplayName("결제 결과 미확정은 SETTLEMENT_READ(ADMIN · OWNER)만 보고, 켜져 있으면 세 종류를 한 질의로 읽는다")
+    void settlementReadersAlsoSeeStuckPayments(MemberRole role) {
+        processor(true, true, true, true).search(command(null), AdminPermission.grantedTo(role));
+        processor(true, true, true, true).search(command(null), Set.of(AdminPermission.SETTLEMENT_READ));
+
+        assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.allOf(AssistantFindingType.class), EnumSet.of(PAYMENT_UNKNOWN_STUCK));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MemberRole.class, names = {"MANAGER", "STAFF"})
+    @DisplayName("SETTLEMENT_READ 가 없는 MANAGER · STAFF 는 결제 결과 미확정을 보지 못한다 — 그 종류만 고르면 DB 를 읽지 않는 빈 페이지다")
+    void managersAndStaffDoNotSeeStuckPayments(MemberRole role) {
+        processor(true, true, true, true).search(command(null), AdminPermission.grantedTo(role));
+        var onlyPayments = processor(true, true, true, true).search(command("PAYMENT_UNKNOWN_STUCK"), AdminPermission.grantedTo(role));
+
+        assertThat(port.calls).singleElement().satisfies(call -> assertThat(call.types()).containsExactlyInAnyOrder(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN));
+        assertThat(onlyPayments.getContent()).isEmpty();
     }
 
     @Test
@@ -113,7 +141,7 @@ class AssistantFindingQueryProcessorTest {
         var outside = processor(false, false, false).search(new AssistantFindingSearchCommand(status, "OVERDUE_FULFILLMENT", 0, 20),
             Set.of(AdminPermission.ORDER_READ));
 
-        assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.of(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN), EnumSet.of(OVERDUE_FULFILLMENT));
+        assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.allOf(AssistantFindingType.class), EnumSet.of(OVERDUE_FULFILLMENT));
         assertThat(outside.getContent()).isEmpty();
     }
 
@@ -156,7 +184,7 @@ class AssistantFindingQueryProcessorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"PAYMENT_UNKNOWN_STUCK", "OVERDUE", "UNKNOWN"})
+    @ValueSource(strings = {"LOW_STOCK", "OVERDUE", "UNKNOWN"})
     @DisplayName("모르는 종류는 403 · 400 이 아니라 빈 페이지다")
     void unknownTypeIsAnEmptyPage(String type) {
         var page = processor(true, true, true).search(command(type), AdminPermission.grantedTo(MemberRole.ADMIN));
@@ -188,14 +216,17 @@ class AssistantFindingQueryProcessorTest {
     void mapsFindingsToSummaryInfoWithTheSourceLink() {
         port.result = List.of(
             finding(902L, OVERDUE_FULFILLMENT, 7001L, AssistantFinding.Severity.WARNING),
-            finding(901L, UNRESOLVED_RETURN, 8001L, AssistantFinding.Severity.CRITICAL).resolve(NOW.plusSeconds(60)));
+            finding(901L, UNRESOLVED_RETURN, 8001L, AssistantFinding.Severity.CRITICAL).resolve(NOW.plusSeconds(60)),
+            finding(900L, PAYMENT_UNKNOWN_STUCK, 9001L, AssistantFinding.Severity.CRITICAL));
         port.total = 42;
 
-        Page<AssistantFindingSummaryInfo> page = processor(true, true, true).search(command(null), AdminPermission.grantedTo(MemberRole.OWNER));
+        Page<AssistantFindingSummaryInfo> page = processor(true, true, true, true).search(command(null), AdminPermission.grantedTo(MemberRole.OWNER));
 
         assertThat(page.getTotalElements()).isEqualTo(42);
+        // 결제 결과 미확정은 결제 상세 화면이 없어 결제 목록으로 고정 — 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
         assertThat(page.getContent()).extracting(AssistantFindingSummaryInfo::findingId, AssistantFindingSummaryInfo::linkPath)
-            .containsExactly(tuple(902L, "/admin/orders/7001"), tuple(901L, "/admin/claims/8001"));
+            .containsExactly(tuple(902L, "/admin/orders/7001"), tuple(901L, "/admin/claims/8001"), tuple(900L, "/admin/payments"));
+        assertThat(page.getContent().get(2).sourceId()).isEqualTo(9001L);
         assertThat(page.getContent().get(1)).satisfies(info -> {
             assertThat(info.type()).isEqualTo(UNRESOLVED_RETURN);
             assertThat(info.status()).isEqualTo(AssistantFinding.Status.RESOLVED);
