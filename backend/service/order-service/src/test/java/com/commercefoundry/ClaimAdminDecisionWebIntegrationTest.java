@@ -987,7 +987,7 @@ class ClaimAdminDecisionWebIntegrationTest {
             Arguments.of(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.PG_VERIFIABLE, "PG_CHECK_SUPPORTED", false), 409, "ORDER_079",
                 "일반 '결제 후 취소 거절'"),
             Arguments.of(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.PAYMENT_RECORD_ANOMALY, "LOCAL_LEDGER_MISMATCH", true), 409,
-                "ORDER_079", "이미 '환불 없음'으로 봉인되어"),
+                "ORDER_079", "환불 재요청을 막는 기록"),
             Arguments.of(PaymentManualNoRefundQueryResult.unavailable("TRANSPORT_FAILURE"), 503, "ORDER_080", "같은 내용으로"));
     }
 
