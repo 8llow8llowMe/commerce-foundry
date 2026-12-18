@@ -223,9 +223,9 @@ class AssistantFindingQueryProcessorTest {
         Page<AssistantFindingSummaryInfo> page = processor(true, true, true, true).search(command(null), AdminPermission.grantedTo(MemberRole.OWNER));
 
         assertThat(page.getTotalElements()).isEqualTo(42);
-        // 결제 결과 미확정은 결제 상세 화면이 없어 결제 목록으로 고정 — 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
+        // 결제 결과 미확정은 결제 상세 화면이 없어 결제 목록 결과 미확정 필터로 고정 — 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
         assertThat(page.getContent()).extracting(AssistantFindingSummaryInfo::findingId, AssistantFindingSummaryInfo::linkPath)
-            .containsExactly(tuple(902L, "/admin/orders/7001"), tuple(901L, "/admin/claims/8001"), tuple(900L, "/admin/payments"));
+            .containsExactly(tuple(902L, "/admin/orders/7001"), tuple(901L, "/admin/claims/8001"), tuple(900L, "/admin/payments?status=UNKNOWN"));
         assertThat(page.getContent().get(2).sourceId()).isEqualTo(9001L);
         assertThat(page.getContent().get(1)).satisfies(info -> {
             assertThat(info.type()).isEqualTo(UNRESOLVED_RETURN);
