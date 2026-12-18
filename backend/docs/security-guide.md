@@ -1027,6 +1027,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/orders/sales-lines` | `SERVICE_operations-service` | 읽기, 승인 주문·라인·확정 환불 원자료 및 재입고 근거 상태. 회원·주소·결제키·관리자 원문 제외, `no-store` (#362 B) |
   | `POST /internal/v1/orders/contribution-cohort-observations/query` | `SERVICE_operations-service` | 읽기, 단일 주문 관측으로 PAID 주문·라인·기록 환불과 결제별 최초 판정 제공. 각각 최대 100건, 고객 정보·결제키 제외, `no-store` (#362) |
   | `GET /internal/v1/claims/unresolved-return-review-candidates` | `SERVICE_operations-service` | 읽기, 최대 31일 접수 범위의 미처리 반품 클레임 · 주문 아이디(문자열) · 상태 · 접수 · 승인 시각 · 시도 횟수 · 다음 시각 최대 50건과 잘림 여부. 고객 정보 · 금액 · 실패 원문 없음, `no-store` (#224) |
+  | `GET /internal/v1/claims/repeated-cancellation-members` | `SERVICE_operations-service` | 읽기, 최대 31일 접수 범위에서 서로 다른 주문을 하한 이상 결제 후 취소 접수한 회원 아이디(문자열) · 취소 주문 수 · 마지막 접수 시각 최대 50명과 잘림 여부. 고객 정보 · 주문 아이디 · 금액 · 사유 원문 없음, `no-store` (#224) |
   | `GET /internal/v1/members/{memberId}/order-observation` | `SERVICE_auth-service` | 읽기, 한 회원의 주문 상태별 · 클레임 유형 · 상태 · 환불 실패 분류별 건수와 관측시각만 반환. 아이디 · 금액 · 고객 정보 · 실패 코드 원문 없음, 판정 없음, `no-store` (#884 BE-2) — 호출 연결은 §9-9c (BE-3a) |
   | `GET /internal/v1/orders/picking-snapshots?orderIds=` | `SERVICE_delivery-service` | 읽기, 피킹용 주문 스냅숏(상태 · 국가 코드 · 항목 SKU · 수량 · 제작 여부) 최대 20건. 받는 분 · 연락처 · 주소는 SELECT 하지 않는다 (#363) |
 

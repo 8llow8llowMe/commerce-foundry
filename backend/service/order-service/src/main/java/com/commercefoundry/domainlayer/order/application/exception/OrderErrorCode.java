@@ -283,6 +283,12 @@ public enum OrderErrorCode {
      * payment 근거 DDL 확인 → order 배포 → FE 배포 → 켜기 순서다.
      */
     NO_REFUND_CONFIRMATION_DISABLED("ORDER_081", "'환불 없음' 수동 확정을 지금 사용할 수 없습니다. 시스템 관리자에게 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /** 반복 취소 회원 internal 조회(#224)의 접수 시각 범위 · 취소 주문 수 하한 · 회원 커서 · 반환 상한 오류. 값은 싣지 않는다. */
+    REPEATED_CANCELLATION_MEMBER_QUERY_INVALID("ORDER_082", "반복 취소 회원 조회의 접수 시각 범위, 취소 주문 수 하한, 커서 또는 반환 상한이 올바르지 않습니다.",
+        HttpStatus.BAD_REQUEST),
+    /** 반복 취소 회원 조회 · 트랜잭션 실패 — 조회 불가를 0 명으로 보이지 않게 503 으로 낸다. */
+    REPEATED_CANCELLATION_MEMBER_QUERY_UNAVAILABLE("ORDER_083", "반복 취소 회원을 지금은 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
+        HttpStatus.SERVICE_UNAVAILABLE),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),

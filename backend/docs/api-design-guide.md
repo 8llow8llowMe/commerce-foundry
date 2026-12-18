@@ -362,6 +362,30 @@ DB 조회·트랜잭션 실패는 503 `ORDER_073`이며 정상 빈 결과는 200
 겹친 클레임은 아이디로 거르며, 잘린 쪽 전체가 한 접수 시각이면 `[t, t + 1µs)` 확인 조회 뒤 `t + 1µs` 부터 잇는다. 상태별 "미처리" 기준(접수 48시간 · 승인 뒤 24시간 · 종결 실패 즉시)과
 수신자(`ORDER_READ` 운영자)는 호출자가 정한다. `orderId` · `attemptCount` · `nextAttemptAt` 은 형식만 검증하고 쓰지 않는다. 실패 · 계약 위반이면 그 스캔은 반품 탐지 결과를 바꾸지 않는다.
 
+### 1-5g. 반복 취소 회원 조회 (order-service, #224)
+
+`GET /internal/v1/claims/repeated-cancellation-members?fromInclusive=&cutoffExclusive=&minOrders=&afterMemberId=&limit=`은 읽기 전용이며
+`SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`). `afterMemberId`(기본 0)를 뺀 네 인자는 필수다.
+범위는 취소 클레임 **접수 시각**(`claim.created_at`)이며 §1-5d와 같은 규칙을 따른다 — ISO-8601, 1970-01-01T00:00:00Z 이후의 마이크로초 정밀도,
+시작 포함·컷오프 제외, 최대 31일, 컷오프는 서버 현재 시각 이하. `minOrders`는 2~100, `afterMemberId`는 0 이상, `limit`는 1~50이다.
+
+성공은 공통 봉투의 `{members: [{memberId(문자열), canceledOrderCount, lastRequestedAt}], truncated}`다.
+원천은 `RepeatedCancellationMemberUseCase`이며(`order-flow-guide.md` "반복 취소 회원 원천"), 범위 안 `CANCELLATION` 클레임을 주문의 회원(`orders.member_id`)으로 묶어
+**서로 다른 주문 수**가 `minOrders` 이상인 회원만 회원 아이디 오름차순으로 반환한다. 한 주문의 부분 취소 클레임이 여럿이어도 주문 하나로 센다.
+
+- 결제 후 취소만 센다. 결제 전 취소(`PENDING_PAYMENT` → `CANCELED`)는 클레임을 만들지 않으므로 들어가지 않고, 반품(`RETURN`)도 세지 않는다.
+- 클레임 상태는 거르지 않는다 — 거절(`REJECTED`) · 진행 중 · 종결 실패도 접수 한 번으로 센다. `canceledOrderCount`는 "취소 완료 주문 수"가 아니라 "취소를 접수한 주문 수"다.
+- `lastRequestedAt`은 그 회원의 범위 안 취소 클레임 접수 시각의 최댓값이다. `truncated`는 반환 상한 초과 여부다.
+- keyset 페이지다. 호출자는 `truncated=false`까지 직전 쪽 마지막 `memberId`를 `afterMemberId`로 넘겨 이어 읽는다. 쪽마다 별도 읽기 트랜잭션이라 쪽 사이 스냅숏은 묶지 않는다.
+- 고객 이름 · 연락처, 주문 · 클레임 아이디, 금액, 취소 사유 원문은 싣지 않는다. 몇 번부터 "반복"인지, 누구에게 알릴지는 호출자가 정한다(이 API는 판정하지 않는다).
+
+바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_082`를 구분한다.
+DB 조회·트랜잭션 실패는 503 `ORDER_083`이며(읽기 트랜잭션 5초) 정상 빈 결과는 200의 `members: []`다. 오류 응답 · 로그에는 입력값 · 원인 메시지 · 회원 아이디를 싣지 않는다.
+
+한계: `claim.created_at` 인덱스가 없어 접수 시각 조건은 `type` 선두 인덱스(`idx_claim_type_next_attempt_at_id`) 또는 순차 읽기 뒤에 걸러지고,
+비용은 창 크기가 아니라 전체 취소 클레임 수에 비례한다. 회원 조인은 `orders` 기본 키로 한다. 호출을 연결하기 전에 대표 규모 PostgreSQL 실행 계획으로 확인하고,
+필요하면 인덱스는 운영 DDL(`coding-conventions.md` §9-8)로 따로 더한다. operations 쪽 Feign · 기준 · 알림 연결은 후속이다.
+
 ## 2. 응답 구조
 
 - 공통 래퍼 `Response<T>` 를 쓰고, Controller 반환은 `ResponseEntity<Response<T>>` 로 통일한다.
