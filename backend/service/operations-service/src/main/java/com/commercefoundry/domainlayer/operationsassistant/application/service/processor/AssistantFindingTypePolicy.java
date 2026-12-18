@@ -72,7 +72,7 @@ public class AssistantFindingTypePolicy {
             case OVERDUE_FULFILLMENT -> "/admin/orders/" + sourceId;
             case UNRESOLVED_RETURN -> "/admin/claims/" + sourceId;
             case PAYMENT_UNKNOWN_STUCK -> "/admin/payments?status=UNKNOWN";
-            case REPEATED_CANCELLATION -> RepeatedCancellationFindingProcessor.LINK_PATH;
+            case REPEATED_CANCELLATION -> "/admin/claims?type=CANCELLATION";
         };
     }
 }

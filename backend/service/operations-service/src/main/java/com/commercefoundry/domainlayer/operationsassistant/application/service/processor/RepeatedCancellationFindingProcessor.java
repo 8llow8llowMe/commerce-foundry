@@ -33,7 +33,7 @@ public class RepeatedCancellationFindingProcessor {
     /** 알림 출처 종류. 수신자마다 새 아이디를 쓰므로 회원 아이디가 알림 행에 남지 않는다. */
     public static final String SOURCE_TYPE = "ASSISTANT_REPEATED_CANCELLATION";
     /** 어드민 취소 클레임 목록(고정 경로, 콘솔 {@code /claims?type=CANCELLATION} — 화면 권한 ORDER_READ). 회원 필터 화면이 없어 회원 아이디를 넣지 않는다. */
-    public static final String LINK_PATH = "/admin/claims?type=CANCELLATION";
+    public static final String LINK_PATH = AssistantFindingTypePolicy.linkPath(AssistantFindingType.REPEATED_CANCELLATION, 0L);
     /** 원천(order)을 읽지 못한 스캔의 사유 코드. 원격 본문 · 예외 원문을 사유로 남기지 않는다. */
     public static final String SOURCE_UNAVAILABLE = "SOURCE_UNAVAILABLE";
     /** 창 끝을 관측 시각보다 앞당기는 양. 원천은 컷오프가 원천 서버의 현재 시각을 넘으면 400 으로 거절하므로 인스턴스 간 시계 차를 흡수한다. */
