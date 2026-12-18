@@ -58,6 +58,7 @@ class AssistantFindingSourceWalkTest {
         assertThat(observation.complete()).isTrue();
         assertThat(observation.windowStart()).isEqualTo(START);
         assertThat(observation.windowEnd()).isEqualTo(END);
+        assertThat(observation.coveredUntil()).as("완전 관측은 창 전체에서 해소를 판정한다").isEqualTo(END);
         assertThat(observation.items()).extracting(AssistantFindingObservation.Item::sourceId).containsExactly(7L, 8L);
     }
 
@@ -125,6 +126,8 @@ class AssistantFindingSourceWalkTest {
         assertThat(observation.complete()).isFalse();
         assertThat(observation.incompleteReason()).isEqualTo(AssistantFindingSourceWalk.NO_PROGRESS);
         assertThat(observation.items()).extracting(AssistantFindingObservation.Item::sourceId).containsExactly(1L, 2L);
+        // 8시간 전 묶음은 다 읽지 못했다 — 그 시각 자체는 해소 판정 구간에서 뺀다.
+        assertThat(observation.coveredUntil()).isEqualTo(row(1L, 8).occurredAt());
     }
 
     @Test
@@ -138,6 +141,72 @@ class AssistantFindingSourceWalkTest {
         var observation = walk.observation();
         assertThat(observation.incompleteReason()).isEqualTo(AssistantFindingSourceWalk.MAX_PAGES);
         assertThat(observation.items()).extracting(AssistantFindingObservation.Item::sourceId).containsExactly(1L, 2L, 3L);
+        // [1,2] → 8시간 전부터 [2,3] 에서 멈춤. 다음 시작(7시간 전)에 걸린 묶음은 쪽 경계에서 잘렸을 수 있어 그 시각은 빼고 그 앞까지가 완전 관측이다.
+        assertThat(observation.coveredUntil()).isEqualTo(row(3L, 7).occurredAt()).isEqualTo(walk.nextFrom());
+        assertThat(observation.items()).filteredOn(item -> item.occurredAt().isBefore(observation.coveredUntil()))
+            .extracting(AssistantFindingObservation.Item::sourceId).containsExactly(1L, 2L);
+    }
+
+    @Test
+    void aPageLimitHitRightAfterOpeningAProbeCoversOnlyTheTimeBeforeTheGroup() {
+        var source = new Source(row(9L, 10), row(1L, 8), row(2L, 8), row(3L, 7));
+        var walk = walk(2, 2);
+
+        source.walk(walk);
+
+        // [9,1] → 8시간 전부터 [1,2](한 시각, 잘림) → 확인 조회를 열자마자 쪽 수 상한. 8시간 전 묶음은 아직 다 읽지 않았다.
+        var observation = walk.observation();
+        assertThat(observation.incompleteReason()).isEqualTo(AssistantFindingSourceWalk.MAX_PAGES);
+        assertThat(observation.coveredUntil()).isEqualTo(row(1L, 8).occurredAt());
+    }
+
+    @Test
+    void aPageLimitHitRightAfterAFinishedProbeCoversTheWholeProbedTime() {
+        var source = new Source(row(1L, 8), row(2L, 8), row(3L, 7));
+        var walk = walk(2, 2);
+
+        source.walk(walk);
+
+        // [1,2](한 시각, 잘림) → 확인 조회 [8h, 8h + 1µs) 가 잘리지 않아 8시간 전 묶음은 다 읽었다 → 그 바로 다음 시각까지가 완전 관측이다.
+        var observation = walk.observation();
+        assertThat(observation.incompleteReason()).isEqualTo(AssistantFindingSourceWalk.MAX_PAGES);
+        assertThat(observation.coveredUntil()).isEqualTo(row(1L, 8).occurredAt().plus(1, ChronoUnit.MICROS));
+    }
+
+    @Test
+    void aTruncatedPageWithNothingNewStopsWithoutProgressAndKeepsTheEarlierCoverage() {
+        var walk = walk(2, 10);
+        assertThat(walk.accept(List.of(row(1L, 9), row(2L, 8)), row(2L, 8).occurredAt(), true)).isTrue();
+
+        // 쪽 사이에 원천이 바뀌어(주문 1의 승인 시각이 뒤로 옮겨짐) 잘린 쪽에 새 주문이 하나도 없다 — 커서를 옮기지 않고 멈춘다.
+        var moved = new AssistantFindingObservation.Item(1L, row(1L, 7).occurredAt(), 1, Severity.WARNING);
+        assertThat(walk.accept(List.of(row(2L, 8), moved), moved.occurredAt(), true)).isFalse();
+
+        var observation = walk.observation();
+        assertThat(observation.incompleteReason()).isEqualTo(AssistantFindingSourceWalk.NO_PROGRESS);
+        assertThat(observation.coveredUntil()).isEqualTo(row(2L, 8).occurredAt());
+        assertThat(observation.items()).extracting(AssistantFindingObservation.Item::occurredAt).containsExactly(row(1L, 9).occurredAt(), row(2L, 8).occurredAt());
+    }
+
+    @Test
+    void aProbeThatReachesTheWindowEndFinishesAsComplete() {
+        var last = END.minus(1, ChronoUnit.MICROS);
+        var first = new AssistantFindingObservation.Item(1L, last, 1, Severity.WARNING);
+        var second = new AssistantFindingObservation.Item(2L, last, 1, Severity.WARNING);
+        var walk = walk(2, 10);
+
+        // 창 끝 바로 앞 한 시각의 쪽이 잘렸다(세 번째 주문이 있었다) → 확인 조회 [last, END).
+        assertThat(walk.accept(List.of(first, second), last, true)).isTrue();
+        assertThat(walk.nextFrom()).isEqualTo(last);
+        assertThat(walk.nextCutoff()).isEqualTo(END);
+        // 그 사이 세 번째 주문이 출고돼 확인 조회가 잘리지 않았다 — 다음 시작이 창 끝과 같아져 더 읽을 것 없이 완전 관측으로 끝난다.
+        assertThat(walk.accept(List.of(first, second), last, false)).isFalse();
+
+        assertThat(walk.nextFrom()).isEqualTo(END);
+        var observation = walk.observation();
+        assertThat(observation.complete()).isTrue();
+        assertThat(observation.coveredUntil()).isEqualTo(END);
+        assertThat(walk.pages()).isEqualTo(2);
     }
 
     @Test

@@ -158,6 +158,40 @@ class AssistantFindingStateProcessorTest {
     }
 
     @Test
+    void aTruncatedScanResolvesOnlyInsideTheRangeItReadToTheEnd() {
+        processor.record(scan(true, item(7L, approvedHoursAgo(T0, 60)), item(8L, approvedHoursAgo(T0, 55)), item(9L, approvedHoursAgo(T0, 50))));
+        clock.now = clock.now.plus(Duration.ofMinutes(10));
+        var end = clock.now.minus(THRESHOLD);
+        // 잘린 순회가 55시간 전 직전까지만 끝까지 읽었다(55시간 전 묶음은 쪽 경계에서 잘렸을 수 있다). 7 · 8 · 9 모두 이번에 보이지 않았다.
+        var coveredUntil = approvedHoursAgo(T0, 55);
+
+        var truncated = processor.record(AssistantFindingObservation.incomplete(OVERDUE_FULFILLMENT, clock.now, end.minus(LOOKBACK), end, coveredUntil,
+            List.of(), "MAX_PAGES"));
+
+        assertThat(truncated.resolved()).isEqualTo(1);
+        assertThat(bySource(7L).status()).as("구간 안 — 끝까지 읽었는데 없다").isEqualTo(Status.RESOLVED);
+        assertThat(bySource(7L).resolvedAt()).isEqualTo(clock.now);
+        assertThat(bySource(8L).status()).as("구간 끝 시각 자체는 판정하지 않는다").isEqualTo(Status.OPEN);
+        assertThat(bySource(9L).status()).as("구간 밖").isEqualTo(Status.OPEN);
+        assertThat(truncated.openCount()).isEqualTo(2);
+        assertThat(truncated.scan().incompleteReason()).isEqualTo("MAX_PAGES");
+        assertThat(truncated.scan().lastCompleteScanAt()).isEqualTo(T0);
+    }
+
+    @Test
+    void aCoveredRangeOutsideTheWindowOrShortOfTheEndOnACompleteScanIsRejected() {
+        var end = T0.minus(THRESHOLD);
+        var start = end.minus(LOOKBACK);
+        assertThatThrownBy(() -> AssistantFindingObservation.incomplete(OVERDUE_FULFILLMENT, T0, start, end, start.minusNanos(1_000), List.of(), "MAX_PAGES"))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> AssistantFindingObservation.incomplete(OVERDUE_FULFILLMENT, T0, start, end, end.plusNanos(1_000), List.of(), "MAX_PAGES"))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new AssistantFindingObservation(OVERDUE_FULFILLMENT, T0, start, end, start, List.of(), null))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThat(AssistantFindingObservation.incomplete(OVERDUE_FULFILLMENT, T0, start, end, List.of(), "MAX_PAGES").coveredUntil()).isEqualTo(start);
+    }
+
+    @Test
     void findingThatLeftTheWindowExpiresEvenOnATruncatedScan() {
         var approved = approvedHoursAgo(T0, 49);
         processor.record(scan(true, item(7L, approved)));

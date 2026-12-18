@@ -129,7 +129,8 @@ resilience4j:
       # 타임아웃은 default(연결 2초 · 읽기 3초). 열려 있으면 그 주기의 재알림만 건너뛰고(reason=observation) 다음 주기에 다시 읽는다
       support-service:
         base-config: default
-      # 출고 지연 후보 (GET /internal/v1/orders/overdue-fulfillment-candidates) — 운영 비서 미출고 탐지(#224 P1-3)가 10분마다 최대 10쪽 부른다.
+      # 출고 지연 후보 (GET /internal/v1/orders/overdue-fulfillment-candidates) — 운영 비서 미출고 탐지(#224 P1-3)가 인스턴스마다 10분 간격으로 최대 10쪽 부른다
+      # (ShedLock lockAtLeast 0 · fixedDelay 는 인스턴스별이라 인스턴스가 N개면 10분 동안 최대 N번 스캔한다).
       # 열려 있으면 그 스캔은 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다
       fulfillment-evidence-order:
         base-config: default

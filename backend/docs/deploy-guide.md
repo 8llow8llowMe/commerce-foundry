@@ -982,13 +982,21 @@ P1-3 이 쓰는 auth `GET /internal/v1/operator-notification-recipients` 는 aut
 순서: ① auth 운영자 권한별 수신자 API(`GET /internal/v1/operator-notification-recipients`, #1762)를 모든 auth 인스턴스에 배포 →
 ② 위 절의 P1-2 운영 DDL(`assistant_finding` · `assistant_finding_scan`) 적용 → ③ 새 operations 를 모든 인스턴스에 배포(게이트 OFF 그대로) →
 ④ **운영자가** operations 프로세스에 두 값을 `true` 로 주입하고 재기동 → ⑤ 첫 주기(기동 2분 뒤) 로그 `assistant_finding_scan_recorded type=OVERDUE_FULFILLMENT` 와
-스캔 행(`operations.assistant_finding_scan`)의 `last_scan_at` · `incomplete_reason` 을 확인한다. 켜는 것은 운영자가 한다 — 이 PR 은 값을 바꾸지 않는다.
+스캔 행(`operations.assistant_finding_scan`)의 `last_scan_at` · `incomplete_reason` 을 확인한다. 인스턴스가 여럿이면 주기는 인스턴스마다 돌아 같은 10분에
+다른 인스턴스의 로그가 `assistant_finding_scan_skipped reason=lock_busy` · `reason=scan_busy` · `reason=stale`(먼저 반영한 스캔보다 늦은 관측 — 아무것도 쓰지 않음)로
+남을 수 있다 — 한 인스턴스라도 `recorded` 가 찍히면 정상이다. `assistant_finding_scan_failed reason=unexpected` · `reason=lock` 은 원인 확인이 필요하다.
+켜는 것은 운영자가 한다 — 이 PR 은 값을 바꾸지 않는다.
 order 원천(`GET /internal/v1/orders/overdue-fulfillment-candidates`)은 이미 배포돼 있어야 한다(operations 서비스 토큰 허용).
 
 ①이 빠지면 수신자 조회가 실패해 탐지 결과만 쌓이고 알림은 미뤄진다(`assistant_finding_recipient_failed`) — auth 배포 뒤 다음 주기에 한 번에 알린다.
 ②가 빠지면 저장 트랜잭션이 실패해(`assistant_finding_scan_failed reason=storage`) 아무것도 남지 않는다. 락은 기존 `operations.shedlock` 의 이름 `operations-assistant-finding-scan` 이다.
 나머지 키(`operations.assistant.findings.*` — 2m · 10m · 5m · 48h · 31d · 50 × 10 · 재알림 0s)는 application.yml 기본값을 쓰고 범위는
 [operations-assistant.md](operations-assistant.md) "업무 할 일 탐지 실행" 표를 따른다. 롤백은 게이트 OFF(스케줄러 빈이 사라진다)이며 탐지 결과 · 알림 행은 남겨도 무해하다.
+**용량 한계** — 창 안 미출고가 한 스캔 용량(쪽 크기 × 쪽 수에서 쪽 경계 겹침을 뺀 수, 기본 약 491건)을 넘으면 그보다 최근 주문은 오래된 주문이 출고 · 만료될 때까지
+탐지되지 않는다. 신호는 매 스캔 경고 로그 `assistant_finding_scan_incomplete type=OVERDUE_FULFILLMENT reason=MAX_PAGES` 와 스캔 행 `incomplete_reason=MAX_PAGES` 다.
+완화는 `operations.assistant.findings.overdue-fulfillment.page-size` · `max-pages` 상향이다(전용 환경변수는 없다 — 다른 Spring 설정처럼 주입한다. 곱 ≤ 1,000,
+넘으면 기동하지 않는다).
+스캔 간 커서 이어 읽기는 후속 과제다(스캔 행 DDL 변경 필요).
 새 Vault 비밀 · FE 계약 변경은 없다(알림은 기존 `ANOMALY` 종류 · 기존 알림 API 로 보인다).
 
 ### SKU 재주문 설정 테이블 (#229 ② R1)

@@ -29,6 +29,9 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.out.
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.AdminPermission;
@@ -47,6 +50,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,6 +59,8 @@ import org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfigur
 import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.jdbc.autoconfigure.JdbcTemplateAutoConfiguration;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
@@ -198,11 +204,15 @@ class AssistantFindingScanH2Test {
     }
 
     @Test
-    void anAuthFailureKeepsTheFindingUnalertedAndTheNextCycleAlerts() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void anAuthFailureKeepsTheFindingUnalertedAndTheNextCycleAlerts(CapturedOutput output) {
         orders.put(ORDER, NOW.minus(Duration.ofHours(49)));
         recipients.failing = true;
 
         scan.scan();
+
+        assertThat(output.getAll()).contains("assistant_finding_recipient_failed type=OVERDUE_FULFILLMENT reason=recipient")
+            .doesNotContain(Long.toString(ORDER)).doesNotContain(NotificationException.class.getSimpleName());
 
         assertThat(onlyFinding().get("status")).isEqualTo("OPEN");
         assertThat(onlyFinding().get("alerted_stage")).isNull();
@@ -237,7 +247,8 @@ class AssistantFindingScanH2Test {
     }
 
     @Test
-    void anOrderSourceFailureChangesNoFindingAndOnlyRecordsTheScanReason() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void anOrderSourceFailureChangesNoFindingAndOnlyRecordsTheScanReason(CapturedOutput output) {
         orders.put(ORDER, NOW.minus(Duration.ofHours(49)));
         scan.scan();
         var before = onlyFinding();
@@ -246,6 +257,9 @@ class AssistantFindingScanH2Test {
         clock.now = NOW.plus(Duration.ofMinutes(10));
 
         scan.scan();
+
+        assertThat(output.getAll()).contains("assistant_finding_scan_failed type=OVERDUE_FULFILLMENT reason=source")
+            .doesNotContain(Long.toString(ORDER)).doesNotContain(FulfillmentEvidenceSourceException.class.getSimpleName());
 
         assertThat(onlyFinding()).isEqualTo(before);
         assertThat(notificationRows()).hasSize(3);
@@ -265,6 +279,92 @@ class AssistantFindingScanH2Test {
         var scanRow = scanRow();
         assertThat(scanRow.get("incomplete_reason")).isNull();
         assertThat(scanRow.get("last_complete_scan_at")).isEqualTo(scanRow.get("last_scan_at"));
+    }
+
+    @Test
+    void aReminderReusesTheEmptyMarkAndWaitsForItsInterval() {
+        orders.put(ORDER, NOW.minus(Duration.ofHours(49)));
+        var reminding = facade(new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, Duration.ofMinutes(30)));
+        reminding.scan();
+        var firstAlertAt = scanRow().get("last_alert_at");
+        assertThat(firstAlertAt).isNotNull();
+        assertThat(notificationRows()).hasSize(3);
+
+        // 간격 안 — 새 대기도 재알림도 없다. 마지막 알림 시각도 그대로다.
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+        reminding.scan();
+        assertThat(notificationRows()).hasSize(3);
+        assertThat(push.batches).hasSize(1);
+        assertThat(scanRow().get("last_alert_at")).isEqualTo(firstAlertAt);
+
+        // 간격이 지났다 — 결과는 건드리지 않고(빈 목록 markAlerted) 남은 건수로 다시 알리고 마지막 알림 시각만 옮긴다.
+        clock.now = NOW.plus(Duration.ofMinutes(40));
+        reminding.scan();
+        var rows = notificationRows();
+        assertThat(rows).hasSize(6);
+        assertThat(rows).filteredOn(row -> ((String) row.get("title")).contains("주문 1건이 아직 남아 있습니다")).hasSize(3);
+        assertThat(push.batches).hasSize(2);
+        assertThat(scanRow().get("last_alert_at")).isNotEqualTo(firstAlertAt);
+        assertThat(((Number) onlyFinding().get("alerted_stage")).intValue()).isEqualTo(1);
+        assertThat(onlyFinding().get("status")).isEqualTo("OPEN");
+    }
+
+    /**
+     * 적체로 잘린 스캔도 끝까지 읽은 앞 구간은 해소를 판정한다. 쪽 2 × 2쪽 — 첫 스캔은 70 · 65 · 60시간 전을 보고 60시간 전에서 멈춘다.
+     * 앞의 두 주문이 출고된 뒤 다음 스캔은 60 · 55 · 50시간 전을 보고 50시간 전에서 멈춘다 — [창 시작, 50시간 전) 은 끝까지 읽었으므로 사라진 두 주문은 해소다.
+     */
+    @Test
+    void aBacklogTruncatedScanStillResolvesShippedOrdersInFrontOfWhereItStopped() {
+        long[] hoursAgo = {70, 65, 60, 55, 50, 49};
+        for (int index = 0; index < hoursAgo.length; index++) {
+            orders.put(ORDER + index, NOW.minus(Duration.ofHours(hoursAgo[index])));
+        }
+        var small = facade(new AssistantFindingProperties.OverdueFulfillment(true, null, null, 2, 2, null));
+        small.scan();
+        assertThat(findingStatuses()).containsExactly(Map.entry(ORDER, "OPEN"), Map.entry(ORDER + 1, "OPEN"), Map.entry(ORDER + 2, "OPEN"));
+        assertThat(scanRow().get("incomplete_reason")).isEqualTo("MAX_PAGES");
+
+        orders.remove(ORDER);
+        orders.remove(ORDER + 1);
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+        small.scan();
+
+        assertThat(findingStatuses()).containsExactly(Map.entry(ORDER, "RESOLVED"), Map.entry(ORDER + 1, "RESOLVED"), Map.entry(ORDER + 2, "OPEN"),
+            Map.entry(ORDER + 3, "OPEN"), Map.entry(ORDER + 4, "OPEN"));
+        assertThat(scanRow().get("incomplete_reason")).as("잘린 사유는 그대로 남는다").isEqualTo("MAX_PAGES");
+        assertThat(scanRow().get("last_complete_scan_at")).isNull();
+    }
+
+    /**
+     * 해소 · 만료 UPDATE 도 저장 트랜잭션 몫이다. 이전 판정 없이 OPEN 1,500건이 쌓인 상태(모두 출고됨)에서 새 미출고 400건 · 수신자 1,000명의
+     * 완전 스캔이 결과 INSERT 400 + 해소 UPDATE 1,500 + 알림 INSERT 1,000 + 알림 표시 UPDATE 400 을 한 트랜잭션에 커밋한다.
+     */
+    @Test
+    void aCompleteScanClosesMoreThanAThousandAccumulatedFindingsInOneTransaction() {
+        var accumulated = LongStream.range(0, 1_500)
+            .mapToObj(index -> new AssistantFindingObservation.Item(ORDER + 10_000 + index, NOW.minus(Duration.ofHours(49)).minusSeconds(index), 1,
+                AssistantFinding.Severity.WARNING))
+            .toList();
+        var end = NOW.minus(Duration.ofHours(48));
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> states.record(
+            AssistantFindingObservation.complete(AssistantFindingType.OVERDUE_FULFILLMENT, NOW, end.minus(Duration.ofDays(31)), end, accumulated)));
+        assertThat(jdbc.queryForObject("select count(*) from operations.assistant_finding where status = 'OPEN'", Long.class)).isEqualTo(1_500L);
+
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+        LongStream.range(0, 400).forEach(index -> orders.put(ORDER + index, NOW.minus(Duration.ofHours(50)).minusSeconds(index)));
+        recipients.reset(LongStream.rangeClosed(1, 1_000).boxed().toList());
+        var started = System.nanoTime();
+
+        scan.scan();
+
+        var elapsed = Duration.ofNanos(System.nanoTime() - started);
+        assertThat(jdbc.queryForObject("select count(*) from operations.assistant_finding where status = 'RESOLVED'", Long.class)).isEqualTo(1_500L);
+        assertThat(jdbc.queryForObject("select count(*) from operations.assistant_finding where status = 'OPEN' and alerted_stage = 1", Long.class))
+            .isEqualTo(400L);
+        assertThat(jdbc.queryForObject("select count(*) from operations.notification", Long.class)).isEqualTo(1_000L);
+        assertThat(scanRow().get("incomplete_reason")).isNull();
+        assertThat(push.batches).singleElement().satisfies(batch -> assertThat(batch).hasSize(1_000));
+        assertThat(elapsed).isLessThan(Duration.ofSeconds(AssistantFindingScanSchedulerFacade.WRITE_TIMEOUT_SECONDS));
     }
 
     /**
@@ -317,7 +417,7 @@ class AssistantFindingScanH2Test {
     @ImportAutoConfiguration({DataSourceAutoConfiguration.class, HibernateJpaAutoConfiguration.class,
         JdbcTemplateAutoConfiguration.class, TransactionAutoConfiguration.class})
     @EnableJpaAuditing
-    // 앱과 같은 클래스 프록시 — FulfillmentEvidenceComparisonProcessor 는 UseCase 를 구현해 JDK 프록시면 Processor 타입으로 주입되지 않는다
+    // 앱과 같은 클래스 프록시(Spring Boot 기본) — Processor 를 구현 타입으로 주입한다
     @EnableTransactionManagement(proxyTargetClass = true)
     @EntityScan(basePackageClasses = {AssistantFindingEntity.class, NotificationEntity.class})
     @Import({AssistantFindingRepositoryAdapter.class, AssistantFindingStateProcessor.class, AssistantFindingScanProcessor.class,
