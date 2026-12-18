@@ -84,4 +84,21 @@ describe('lookCartLines', () => {
     ]);
     expect(result).toEqual({ lines: [], incomplete: [] });
   });
+
+  it('그 통화로 팔지 않는 SKU(가격 null, #20 C3)는 줄이 되지 않고 incomplete 로 남는다', () => {
+    const notSold: ProductSku = {
+      ...sku('1-s', ['s']),
+      additionalPrice: null,
+      salePrice: null,
+      soldInCurrency: false,
+    };
+    const product = sized('1', { skus: [notSold, sku('1-m', ['m'])] });
+    expect(lookCartLines([{ product, included: true, selection: { size: 's' } }])).toEqual({
+      lines: [],
+      incomplete: ['상품 1'],
+    });
+    expect(lookCartLines([{ product, included: true, selection: { size: 'm' } }]).lines).toEqual([
+      { productId: '1', skuId: '1-m', quantity: 1 },
+    ]);
+  });
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   displayPrice,
+  hasNotSoldSkus,
+  isSoldInCurrency,
   optionSummary,
   optionValueState,
   resolveSku,
@@ -205,5 +207,135 @@ describe('displayPrice', () => {
       listPrice: krw(159000),
       discountRate: 18,
     });
+  });
+});
+
+// 명시 통화(`?currency=USD`) 응답 — 그 통화로 팔지 않는 SKU 는 가격이 null 이고 soldInCurrency=false 다(#20 C1 · C3)
+const usd = (amount: number) => ({ amount, currency: 'USD' as const });
+const usdSku = (
+  skuId: string,
+  optionValueIds: string[],
+  additional: number,
+  code: SaleStatusCode = 'ON_SALE',
+): ProductSku => ({
+  skuId,
+  optionValueIds,
+  additionalPrice: usd(additional),
+  salePrice: usd(9900 + additional),
+  saleStatus: status(code),
+  soldInCurrency: true,
+});
+const notSold = (
+  skuId: string,
+  optionValueIds: string[],
+  code: SaleStatusCode = 'ON_SALE',
+): ProductSku => ({
+  skuId,
+  optionValueIds,
+  additionalPrice: null,
+  salePrice: null,
+  saleStatus: status(code),
+  soldInCurrency: false,
+});
+
+describe('isSoldInCurrency · hasNotSoldSkus', () => {
+  it('soldInCurrency 가 없는 지금 응답(통화 미지정)은 모두 판다', () => {
+    expect(SKUS.every(isSoldInCurrency)).toBe(true);
+    expect(hasNotSoldSkus(SKUS)).toBe(false);
+  });
+
+  it('soldInCurrency=false 이거나 가격이 null 이면 팔지 않는다', () => {
+    expect(isSoldInCurrency(usdSku('a', [], 0))).toBe(true);
+    expect(isSoldInCurrency(notSold('b', []))).toBe(false);
+    expect(isSoldInCurrency({ ...usdSku('c', [], 0), salePrice: null })).toBe(false);
+    expect(isSoldInCurrency({ ...usdSku('d', [], 0), soldInCurrency: false })).toBe(false);
+    expect(hasNotSoldSkus([usdSku('a', [], 0), notSold('b', [])])).toBe(true);
+  });
+
+  it('hasNotSoldSkus 는 notSold 판정과 같이 판매 종료인 미지원 SKU 를 세지 않는다', () => {
+    const skus = [usdSku('a', ['s'], 0), notSold('b', ['l'], 'STOP_SELLING')];
+    expect(hasNotSoldSkus(skus)).toBe(false);
+    expect(optionValueState(skus, {}, 'size', 'l')).toBe('unavailable');
+    expect(hasNotSoldSkus([...skus, notSold('c', ['m'], 'SOLD_OUT')])).toBe(true);
+  });
+});
+
+describe('optionValueState — 그 통화로 팔지 않는 SKU(notSold)', () => {
+  // 아이보리 S · M 은 USD 로 팔고(M 품절), L 은 USD 미지원. 먹색은 S 판매 종료(미지원) · M 미지원(품절)
+  const MIXED: ProductSku[] = [
+    usdSku('ivory-s', ['ivory', 's'], 0),
+    usdSku('ivory-m', ['ivory', 'm'], 0, 'SOLD_OUT'),
+    notSold('ivory-l', ['ivory', 'l']),
+    notSold('ink-s', ['ink', 's'], 'STOP_SELLING'),
+    notSold('ink-m', ['ink', 'm'], 'SOLD_OUT'),
+  ];
+
+  it('파는 SKU 의 판매중 · 품절이 미지원보다 앞선다', () => {
+    expect(optionValueState(MIXED, {}, 'color', 'ivory')).toBe('available');
+    // 사이즈 M: 아이보리 M(USD 품절) · 먹색 M(미지원) → 품절
+    expect(optionValueState(MIXED, {}, 'size', 'm')).toBe('soldOut');
+  });
+
+  it('남은 것이 판매 종료가 아닌 미지원 SKU 면 notSold — 기본 통화에서 품절이어도 같다', () => {
+    expect(optionValueState(MIXED, {}, 'size', 'l')).toBe('notSold');
+    expect(optionValueState(MIXED, {}, 'color', 'ink')).toBe('notSold');
+    expect(optionValueState(MIXED, { color: 'ink' }, 'size', 'm')).toBe('notSold');
+  });
+
+  it('미지원 SKU 가 판매 종료뿐이거나 조합이 없으면 unavailable', () => {
+    expect(optionValueState(MIXED, { color: 'ink' }, 'size', 's')).toBe('unavailable');
+    expect(optionValueState(MIXED, { color: 'ink' }, 'size', 'l')).toBe('unavailable');
+  });
+
+  it('살 수 있는 값 요약 · 선택 풀기도 notSold 를 살 수 없는 값으로 본다', () => {
+    expect(optionSummary(GROUPS, MIXED, {})).toEqual([
+      { groupId: 'color', name: '색상', values: ['아이보리'], selected: false },
+      { groupId: 'size', name: '사이즈', values: ['S'], selected: false },
+    ]);
+    expect(selectOption(MIXED, { size: 'l' }, 'color', 'ivory')).toEqual({ color: 'ivory' });
+  });
+
+  it('색상을 먼저 고른 뒤 그 통화로 팔지 않는 조합의 사이즈를 고르면 색상 선택을 푼다', () => {
+    // 아이보리 L 은 USD 미지원 → 아이보리를 고른 상태에서 L 을 누르면 색상이 풀린다
+    expect(selectOption(MIXED, { color: 'ivory' }, 'size', 'l')).toEqual({ size: 'l' });
+    // 파는 조합이면 그대로 둔다
+    expect(selectOption(MIXED, { color: 'ivory' }, 'size', 's')).toEqual({
+      color: 'ivory',
+      size: 's',
+    });
+  });
+});
+
+describe('displayPrice — 가격이 null 인 SKU', () => {
+  const usdProduct = (skus: ProductSku[]) =>
+    product({ salePrice: usd(9900), listPrice: null, discountRate: null, skus });
+
+  it('범위(from) 판정에서 미지원 SKU 를 빼고 던지지 않는다', () => {
+    const base = usdSku('base', ['s'], 0);
+    expect(displayPrice(usdProduct([base, notSold('l', ['l'])]), null)).toEqual({
+      salePrice: usd(9900),
+      listPrice: null,
+      discountRate: null,
+      from: false,
+    });
+    expect(
+      displayPrice(usdProduct([base, notSold('l', ['l']), usdSku('m', ['m'], 1000)]), null).from,
+    ).toBe(true);
+  });
+
+  it('미지원 SKU 가 정해져도 그 가격 대신 상품 가격을 보이고 다른 통화를 섞지 않는다', () => {
+    const missing = notSold('l', ['l']);
+    expect(displayPrice(usdProduct([usdSku('s', ['s'], 0), missing]), missing)).toEqual({
+      salePrice: usd(9900),
+      listPrice: null,
+      discountRate: null,
+      from: false,
+    });
+  });
+
+  it('상품 가격과 통화가 다른 SKU 가격은 범위 판정에 쓰지 않는다', () => {
+    expect(displayPrice(usdProduct([usdSku('s', ['s'], 0), sku('k', ['m'], 0)]), null).from).toBe(
+      false,
+    );
   });
 });

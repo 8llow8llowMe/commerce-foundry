@@ -1,4 +1,5 @@
 import type { Money } from '@cf/api-client';
+import { isSoldInCurrency } from '@/lib/catalog/option-selection';
 import type { Preorder, ProductDetail, SaleStatus, SaleStatusCode } from '@/lib/catalog/types';
 import type { LocalCartLine } from './local-cart';
 import { lineKey } from './local-cart';
@@ -17,7 +18,7 @@ export type CartLineView = {
   unitPrice: Money | null;
   /** 서버가 계산한 줄 금액 — 비회원 줄은 계산하지 않아 null 이다 */
   lineAmount: Money | null;
-  /** null 이면 상품을 찾을 수 없다 */
+  /** null 이면 상품 · SKU 를 찾을 수 없거나 그 통화로 팔지 않는 SKU 다(담을 수 없음) */
   status: SaleStatus | null;
   /** 상한이 줄어 지금 수량이 상한을 넘는다 */
   quantityExceeded: boolean;
@@ -58,6 +59,8 @@ export function memberLineView(
 /**
  * 비회원 줄 + 그 상품의 현재 상세(없거나 숨겨졌으면 null)로 화면 줄을 만든다.
  * 상태 판정은 BE 장바구니와 같다 — SKU 가 없으면 판매 중지, 상품이 판매중이 아니면 상품 상태, 아니면 SKU 상태.
+ * 상세를 통화 없이 읽어 SKU 가격은 늘 있다. 그래도 가격이 null(그 통화로 팔지 않음, #20 C3)인 SKU 가 오면
+ * 단가 · 상태를 비워 담을 수 없는 줄로 둔다 — 합계에서 빠지고, 다른 통화 값으로 채우지 않는다.
  */
 export function guestLineView(line: LocalCartLine, product: ProductDetail | null): CartLineView {
   const base = {
@@ -98,8 +101,12 @@ export function guestLineView(line: LocalCartLine, product: ProductDetail | null
     name: product.name,
     optionName: sku.optionValueIds.map((id) => valueNames.get(id) ?? '').join(' / '),
     maxQuantity,
-    unitPrice: sku.salePrice,
-    status: product.saleStatus.code === 'ON_SALE' ? sku.saleStatus : product.saleStatus,
+    unitPrice: isSoldInCurrency(sku) ? sku.salePrice : null,
+    status: !isSoldInCurrency(sku)
+      ? null
+      : product.saleStatus.code === 'ON_SALE'
+        ? sku.saleStatus
+        : product.saleStatus,
     quantityExceeded: line.quantity > maxQuantity,
     customOptions: line.customOptions.map((option) => ({
       label: labels.get(option.fieldKey) ?? option.fieldKey,

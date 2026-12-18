@@ -296,3 +296,110 @@ describe('PurchasePanel (영문 스토어)', () => {
     expect(html).not.toMatch(/장바구니|수량|옵션을/);
   });
 });
+
+describe('PurchasePanel 그 통화로 팔지 않는 SKU (#20 C3-1)', () => {
+  const usd = (amount: number) => ({ amount, currency: 'USD' as const });
+  const notSold = (skuId: string, ids: string[], code: SaleStatusCode = 'ON_SALE'): ProductSku => ({
+    skuId,
+    optionValueIds: ids,
+    additionalPrice: null,
+    salePrice: null,
+    saleStatus: status(code),
+    soldInCurrency: false,
+  });
+  const usdSku = (skuId: string, ids: string[], add: number): ProductSku => ({
+    skuId,
+    optionValueIds: ids,
+    additionalPrice: usd(add),
+    salePrice: usd(9900 + add),
+    saleStatus: status('ON_SALE'),
+    soldInCurrency: true,
+  });
+  const usdProduct = (skus: ProductSku[], overrides: Partial<PurchaseProduct> = {}) =>
+    render({ salePrice: usd(9900), listPrice: null, discountRate: null, skus, ...overrides });
+
+  it('모든 SKU 를 파는 명시 통화 응답(soldInCurrency=true)은 필드가 없는 지금 응답과 마크업이 같다', () => {
+    const today = render();
+    const explicit = render({
+      skus: product().skus.map((item) => ({ ...item, soldInCurrency: true })),
+    });
+    expect(explicit).toBe(today);
+    expect(today).not.toContain('이 통화로 판매하지 않음');
+    expect(today).not.toContain('일부 옵션은 선택한 통화로 판매하지 않습니다.');
+  });
+
+  it('미지원 SKU 만 있는 값은 막고 품절과 다른 문구를 붙이며, 옵션 아래(패널 · 시트)에 안내한다', () => {
+    const html = usdProduct([
+      usdSku('s', ['s'], 0),
+      notSold('m', ['m']),
+      notSold('l', ['l'], 'SOLD_OUT'),
+    ]);
+    expect(radio(html, 's')).not.toContain('disabled');
+    expect(radio(html, 'm')).toContain('disabled');
+    expect(radio(html, 'l')).toContain('disabled');
+    expect(html).toContain('M<span class="sr-only"> (이 통화로 판매하지 않음)</span>');
+    expect(html).toContain('L<span class="sr-only"> (이 통화로 판매하지 않음)</span>');
+    expect(html).not.toContain('(품절)');
+    expect(html).toContain('$99.00');
+    expect(html).not.toContain('~');
+    expect(html.match(/일부 옵션은 선택한 통화로 판매하지 않습니다\./g)).toHaveLength(2);
+    expect(sheet(html)).toContain('일부 옵션은 선택한 통화로 판매하지 않습니다.');
+    // 하단 바 요약에는 살 수 있는 값만
+    expect(bar(html)).toContain('<span class="text-muted-fg">사이즈</span> S</span>');
+  });
+
+  it('정해진 SKU 가 미지원이면 던지지 않고 담기를 막으며 추가금 줄을 그리지 않는다', () => {
+    const html = usdProduct([notSold('only', [])], { optionGroups: [] });
+    expect(html).toContain('선택한 옵션은 이 통화로 판매하지 않습니다.');
+    expect(html).not.toContain('판매하지 않음 입니다');
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>장바구니 담기<\/button>/);
+    expect(html).not.toContain('옵션 추가금');
+    expect(html).toContain('$99.00');
+  });
+
+  it('미지원 SKU 가 판매 종료뿐이면 그 값은 선택 불가로 보이고 옵션 아래 안내는 없다', () => {
+    const html = usdProduct([
+      usdSku('s', ['s'], 0),
+      usdSku('m', ['m'], 0),
+      notSold('l', ['l'], 'STOP_SELLING'),
+    ]);
+    expect(radio(html, 'l')).toContain('disabled');
+    expect(html).toContain('L<span class="sr-only"> (선택 불가)</span>');
+    expect(html).not.toContain('이 통화로 판매하지 않음');
+    expect(html).not.toContain('일부 옵션은 선택한 통화로 판매하지 않습니다.');
+  });
+
+  it('상품이 판매중이 아니면 미지원 SKU 가 있어도 옵션 아래 안내를 보이지 않는다', () => {
+    const html = usdProduct([usdSku('s', ['s'], 0), notSold('m', ['m'])], {
+      saleStatus: status('SOLD_OUT', '품절'),
+    });
+    expect(html).not.toContain('일부 옵션은 선택한 통화로 판매하지 않습니다.');
+    expect(html).toContain('품절');
+  });
+
+  it('영문 스토어는 정해진 미지원 SKU 를 전용 문구로 알린다', () => {
+    const html = renderToStaticMarkup(
+      <LocaleProvider locale="en" prefix="/en" dict={en}>
+        <PurchasePanel
+          product={product({
+            salePrice: usd(9900),
+            listPrice: null,
+            discountRate: null,
+            optionGroups: [],
+            skus: [notSold('only', [])],
+          })}
+        />
+      </LocaleProvider>,
+    );
+    expect(html).toContain('The selected option isn’t sold in this currency.');
+  });
+
+  it('파는 SKU 의 추가금은 지금처럼 보인다 — 통화 미지정 · 명시 통화 모두', () => {
+    expect(render({ optionGroups: [], skus: [sku('only', [], 10000)] })).toContain(
+      '옵션 추가금 +10,000원',
+    );
+    const html = usdProduct([usdSku('only', [], 500)], { optionGroups: [] });
+    expect(html).toContain('옵션 추가금 +$5.00');
+    expect(html).toMatch(/<button(?![^>]*disabled="")[^>]*>장바구니 담기<\/button>/);
+  });
+});

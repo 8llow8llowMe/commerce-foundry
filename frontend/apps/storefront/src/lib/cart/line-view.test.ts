@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ProductDetail, SaleStatusCode } from '@/lib/catalog/types';
 import { ko } from '@/lib/i18n/dictionaries/ko';
+import { guestSubtotal } from './guest-subtotal';
 import { guestLineView, memberLineView } from './line-view';
 import type { CartLine } from './types';
 
@@ -99,6 +100,42 @@ describe('guestLineView', () => {
     expect(guestLineView(local, product({ preorder, skus: [] })).preorder).toEqual(preorder);
     expect(guestLineView(local, product()).preorder).toBeNull();
     expect(guestLineView(local, null).preorder).toBeNull();
+  });
+
+  it('SKU 가격이 null(그 통화로 팔지 않음, #20 C3)이면 던지지 않고 단가 · 상태를 비운 담을 수 없는 줄이다', () => {
+    const notSold = {
+      ...product().skus[0]!,
+      additionalPrice: null,
+      salePrice: null,
+      saleStatus: status('ON_SALE'),
+      soldInCurrency: false,
+    };
+    expect(guestLineView(local, product({ skus: [notSold] }))).toMatchObject({
+      name: '저고리',
+      optionName: '아이보리 / L',
+      unitPrice: null,
+      status: null,
+    });
+  });
+
+  it('파는 줄과 그 통화로 팔지 않는 줄이 섞이면 비회원 소계는 파는 줄만 더한다', () => {
+    const [base] = product().skus;
+    const sold = { ...base!, saleStatus: status('ON_SALE') };
+    const notSold = {
+      ...base!,
+      skuId: '1002',
+      additionalPrice: null,
+      salePrice: null,
+      saleStatus: status('ON_SALE'),
+      soldInCurrency: false,
+    };
+    const detail = product({ skus: [sold, notSold] });
+    const lines = [
+      guestLineView({ ...local, quantity: 2 }, detail),
+      guestLineView({ ...local, skuId: '1002', quantity: 1 }, detail),
+    ];
+    expect(lines[1]).toMatchObject({ unitPrice: null, status: null });
+    expect(guestSubtotal(lines)).toEqual(krw(210000));
   });
 
   it('상품이 없거나(404) SKU 가 사라졌으면 판매하지 않는 줄이다', () => {

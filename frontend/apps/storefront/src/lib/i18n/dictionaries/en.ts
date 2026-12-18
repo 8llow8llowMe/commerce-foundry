@@ -393,8 +393,17 @@ export const en: Dictionary = {
       closeSheet: 'Close options',
       /** Mobile bottom bar option summary button (screen reader suffix) */
       chooseOptions: 'Choose options',
+      /** Shown under the options when some SKUs aren't sold in the selected currency (#20 C3) */
+      someOptionsNotSold: 'Some options aren’t sold in the selected currency.',
+      /** Under the add button when the selected option's SKU isn't sold in this currency (#20 C3) */
+      optionNotSold: 'The selected option isn’t sold in this currency.',
     },
-    option: { soldOut: 'sold out', unavailable: 'unavailable' },
+    option: {
+      soldOut: 'sold out',
+      unavailable: 'unavailable',
+      /** Not sold in the explicitly requested currency (#20 C3) */
+      notSold: 'not sold in this currency',
+    },
     restock: {
       title: 'Restock alerts',
       defaultOption: 'Default option',
