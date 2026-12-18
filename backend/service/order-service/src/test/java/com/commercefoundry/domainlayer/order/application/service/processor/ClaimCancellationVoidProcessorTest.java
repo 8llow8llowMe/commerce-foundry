@@ -19,6 +19,7 @@ import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentC
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult.Outcome;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
+import com.commercefoundry.global.properties.ClaimManualNoRefundProperties;
 import com.commercefoundry.shared.commerce.Money;
 import java.time.Instant;
 import java.util.List;
@@ -30,7 +31,8 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 결제 후 취소 거절 전 payment 무환불 판정 (#17 A4) — outcome 네 가지 · 포트 예외의 오류 코드 매핑, 본문이 클레임에 저장된 값인지, 트랜잭션 밖에서만 도는지,
+ * 결제 후 취소 거절 전 payment 무환불 판정 (#17 A4 · #795 D5) — outcome 다섯 가지 · 포트 예외의 오류 코드 매핑(대조 불가는 수동 확정 플래그에 따라 078 · 053),
+ * 본문이 클레임에 저장된 값인지, 트랜잭션 밖에서만 도는지,
  * 판정을 부르는 곳이 이 Processor 하나인지는 {@code OrderServiceArchitectureTest} 가 본다. 아이디 · 금액은 모두 가짜다.
  */
 class ClaimCancellationVoidProcessorTest {
@@ -41,7 +43,7 @@ class ClaimCancellationVoidProcessorTest {
     private static final Money REFUND = krw(30_000);
 
     private final PaymentCancelPort port = mock(PaymentCancelPort.class);
-    private final ClaimCancellationVoidProcessor processor = new ClaimCancellationVoidProcessor(port);
+    private final ClaimCancellationVoidProcessor processor = new ClaimCancellationVoidProcessor(port, new ClaimManualNoRefundProperties(false));
 
     private static Claim rejectedRefund() {
         return new Claim(CLAIM_ID, ORDER_ID, Claim.cancellationRequestKey(ORDER_ID), Claim.Type.CANCELLATION, Claim.Status.REFUND_FAILED, REFUND,
@@ -74,6 +76,41 @@ class ClaimCancellationVoidProcessorTest {
 
         assertThatThrownBy(() -> processor.confirmNoRefund(rejectedRefund())).isInstanceOfSatisfying(OrderException.class,
             failure -> assertThat(failure.getErrorCode()).isEqualTo(expected));
+    }
+
+    @ParameterizedTest(name = "수동 확정 켜짐={0} → {1}")
+    @CsvSource({"true, CANCELLATION_REJECTION_UNVERIFIABLE", "false, CANCELLATION_REJECTION_UNVERIFIED"})
+    @DisplayName("대조 불가(UNVERIFIABLE)는 '환불 없음' 수동 확정이 켜져 있을 때만 409 ORDER_078(수동 확정 안내)이고, 꺼져 있으면 기존 409 ORDER_053 그대로다 (#795 D5)")
+    void unverifiableGuidesToManualConfirmationOnlyWhenEnabled(boolean enabled, OrderErrorCode expected) {
+        ClaimCancellationVoidProcessor gated = new ClaimCancellationVoidProcessor(port, new ClaimManualNoRefundProperties(enabled));
+        when(port.confirmNoRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, REFUND)).thenReturn(new PaymentCancelVoidQueryResult(Outcome.UNVERIFIABLE, "PG_CHECK_UNSUPPORTED"));
+
+        assertThatThrownBy(() -> gated.confirmNoRefund(rejectedRefund())).isInstanceOfSatisfying(OrderException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(expected));
+        verify(port, never()).confirmNoRefundManually(anyLong(), anyLong(), anyLong(), any(), anyLong(), any(), any());
+    }
+
+    @Test
+    @DisplayName("일반 미확정(UNCONFIRMED)은 수동 확정이 켜져 있어도 ORDER_053 이다 — 사유 코드를 보고 가르지 않는다(가르는 것은 어댑터가 옮긴 outcome 뿐이다)")
+    void plainUnconfirmedStays053EvenWhenManualConfirmationEnabled() {
+        ClaimCancellationVoidProcessor gated = new ClaimCancellationVoidProcessor(port, new ClaimManualNoRefundProperties(true));
+        when(port.confirmNoRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, REFUND)).thenReturn(new PaymentCancelVoidQueryResult(Outcome.UNCONFIRMED, "PG_CHECK_UNSUPPORTED"));
+
+        assertThatThrownBy(() -> gated.confirmNoRefund(rejectedRefund())).isInstanceOfSatisfying(OrderException.class,
+            failure -> assertThat(failure.getErrorCode()).isEqualTo(OrderErrorCode.CANCELLATION_REJECTION_UNVERIFIED));
+    }
+
+    @Test
+    @DisplayName("#795 오류 코드의 HTTP 상태 — 078 · 079 는 409, 080 · 081 은 503 이다")
+    void manualNoRefundCodesCarryHttpStatus() {
+        assertThat(OrderErrorCode.CANCELLATION_REJECTION_UNVERIFIABLE.getCode()).isEqualTo("ORDER_078");
+        assertThat(OrderErrorCode.CANCELLATION_REJECTION_UNVERIFIABLE.getHttpStatus().value()).isEqualTo(409);
+        assertThat(OrderErrorCode.NO_REFUND_CONFIRMATION_UNVERIFIED.getCode()).isEqualTo("ORDER_079");
+        assertThat(OrderErrorCode.NO_REFUND_CONFIRMATION_UNVERIFIED.getHttpStatus().value()).isEqualTo(409);
+        assertThat(OrderErrorCode.NO_REFUND_CONFIRMATION_CHECK_UNAVAILABLE.getCode()).isEqualTo("ORDER_080");
+        assertThat(OrderErrorCode.NO_REFUND_CONFIRMATION_CHECK_UNAVAILABLE.getHttpStatus().value()).isEqualTo(503);
+        assertThat(OrderErrorCode.NO_REFUND_CONFIRMATION_DISABLED.getCode()).isEqualTo("ORDER_081");
+        assertThat(OrderErrorCode.NO_REFUND_CONFIRMATION_DISABLED.getHttpStatus().value()).isEqualTo(503);
     }
 
     @Test

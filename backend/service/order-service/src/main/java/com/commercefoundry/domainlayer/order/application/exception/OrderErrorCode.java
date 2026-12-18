@@ -258,6 +258,31 @@ public enum OrderErrorCode {
      * {@code claim-decision-order-settlement.sql} 미적용 의심 — 저장 0건, ERROR 로그). 운영 DDL 적용 → 배포 → 플래그 켜기 순서다.
      */
     CLAIM_ORDER_SETTLEMENT_UNAVAILABLE("ORDER_077", "주문 정리를 지금 사용할 수 없습니다. 시스템 관리자에게 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /**
+     * 결제 후 취소 거절 (#17 A4 · #795 D5) — payment 무환불 판정이 "결제사 잔액으로 대조할 수 없는 결제(가상계좌 · 해외 통화 · 결제키 없음)"라고 답했다
+     * ({@code PG_CHECK_UNSUPPORTED} → 어댑터가 {@code UNVERIFIABLE} 로 옮긴다). '환불 없음' 수동 확정이 켜져 있을 때만 이 코드이고 화면은 수동 확정 폼을 연다.
+     * 꺼져 있으면 기존 {@code ORDER_053} 그대로다({@code order.claim.manual-no-refund.enabled}).
+     */
+    CANCELLATION_REJECTION_UNVERIFIABLE("ORDER_078", "이 결제는 결제사 조회로 환불 여부를 확인할 수 없는 결제(가상계좌 · 해외 통화 등)라 일반 취소 거절로 닫을 수 없습니다. "
+        + "결제사 관리자 화면에서 이 취소의 환불이 없었음을 확인한 뒤 '환불 없음 수동 확정'으로 거절해 주세요.", HttpStatus.CONFLICT),
+    /**
+     * '환불 없음' 수동 확정 (#795) — payment 가 수동 무환불 봉인을 지금은 하지 못했다(UNCONFIRMED). 취소를 거절하지 않는다. 코드는 하나이고 {@code %s} 는 안내 묶음
+     * (환불 진행 중 · 결제사 조회 가능 · 결제 쪽 기록과 다름 · 요청 거절 · 결제 기록 이상)별 운영자 문장이다 — {@code ClaimManualNoRefundProcessor} 가 고르고, 결제 쪽이 이미
+     * 봉인했으면 그 사실을 덧붙인다. 결제 쪽 사유 코드는 싣지 않는다({@code ORDER_062} 선례).
+     */
+    NO_REFUND_CONFIRMATION_UNVERIFIED("ORDER_079", "'환불 없음'으로 확정하지 못해 취소를 거절하지 않았습니다. %s", HttpStatus.CONFLICT),
+    /**
+     * '환불 없음' 수동 확정 (#795) — payment 봉인 결과를 받지 못했다(UNAVAILABLE — 전송 실패 · 시간 초과 · 5xx · 서킷 열림 · 계약 위반 · 호출 예외). 거절하지 않는다.
+     * <b>결제 쪽에는 봉인과 근거가 이미 기록됐을 수 있다</b> — payment 는 재호출을 최초 근거(행위자 · 출처 · 메모)와 정확히 대조하므로 같은 대표가 메모를 바꾸지 않고
+     * 다시 보내야 수렴한다. 메모를 바꾸면 {@code ORDER_079}(결제 쪽 기록과 다름)다.
+     */
+    NO_REFUND_CONFIRMATION_CHECK_UNAVAILABLE("ORDER_080", "지금은 결제 쪽 결과를 확인할 수 없어 취소를 거절하지 않았습니다. 결제 쪽에는 기록됐을 수 있으니 메모를 바꾸지 말고 "
+        + "같은 내용으로 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /**
+     * '환불 없음' 수동 확정 (#795) — 기능 플래그({@code order.claim.manual-no-refund.enabled})가 꺼져 있다. payment 를 부르지 않고 아무것도 바꾸지 않는다.
+     * payment 근거 DDL 확인 → order 배포 → FE 배포 → 켜기 순서다.
+     */
+    NO_REFUND_CONFIRMATION_DISABLED("ORDER_081", "'환불 없음' 수동 확정을 지금 사용할 수 없습니다. 시스템 관리자에게 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),

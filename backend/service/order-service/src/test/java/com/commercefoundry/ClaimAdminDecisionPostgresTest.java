@@ -15,6 +15,7 @@ import com.commercefoundry.domainlayer.order.adapter.out.client.feign.PaymentCan
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentCancelInternalResponseSupport;
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentCancelVoidInternalResponseSupport;
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentExternalRefundInternalResponseSupport;
+import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
 import com.commercefoundry.security.principal.MemberRole;
@@ -29,6 +30,8 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -48,7 +51,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 실제 PostgreSQL에서 결정 HTTP 계약과 트랜잭션 롤백을 검증한다. */
+/** 실제 PostgreSQL에서 결정 HTTP 계약과 트랜잭션 롤백을 검증한다. '환불 없음' 수동 확정(#795)은 실제 Feign · 서비스 인증 · 응답 분류로 payment 대역까지 보낸다. */
 @Testcontainers
 @EnabledWithDockerOrOnCi
 @TestPropertySource(properties = "spring.jpa.hibernate.ddl-auto=validate")
@@ -60,6 +63,10 @@ class ClaimAdminDecisionPostgresTest extends ClaimAdminDecisionWebIntegrationTes
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final List<VoidRequest> REQUESTS = new CopyOnWriteArrayList<>();
     private static final AtomicReference<String> RESPONSE = new AtomicReference<>();
+    /** 응답 상태 — 기본 200. 4xx 봉투를 돌려줄 때만 바꾼다(#795). */
+    private static final AtomicInteger RESPONSE_STATUS = new AtomicInteger(200);
+    /** true 면 상태 · 길이를 보낸 뒤 본문 절반만 쓰고 닫는다 — payment 는 처리했지만 order 가 판정 본문을 잃은 경우다(#795). */
+    private static final AtomicBoolean CUT_RESPONSE = new AtomicBoolean();
     private static final HttpServer PAYMENT_SERVER = startPaymentServer();
 
     @Autowired PaymentCancelClient paymentClient;
@@ -161,6 +168,109 @@ class ClaimAdminDecisionPostgresTest extends ClaimAdminDecisionWebIntegrationTes
         }
     }
 
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void ownerConfirmsNoRefundOverHttpAndRetriesWithSameMemoAfterLostResponse(CapturedOutput output) {
+        manualNoRefundEnabled();
+        var order = paidOrder();
+        long orderId = order.id();
+        long claimId = rejectedRefundFrom(order, OrderStatus.PREPARING);
+        long paymentId = paymentIdOf(orderId);
+        long expectedVersion = version(orderId);
+        var claimBefore = claim(orderId);
+        long orderVersionBefore = orderVersion(orderId);
+        long historyBefore = historyCount(orderId);
+        // 수동 봉인만 실제 Feign · 서비스 인증 · 응답 분류에 연결한다
+        var adapter = new PaymentCancelClientAdapter(paymentClient, cancellationResponses, voidResponses, externalRefundResponses);
+        doAnswer(call -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            return adapter.confirmNoRefundManually(call.getArgument(0), call.getArgument(1), call.getArgument(2), call.getArgument(3), call.getArgument(4),
+                call.getArgument(5), call.getArgument(6));
+        }).when(paymentCancelPort).confirmNoRefundManually(anyLong(), anyLong(), anyLong(), any(), anyLong(), any(), any());
+
+        try {
+            // 1) payment 가 이 클레임의 기록과 요청이 다르다고 거절(409 PAYMENT_019) — 근거 충돌로 단정하지 않는 업무 안내 409 ORDER_079
+            RESPONSE_STATUS.set(409);
+            RESPONSE.set("{\"dataHeader\":{\"success\":false,\"resultCode\":\"PAYMENT_019\",\"resultMessage\":\"x\",\"fieldErrors\":null},\"dataBody\":null}");
+            var conflict = confirmNoRefund(claimId, expectedVersion, MemberRole.OWNER);
+            assertThat(conflict).hasStatus(409);
+            assertThat(conflict).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_079");
+            assertThat(conflict).bodyJson().extractingPath("$.dataHeader.resultMessage").asString().contains("처음 확정한 대표가 같은 메모로")
+                .doesNotContain("PAYMENT_019", "근거 충돌");
+            assertNothingRecorded(orderId, claimId, claimBefore, orderVersionBefore, historyBefore);
+
+            // 2) payment 는 봉인했지만 응답이 중간에 끊겼다 — 결과를 모르니 503 ORDER_080 이고 아무것도 기록하지 않는다
+            RESPONSE_STATUS.set(200);
+            RESPONSE.set(voidResponse(paymentId, claimId, "NO_REFUND_CONFIRMED", "MANUAL_CONFIRMATION", true));
+            CUT_RESPONSE.set(true);
+            var lost = confirmNoRefund(claimId, expectedVersion, MemberRole.OWNER);
+            assertThat(lost).hasStatus(503);
+            assertThat(lost).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_080");
+            assertNothingRecorded(orderId, claimId, claimBefore, orderVersionBefore, historyBefore);
+
+            // 3) 같은 화면 · 같은 메모로 다시 보낸다 — payment 가 같은 확정을 돌려주고 거절이 한 번 기록된다
+            CUT_RESPONSE.set(false);
+            var confirmed = confirmNoRefund(claimId, expectedVersion, MemberRole.OWNER);
+            assertThat(confirmed).hasStatus(200);
+            assertThat(confirmed).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("REJECTED");
+            assertThat(confirmed).bodyJson().extractingPath("$.dataBody.recovery.lastDecision.reason").isEqualTo(NO_REFUND_MEMO);
+            assertThat(new String(confirmed.getResponse().getContentAsByteArray(), StandardCharsets.UTF_8))
+                .doesNotContain("MANUAL_CONFIRMATION", "decidedBy", "PAYMENT_019");
+            assertThat(claim(orderId)).containsEntry("status", "REJECTED").containsEntry("decision_reason", NO_REFUND_MEMO);
+            assertThat(orderStatus(orderId)).isEqualTo("PREPARING");
+            assertThat(orderVersion(orderId)).isEqualTo(orderVersionBefore + 1);
+            assertThat(historyCount(orderId)).isEqualTo(historyBefore + 1);
+            // 결정 이력 종류는 일반 취소 거절과 같다 — 실제 PostgreSQL 의 kind check 를 그대로 통과한다(DDL 변경 없음)
+            assertThat(jdbc.queryForList("select kind, decided_by_member_id, reason from orders.claim_decision where claim_id = ?", claimId))
+                .singleElement().satisfies(decision -> assertThat(decision).containsEntry("kind", "CANCELLATION_REJECTION")
+                    .containsEntry("decided_by_member_id", 1L).containsEntry("reason", NO_REFUND_MEMO));
+
+            String expectedPath = "/internal/v1/payments/" + paymentId + "/cancellations/" + claimId + "/manual-no-refund";
+            assertThat(REQUESTS).hasSize(3).allSatisfy(request -> {
+                assertThat(request.method()).isEqualTo("POST");
+                assertThat(request.path()).isEqualTo(expectedPath);
+                assertThat(request.idempotencyKey()).isNull();
+                assertThat(request.body().path("orderId").asLong()).isEqualTo(orderId);
+                assertThat(request.body().path("amount").asLong()).isEqualTo(order.quote().totalAmount().amount());
+                assertThat(request.body().path("currency").asString()).isEqualTo("KRW");
+                assertThat(request.body().path("actorId").asLong()).as("실행자는 JWT 의 관리자 아이디다").isEqualTo(1L);
+                assertThat(request.body().path("source").asString()).isEqualTo("PG_CONSOLE");
+                assertThat(request.body().path("memo").asString()).as("메모는 다듬지 않는다").isEqualTo(NO_REFUND_MEMO);
+                assertThat(request.body().has("claimId")).as("claimId 는 경로에만 싣는다").isFalse();
+                var jwt = InternalTokenDecoderFactory.create(TestServiceTokens.properties("payment-service"), Clock.systemUTC())
+                    .decode(request.authorizations().getFirst().substring("Bearer ".length()));
+                assertThat(jwt.getAudience()).containsExactly("payment-service");
+            });
+            // payment 는 같은 클레임의 재호출을 최초 근거와 정확히 대조한다 — 재요청 본문은 바이트까지 같다
+            assertThat(REQUESTS).extracting(VoidRequest::rawBody).allSatisfy(raw -> assertThat(raw).isEqualTo(REQUESTS.getFirst().rawBody()));
+            verify(paymentCancelPort, never()).confirmNoRefund(anyLong(), anyLong(), anyLong(), any());
+            verify(paymentCancelPort, times(3)).confirmNoRefundManually(paymentId, orderId, claimId, order.quote().totalAmount(), 1L,
+                ManualNoRefundSource.PG_CONSOLE, NO_REFUND_MEMO);
+            neverRecordsExternalRefund();
+            verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
+
+            String action = "action=CLAIM_NO_REFUND_CONFIRM";
+            String target = " target=claim:" + claimId + " result=";
+            String audit = action + " actorMemberId=1" + target;
+            assertThat(output.getAll().lines().filter(line -> line.contains(action) && line.contains(target))
+                .map(line -> line.substring(line.indexOf(action))).toList()).containsExactly(audit + "FAILURE", audit + "FAILURE", audit + "SUCCESS");
+            assertThat(output.getAll()).as("메모 원문은 로그 · 감사에 남기지 않는다").doesNotContain(NO_REFUND_MEMO_FRAGMENT);
+        } finally {
+            REQUESTS.clear();
+            RESPONSE.set(null);
+            RESPONSE_STATUS.set(200);
+            CUT_RESPONSE.set(false);
+        }
+    }
+
+    private void assertNothingRecorded(long orderId, long claimId, java.util.Map<String, Object> claimBefore, long orderVersionBefore, long historyBefore) {
+        assertThat(claim(orderId)).isEqualTo(claimBefore);
+        assertThat(orderVersion(orderId)).isEqualTo(orderVersionBefore);
+        assertThat(orderStatus(orderId)).isEqualTo("CANCEL_REQUESTED");
+        assertThat(decisionCount(claimId)).isZero();
+        assertThat(historyCount(orderId)).isEqualTo(historyBefore);
+    }
+
     private void assertCommittedRejectionReads(long orderId, long claimId, CapturedOutput output) {
         var storedClaim = claim(orderId);
         var storedOrder = jdbc.queryForMap("select * from orders.orders where id = ?", orderId);
@@ -231,7 +341,8 @@ class ClaimAdminDecisionPostgresTest extends ClaimAdminDecisionWebIntegrationTes
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.createContext("/", exchange -> {
                 try (exchange) {
-                    REQUESTS.add(new VoidRequest(exchange.getRequestMethod(), exchange.getRequestURI().getRawPath(), JSON.readTree(exchange.getRequestBody()),
+                    byte[] raw = exchange.getRequestBody().readAllBytes();
+                    REQUESTS.add(new VoidRequest(exchange.getRequestMethod(), exchange.getRequestURI().getRawPath(), JSON.readTree(raw), raw,
                         exchange.getRequestHeaders().getFirst("Idempotency-Key"),
                         List.copyOf(exchange.getRequestHeaders().getOrDefault("Authorization", List.of()))));
                     String response = RESPONSE.get();
@@ -241,7 +352,13 @@ class ClaimAdminDecisionPostgresTest extends ClaimAdminDecisionWebIntegrationTes
                     }
                     byte[] body = response.getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
-                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.sendResponseHeaders(RESPONSE_STATUS.get(), body.length);
+                    if (CUT_RESPONSE.get()) {
+                        // 약속한 길이보다 덜 쓰고 닫는다 — 판정 본문이 잘려 order 는 결과를 모른다. 상태는 이미 갔으니 클라이언트가 POST 를 다시 보내지 않는다(요청 수로 본다)
+                        exchange.getResponseBody().write(body, 0, body.length / 2);
+                        exchange.getResponseBody().flush();
+                        return;
+                    }
                     exchange.getResponseBody().write(body);
                 }
             });
@@ -252,7 +369,7 @@ class ClaimAdminDecisionPostgresTest extends ClaimAdminDecisionWebIntegrationTes
         }
     }
 
-    private record VoidRequest(String method, String path, JsonNode body, String idempotencyKey, List<String> authorizations) {
+    private record VoidRequest(String method, String path, JsonNode body, byte[] rawBody, String idempotencyKey, List<String> authorizations) {
         @Override
         public String toString() {
             return method + " " + path;

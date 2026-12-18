@@ -59,6 +59,15 @@ public class ClaimAdminAuditProcessor {
     }
 
     /**
+     * '환불 없음' 수동 확정 (#795) — 기능 꺼짐(503) · payment 봉인 거부 · 결과 불명(503)을 포함한 실패도 false. 성공은 거절 기록(tx2)이 커밋됐다는 뜻이다.
+     * <b>메모 원문 · payment 판정 결과 · 사유 코드는 감사 줄에 넣지 않는다</b> — 메모는 클레임 결정 칸 · 주문 이력과 payment 근거 원장에 남는다. 일반 취소 거절과 행위를
+     * 나눠 자동 대조 거절과 수동 확정 거절을 감사로 가른다(결정 이력 종류는 같은 {@code CANCELLATION_REJECTION} 이다). FAILURE 만으로 payment 봉인 여부를 판단할 수 없다.
+     */
+    public void noRefundConfirmed(long adminId, long claimId, boolean success) {
+        AdminAuditLog.write("CLAIM_NO_REFUND_CONFIRM", adminId, AdminAuditLog.target("claim", claimId), success);
+    }
+
+    /**
      * 주문 정리 미리보기 (#695 PR-3) — 돈 대조 금액을 보는 정산 조회라 열람을 남긴다. 실패(없는 클레임 404 등)도 false. 판정 결과(정리 방법 · 막힌 이유 · 금액)는 넣지 않는다.
      */
     public void orderSettlementViewed(long adminId, long claimId, boolean success) {

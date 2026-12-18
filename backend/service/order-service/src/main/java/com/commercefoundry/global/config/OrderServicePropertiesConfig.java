@@ -1,6 +1,7 @@
 package com.commercefoundry.global.config;
 
 import com.commercefoundry.common.config.SwaggerPropertiesConfig;
+import com.commercefoundry.global.properties.ClaimManualNoRefundProperties;
 import com.commercefoundry.global.properties.ClaimOrderSettlementProperties;
 import com.commercefoundry.global.properties.ClaimRefundRecordingAlertProperties;
 import com.commercefoundry.global.properties.OrderAutoConfirmationProperties;
@@ -21,7 +22,7 @@ import org.springframework.context.annotation.Import;
 @EnableConfigurationProperties({
     OrderProperties.class, OrderPaymentExpiryProperties.class, OrderAutoConfirmationProperties.class, OrderQuantityLimitProperties.class,
     OrderCancellationProperties.class, OrderPaymentRestorationProperties.class, ClaimRefundRecordingAlertProperties.class,
-    ClaimOrderSettlementProperties.class
+    ClaimOrderSettlementProperties.class, ClaimManualNoRefundProperties.class
 })
 @Import({
     InternalTokenPropertiesConfig.class,

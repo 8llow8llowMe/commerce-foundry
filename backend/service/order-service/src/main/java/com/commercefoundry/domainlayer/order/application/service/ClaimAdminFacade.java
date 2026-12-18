@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdmi
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimAdminResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimOrderSettlementPreviewResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.presenter.ClaimAdminPresenter;
+import com.commercefoundry.domainlayer.order.application.command.ClaimNoRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimOrderSettlementCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimReturnApprovalCommand;
@@ -19,6 +20,7 @@ import com.commercefoundry.domainlayer.order.application.service.processor.Claim
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminRecoveryProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationRejectionProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationVoidProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimManualNoRefundProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimOrderSettlementProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundConfirmationPaymentProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimReturnDecisionProcessor;
@@ -34,13 +36,12 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 어드민 클레임 조회 · 결제 후 취소 다시 시도 · 수동 환불 확정 · 복원 생략 종결 · 반품 승인 · 거절 · 결제 후 취소 거절 (#17) · 주문 정리 (#695). 다시 시도 · 수동 확정 · 반품 승인은
- * PG 환불 · 재고 복원(원격 호출)이, 수동 확정은 그 앞에 payment 외부 확인 환불 기록(원격 호출, #693)이, 취소 거절은 payment 무환불 판정(원격 호출)이, 주문 정리는
- * 재고 복원(원격 호출)이 이어져 <b>트랜잭션을 걸지 않는다</b> — 선점 · 확정 · 승인 · 거절 · 정리는
- * {@link ClaimAdminRecoveryProcessor} · {@link ClaimReturnDecisionProcessor} · {@link ClaimCancellationRejectionProcessor} · {@link ClaimOrderSettlementProcessor}
- * 의 짧은 트랜잭션, 원격 구간은 고객 취소 ·
- * 재시도 스케줄러와 같은 {@link OrderCancellationPipelineProcessor} 와 무환불 판정 {@link ClaimCancellationVoidProcessor} · 외부 확인 환불 기록
- * {@link ClaimRefundConfirmationPaymentProcessor} 다.
+ * 어드민 클레임 조회 · 결제 후 취소 다시 시도 · 수동 환불 확정 · 복원 생략 종결 · 반품 승인 · 거절 · 결제 후 취소 거절 (#17) · '환불 없음' 수동 확정 (#795) · 주문 정리 (#695).
+ * 다시 시도 · 수동 확정 · 반품 승인은 PG 환불 · 재고 복원(원격 호출)이, 수동 확정은 그 앞에 payment 외부 확인 환불 기록(원격 호출, #693)이, 취소 거절은 payment 무환불
+ * 판정(원격 호출)이, '환불 없음' 수동 확정은 payment 수동 무환불 봉인(원격 호출)이, 주문 정리는 재고 복원(원격 호출)이 이어져 <b>트랜잭션을 걸지 않는다</b> —
+ * 선점 · 확정 · 승인 · 거절 · 정리는 {@link ClaimAdminRecoveryProcessor} · {@link ClaimReturnDecisionProcessor} · {@link ClaimCancellationRejectionProcessor} ·
+ * {@link ClaimOrderSettlementProcessor} 의 짧은 트랜잭션, 원격 구간은 고객 취소 · 재시도 스케줄러와 같은 {@link OrderCancellationPipelineProcessor} 와 무환불 판정
+ * {@link ClaimCancellationVoidProcessor} · 외부 확인 환불 기록 {@link ClaimRefundConfirmationPaymentProcessor} · 수동 무환불 봉인 {@link ClaimManualNoRefundProcessor} 다.
  * 원격이 성공한 뒤의 롤백으로 "PG 는 취소했는데 DB 는 모르는" 창을 만들지 않으려고 둘을 나눈다.
  */
 @Slf4j
@@ -59,6 +60,7 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
     private final ClaimCancellationVoidProcessor cancellationVoidProcessor;
     private final ClaimRefundConfirmationPaymentProcessor refundConfirmationPaymentProcessor;
     private final ClaimOrderSettlementProcessor orderSettlementProcessor;
+    private final ClaimManualNoRefundProcessor manualNoRefundProcessor;
 
     @Override
     public PageResponse<ClaimAdminItem> getClaims(ClaimAdminFilter filter, long adminId) {
@@ -225,8 +227,33 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
     }
 
     /**
-     * payment 가 이미 무환불을 봉인한 뒤의 거절 기록(tx2). 여기서 지면 payment 는 봉인됐는데 order 는 거절을 남기지 못한 상태다 — 상세를 다시 읽어 다시 거절하면
-     * payment 가 같은 판정(확정)을 다시 주므로 그대로 끝난다. 그 사이 다른 대표가 환불 완료로 확정했다면 결제 관리 화면과 대조한다(#693). 그래서 예외는 바꾸지 않고 그대로 내고, 어느 클레임인지만 warn 으로 남긴다.
+     * '환불 없음' 수동 확정 (#795, {@code order-flow-guide.md} §5 "'환불 없음' 수동 확정") — 기능 플래그(꺼지면 503 {@code ORDER_081}, payment 미호출) →
+     * 자격 확인(tx1, 일반 취소 거절과 같은 {@link ClaimCancellationRejectionProcessor#prepare}) → payment 수동 무환불 봉인 1회(트랜잭션 밖,
+     * {@link ClaimManualNoRefundProcessor}) → 거절 기록(tx2, 일반 취소 거절과 같은 {@link #recordRejection} — 결정 이력 종류도 같은 {@code CANCELLATION_REJECTION}) →
+     * 현재 상세. 원격을 기다리는 동안 DB 커넥션 · 주문 잠금을 쥐지 않으려고 트랜잭션을 단계별 Processor 로 나눈다. 자격을 통과한 뒤에만 봉인을 부르고, 봉인 확정이 아니면
+     * tx2 를 부르지 않는다. <b>메모({@code reason})는 다듬지 않고 payment 근거 메모와 클레임 결정 사유에 같은 문자열로 쓴다</b> — 응답 유실 · tx2 실패의 수습은 같은 대표가
+     * 같은 메모로 같은 동작을 다시 하는 것이다(payment 가 최초 근거와 같을 때만 같은 확정을 준다). 성공 감사는 tx2 커밋 뒤에만 남긴다.
+     */
+    @Override
+    public ClaimAdminResponse confirmNoRefund(ClaimNoRefundConfirmationCommand command, long adminId) {
+        long claimId = command.claimId();
+        try {
+            manualNoRefundProcessor.requireEnabled();
+            Claim eligible = cancellationRejectionProcessor.prepare(claimId, command.expectedVersion());
+            manualNoRefundProcessor.confirm(eligible, adminId, command.evidenceSource(), command.reason());
+            recordRejection(eligible, command.expectedVersion(), command.reason(), adminId);
+        } catch (RuntimeException exception) {
+            audit.noRefundConfirmed(adminId, claimId, false);
+            throw exception;
+        }
+        audit.noRefundConfirmed(adminId, claimId, true);
+        return presenter.toResponse(processor.getDetail(claimId));
+    }
+
+    /**
+     * payment 가 이미 무환불을 봉인한 뒤의 거절 기록(tx2) — 일반 취소 거절과 '환불 없음' 수동 확정이 같이 쓴다. 여기서 지면 payment 는 봉인됐는데 order 는 거절을 남기지
+     * 못한 상태다 — 상세를 다시 읽어 다시 거절하면 payment 가 같은 판정(확정)을 다시 주므로 그대로 끝난다(수동 확정은 같은 대표 · 같은 메모일 때만). 그 사이 다른 대표가
+     * 환불 완료로 확정했다면 결제 관리 화면과 대조한다(#693). 그래서 예외는 바꾸지 않고 그대로 내고, 어느 클레임인지만 warn 으로 남긴다(사유 · 메모는 남기지 않는다).
      */
     private void recordRejection(Claim sealed, long expectedVersion, String reason, long adminId) {
         try {

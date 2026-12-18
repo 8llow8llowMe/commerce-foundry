@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.order.application.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -20,6 +21,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimAdminResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimOrderSettlementPreviewResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.presenter.ClaimAdminPresenter;
+import com.commercefoundry.domainlayer.order.application.command.ClaimNoRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimOrderSettlementCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimReturnApprovalCommand;
@@ -33,6 +35,7 @@ import com.commercefoundry.domainlayer.order.application.service.processor.Claim
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimAdminRecoveryProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationRejectionProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimCancellationVoidProcessor;
+import com.commercefoundry.domainlayer.order.application.service.processor.ClaimManualNoRefundProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimOrderSettlementProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimRefundConfirmationPaymentProcessor;
 import com.commercefoundry.domainlayer.order.application.service.processor.ClaimReturnDecisionProcessor;
@@ -40,6 +43,7 @@ import com.commercefoundry.domainlayer.order.application.service.processor.Order
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Action;
+import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.shared.commerce.CurrencyCode;
@@ -58,7 +62,7 @@ import org.springframework.transaction.CannotCreateTransactionException;
 
 /**
  * 어드민 다시 시도 · 수동 확정 · 종결 · 반품 승인 · 거절 · 결제 후 취소 거절의 단계 순서 · 실패 처리 · 감사 (#17). 선점 · 확정 · 승인 커밋 → 원격(트랜잭션 밖) → 현재 상세,
- * 취소 거절은 자격 확인 → 무환불 판정(트랜잭션 밖) → 거절 기록 → 현재 상세 순이다.
+ * 취소 거절은 자격 확인 → 무환불 판정(트랜잭션 밖) → 거절 기록 → 현재 상세 순이고, '환불 없음' 수동 확정(#795)은 무환불 판정 자리에 payment 수동 봉인이 들어간다.
  */
 class ClaimAdminFacadeTest {
     private static final long ADMIN = 9;
@@ -74,8 +78,9 @@ class ClaimAdminFacadeTest {
     private final ClaimCancellationVoidProcessor cancellationVoid = mock(ClaimCancellationVoidProcessor.class);
     private final ClaimRefundConfirmationPaymentProcessor refundConfirmationPayment = mock(ClaimRefundConfirmationPaymentProcessor.class);
     private final ClaimOrderSettlementProcessor orderSettlement = mock(ClaimOrderSettlementProcessor.class);
+    private final ClaimManualNoRefundProcessor manualNoRefund = mock(ClaimManualNoRefundProcessor.class);
     private final ClaimAdminFacade facade = new ClaimAdminFacade(processor, recovery, cancellation, pipeline, presenter, audit, returnDecision,
-        cancellationRejection, cancellationVoid, refundConfirmationPayment, orderSettlement);
+        cancellationRejection, cancellationVoid, refundConfirmationPayment, orderSettlement, manualNoRefund);
 
     private final Claim held = mock(Claim.class);
     private final ClaimAdminDetailInfo detail = mock(ClaimAdminDetailInfo.class);
@@ -569,6 +574,113 @@ class ClaimAdminFacadeTest {
         verify(audit, never()).cancellationRejected(ADMIN, 2, true);
         verify(processor, never()).getDetail(2);
         noRestorationOrRefund();
+    }
+
+    // ---- '환불 없음' 수동 확정 (#795) ----
+
+    /** 앞뒤 공백을 일부러 넣는다 — Facade 가 다듬지 않고 봉인 · 거절 기록에 같은 문자열을 넘기는지 본다. */
+    private static final String MEMO = " 결제사 관리자 화면에서 환불 내역 없음 확인 ";
+    private static final ClaimNoRefundConfirmationCommand NO_REFUND = new ClaimNoRefundConfirmationCommand(2, 4, MEMO, ManualNoRefundSource.PG_CONSOLE);
+
+    /** 수동 확정은 일반 거절의 무환불 판정(void)을 부르지 않는다. 재고 복원 · 환불 경로와 처리 횟수 세기도 쓰지 않는다. */
+    private void neitherVoidNorRestoration() {
+        verifyNoInteractions(cancellationVoid);
+        noRestorationOrRefund();
+        verify(audit, never()).cancellationRejected(anyLong(), anyLong(), anyBoolean());
+    }
+
+    @Test
+    @DisplayName("수동 확정 — 플래그 확인 → 자격 확인(tx1) → 수동 봉인(트랜잭션 밖) → 거절 기록(tx2) → 성공 감사 → 다시 읽은 상세 순이고, 메모는 그대로 봉인 · 거절 사유에 간다")
+    void confirmNoRefundRunsStepsInOrder() {
+        rejectionReady();
+
+        assertThat(facade.confirmNoRefund(NO_REFUND, ADMIN)).isSameAs(response);
+
+        InOrder order = inOrder(manualNoRefund, cancellationRejection, audit, processor);
+        order.verify(manualNoRefund).requireEnabled();
+        order.verify(cancellationRejection).prepare(2, 4);
+        order.verify(manualNoRefund).confirm(eligible, ADMIN, ManualNoRefundSource.PG_CONSOLE, MEMO);
+        order.verify(cancellationRejection).reject(2, 4, MEMO, ADMIN);
+        order.verify(audit).noRefundConfirmed(ADMIN, 2, true);
+        order.verify(processor).getDetail(2);
+        verify(audit, never()).noRefundConfirmed(ADMIN, 2, false);
+        neitherVoidNorRestoration();
+    }
+
+    @Test
+    @DisplayName("수동 확정 — 플래그가 꺼져 있으면(503 ORDER_081) 자격 확인 · 봉인 · 거절 기록을 부르지 않고 실패 감사 뒤 그대로 던진다")
+    void disabledNoRefundConfirmationTouchesNothing() {
+        OrderException disabled = new OrderException(OrderErrorCode.NO_REFUND_CONFIRMATION_DISABLED);
+        doThrow(disabled).when(manualNoRefund).requireEnabled();
+
+        assertThatThrownBy(() -> facade.confirmNoRefund(NO_REFUND, ADMIN)).isSameAs(disabled);
+
+        verifyNoInteractions(cancellationRejection);
+        verify(manualNoRefund, never()).confirm(any(), anyLong(), any(), any());
+        verify(audit).noRefundConfirmed(ADMIN, 2, false);
+        verify(audit, never()).noRefundConfirmed(ADMIN, 2, true);
+        verify(processor, never()).getDetail(2);
+        neitherVoidNorRestoration();
+    }
+
+    @Test
+    @DisplayName("수동 확정 — 자격 미달(041) · 버전(037) · 없음(032)이면 봉인을 부르지 않고 실패 감사 뒤 그대로 던진다")
+    void ineligibleNoRefundConfirmationNeverSeals() {
+        for (OrderErrorCode code : List.of(OrderErrorCode.CLAIM_DECISION_NOT_ALLOWED, OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED,
+            OrderErrorCode.NOT_FOUND_CLAIM)) {
+            OrderException refused = new OrderException(code);
+            doThrow(refused).when(cancellationRejection).prepare(2, 4);
+
+            assertThatThrownBy(() -> facade.confirmNoRefund(NO_REFUND, ADMIN)).isSameAs(refused);
+        }
+
+        verify(manualNoRefund, never()).confirm(any(), anyLong(), any(), any());
+        neverRecordsRejection();
+        verify(audit, times(3)).noRefundConfirmed(ADMIN, 2, false);
+        verify(audit, never()).noRefundConfirmed(ADMIN, 2, true);
+        neitherVoidNorRestoration();
+    }
+
+    @Test
+    @DisplayName("수동 확정 — 봉인이 확정되지 않으면(052 · 079 · 080) 거절 기록(tx2)을 부르지 않고 실패 감사 뒤 그대로 던진다")
+    void unsealedNoRefundConfirmationNeverRecordsRejection() {
+        rejectionReady();
+        for (OrderErrorCode code : List.of(OrderErrorCode.CANCELLATION_REJECTION_REFUND_FOUND, OrderErrorCode.NO_REFUND_CONFIRMATION_UNVERIFIED,
+            OrderErrorCode.NO_REFUND_CONFIRMATION_CHECK_UNAVAILABLE)) {
+            OrderException refused = new OrderException(code, "안내");
+            doThrow(refused).when(manualNoRefund).confirm(eligible, ADMIN, ManualNoRefundSource.PG_CONSOLE, MEMO);
+
+            assertThatThrownBy(() -> facade.confirmNoRefund(NO_REFUND, ADMIN)).isSameAs(refused);
+        }
+
+        neverRecordsRejection();
+        verify(audit, times(3)).noRefundConfirmed(ADMIN, 2, false);
+        verify(audit, never()).noRefundConfirmed(ADMIN, 2, true);
+        verify(processor, never()).getDetail(2);
+        neitherVoidNorRestoration();
+    }
+
+    @Test
+    @DisplayName("수동 확정 — 봉인 뒤 거절 기록(tx2)이 지면(037) 예외를 바꾸지 않고 warn(아이디만, 메모 없음) · 실패 감사 뒤 그대로 던진다 — 같은 메모로 다시 하면 끝난다")
+    void sealedButUnrecordedNoRefundConfirmationIsRethrown() {
+        rejectionReady();
+        when(eligible.orderId()).thenReturn(1L);
+        when(eligible.paymentId()).thenReturn(77L);
+        OrderException lost = new OrderException(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
+        when(cancellationRejection.reject(2, 4, MEMO, ADMIN)).thenThrow(lost);
+
+        assertThatThrownBy(() -> facade.confirmNoRefund(NO_REFUND, ADMIN)).isSameAs(lost);
+
+        verify(manualNoRefund).confirm(eligible, ADMIN, ManualNoRefundSource.PG_CONSOLE, MEMO);
+        assertThat(appender.list).singleElement().satisfies(event -> {
+            assertThat(event.getLevel()).isEqualTo(Level.WARN);
+            assertThat(event.getFormattedMessage()).contains("sealed in payment but rejection not recorded", "claimId=2", "paymentId=77")
+                .doesNotContain("결제사 관리자 화면");
+        });
+        verify(audit).noRefundConfirmed(ADMIN, 2, false);
+        verify(audit, never()).noRefundConfirmed(ADMIN, 2, true);
+        verify(processor, never()).getDetail(2);
+        neitherVoidNorRestoration();
     }
 
     // ---- 주문 정리 (#695 PR-3) ----

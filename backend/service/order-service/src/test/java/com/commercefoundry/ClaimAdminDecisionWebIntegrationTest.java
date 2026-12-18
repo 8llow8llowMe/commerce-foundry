@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -27,14 +28,18 @@ import com.commercefoundry.domainlayer.order.application.port.out.StockRestorati
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentExternalRefundQueryResult;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentManualNoRefundQueryResult;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentManualNoRefundQueryResult.UnconfirmedReason;
 import com.commercefoundry.domainlayer.order.application.service.processor.OrderCancellationPipelineProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
+import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
+import com.commercefoundry.global.properties.ClaimManualNoRefundProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.security.principal.MemberRole;
@@ -44,12 +49,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -69,8 +77,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 어드민 수동 환불 확정 · 복원 생략 종결 (#17 A3) · 반품 승인 · 거절 (#17 B2c-2) · 결제 후 취소 거절 (#17 A4) — 실제 JWT · 권한 · Facade · 단계별 트랜잭션 · H2 를
- * 관통하고 payment(환불 · 무환불 판정) · product 호출만 스텁한다.
+ * 어드민 수동 환불 확정 · 복원 생략 종결 (#17 A3) · 반품 승인 · 거절 (#17 B2c-2) · 결제 후 취소 거절 (#17 A4) · '환불 없음' 수동 확정 (#795) — 실제 JWT · 권한 ·
+ * Facade · 단계별 트랜잭션 · H2 를 관통하고 payment(환불 · 무환불 판정 · 수동 봉인) · product 호출만 스텁한다.
  * 스텁은 실제 PG 환불의 증거가 아니다. 테스트 값은 모두 가짜다.
  *
  * <p>애노테이션 · 빈 대체(필드 이름까지)는 {@code ClaimAdminRetryWebIntegrationTest} · {@code OrderCancellationWebIntegrationTest} 와 같아 Spring 컨텍스트 캐시를
@@ -98,6 +106,11 @@ class ClaimAdminDecisionWebIntegrationTest {
     @MockitoSpyBean OrderCancellationPipelineProcessor pipeline;
     /** 쓰지 않지만 다른 취소 웹 통합 시험과 빈 구성을 같게 둬 컨텍스트를 공유한다. */
     @MockitoSpyBean ClaimRepositoryPort claimRepository;
+    /**
+     * '환불 없음' 수동 확정 플래그(#795) — 실제 값은 기본 false 이고, 켜진 경우를 보는 시험만 {@code doReturn(true)} 로 켠다(spy 는 시험마다 되돌아간다).
+     * 다른 두 웹 통합 시험도 같은 이름의 spy 를 둬 컨텍스트를 공유한다.
+     */
+    @MockitoSpyBean ClaimManualNoRefundProperties manualNoRefundProperties;
 
     /** 외부 확인 환불 기록을 부를 때마다 본 "실제 트랜잭션 진행 중" 여부 (#693) — Answer 안 단언이 MVC 처리에 묻혀도 시험 본문에서 다시 본다. */
     private final List<Boolean> transactionActiveOnExternalRefund = new java.util.ArrayList<>();
@@ -809,6 +822,300 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(version(order.id())).isEqualTo(before);
         assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
         verify(paymentCancelPort, never()).confirmNoRefund(anyLong(), anyLong(), anyLong(), any());
+    }
+
+    // ---- '환불 없음' 수동 확정 (#795) ----
+
+    /** 앞 공백 · 끝 전각 공백을 일부러 넣는다 — 다듬지 않고 payment 메모 · 결정 사유 · 이력 사유에 같은 문자열로 남는지 본다. */
+    static final String NO_REFUND_MEMO = " 결제사 관리자 화면에서 이 취소의 환불 내역 없음 확인\u3000";
+    /** 로그 · 감사 · 응답에 메모 원문이 새지 않았는지 찾을 때 쓰는 메모의 한 조각. */
+    static final String NO_REFUND_MEMO_FRAGMENT = "이 취소의 환불 내역 없음 확인";
+
+    /** 수동 봉인을 부를 때마다 본 "실제 트랜잭션 진행 중" 여부 — Answer 안 단언이 MVC 처리에 묻혀도 시험 본문에서 다시 본다. */
+    final List<Boolean> transactionActiveOnManualSeal = new ArrayList<>();
+
+    /** 재요청은 메모를 바꾸지 않고 같은 본문을 보낸다 — 같은 버전이면 바이트까지 같다. */
+    static String noRefundConfirmationBody(long expectedVersion) {
+        return "{\"expectedVersion\":" + expectedVersion + ",\"reason\":\"" + NO_REFUND_MEMO + "\",\"evidenceSource\":\"PG_CONSOLE\","
+            + "\"irreversibleAcknowledged\":true}";
+    }
+
+    MvcTestResult confirmNoRefund(long claimId, long expectedVersion, MemberRole role) {
+        return mvc.post().uri("/api/v1/admin/claims/{claimId}/no-refund-confirmation", claimId).header(HttpHeaders.AUTHORIZATION, bearer(1, role))
+            .contentType(MediaType.APPLICATION_JSON).content(noRefundConfirmationBody(expectedVersion)).exchange();
+    }
+
+    void manualNoRefundEnabled() {
+        doReturn(true).when(manualNoRefundProperties).enabled();
+    }
+
+    /** 수동 봉인 스텁 — 부를 때마다 트랜잭션 밖인지 기록하고 주어진 답을 차례로 낸다(마지막 답을 되풀이). */
+    private void manualSealAnswers(PaymentManualNoRefundQueryResult... results) {
+        doAnswer(invocation -> {
+            transactionActiveOnManualSeal.add(TransactionSynchronizationManager.isActualTransactionActive());
+            return results[Math.min(transactionActiveOnManualSeal.size(), results.length) - 1];
+        }).when(paymentCancelPort).confirmNoRefundManually(anyLong(), anyLong(), anyLong(), any(), anyLong(), any(), any());
+    }
+
+    void neverSealsManually() {
+        verify(paymentCancelPort, never()).confirmNoRefundManually(anyLong(), anyLong(), anyLong(), any(), anyLong(), any(), any());
+    }
+
+    /** 시험 동안 모든 로그를 루트에서 모은다(감사 {@code admin.audit} 도 루트로 올라온다) — 메모 원문이 어디에도 남지 않는지 본다. */
+    static ListAppender<ILoggingEvent> captureAllLogs() {
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        ((Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME)).addAppender(appender);
+        return appender;
+    }
+
+    static void release(ListAppender<ILoggingEvent> appender) {
+        ((Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME)).detachAppender(appender);
+        appender.stop();
+    }
+
+    static List<String> noRefundAudits(ListAppender<ILoggingEvent> logs, long claimId) {
+        String prefix = "action=CLAIM_NO_REFUND_CONFIRM actorMemberId=1 target=claim:" + claimId + " result=";
+        return logs.list.stream().filter(event -> AdminAuditLog.LOGGER_NAME.equals(event.getLoggerName())).map(ILoggingEvent::getFormattedMessage)
+            .filter(message -> message.startsWith(prefix)).map(message -> message.substring(prefix.length())).toList();
+    }
+
+    static void noMemoIn(ListAppender<ILoggingEvent> logs) {
+        assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage).as("메모 원문은 로그 · 감사에 남기지 않는다")
+            .noneMatch(message -> message.contains(NO_REFUND_MEMO_FRAGMENT));
+    }
+
+    @Test
+    @DisplayName("수동 확정 — 대표가 보내면 payment 수동 봉인(트랜잭션 밖 · 저장된 값 · 메모 원문)이 확정한 뒤 클레임 REJECTED, 주문은 직전 상태, ADMIN 이력 · 결정 사유에 "
+        + "같은 메모가 남고 성공 감사 한 줄이다. 일반 무환불 판정 · 환불 · 재고 복원은 부르지 않고, 같은 화면 재전송은 409 ORDER_037 이다 (#795)")
+    void ownerConfirmsNoRefundAndRejectsCancellation() {
+        manualNoRefundEnabled();
+        Order order = paidOrder();
+        long claimId = rejectedRefundFrom(order, OrderStatus.PREPARING);
+        manualSealAnswers(PaymentManualNoRefundQueryResult.confirmed("MANUAL_CONFIRMATION"));
+        long seen = version(order.id());
+        ListAppender<ILoggingEvent> logs = captureAllLogs();
+        try {
+            MvcTestResult confirmed = confirmNoRefund(claimId, seen, MemberRole.OWNER);
+
+            assertThat(confirmed).hasStatus(200);
+            assertThat(confirmed).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("REJECTED");
+            assertThat(confirmed).bodyJson().extractingPath("$.dataBody.recovery.cancellationRejectable").isEqualTo(false);
+            assertThat(confirmed).bodyJson().extractingPath("$.dataBody.recovery.lastDecision.reason").isEqualTo(NO_REFUND_MEMO);
+            assertThat(confirmed).bodyJson().extractingPath("$.dataBody.decisionHistory.length()").isEqualTo(1);
+            assertThat(confirmed).bodyJson().extractingPath("$.dataBody.decisionHistory[0].kind").isEqualTo("CANCELLATION_REJECTION");
+            assertThat(confirmed.getResponse().getContentAsByteArray()).asString(java.nio.charset.StandardCharsets.UTF_8)
+                .doesNotContain("MANUAL_CONFIRMATION", "decidedBy", "PAYMENT_019", "sealed", "PG_CONSOLE");
+            assertThat(orderStatus(order.id())).isEqualTo("PREPARING");
+            assertThat(jdbc.queryForMap("select to_status, changed_by_type, changed_by_id, reason from orders.order_status_history "
+                + "where order_id = ? and from_status = 'CANCEL_REQUESTED'", order.id()))
+                .containsEntry("to_status", "PREPARING").containsEntry("changed_by_type", "ADMIN").containsEntry("reason", NO_REFUND_MEMO)
+                .hasEntrySatisfying("changed_by_id", id -> assertThat(((Number) id).longValue()).isEqualTo(1L));
+            assertThat(claim(order.id())).containsEntry("status", "REJECTED").containsEntry("failure_code", null).containsEntry("decision_reason", NO_REFUND_MEMO)
+                .containsEntry("decision_failure_code", "PAYMENT_019");
+            assertThat(jdbc.queryForList("select kind, decided_by_member_id, reason from orders.claim_decision where claim_id = ?", claimId))
+                .singleElement().satisfies(decision -> assertThat(decision).containsEntry("kind", "CANCELLATION_REJECTION").containsEntry("reason", NO_REFUND_MEMO)
+                    .hasEntrySatisfying("decided_by_member_id", id -> assertThat(((Number) id).longValue()).isEqualTo(1L)));
+            // 포트 인자는 저장된 값이다 — 결제 아이디 · 주문 · 클레임 · 접수 금액은 클레임에서, 실행자는 JWT 에서, 출처 · 메모는 본문 그대로
+            verify(paymentCancelPort, times(1)).confirmNoRefundManually(paymentIdOf(order.id()), order.id(), claimId, order.quote().totalAmount(), 1L,
+                ManualNoRefundSource.PG_CONSOLE, NO_REFUND_MEMO);
+            assertThat(transactionActiveOnManualSeal).containsExactly(false);
+            verify(paymentCancelPort, never()).confirmNoRefund(anyLong(), anyLong(), anyLong(), any());
+            neverRecordsExternalRefund();
+            verify(paymentCancelPort, times(1)).cancel(anyLong(), anyLong(), any()); // 최초 환불 실패 픽스처에서만 호출된다
+            verifyNoInteractions(stockRestorationPort);
+            assertThat(noRefundAudits(logs, claimId)).containsExactly("SUCCESS");
+
+            MvcTestResult replay = confirmNoRefund(claimId, seen, MemberRole.OWNER);
+            assertRejectionConflict(replay, "ORDER_037");
+            verify(paymentCancelPort, times(1)).confirmNoRefundManually(anyLong(), anyLong(), anyLong(), any(), anyLong(), any(), any());
+            assertThat(decisionCount(claimId)).isEqualTo(1);
+            noMemoIn(logs);
+        } finally {
+            release(logs);
+        }
+    }
+
+    @Test
+    @DisplayName("수동 확정 — 취소 거절은 되는 대표와 달리 MANAGER · STAFF 는 실제 보안 체인에서 403 이고 payment 수동 봉인 · 클레임 · 주문이 그대로다 (#795)")
+    void managerAndStaffMayNotConfirmNoRefund() {
+        manualNoRefundEnabled();
+        Order order = paidOrder();
+        long claimId = rejectedRefundClaim(order);
+        long before = version(order.id());
+
+        assertThat(confirmNoRefund(claimId, before, MemberRole.MANAGER)).hasStatus(403);
+        assertThat(confirmNoRefund(claimId, before, MemberRole.STAFF)).hasStatus(403);
+
+        assertThat(version(order.id())).isEqualTo(before);
+        assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
+        neverSealsManually();
+        verify(paymentCancelPort, never()).confirmNoRefund(anyLong(), anyLong(), anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("수동 확정 — 플래그가 꺼져 있으면(기본값) 503 ORDER_081 이고 payment 를 부르지 않으며 클레임 · 주문 · 이력이 그대로, 실패 감사 한 줄이다 (#795)")
+    void disabledNoRefundConfirmationChangesNothing() {
+        Order order = paidOrder();
+        long claimId = rejectedRefundClaim(order);
+        Map<String, Object> claimBefore = claim(order.id());
+        long orderVersionBefore = orderVersion(order.id());
+        long historyBefore = historyCount(order.id());
+        ListAppender<ILoggingEvent> logs = captureAllLogs();
+        try {
+            MvcTestResult result = confirmNoRefund(claimId, version(order.id()), MemberRole.OWNER);
+
+            assertThat(result).hasStatus(503);
+            assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_081");
+            assertThat(claim(order.id())).isEqualTo(claimBefore);
+            assertThat(orderVersion(order.id())).isEqualTo(orderVersionBefore);
+            assertThat(historyCount(order.id())).isEqualTo(historyBefore);
+            assertThat(decisionCount(claimId)).isZero();
+            neverSealsManually();
+            assertThat(noRefundAudits(logs, claimId)).containsExactly("FAILURE");
+            noMemoIn(logs);
+        } finally {
+            release(logs);
+        }
+    }
+
+    static Stream<Arguments> unsealedNoRefundAnswers() {
+        return Stream.of(
+            Arguments.of(PaymentManualNoRefundQueryResult.refunded("CLAIM_REFUNDED_EXTERNALLY"), 409, "ORDER_052", "환불"),
+            Arguments.of(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.EVIDENCE_CONFLICT, "PAYMENT_019"), 409, "ORDER_079",
+                "처음 확정한 대표가 같은 메모로"),
+            Arguments.of(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.PG_VERIFIABLE, "PG_CHECK_SUPPORTED", false), 409, "ORDER_079",
+                "일반 '결제 후 취소 거절'"),
+            Arguments.of(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.PAYMENT_RECORD_ANOMALY, "LOCAL_LEDGER_MISMATCH", true), 409,
+                "ORDER_079", "이미 '환불 없음'으로 봉인되어"),
+            Arguments.of(PaymentManualNoRefundQueryResult.unavailable("TRANSPORT_FAILURE"), 503, "ORDER_080", "같은 내용으로"));
+    }
+
+    @ParameterizedTest(name = "{0} → {1} {2}")
+    @MethodSource("unsealedNoRefundAnswers")
+    @DisplayName("수동 확정 — payment 가 봉인을 확정하지 않으면(이미 환불 052 · 미확정 079 · 확인 불가 080) 업무 안내만 내고 사유 코드 · 메모는 응답에 없으며 클레임 · 주문 · 이력이 "
+        + "그대로다 (#795)")
+    void unsealedNoRefundChangesNothing(PaymentManualNoRefundQueryResult answer, int status, String code, String guidance) {
+        manualNoRefundEnabled();
+        Order order = paidOrder();
+        long claimId = rejectedRefundClaim(order);
+        manualSealAnswers(answer);
+        Map<String, Object> claimBefore = claim(order.id());
+        long orderVersionBefore = orderVersion(order.id());
+        long historyBefore = historyCount(order.id());
+
+        MvcTestResult result = confirmNoRefund(claimId, version(order.id()), MemberRole.OWNER);
+
+        assertThat(result).hasStatus(status);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage").asString().contains(guidance);
+        assertThat(result.getResponse().getContentAsByteArray()).asString(java.nio.charset.StandardCharsets.UTF_8)
+            .doesNotContain(answer.reasonCode(), NO_REFUND_MEMO_FRAGMENT, "EVIDENCE_CONFLICT", "근거 충돌");
+        assertThat(claim(order.id())).isEqualTo(claimBefore);
+        assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
+        assertThat(orderVersion(order.id())).isEqualTo(orderVersionBefore);
+        assertThat(historyCount(order.id())).isEqualTo(historyBefore);
+        assertThat(decisionCount(claimId)).isZero();
+        verify(paymentCancelPort, times(1)).confirmNoRefundManually(anyLong(), anyLong(), anyLong(), any(), anyLong(), any(), any());
+        assertThat(transactionActiveOnManualSeal).containsExactly(false);
+        verifyNoInteractions(stockRestorationPort);
+    }
+
+    @Test
+    @DisplayName("수동 확정 — 포트가 결과 대신 예외를 던져도(Feign 밖 예외) 503 ORDER_080 이고 예외 메시지 · 메모는 응답 · 로그에 없다 (#795)")
+    void manualSealExceptionIsUnavailable() {
+        manualNoRefundEnabled();
+        Order order = paidOrder();
+        long claimId = rejectedRefundClaim(order);
+        Map<String, Object> claimBefore = claim(order.id());
+        doThrow(new IllegalStateException("unexpected " + NO_REFUND_MEMO)).when(paymentCancelPort)
+            .confirmNoRefundManually(anyLong(), anyLong(), anyLong(), any(), anyLong(), any(), any());
+        ListAppender<ILoggingEvent> logs = captureAllLogs();
+        try {
+            MvcTestResult result = confirmNoRefund(claimId, version(order.id()), MemberRole.OWNER);
+
+            assertThat(result).hasStatus(503);
+            assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_080");
+            assertThat(result.getResponse().getContentAsByteArray()).asString(java.nio.charset.StandardCharsets.UTF_8)
+                .doesNotContain(NO_REFUND_MEMO_FRAGMENT, "IllegalStateException", "unexpected");
+            assertThat(claim(order.id())).isEqualTo(claimBefore);
+            assertThat(decisionCount(claimId)).isZero();
+            assertThat(noRefundAudits(logs, claimId)).containsExactly("FAILURE");
+            noMemoIn(logs);
+        } finally {
+            release(logs);
+        }
+    }
+
+    @Test
+    @DisplayName("수동 확정 — 봉인 뒤 거절 기록(tx2)이 낙관락에서 지면 409 ORDER_037 · 전부 롤백이고, 같은 버전 · 같은 메모로 다시 보내면 payment 를 같은 인자로 한 번 더 "
+        + "부르고 거절이 한 번만 기록된다 (#795)")
+    void sealedButUnrecordedRejectionConvergesWithSameMemo() {
+        manualNoRefundEnabled();
+        Order order = paidOrder();
+        long orderId = order.id();
+        long claimId = rejectedRefundFrom(order, OrderStatus.PREPARING);
+        long seen = version(orderId);
+        Map<String, Object> claimBefore = claim(orderId);
+        long orderVersionBefore = orderVersion(orderId);
+        long historyBefore = historyCount(orderId);
+        manualSealAnswers(PaymentManualNoRefundQueryResult.confirmed("MANUAL_CONFIRMATION"));
+        // 첫 클레임 저장 뒤 실제 주문 버전 비교를 실패시킨다 — 같은 트랜잭션의 변경이 함께 롤백되고 두 번째 저장은 정상 경로를 쓴다
+        doAnswer(invocation -> {
+            Object saved = invocation.callRealMethod();
+            jdbc.update("update orders.orders set version = version + 1 where id = ?", orderId);
+            return saved;
+        }).doCallRealMethod().when(AopTestUtils.<ClaimRepositoryPort>getUltimateTargetObject(claimRepository)).update(any());
+        ListAppender<ILoggingEvent> logs = captureAllLogs();
+        try {
+            assertRejectionConflict(confirmNoRefund(claimId, seen, MemberRole.OWNER), "ORDER_037");
+            assertThat(claim(orderId)).isEqualTo(claimBefore);
+            assertThat(orderVersion(orderId)).isEqualTo(orderVersionBefore);
+            assertThat(historyCount(orderId)).isEqualTo(historyBefore);
+            assertThat(decisionCount(claimId)).isZero();
+
+            MvcTestResult retried = confirmNoRefund(claimId, seen, MemberRole.OWNER);
+
+            assertThat(retried).hasStatus(200);
+            assertThat(retried).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("REJECTED");
+            assertThat(orderStatus(orderId)).isEqualTo("PREPARING");
+            assertThat(orderVersion(orderId)).isEqualTo(orderVersionBefore + 1);
+            assertThat(historyCount(orderId)).isEqualTo(historyBefore + 1);
+            assertThat(decisionCount(claimId)).isEqualTo(1);
+            verify(paymentCancelPort, times(2)).confirmNoRefundManually(paymentIdOf(orderId), orderId, claimId, order.quote().totalAmount(), 1L,
+                ManualNoRefundSource.PG_CONSOLE, NO_REFUND_MEMO);
+            assertThat(transactionActiveOnManualSeal).containsExactly(false, false);
+            assertThat(noRefundAudits(logs, claimId)).containsExactly("FAILURE", "SUCCESS");
+            assertThat(logs.list).extracting(ILoggingEvent::getFormattedMessage)
+                .anyMatch(message -> message.startsWith("cancellation no refund sealed in payment but rejection not recorded. claimId=" + claimId));
+            noMemoIn(logs);
+            verifyNoInteractions(stockRestorationPort);
+        } finally {
+            release(logs);
+        }
+    }
+
+    @ParameterizedTest(name = "수동 확정 {0} → {1}")
+    @CsvSource({"true, ORDER_078", "false, ORDER_053"})
+    @DisplayName("일반 취소 거절 — payment 가 결제사 조회로 확인할 수 없는 결제(PG_CHECK_UNSUPPORTED → UNVERIFIABLE)라고 답하면 수동 확정이 켜졌을 때만 409 ORDER_078 "
+        + "(수동 확정 안내), 꺼졌으면 기존 409 ORDER_053 이고 아무것도 바뀌지 않는다 (#795)")
+    void unverifiableGeneralRejectionGuidesToManualConfirmation(boolean manualConfirmationEnabled, String code) {
+        if (manualConfirmationEnabled) {
+            manualNoRefundEnabled();
+        }
+        Order order = paidOrder();
+        long claimId = rejectedRefundClaim(order);
+        voidAnswers(PaymentCancelVoidQueryResult.Outcome.UNVERIFIABLE, "PG_CHECK_UNSUPPORTED");
+        Map<String, Object> claimBefore = claim(order.id());
+
+        MvcTestResult result = rejectCancellation(claimId, version(order.id()), MemberRole.OWNER);
+
+        assertRejectionConflict(result, code);
+        assertThat(result.getResponse().getContentAsByteArray()).asString(java.nio.charset.StandardCharsets.UTF_8).doesNotContain("PG_CHECK_UNSUPPORTED");
+        assertThat(claim(order.id())).isEqualTo(claimBefore);
+        assertThat(decisionCount(claimId)).isZero();
+        verify(paymentCancelPort, times(1)).confirmNoRefund(anyLong(), anyLong(), anyLong(), any());
+        neverSealsManually();
     }
 
     // ---- 주문 정리 (#695 PR-3) ----

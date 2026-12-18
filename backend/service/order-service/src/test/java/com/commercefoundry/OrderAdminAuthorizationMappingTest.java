@@ -51,6 +51,8 @@ class OrderAdminAuthorizationMappingTest {
         Map.entry("POST /api/v1/admin/claims/{claimId}/completion", AdminAuthority.SETTLEMENT_MANAGE),
         // 결제 후 취소 거절(#17 A4) — 돈 기록을 닫는 새 결정이고 payment 원장에 되돌릴 수 없는 무환불 봉인을 쓴다. 같은 클레임의 환불 확정과 같이 대표만
         Map.entry("POST /api/v1/admin/claims/{claimId}/cancellation-rejection", AdminAuthority.SETTLEMENT_MANAGE),
+        // '환불 없음' 수동 확정(#795) — 결제사 조회로 확인할 수 없는 결제를 대표의 화면 확인으로 payment 에 되돌릴 수 없게 봉인하고 취소를 거절한다. 대표만
+        Map.entry("POST /api/v1/admin/claims/{claimId}/no-refund-confirmation", AdminAuthority.SETTLEMENT_MANAGE),
         // 주문 정리(#695 PR-3) — 미리보기는 돈 대조(결제 총액 · 기록된 환불 합)를 보이는 정산 조회라 SETTLEMENT_READ, 실행은 운영자 판단으로 주문 · 클레임 · 재고 기록을 닫아 대표만
         Map.entry("GET /api/v1/admin/claims/{claimId}/order-settlement", AdminAuthority.SETTLEMENT_READ),
         Map.entry("POST /api/v1/admin/claims/{claimId}/order-settlement", AdminAuthority.SETTLEMENT_MANAGE)

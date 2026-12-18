@@ -687,7 +687,8 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
   (#693 — PR A 원장 상태 · 두 합계 · 이중 환불 차단, PR B 받는 쪽 명령, order PR-1 호출 계층, PR-2 흐름 연결. outbox 없음). 기록되면 그 claimId 의 `payment_cancel` 은
   `EXTERNAL_PG_REFUNDED`(PG 채널 — 결제 상태도 `PARTIAL_CANCELED` · `CANCELED` 로 옮긴다) · `OFF_PG_REFUNDED`(PG 밖 — 결제 상태 그대로)가 되고, 어드민 결제 목록의
   `status=EXTERNAL_REFUNDED`(외부 확인 환불 이력)에 나온다. 기록하지 못하면(`UNCONFIRMED` · `UNAVAILABLE`) order 는 409 `ORDER_062` · 503 `ORDER_063` 로 확정하지 않는다.
-  가상계좌 · KRW 외 · 결제키 없는 결제는 `PG_CHECK_UNSUPPORTED` 라 확정이 늘 `ORDER_062` 이다(후속 #879, 운영 개방 게이트 `deploy-guide.md` ⑧). 운영 규칙:
+  가상계좌 · KRW 외 · 결제키 없는 결제는 `PG_CHECK_UNSUPPORTED` 라 확정이 늘 `ORDER_062` 이다 — '환불 없음'이면 #795 수동 확정(아래 void 절 "order 쪽 구현"),
+  '환불함'이면 후속 #879 이고 그 전에는 운영 개방 게이트에서 막는다(`deploy-guide.md` ⑧). 운영 규칙:
   - **PG 상점관리자(콘솔)에서 다시 취소하지 않는다** — order 는 이미 환불 완료로 보고 재고를 돌렸다. 콘솔 재취소는 이중 환불이 되거나 우리 장부에 없는 취소를 만든다.
   - **대사 기준** — 클레임 아이디(= 결제 취소 멱등 키 · `payment_cancel` 의 클레임 아이디) · 결제 아이디로 맞춘다. 정상이면 payment `status=EXTERNAL_REFUNDED` 의 원장 행과
     order 클레임 `REFUNDED` 이후 상태가 claimId 로 짝을 이룬다. order-service 가 확정 때 남기는 warn 로그
@@ -1006,7 +1007,8 @@ gauge 질의는 read-only 트랜잭션 timeout 2초와 JPA query timeout 2000ms�
 | 호출자 입력 오류(`expectedBalance` 통화가 결제와 다르거나 결제액보다 큼) — PG 를 부르지 않음 | `UNKNOWN` |
 
 - **근거는 `MATCHED` 만** — 무환불 확정의 근거는 `MATCHED` 하나다. 나머지 셋은 모두 거절 금지 쪽으로 닫힌다. `MISMATCHED` 만 "외부 환불 감지"로 읽을 수 있다.
-  `UNKNOWN` 은 다시 물으면 바뀔 수 있고, `UNSUPPORTED` 는 다시 물어도 바뀌지 않는다(자동 확정 불가 — 수동 확정 #693 대상).
+  `UNKNOWN` 은 다시 물으면 바뀔 수 있고, `UNSUPPORTED` 는 다시 물어도 바뀌지 않는다(자동 확정 불가 — '환불 없음'은 #795 수동 봉인(`manual-no-refund-seal.md`),
+  '환불함'은 후속 #879. #693 수동 환불 확정도 PG 증거가 필요해 이 결제에서는 `ORDER_062` 다).
 - **대상** — 카드 · 간편결제처럼 취소가 동기로 잔액에 반영되는 **KRW 결제만** 대조한다. 아래는 PG 를 부르지 않고 `UNSUPPORTED` 다.
   - 가상계좌: 환불이 환불 계좌 송금이라, 끝나지 않은 환불이 조회에 보이지 않을 수 있다.
   - USD(PayPal 비동기 환불)
@@ -1070,7 +1072,7 @@ Facade 는 `NEVER` 다. tx1(결제 행 `PESSIMISTIC_WRITE`) 스냅숏 → PG 조
 | PG 결과 | 판정 |
 |---------|------|
 | `UNKNOWN` | `UNCONFIRMED` · `PG_UNAVAILABLE` — 봉인하지 않음 |
-| `UNSUPPORTED` | `UNCONFIRMED` · `PG_CHECK_UNSUPPORTED` — 봉인하지 않음. 다시 불러도 같다(가상계좌 · KRW 외 · 결제키 없음) |
+| `UNSUPPORTED` | `UNCONFIRMED` · `PG_CHECK_UNSUPPORTED` — 봉인하지 않음. 다시 불러도 같다(가상계좌 · KRW 외 · 결제키 없음). order 는 이 사유만 `UNVERIFIABLE` 로 옮겨 '환불 없음' 수동 확정(#795)으로 안내한다 |
 | `MISMATCHED` | `UNCONFIRMED` · `PG_LEDGER_MISMATCH` — 봉인하지 않음 |
 | `MATCHED` | tx2 재확인으로 |
 
@@ -1094,7 +1096,14 @@ tx2 는 결제 행을 다시 잠그고 스냅숏(이 claimId 행 상태 · 두 �
     (`REFUND_UNCONFIRMED`) 클레임은 부르지 않아 봉인으로 다시 시도 경로가 막히지 않는다. 어드민 상세 · 재시도 스케줄러 · 고객 요청은 부르지 않고, 다시 부르는 것은
     운영자가 다시 누를 때뿐이다(자동 재시도 없음). 위 "백오프 · 상한" 은 order 의 전용 서킷 `payment-cancellation-void`(환불 실행 `payment-cancellation` 과 분리,
     연속 3회 실패면 60초 열림)가 맡는다 — 열린 동안 거절은 503 `ORDER_054` 로 막히고 payment 를 부르지 않는다. 대표만 누르는 동작이라 연타 제한은 따로 두지 않는다.
-    order 는 `outcome` 만 보고(`REFUNDED` 409 `ORDER_052` · `UNCONFIRMED` 409 `ORDER_053` · `UNAVAILABLE` · 호출 예외 503 `ORDER_054`), `reason` 은 로그에만 남긴다.
+    order 는 `outcome` 만 보고(`REFUNDED` 409 `ORDER_052` · `UNCONFIRMED` 409 `ORDER_053` · `UNAVAILABLE` · 호출 예외 503 `ORDER_054`), `reason` 은 로그에만 남긴다 —
+    예외는 어댑터가 `outcome` 으로 옮기는 둘뿐이다: `PG_UNAVAILABLE` → `UNAVAILABLE`(054), `PG_CHECK_UNSUPPORTED` → `UNVERIFIABLE`(#795 — '환불 없음' 수동 확정이
+    켜져 있으면 409 `ORDER_078` 로 수동 확정을 안내하고, 꺼져 있으면 기존 053).
+  - **order 쪽 수동 확정 (#795 PR-B)** — 대조 불가 결제의 '환불 없음'은 대표의 `POST /api/v1/admin/claims/{claimId}/no-refund-confirmation` 한 번이 수동 봉인
+    (`manual-no-refund`) 한 번이다. 부르는 곳은 `ClaimManualNoRefundProcessor` 하나뿐이고(트랜잭션 밖 `NEVER`, ArchUnit), 기능 플래그
+    `order.claim.manual-no-refund.enabled` 가 켜져 있고 tx1 자격(일반 거절과 같은 R1~R7)을 통과한 클레임에만 부른다. 실행자는 JWT 관리자, 출처는 `PG_CONSOLE`,
+    메모는 다듬지 않은 원문이다. 확정(`MANUAL_CONFIRMATION`)이면 일반 거절과 같은 tx2 로 거절을 기록한다. `REFUNDED` 409 `ORDER_052`, 미확정 409 `ORDER_079`(안내 묶음별 문구),
+    결과 확인 불가 · 호출 예외 503 `ORDER_080` 이다. 흐름 · 실패 표는 `order-flow-guide.md` §5 "'환불 없음' 수동 확정", 분류 표는 `manual-no-refund-seal.md` 다.
     응답의 `sealed` 는 order 포트 결과에 싣지 않아 "미확정 + 봉인" 막다른 상태(아래 표)를 order 가 따로 알리지 않는다 — #693 몫이다.
     봉인 뒤 order 의 거절 기록(tx2)이 지면(주문 잠금 · 낙관락 409 `ORDER_037`) payment 는 봉인됐고 order 는 환불 실패 그대로다. 상세를 다시 읽어 다시 거절하면
     같은 판정(`NO_REFUND_CONFIRMED`)을 다시 받아 끝난다(order warn 로그: 결제 · 클레임 아이디). 그 사이 다른 대표가 환불 완료로 확정했다면 `VOIDED` 와 order
@@ -1109,6 +1118,7 @@ tx2 는 결제 행을 다시 잠그고 스냅숏(이 claimId 행 상태 · 두 �
 | 봉인 커밋 뒤 응답 유실 | order 가 같은 claimId 로 다시 부르면 PG 를 다시 대조한다. 원장 · PG 가 그대로면 같은 판정(`NO_REFUND_CONFIRMED`)이다. 그 사이 다른 환불(다른 claim 의 `SUCCEEDED` · 콘솔 환불 · 다른 PENDING)이 생기면 `UNCONFIRMED` + `sealed=true` 다 — 거절도, 환불 준비(016)도 안 되는 막다른 상태이고, 이 클레임은 수동 확정(#693) 대상이다 |
 | PG 장애 · 서킷 열림 | `PG_UNAVAILABLE` — 봉인하지 않는다. order 는 거절을 막고 나중에 다시 부른다 |
 | 운영 DDL(`VOIDED` check) 미적용 | 봉인 INSERT 가 check 위반으로 500 — 원장은 그대로, order 는 거절을 막는다(안전 쪽 실패). [취소 DDL 문서](payment-cancellation-ddl.md) "#691 VOIDED 상태" |
+| 대조 불가 결제(`PG_CHECK_UNSUPPORTED`)의 무환불 | 대표의 '환불 없음' 수동 확정(#795)으로 근거와 함께 봉인한 뒤 거절한다. 응답 유실(`ORDER_080`) · order 기록 실패는 같은 대표 · 같은 메모로 다시 보낸다(다르면 `PAYMENT_019` → `ORDER_079`) — `manual-no-refund-seal.md` 런북 |
 | 봉인 뒤 운영자가 환불을 원함 | payment 는 그 claimId 로 `016` 이다. 토스 콘솔에서 환불하고 수동 확정(#693)으로 원장을 맞춘다 — 그 전까지 이 결제의 PG 대조는 `PG_LEDGER_MISMATCH` 다 |
 
 ## 9. 해외 결제 (USD · PayPal)

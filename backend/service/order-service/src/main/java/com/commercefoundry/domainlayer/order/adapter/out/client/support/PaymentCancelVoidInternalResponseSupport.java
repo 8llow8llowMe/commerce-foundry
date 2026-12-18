@@ -33,7 +33,9 @@ import tools.jackson.databind.json.JsonMapper;
  * <ul>
  *   <li>서킷 인스턴스는 {@value #CIRCUIT_BREAKER} 다 — 환불 실행({@code payment-cancellation})과 나눠, 판정 장애가 환불 재시도 스케줄러를 막지 않게 한다.
  *       설정은 {@code application.yml} 의 {@code resilience4j.circuitbreaker.instances.payment-cancellation-void}, 4xx 는 세지 않는다.</li>
- *   <li>200 + 계약 — {@code outcome} 그대로다. {@code UNCONFIRMED} 중 이유 {@code PG_UNAVAILABLE}(PG 잔액 조회 장애)만 {@code UNAVAILABLE} 로 본다.</li>
+ *   <li>200 + 계약 — {@code outcome} 그대로다. {@code UNCONFIRMED} 중 이유 {@code PG_UNAVAILABLE}(PG 잔액 조회 장애)는 {@code UNAVAILABLE},
+ *       {@code PG_CHECK_UNSUPPORTED}(구조적 대조 불가 — 가상계좌 · 해외 통화 · 결제키 없음)는 {@code UNVERIFIABLE}(#795 D5) 로 옮긴다. 결과 값으로 옮기는 이유는 이 둘뿐이고
+ *       나머지 이유는 로그 전용이다.</li>
  *   <li>200 인데 계약 위반(실패 봉투 · 본문 없음 · 다른 결제 · 다른 클레임 · 모르는 {@code outcome} · {@code sealed} 가 true 가 아닌 확정) — {@code UNAVAILABLE}(error 로그).</li>
  *   <li>{@code PAYMENT_*} 4xx(404 {@code PAYMENT_001} · 409 {@code PAYMENT_019} · {@code 017} · {@code 012} · 400 검증 코드) — {@code UNCONFIRMED}, 사유는 그 코드.</li>
  *   <li>그 밖의 4xx(코드 없음 · 다른 도메인 코드 · 401 · 403 · 408 · 429) · 5xx · 타임아웃 · 전송 실패 · 서킷 오픈 — {@code UNAVAILABLE}.</li>
@@ -58,6 +60,8 @@ public class PaymentCancelVoidInternalResponseSupport {
     static final String CIRCUIT_BREAKER = "payment-cancellation-void";
     /** payment 가 PG 잔액 조회에 답을 받지 못했다는 판정 이유 — 판정 장애로 본다. */
     static final String PG_UNAVAILABLE = "PG_UNAVAILABLE";
+    /** payment 가 로컬 검사를 통과한 뒤 결제사 잔액 조회를 지원하지 않는 결제라고 답한 판정 이유 — 대조 불가({@code UNVERIFIABLE})로 본다 (#795 D5). */
+    static final String PG_CHECK_UNSUPPORTED = "PG_CHECK_UNSUPPORTED";
     static final String CIRCUIT_OPEN = "CIRCUIT_OPEN";
     static final String SERVER_ERROR = "SERVER_ERROR";
     static final String TRANSPORT_FAILURE = "TRANSPORT_FAILURE";
@@ -132,7 +136,7 @@ public class PaymentCancelVoidInternalResponseSupport {
         PaymentCancelVoidQueryResult result = switch (body.outcome()) {
             case "NO_REFUND_CONFIRMED" -> Boolean.TRUE.equals(body.sealed()) ? new PaymentCancelVoidQueryResult(Outcome.NO_REFUND_CONFIRMED, reason) : null;
             case "REFUNDED" -> new PaymentCancelVoidQueryResult(Outcome.REFUNDED, reason);
-            case "UNCONFIRMED" -> PG_UNAVAILABLE.equals(body.reason()) ? unavailable(PG_UNAVAILABLE) : new PaymentCancelVoidQueryResult(Outcome.UNCONFIRMED, reason);
+            case "UNCONFIRMED" -> voidUnconfirmed(body.reason(), reason);
             default -> null;
         };
         if (result == null) {
@@ -144,6 +148,17 @@ public class PaymentCancelVoidInternalResponseSupport {
             log.warn("payment-service did not confirm no refund. outcome={}, reason={}, paymentId={}, claimId={}", result.outcome(), reason, paymentId, claimId);
         }
         return result;
+    }
+
+    /** 200 {@code UNCONFIRMED} — 이유가 정확히 {@value #PG_UNAVAILABLE} 이면 판정 장애, {@value #PG_CHECK_UNSUPPORTED} 면 대조 불가, 그 밖은 미확정이다. */
+    private static PaymentCancelVoidQueryResult voidUnconfirmed(String remoteReason, String reason) {
+        if (PG_UNAVAILABLE.equals(remoteReason)) {
+            return unavailable(PG_UNAVAILABLE);
+        }
+        if (PG_CHECK_UNSUPPORTED.equals(remoteReason)) {
+            return new PaymentCancelVoidQueryResult(Outcome.UNVERIFIABLE, PG_CHECK_UNSUPPORTED);
+        }
+        return new PaymentCancelVoidQueryResult(Outcome.UNCONFIRMED, reason);
     }
 
     private PaymentCancelVoidQueryResult classifyClientError(FeignException exception, long paymentId, long claimId) {
