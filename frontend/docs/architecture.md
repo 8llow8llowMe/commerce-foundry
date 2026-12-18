@@ -306,7 +306,9 @@ SHOP의 직접 링크는 기존 URL로 상품을 조회하고 선택 경로·제
 - 타입: `ProductSku.salePrice` · `additionalPrice` 는 `Money | null`, `soldInCurrency?: boolean`. 판정은 `isSoldInCurrency`(`lib/catalog/option-selection.ts`) 한 곳 —
   `soldInCurrency === false` 이거나 가격이 `null` 이면 팔지 않는다.
 - 옵션 상태 우선순위(`optionValueState`): 그 통화로 파는 SKU 의 판매중 → `available`, 품절 → `soldOut`, 남은 것이 판매 종료가 아닌 미지원 SKU 면 `notSold`, 그 밖은 `unavailable`.
-  `notSold` 만 남은 값은 라디오를 막고 "(이 통화로 판매하지 않음)" 을 붙인다(품절 · 선택 불가와 다른 문구). 미지원 SKU 가 있으면 옵션 아래에 "일부 옵션은 선택한 통화로 판매하지 않습니다." 한 줄.
+  `notSold` 만 남은 값은 라디오를 막고 "(이 통화로 판매하지 않음)" 을 붙인다(품절 · 선택 불가와 다른 문구). 상품이 판매중이고 `notSold` 로 보일 SKU(미지원이면서 판매 종료가 아닌 것 —
+  `hasNotSoldSkus` 는 `optionValueState` 와 같은 판정을 쓴다)가 있으면 옵션 아래에 "일부 옵션은 선택한 통화로 판매하지 않습니다." 한 줄. 고른 SKU 가 미지원이면 담기 안내는
+  "선택한 옵션은 이 통화로 판매하지 않습니다."(`product.purchase.optionNotSold`)다.
 - 가격이 `null` 인 SKU 는 담지 않고(상세 담기 · Shop the Look 줄 · 비회원 장바구니 줄 모두), 표시가 · 가격 범위(`~`) · 추가금 줄에 쓰지 않는다. 다른 통화 값으로 채우거나 환산하지 않는다.
 
 ## 6. 장바구니 (#26)

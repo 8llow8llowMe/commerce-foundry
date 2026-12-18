@@ -143,14 +143,14 @@ export function PurchasePanel({
   // 그 통화로 팔지 않는 SKU(가격 null, #20 C3)는 담지 않는다. 통화 미지정 응답에서는 언제나 판다
   const skuSold = sku !== null && isSoldInCurrency(sku);
   const canAdd = productOnSale && skuSold && sku.saleStatus.code === 'ON_SALE' && !missingRequired;
-  const someOptionsNotSold = groups.length > 0 && hasNotSoldSkus(product.skus);
+  const someOptionsNotSold = productOnSale && groups.length > 0 && hasNotSoldSkus(product.skus);
 
   const notice = !productOnSale
     ? product.saleStatus.name
     : groups.length > 0 && !sku
       ? t.selectOptions
       : sku && !skuSold
-        ? fill(t.optionStatus, { status: dict.product.option.notSold })
+        ? t.optionNotSold
         : sku && sku.saleStatus.code !== 'ON_SALE'
           ? fill(t.optionStatus, { status: sku.saleStatus.name })
           : missingRequired

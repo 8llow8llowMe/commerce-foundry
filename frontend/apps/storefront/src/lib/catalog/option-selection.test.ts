@@ -251,6 +251,13 @@ describe('isSoldInCurrency · hasNotSoldSkus', () => {
     expect(isSoldInCurrency({ ...usdSku('d', [], 0), soldInCurrency: false })).toBe(false);
     expect(hasNotSoldSkus([usdSku('a', [], 0), notSold('b', [])])).toBe(true);
   });
+
+  it('hasNotSoldSkus 는 notSold 판정과 같이 판매 종료인 미지원 SKU 를 세지 않는다', () => {
+    const skus = [usdSku('a', ['s'], 0), notSold('b', ['l'], 'STOP_SELLING')];
+    expect(hasNotSoldSkus(skus)).toBe(false);
+    expect(optionValueState(skus, {}, 'size', 'l')).toBe('unavailable');
+    expect(hasNotSoldSkus([...skus, notSold('c', ['m'], 'SOLD_OUT')])).toBe(true);
+  });
 });
 
 describe('optionValueState — 그 통화로 팔지 않는 SKU(notSold)', () => {
@@ -286,6 +293,16 @@ describe('optionValueState — 그 통화로 팔지 않는 SKU(notSold)', () => 
       { groupId: 'size', name: '사이즈', values: ['S'], selected: false },
     ]);
     expect(selectOption(MIXED, { size: 'l' }, 'color', 'ivory')).toEqual({ color: 'ivory' });
+  });
+
+  it('색상을 먼저 고른 뒤 그 통화로 팔지 않는 조합의 사이즈를 고르면 색상 선택을 푼다', () => {
+    // 아이보리 L 은 USD 미지원 → 아이보리를 고른 상태에서 L 을 누르면 색상이 풀린다
+    expect(selectOption(MIXED, { color: 'ivory' }, 'size', 'l')).toEqual({ size: 'l' });
+    // 파는 조합이면 그대로 둔다
+    expect(selectOption(MIXED, { color: 'ivory' }, 'size', 's')).toEqual({
+      color: 'ivory',
+      size: 's',
+    });
   });
 });
 

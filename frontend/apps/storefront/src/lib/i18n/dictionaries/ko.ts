@@ -427,6 +427,8 @@ export const ko = {
       chooseOptions: '옵션 선택',
       /** 그 통화로 팔지 않는 SKU 가 있을 때 옵션 아래 안내(#20 C3) */
       someOptionsNotSold: '일부 옵션은 선택한 통화로 판매하지 않습니다.',
+      /** 고른 옵션의 SKU 를 그 통화로 팔지 않을 때 담기 버튼 아래 안내(#20 C3) */
+      optionNotSold: '선택한 옵션은 이 통화로 판매하지 않습니다.',
     },
     option: {
       soldOut: '품절',

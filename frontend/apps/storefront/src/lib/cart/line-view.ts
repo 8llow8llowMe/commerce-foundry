@@ -18,7 +18,7 @@ export type CartLineView = {
   unitPrice: Money | null;
   /** 서버가 계산한 줄 금액 — 비회원 줄은 계산하지 않아 null 이다 */
   lineAmount: Money | null;
-  /** null 이면 상품을 찾을 수 없다 */
+  /** null 이면 상품 · SKU 를 찾을 수 없거나 그 통화로 팔지 않는 SKU 다(담을 수 없음) */
   status: SaleStatus | null;
   /** 상한이 줄어 지금 수량이 상한을 넘는다 */
   quantityExceeded: boolean;
