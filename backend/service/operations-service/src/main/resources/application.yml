@@ -134,6 +134,16 @@ resilience4j:
       # 열려 있으면 그 스캔은 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다
       fulfillment-evidence-order:
         base-config: default
+      # 미처리 반품 검토 후보 (GET /internal/v1/claims/unresolved-return-review-candidates) — 운영 비서 미처리 반품 탐지(#224 P2)가 10분마다 최대 10쪽 부른다.
+      # 타임아웃은 Feign default(연결 2초 · 읽기 3초). 열려 있으면 그 스캔은 반품 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다.
+      # 미출고 탐지(fulfillment-evidence-order)와 서킷을 나눈다 — 한 원천 장애가 다른 종류의 스캔을 막지 않게
+      order-unresolved-returns:
+        base-config: default
+      # 결과 미확정 결제 후보 (GET /internal/v1/payment-observations/unknown-candidates) — 운영 비서 결제 결과 미확정 탐지(#224 P3-1 PR-C)가 10분마다 최대 10쪽 부른다.
+      # 타임아웃은 Feign default(연결 2초 · 읽기 3초). 열려 있으면 그 스캔은 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다.
+      # 결제 이상 알림 관측(payment-service)과 서킷을 나눈다 — 한쪽 장애가 다른 쪽 서킷을 열지 않게
+      payment-unknown-candidates:
+        base-config: default
 
 eureka:
   client:
@@ -246,6 +256,25 @@ operations:
         page-size: 50
         max-pages: 10
         reminder-interval: 0s
+      # 끝나지 않은 반품 (order GET /internal/v1/claims/unresolved-return-review-candidates, #224 P2). 수신자는 ORDER_READ 운영자, 링크 /admin/claims?type=RETURN.
+      # 창은 접수 시각 [now - 1m - lookback, now - 1m). 접수(REQUESTED)는 requested-threshold, 환불 · 복원 대기(APPROVED · REFUNDED)는 승인 뒤
+      # pending-threshold 가 지나면, 종결 실패(REFUND_FAILED · RESTORATION_FAILED)는 바로 탐지한다. 쪽 크기 × 쪽 수 ≤ 1,000. reminder-interval 0s = 재알림 없음
+      unresolved-return:
+        enabled: ${OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED:false}
+        requested-threshold: 48h
+        pending-threshold: 24h
+        lookback: 31d
+        page-size: 50
+        max-pages: 10
+        reminder-interval: 0s
+      # 결과 미확정(UNKNOWN) 결제 장기 체류 (payment GET /internal/v1/payment-observations/unknown-candidates, #224 P3-1 PR-C). 알림 없는 목록 전용 —
+      # 결제 UNKNOWN 은 notifications.payment-anomaly-alert 가 이미 알린다. 조회 권한 SETTLEMENT_READ, 목록 링크 /admin/payments.
+      # 창은 승인 요청 시작 시각 [now - 1m - lookback, now - 1m). MANUAL_REVIEW 는 바로, 그 밖은 승인 요청 뒤 threshold 가 지나면 탐지한다.
+      # lookback ≤ 366d(원천 계약), lookback > threshold. 켜기 전: payment 의 unknown-candidates 조회 선배포 — deploy-guide.md
+      payment-unknown-stuck:
+        enabled: ${OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED:false}
+        threshold: 1h
+        lookback: 90d
   jobs:
     result-file:
       cleanup-initial-delay: ${OPERATIONS_JOBS_RESULTFILE_CLEANUPINITIALDELAY:1m}

@@ -282,11 +282,14 @@ order 가 기준 횟수(`order.claim-refund-recording-alert.threshold`, 기본 3
   해소는 기준 이상 연속 실패 클레임이 없다는 뜻뿐이며 주문 반영 완료를 증명하지 않는다.
 - 배포: `deploy-guide.md` "환불 기록 연속 실패 이상 알림 활성화 (#727 PR-B)". 원천 CHECK 확장 운영 DDL 이 필요하다. FE 응답 스키마 변경은 없다.
 
-## 운영자 권한별 수신자 · 수신자별 요약 알림 (#224 P1-2 · P1-3)
+## 운영자 권한별 수신자 · 수신자별 요약 알림 (#224 P1-2 · P1-3 · P2)
 
-운영 비서 업무 할 일 알림(첫 종류: 출고 지연 주문)의 notification 쪽 경계다. 부르는 쪽은 operationsassistant 의 스캔 Facade 하나이고(#224 P1-3, 게이트 기본 OFF —
-[operations-assistant.md](operations-assistant.md) "업무 할 일 탐지 실행"), 미출고 탐지는 `FULFILLMENT_READ` 로 수신자를 읽어 기존 종류 `ANOMALY` 로 보낸다.
+운영 비서 업무 할 일 알림(출고 지연 주문 · 미처리 반품)의 notification 쪽 경계다. 부르는 쪽은 operationsassistant 의 스캔 Facade 하나이고(#224 P1-3 · P2, 게이트 기본 OFF —
+[operations-assistant.md](operations-assistant.md) "업무 할 일 탐지 실행" · "미처리 반품 탐지"), 미출고 탐지는 `FULFILLMENT_READ`, 미처리 반품 탐지는 `ORDER_READ` 로
+수신자를 읽어 기존 종류 `ANOMALY` 로 보낸다(출처 `ASSISTANT_OVERDUE_FULFILLMENT` · `ASSISTANT_UNRESOLVED_RETURN`, 링크 `/admin/orders?status=PREPARING` · `/admin/claims?type=RETURN`).
 새 알림 종류 · DB CHECK 변경 · 새 Vault 비밀 · FE 응답 스키마 변경은 없다. 위의 시스템 경보(대표 관리자 전원, `NotificationRecipientPort`)와 수신자 범위가 다르다.
+결제 결과 미확정 탐지(`PAYMENT_UNKNOWN_STUCK`, #224 P3-1 PR-C)는 이 경계를 쓰지 않는다 — 같은 사건을 위 결제 이상 알림(ADMIN · OWNER)이 이미 알려 목록 전용이고,
+조회 권한 `SETTLEMENT_READ` 는 아래 허용 목록 밖이라 스캔 Facade 가 수신자 조회 전에 그 종류를 건너뛴다(`AssistantFindingTypePolicy.notifiesOperators`).
 
 - 수신자: `OperatorNotificationRecipientProcessor.findRecipients(AdminPermission)` — DB 트랜잭션 안에서 부르면 실패한다(NEVER). auth
   `GET /internal/v1/operator-notification-recipients?authority=&afterId=&size=100`(서비스 토큰, 응답 `{memberIds:[String]}`) 을 `afterId=0` 부터 마지막 아이디로 keyset 순회해
@@ -302,7 +305,7 @@ order 가 기준 횟수(`order.claim-refund-recording-alert.threshold`, 기본 3
   수신자마다 새 Snowflake 아이디를 알림 아이디이자 `sourceId` 로 써서(위 결제 이상 알림과 같은 방식) 전역 유니크 `(source_type, source_id, kind)` 를 수신자끼리 다투지 않고,
   운영자별 읽음은 알림 행이 따로 갖는다. 모든 입력을 검증한 뒤 기존 `NotificationBatchInsertPort` 로 한 번에 저장한다(1,000건 < 배치 상한 5,000).
   제목 · 링크에는 건수 · 화면 경로만 둔다 — 주문번호 · 고객 정보 · 금액을 넣지 않는다.
-- 커밋 뒤 SSE 전달은 부른 쪽(P1-3 스캔 Facade) 몫이다. 반환 목록은 외부 트랜잭션이 있을 때 커밋 증거가 아니다.
+- 커밋 뒤 SSE 전달은 부른 쪽(스캔 Facade) 몫이다. 반환 목록은 외부 트랜잭션이 있을 때 커밋 증거가 아니다.
   부른 쪽은 커밋 뒤 `OperatorSummaryNotificationPushProcessor.push(저장된 알림)` 만 부른다 — 트랜잭션 안에서 부르면 실패한다(NEVER), 1~5,000건.
   전달은 다른 업무 전달기와 나눈 전용 1스레드 · 16배치 대기열(`OperatorSummaryNotificationPushAdapter`, 로그 접두 `operator_summary_push_*`)이 최선으로 하고,
   대기열이 차거나 종료 중이면 버린다 — 알림 행은 남아 목록 · 미읽음 수로 따라잡는다. 알림 한 건씩 다시 읽지 않고 저장 결과를 그대로 보낸다.

@@ -1,12 +1,14 @@
 package com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence;
 
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.UNRESOLVED_RETURN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.entity.AssistantFindingEntity;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingRepository;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingScanRepository;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingQueryPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingRepositoryPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
@@ -14,6 +16,7 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.Assistan
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingScan;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.OptimisticLockException;
@@ -23,6 +26,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -41,6 +45,7 @@ import org.springframework.boot.transaction.autoconfigure.TransactionAutoConfigu
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
 import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -60,6 +65,7 @@ abstract class AssistantFindingPersistenceContract {
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactionManager;
     @Autowired AssistantFindingRepositoryPort port;
+    @Autowired AssistantFindingQueryPort queries;
     @Autowired AssistantFindingStateProcessor processor;
     @Autowired AssistantFindingScanRepository scans;
     @Autowired SampleClock clock;
@@ -349,6 +355,72 @@ abstract class AssistantFindingPersistenceContract {
         assertThat(findingRows()).isEmpty();
     }
 
+    @Test
+    void adminPageReadsOnlyTheStatusAndTypesNewestFirstWithTheTotalBeforePaging() {
+        inTransaction(() -> port.saveAll(List.of(
+            opened(101L, OVERDUE_FULFILLMENT, 7L), opened(205L, UNRESOLVED_RETURN, 8L), opened(103L, OVERDUE_FULFILLMENT, 9L),
+            opened(204L, UNRESOLVED_RETURN, 10L), opened(102L, OVERDUE_FULFILLMENT, 11L).resolve(NOW), opened(150L, OVERDUE_FULFILLMENT, 12L).expire(NOW))));
+        // 다른 버전이 남긴 모르는 종류의 OPEN 행 — 종류 조건 밖이라 읽지 않는다(읽으면 도메인 변환이 실패한다).
+        jdbc.update("insert into operations.assistant_finding (id, type, source_id, status, stage, severity, observed_count, occurred_at, first_detected_at,"
+            + " last_seen_at, version, created_at, updated_at) select 999, 'FUTURE_KIND', 13, status, stage, severity, observed_count, occurred_at,"
+            + " first_detected_at, last_seen_at, 0, created_at, updated_at from operations.assistant_finding where id = 101");
+        var both = EnumSet.of(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN);
+
+        var first = page(AssistantFinding.Status.OPEN, both, 0, 3);
+        assertThat(first.getContent()).extracting(AssistantFinding::id).containsExactly(205L, 204L, 103L);
+        assertThat(first.getTotalElements()).isEqualTo(4);
+        assertThat(first.getTotalPages()).isEqualTo(2);
+        assertThat(page(AssistantFinding.Status.OPEN, both, 1, 3).getContent()).extracting(AssistantFinding::id).containsExactly(101L);
+        var beyond = page(AssistantFinding.Status.OPEN, both, 5, 3);
+        assertThat(beyond.getContent()).isEmpty();
+        assertThat(beyond.getTotalElements()).isEqualTo(4);
+
+        assertThat(page(AssistantFinding.Status.OPEN, EnumSet.of(OVERDUE_FULFILLMENT), 0, 20).getContent()).extracting(AssistantFinding::id)
+            .containsExactly(103L, 101L);
+        assertThat(page(AssistantFinding.Status.OPEN, EnumSet.of(UNRESOLVED_RETURN), 0, 20).getContent())
+            .allSatisfy(finding -> assertThat(finding.type()).isEqualTo(UNRESOLVED_RETURN)).hasSize(2);
+        assertThat(page(AssistantFinding.Status.RESOLVED, both, 0, 20).getContent()).singleElement().satisfies(finding -> {
+            assertThat(finding.id()).isEqualTo(102L);
+            assertThat(finding.resolvedAt()).isEqualTo(NOW);
+        });
+        assertThat(page(AssistantFinding.Status.EXPIRED, EnumSet.of(OVERDUE_FULFILLMENT), 0, 20).getContent()).extracting(AssistantFinding::id)
+            .containsExactly(150L);
+        assertThat(page(AssistantFinding.Status.EXPIRED, EnumSet.of(UNRESOLVED_RETURN), 0, 20).getTotalElements()).isZero();
+        var none = page(AssistantFinding.Status.OPEN, EnumSet.noneOf(AssistantFindingType.class), 0, 20);
+        assertThat(none.getContent()).isEmpty();
+        assertThat(none.getTotalElements()).isZero();
+    }
+
+    /**
+     * 목록 정렬은 탐지 결과 행 생성순(아이디 내림차순)이다 — 닫혔다가 다시 열린 결과는 회차 첫 탐지 시각이 새로 찍혀도 원래 자리에 남는다.
+     * 화면은 firstDetectedAt 을 함께 보여 준다(api-design-guide §7-6). 이 순서를 바꾸려면 정렬 키 · 인덱스 DDL 을 함께 정한다.
+     */
+    @Test
+    void adminPageKeepsAReopenedFindingAtItsOriginalRowPosition() {
+        record(scan(true, item(7L, 49, 1)));
+        next(Duration.ofMinutes(10), true, item(7L, 49, 1), item(8L, 49, 1));
+        long older = jdbc.queryForObject("select id from operations.assistant_finding where source_id = 7", Long.class);
+        long newer = jdbc.queryForObject("select id from operations.assistant_finding where source_id = 8", Long.class);
+        assertThat(newer).isGreaterThan(older);
+        next(Duration.ofMinutes(10), true, item(8L, 49, 1));
+        assertThat(statusBySource()).containsEntry(7L, "RESOLVED").containsEntry(8L, "OPEN");
+
+        var reopened = next(Duration.ofMinutes(10), true, item(7L, 49, 1), item(8L, 49, 1));
+        assertThat(reopened.reopened()).isOne();
+
+        var open = page(AssistantFinding.Status.OPEN, EnumSet.of(OVERDUE_FULFILLMENT), 0, 20).getContent();
+        assertThat(open).extracting(AssistantFinding::id).containsExactly(newer, older);
+        assertThat(open.get(1).firstDetectedAt()).as("다시 열린 회차의 첫 탐지 시각이 더 늦어도 뒤에 남는다").isAfter(open.get(0).firstDetectedAt());
+    }
+
+    private Page<AssistantFinding> page(AssistantFinding.Status status, EnumSet<AssistantFindingType> types, int page, int size) {
+        return inTransaction(() -> queries.findPage(status, types, page, size));
+    }
+
+    private static AssistantFinding opened(long id, AssistantFindingType type, long sourceId) {
+        return AssistantFinding.open(id, type, new AssistantFindingObservation.Item(sourceId, NOW.minus(Duration.ofHours(49)), 1, Severity.WARNING), NOW);
+    }
+
     /** 운영 비서 탐지 결과 저장 경계 JPA slice. 스케줄러 · Feign · 애플리케이션 component scan 없음. */
     @TestConfiguration(proxyBeanMethods = false)
     @ImportAutoConfiguration({DataSourceAutoConfiguration.class, HibernateJpaAutoConfiguration.class,
@@ -356,7 +428,7 @@ abstract class AssistantFindingPersistenceContract {
     @EnableJpaAuditing
     @EnableTransactionManagement
     @EntityScan(basePackageClasses = AssistantFindingEntity.class)
-    @Import({AssistantFindingRepositoryAdapter.class, AssistantFindingStateProcessor.class})
+    @Import({AssistantFindingRepositoryAdapter.class, AssistantFindingQueryAdapter.class, AssistantFindingStateProcessor.class})
     static class Config {
         @Bean
         AssistantFindingRepository assistantFindings(EntityManagerFactory factory) {

@@ -131,6 +131,8 @@ class GatewayRouteCoverageTest {
         new Sample("/api/v1/admin/assistant/questions/1", "operations-service"),
         // 운영 비서 질문 접수(#224) — 정확한 컬렉션 경로의 POST 만 연다
         new Sample(HttpMethod.POST, "/api/v1/admin/assistant/questions", "operations-service"),
+        // 운영 비서 탐지 결과 목록(#224 P3-1) — 정확한 컬렉션 경로의 GET 만 연다
+        new Sample("/api/v1/admin/assistant/findings", "operations-service"),
         new Sample("/api/v1/admin/notifications/1", "operations-service"),
         new Sample("/api/v1/admin/onboarding/me/tours/console", "operations-service"),
         new Sample("/api/v1/support/conversations", "support-service"),
@@ -233,8 +235,23 @@ class GatewayRouteCoverageTest {
         assertThat(matchingRouteIds(questions)).isEmpty();
         assertThat(matchingRouteIds(questions + "/1/result-download")).isEmpty();
         assertThat(matchingRouteIds(HttpMethod.POST, questions + "/1/result-download")).isEmpty();
-        assertThat(matchingRouteIds("/api/v1/admin/assistant/findings")).isEmpty();
-        assertThat(matchingRouteIds(HttpMethod.POST, "/api/v1/admin/assistant/findings")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("운영 비서 탐지 결과는 정확한 컬렉션 경로의 GET(목록)만 operations-service 로 가고, 다른 메서드 · 끝 슬래시 · 하위 경로는 라우트가 없다 (#224 P3-1)")
+    void routesOnlyTheAssistantFindingList() {
+        String findings = "/api/v1/admin/assistant/findings";
+        assertThat(matchingRouteIds(findings)).containsExactly("operations-service");
+        assertThat(matchingRouteIds(HttpMethod.POST, findings)).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.PUT, findings)).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.PATCH, findings)).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.DELETE, findings)).isEmpty();
+        assertThat(matchingRouteIds(findings + "/")).isEmpty();
+        assertThat(matchingRouteIds(findings + "/1")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, findings + "/1")).isEmpty();
+        assertThat(matchingRouteIds(findings + "/1/resolve")).isEmpty();
+        assertThat(matchingRouteIds("/api/v1/admin/assistant")).isEmpty();
+        assertThat(matchingRouteIds("/api/v1/admin/assistant/findingsx")).isEmpty();
     }
 
     @Test

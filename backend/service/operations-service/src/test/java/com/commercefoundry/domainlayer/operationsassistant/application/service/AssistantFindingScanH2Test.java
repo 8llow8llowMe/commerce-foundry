@@ -25,13 +25,26 @@ import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persisten
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingRepository;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingScanRepository;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.PaymentUnknownSourcePort;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.UnresolvedReturnSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidate;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidatePage;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.AdminPermission;
@@ -102,6 +115,8 @@ class AssistantFindingScanH2Test {
     @Autowired AssistantFindingScanProcessor scans;
     @Autowired AssistantFindingStateProcessor states;
     @Autowired FulfillmentEvidenceComparisonProcessor evidence;
+    @Autowired UnresolvedReturnSourceProcessor returnSource;
+    @Autowired PaymentUnknownSourceProcessor paymentSource;
     @Autowired OperatorNotificationRecipientProcessor recipientProcessor;
     @Autowired OperatorSummaryNotificationProcessor summaries;
     @Autowired OperatorSummaryNotificationPushProcessor pushProcessor;
@@ -387,10 +402,12 @@ class AssistantFindingScanH2Test {
         assertThat(elapsed).isLessThan(Duration.ofSeconds(AssistantFindingScanSchedulerFacade.WRITE_TIMEOUT_SECONDS));
     }
 
-    /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. */
+    /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. 미처리 반품 탐지는 꺼 둔다. */
     private AssistantFindingScanSchedulerUseCase facade(AssistantFindingProperties.OverdueFulfillment settings) {
-        var overdue = new OverdueFulfillmentFindingProcessor(new AssistantFindingProperties(null, settings), clock);
-        return new AssistantFindingScanSchedulerFacade(scans, overdue, states, evidence, recipientProcessor, summaries, pushProcessor, transactionManager);
+        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), settings, null, null);
+        return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
+            new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
+            new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, recipientProcessor, summaries, pushProcessor, transactionManager);
     }
 
     private Map<String, Object> onlyFinding() {
@@ -421,7 +438,9 @@ class AssistantFindingScanH2Test {
     @EnableTransactionManagement(proxyTargetClass = true)
     @EntityScan(basePackageClasses = {AssistantFindingEntity.class, NotificationEntity.class})
     @Import({AssistantFindingRepositoryAdapter.class, AssistantFindingStateProcessor.class, AssistantFindingScanProcessor.class,
-        OverdueFulfillmentFindingProcessor.class, AssistantFindingScanSchedulerFacade.class, FulfillmentEvidenceComparisonProcessor.class,
+        OverdueFulfillmentFindingProcessor.class, UnresolvedReturnFindingProcessor.class, AssistantFindingTypePolicy.class, AssistantFindingScanSchedulerFacade.class,
+        FulfillmentEvidenceComparisonProcessor.class, UnresolvedReturnSourceProcessor.class,
+        PaymentUnknownStuckFindingProcessor.class, PaymentUnknownSourceProcessor.class,
         OperatorNotificationRecipientProcessor.class, OperatorSummaryNotificationProcessor.class, OperatorSummaryNotificationPushProcessor.class,
         NotificationBatchInsertAdapter.class, NotificationRepositoryAdapter.class})
     static class Config {
@@ -451,19 +470,31 @@ class AssistantFindingScanH2Test {
             return new SampleClock();
         }
 
+        /** 컨텍스트의 Facade 는 (공통 스캔 플래그와 함께) 미출고만 켠다 — 미처리 반품은 {@code UnresolvedReturnScanH2Test} 가 설정을 바꾼 Facade 로 켠다(꺼짐 확인은 이 빈). */
         @Bean
         AssistantFindingProperties assistantFindingProperties() {
-            return new AssistantFindingProperties(null, new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null));
+            return new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
+                new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null, null);
         }
 
         @Bean
         AssistantFindingScanLockPort assistantFindingScanLock() {
-            return Runnable::run;
+            return (type, action) -> action.run();
         }
 
         @Bean
         FakeOrders fakeOrders() {
             return new FakeOrders();
+        }
+
+        @Bean
+        FakeReturns fakeReturns() {
+            return new FakeReturns();
+        }
+
+        @Bean
+        FakePayments fakePayments() {
+            return new FakePayments();
         }
 
         @Bean
@@ -526,6 +557,90 @@ class AssistantFindingScanH2Test {
                 .map(entry -> new OrderCandidate(Long.toString(entry.getKey()), entry.getValue()))
                 .toList();
             return new OrderCandidateQueryResult(page, matching.size() > page.size(), missingApprovalEvidence);
+        }
+    }
+
+    /**
+     * order {@code unresolved-return-review-candidates} 계약 흉내: 접수 시각 {@code [from, cutoff)} 안을 접수 시각 · 클레임 아이디 오름차순으로 limit 개,
+     * 더 있으면 잘림. 상태 필터는 원천 몫이라 넣은 반품은 모두 미처리 상태로 본다.
+     */
+    static final class FakeReturns implements UnresolvedReturnSourcePort {
+
+        private final Map<Long, UnresolvedReturnCandidate> claims = new TreeMap<>();
+        final List<Instant[]> requests = new CopyOnWriteArrayList<>();
+        final List<Integer> limits = new CopyOnWriteArrayList<>();
+        volatile boolean failing;
+
+        void reset() {
+            claims.clear();
+            requests.clear();
+            limits.clear();
+            failing = false;
+        }
+
+        void put(long claimId, UnresolvedReturnCandidate.Status status, Instant requestedAt, Instant approvedAt) {
+            claims.put(claimId, new UnresolvedReturnCandidate(claimId, status, requestedAt, approvedAt));
+        }
+
+        void remove(long claimId) {
+            claims.remove(claimId);
+        }
+
+        @Override
+        public UnresolvedReturnCandidatePage readCandidates(Instant fromInclusive, Instant cutoffExclusive, int limit) {
+            requests.add(new Instant[] {fromInclusive, cutoffExclusive});
+            limits.add(limit);
+            if (failing) {
+                throw new UnresolvedReturnSourceException(UnresolvedReturnSourceException.Reason.UNAVAILABLE);
+            }
+            var matching = claims.values().stream()
+                .filter(claim -> !claim.requestedAt().isBefore(fromInclusive) && claim.requestedAt().isBefore(cutoffExclusive))
+                .sorted(Comparator.comparing(UnresolvedReturnCandidate::requestedAt).thenComparingLong(UnresolvedReturnCandidate::claimId))
+                .toList();
+            var page = matching.subList(0, Math.min(limit, matching.size()));
+            return new UnresolvedReturnCandidatePage(page, page.isEmpty() ? null : page.getLast().requestedAt(), matching.size() > page.size());
+        }
+    }
+
+    /**
+     * payment {@code unknown-candidates} 계약 흉내: 승인 요청 시작 시각 {@code [from, cutoff)} 안을 시각 · 결제 아이디 오름차순으로 limit 개, 더 있으면 잘림.
+     * 커서는 없다. 상태 필터는 원천 몫이라 넣은 결제는 모두 UNKNOWN 으로 본다.
+     */
+    static final class FakePayments implements PaymentUnknownSourcePort {
+
+        private final Map<Long, PaymentUnknownCandidate> payments = new TreeMap<>();
+        final List<Instant[]> requests = new CopyOnWriteArrayList<>();
+        final List<Integer> limits = new CopyOnWriteArrayList<>();
+        volatile boolean failing;
+
+        void reset() {
+            payments.clear();
+            requests.clear();
+            limits.clear();
+            failing = false;
+        }
+
+        void put(long paymentId, Instant approvalStartedAt, PaymentUnknownCandidate.Reason reason) {
+            payments.put(paymentId, new PaymentUnknownCandidate(paymentId, approvalStartedAt, reason));
+        }
+
+        void remove(long paymentId) {
+            payments.remove(paymentId);
+        }
+
+        @Override
+        public PaymentUnknownCandidatePage readCandidates(Instant fromInclusive, Instant cutoffExclusive, int limit) {
+            requests.add(new Instant[] {fromInclusive, cutoffExclusive});
+            limits.add(limit);
+            if (failing) {
+                throw new PaymentUnknownSourceException(PaymentUnknownSourceException.Reason.UNAVAILABLE);
+            }
+            var matching = payments.values().stream()
+                .filter(payment -> !payment.approvalStartedAt().isBefore(fromInclusive) && payment.approvalStartedAt().isBefore(cutoffExclusive))
+                .sorted(Comparator.comparing(PaymentUnknownCandidate::approvalStartedAt).thenComparingLong(PaymentUnknownCandidate::paymentId))
+                .toList();
+            var page = matching.subList(0, Math.min(limit, matching.size()));
+            return new PaymentUnknownCandidatePage(page, page.isEmpty() ? null : page.getLast().approvalStartedAt(), matching.size() > page.size());
         }
     }
 

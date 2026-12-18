@@ -34,7 +34,7 @@
 | order-service | `/api/v1/carts/**`, `/api/v1/orders/**` | `/api/v1/admin/orders/**`, `/api/v1/admin/claims/**` |
 | payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**`, `/api/v1/admin/settlements/**` |
 | delivery-service | `/api/v1/deliveries/**`, `/api/v1/shipping-fees/**` | `/api/v1/admin/deliveries/**`, `/api/v1/admin/shipping-policies/**` |
-| operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**`, `/api/v1/admin/settlement-reconcile-jobs/**`, `/api/v1/admin/reports/**`(#220), `/api/v1/admin/assistant/questions`(#224, POST), `/api/v1/admin/assistant/questions/{questionId}`(#224, GET) |
+| operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**`, `/api/v1/admin/settlement-reconcile-jobs/**`, `/api/v1/admin/reports/**`(#220), `/api/v1/admin/assistant/questions`(#224, POST), `/api/v1/admin/assistant/questions/{questionId}`(#224, GET), `/api/v1/admin/assistant/findings`(#224 P3-1, GET) |
 | support-service | `/api/v1/support/**`, `/ws/v1/support/**` | `/api/v1/admin/support/**` |
 
 스토어 테마의 `/api/v1/store/theme`와 `/api/v1/admin/store/theme/**`는
@@ -50,7 +50,8 @@ operations-service의 기존 스토어 라우트를 사용한다. 계약은 [스
 
 방문 수집(상품 조회 · 페이지 조회 · 체류 시간 · 유입 경로)과 어드민 집계(상품 순위 · 방문 요약 · 유입 경로 · UTM) 소비 계약은 [방문 분석](visit-analytics.md)을 따른다 (#226 · #227).
 
-어드민 운영 비서의 순매출 질문은 [운영 비서 순매출 질문](operations-assistant.md)의 컬렉션 POST로 접수하고 단건 GET으로 읽는다 (#224). 게이트웨이는 두 메서드 지정 경로만 연다.
+어드민 운영 비서의 순매출 질문은 [운영 비서 순매출 질문](operations-assistant.md)의 컬렉션 POST로 접수하고 단건 GET으로 읽는다 (#224).
+탐지 결과(업무 할 일) 목록은 정확한 컬렉션 경로의 GET 하나다(#224 P3-1, §7-6). 게이트웨이는 이 세 메서드 지정 경로만 연다 — `/api/v1/admin/assistant/**` 접두어는 열지 않는다.
 
 게이트웨이 라우트는 이 표를 그대로 옮긴다. 새 경로 접두어를 만들면 이 표와 게이트웨이를 함께 고친다.
 상품 사이즈표(#216)의 고객 · 어드민 조회는 새 접두어가 아니다 — `GET /api/v1/products/{productId}/size-chart`,
@@ -354,6 +355,12 @@ ShedLock 은 겹침만 막고(lockAtLeast 0) 주기는 인스턴스별이라, op
 
 바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_072`를 구분한다.
 DB 조회·트랜잭션 실패는 503 `ORDER_073`이며 정상 빈 결과는 200의 `candidates: []`다.
+
+호출자는 operations 운영 비서 미처리 반품 탐지(#224 P2, `operations-assistant.md` "미처리 반품 탐지")다. 기본 OFF 게이트를 켜면 10분마다 접수 시각 창
+`[지금 − 1분 − 31일, 지금 − 1분)` 을 `limit=50` 으로 최대 10번 부른다(`unresolvedReturnSourceClient`, 연결 2초 · 응답 3초, 서킷 `order-unresolved-returns`).
+창 끝을 1분 앞당겨 인스턴스 간 시계 차로 컷오프가 서버 현재 시각을 넘지 않게 한다(`ORDER_072` 방지). 쪽 이음은 §1-5d 와 같다 — 직전 쪽의 마지막 `requestedAt` 부터 다시 읽고
+겹친 클레임은 아이디로 거르며, 잘린 쪽 전체가 한 접수 시각이면 `[t, t + 1µs)` 확인 조회 뒤 `t + 1µs` 부터 잇는다. 상태별 "미처리" 기준(접수 48시간 · 승인 뒤 24시간 · 종결 실패 즉시)과
+수신자(`ORDER_READ` 운영자)는 호출자가 정한다. `orderId` · `attemptCount` · `nextAttemptAt` 은 형식만 검증하고 쓰지 않는다. 실패 · 계약 위반이면 그 스캔은 반품 탐지 결과를 바꾸지 않는다.
 
 ## 2. 응답 구조
 
@@ -2921,6 +2928,30 @@ commit;
 ### 7-5. 어드민 카페24 상품 사전 검증 (operations-service, #19)
 
 `POST /api/v1/admin/jobs/cafe24-product-preflights`는 비공개 경로의 상품 CSV 한 개(`sourceId`) 또는 합성 상품·SKU CSV 두 개(`files.productSourceId`, `files.skuSourceId`)를 선택하고 `202 + jobId`를 반환한다. 두 형식 모두 `encoding`을 받는다. 등록에는 카탈로그 관리 권한과 공통 작업의 보고 조회 권한이 필요하다. 작업 목록에는 보고 조회·카탈로그 조회 권한을 모두 가진 호출자 본인의 사전 검증만 표시한다. 상세 및 결과 다운로드에도 동일한 권한과 최초 요청자 조건을 적용한다. 입력과 오류, 만료의 세부 계약은 [이관 가이드](migration-guide.md#8-어드민-상품-csv-사전-검증-작업)를 따른다.
+
+### 7-6. 어드민 운영 비서 탐지 결과 (operations-service, #224 P3-1)
+
+운영 비서 정기 스캔이 찾은 업무 할 일(출고 지연 주문 · 미처리 반품 · 결제 결과 미확정)을 운영자가 목록으로 본다. 동작 · 숨김 규칙의 정본은 [operations-assistant.md](operations-assistant.md) "탐지 결과 조회"다.
+권한은 URL 단계 `OPERATOR and (FULFILLMENT_READ or ORDER_READ or SETTLEMENT_READ)`(운영자 역할 ∧ 종류별 조회 권한 중 하나) + 유스케이스의 종류별 조회 권한 거름이다(`security-guide.md` §3-1).
+게이트웨이는 정확 경로 GET 하나만 operations-service 로 보낸다.
+
+| API | 응답 | 오류 |
+|-----|------|------|
+| `GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20` | `PageResponse<{findingId, type, status, severity, sourceId, linkPath, occurredAt, firstDetectedAt, lastSeenAt, resolvedAt}>` — 탐지 결과 행 생성순(최근 생성 먼저, 아이디 내림차순) 고정, `Cache-Control: no-store` | 400 `ASSISTANT_FINDING_100`(없는 status · 접두어 없는 검증) · `101`(page 범위 — page < 0 또는 page × size > 2147483647, 후자는 DB 를 읽지 않고 거절) · `102`(size 1~100) · `103`(type `[A-Z][A-Z0-9_]{0,47}`) · `198`(숫자 아닌 page · size), 503 `ASSISTANT_FINDING_501`(저장소 · 트랜잭션) |
+
+- `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 은 종류 코드 문자열이고 생략할 수 있다 — `type=`(빈 값) · 공백뿐인 값은 생략과 같이 필터 없음이다.
+  모르는 종류 · 권한 밖 종류 · (OPEN 에서) 꺼진 종류를 고르면 403 이 아니라 빈 페이지다(작업 목록 §7-1 과 같다).
+- 보이는 종류 = 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ`, `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ` —
+  ADMIN · OWNER 만). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
+  종류 플래그 모두 켜짐)만 남긴다 — 꺼진 종류의 OPEN 은 닫히지 않고 남기 때문이다. `RESOLVED` · `EXPIRED` 이력은 꺼져도 권한만 맞으면 보인다. 보이는 종류가 없으면 DB 를 읽지 않는다.
+- 정렬은 탐지 결과 행 생성순(최근 생성 먼저)이지 최신 탐지순이 아니다 — 닫혔다가 다시 열린 결과는 원래 자리에 남으므로 화면은 `firstDetectedAt`(이번 회차 첫 탐지 시각)을
+  함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다(`resolvedAt` 을 함께 보여 준다). 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
+- `type` · `status` · `severity` 는 `{code, name, description}` 다. `findingId` · `sourceId` 는 문자열이고 `sourceId` 는 미출고면 주문 아이디, 미처리 반품이면 클레임 아이디,
+  결제 결과 미확정이면 결제 아이디다 — **결제 아이디는 PG 주문번호와 같은 값이라 FE 는 화면 표시 · 검색에만 쓰고 로그 · 분석 이벤트 · 외부 전송에 싣지 않는다.**
+  `linkPath` 는 원천 상세 콘솔 경로(`/admin/orders/{orderId}` · `/admin/claims/{claimId}`, 알림 `linkPath` 와 같은 `/admin` 아래 형태)다. 결제 결과 미확정은 결제 상세 화면이 없어
+  결제 목록 결과 미확정 필터 `/admin/payments?status=UNKNOWN` 고정이다(아이디를 경로에 넣지 않는다). `occurredAt` 은 결제 결과 미확정이면 마지막 승인 요청 시작 시각이다.
+  `PAYMENT_UNKNOWN_STUCK` 의 `severity` 는 수동 검토면 `CRITICAL`, 기준 시간(기본 1시간)이 지난 그 밖의 UNKNOWN 이면 `WARNING` 이다. 이 종류는 알림이 없다.
+- 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다. 조회는 감사 로그를 남기지 않는다.
 
 ## 8. Swagger
 

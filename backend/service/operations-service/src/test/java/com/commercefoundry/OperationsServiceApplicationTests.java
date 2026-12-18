@@ -86,12 +86,14 @@ class OperationsServiceApplicationTests {
     }
 
     @Test
-    @DisplayName("운영 비서 미출고 탐지(#224 P1-3)는 기본 OFF — 스케줄러 · 전용 스레드 빈이 없고, 실행 경로(UseCase)와 기본 설정은 조립된다")
+    @DisplayName("운영 비서 미출고 · 미처리 반품 · 결제 결과 미확정 탐지(#224 P1-3 · P2 · P3-1)는 기본 OFF — 스케줄러 · 전용 스레드 빈이 없고, 실행 경로(UseCase)와 기본 설정은 조립된다")
     void assistantFindingScanIsOffByDefault() {
         Environment environment = applicationContext.getEnvironment();
 
         assertThat(environment.getProperty("operations.assistant.findings.scan.enabled", Boolean.class)).isFalse();
         assertThat(environment.getProperty("operations.assistant.findings.overdue-fulfillment.enabled", Boolean.class)).isFalse();
+        assertThat(environment.getProperty("operations.assistant.findings.unresolved-return.enabled", Boolean.class)).isFalse();
+        assertThat(environment.getProperty("operations.assistant.findings.payment-unknown-stuck.enabled", Boolean.class)).isFalse();
         assertThat(applicationContext.getBeanNamesForType(AssistantFindingScanScheduler.class)).isEmpty();
         assertThat(applicationContext.containsBean("assistantFindingScanTaskScheduler")).isFalse();
         assertThat(applicationContext.getBeanNamesForType(AssistantFindingScanSchedulerUseCase.class)).hasSize(1);
@@ -99,6 +101,9 @@ class OperationsServiceApplicationTests {
         assertThat(properties.scan()).isEqualTo(new AssistantFindingProperties.Scan(false, Duration.ofMinutes(2), Duration.ofMinutes(10), Duration.ofMinutes(5)));
         assertThat(properties.overdueFulfillment()).isEqualTo(new AssistantFindingProperties.OverdueFulfillment(
             false, Duration.ofHours(48), Duration.ofDays(31), 50, 10, Duration.ZERO));
+        assertThat(properties.unresolvedReturn()).isEqualTo(new AssistantFindingProperties.UnresolvedReturn(
+            false, Duration.ofHours(48), Duration.ofHours(24), Duration.ofDays(31), 50, 10, Duration.ZERO));
+        assertThat(properties.paymentUnknownStuck()).isEqualTo(new AssistantFindingProperties.PaymentUnknownStuck(false, Duration.ofHours(1), Duration.ofDays(90)));
     }
 
 

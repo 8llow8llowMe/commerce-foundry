@@ -1,7 +1,10 @@
 package com.commercefoundry.domainlayer.operationsassistant.domain.model;
 
+import com.commercefoundry.common.dto.metadata.CodeNameDescribable;
 import java.time.Instant;
 import java.util.Objects;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
 
 /**
  * 운영 비서 탐지 결과 한 건 (#224) — 종류 · 원천 아이디마다 한 행이고, 원천 건별 처리 상태의 정본이다.
@@ -9,6 +12,7 @@ import java.util.Objects;
  * <p>{@code OPEN} 은 완전 스캔에서 보이지 않으면 {@code RESOLVED}, 원천 기준 시각이 조회 창 밖으로 나가면 {@code EXPIRED} 로만 닫힌다.
  * 닫힌 결과가 다시 관측되면 같은 행이 새 회차로 {@code OPEN} 이 되고 알림 대기로 돌아간다. 전이는 이 레코드의 메서드로만 한다.
  * 알림 대기는 {@code OPEN} 이면서 아직 알리지 않았거나({@code alertedStage == null}) 알린 단계보다 단계가 올라간 경우다.
+ * 같은 회차에서 단계가 내려가면 알린 단계도 함께 내려간다 — 내려간 것은 다시 알리지 않고, 그 뒤 다시 올라가면 알린다(예: 환불 실패 → 재시도 → 재실패).
  *
  * @param stage 원천 규칙이 정한 단계(1 이상). 단계가 올라가면 다시 알림 대기가 된다
  * @param alertedStage 마지막으로 알린 단계. 아직 알리지 않았으면 null
@@ -63,7 +67,8 @@ public record AssistantFinding(
             return new AssistantFinding(id, type, sourceId, Status.OPEN, item.stage(), item.severity(), null, 1, item.occurredAt(), now, now, null, version);
         }
         int count = observedCount == Integer.MAX_VALUE ? observedCount : observedCount + 1;
-        return new AssistantFinding(id, type, sourceId, status, item.stage(), item.severity(), alertedStage, count, item.occurredAt(), firstDetectedAt,
+        Integer alerted = alertedStage == null ? null : Math.min(alertedStage, item.stage());
+        return new AssistantFinding(id, type, sourceId, status, item.stage(), item.severity(), alerted, count, item.occurredAt(), firstDetectedAt,
             later(lastSeenAt, now), null, version);
     }
 
@@ -103,15 +108,27 @@ public record AssistantFinding(
         return now.isAfter(previous) ? now : previous;
     }
 
-    public enum Status {
-        OPEN,
-        RESOLVED,
-        EXPIRED
+    /** 처리 상태. 어드민 탐지 결과 목록이 {@code {code, name, description}} 으로 내린다 (#224 P3-1). */
+    @Getter
+    @RequiredArgsConstructor
+    public enum Status implements CodeNameDescribable {
+        OPEN("확인 필요", "아직 처리되지 않아 확인이 필요한 건입니다."),
+        RESOLVED("해소", "다음 확인에서 더 이상 보이지 않아 닫혔습니다."),
+        EXPIRED("만료", "조회 기간이 지나 더 확인할 수 없어 닫혔습니다.");
+
+        private final String displayName;
+        private final String description;
     }
 
-    public enum Severity {
-        INFO,
-        WARNING,
-        CRITICAL
+    /** 심각도. 어드민 탐지 결과 목록이 {@code {code, name, description}} 으로 내린다 (#224 P3-1). */
+    @Getter
+    @RequiredArgsConstructor
+    public enum Severity implements CodeNameDescribable {
+        INFO("안내", "참고로 알려 드리는 건입니다."),
+        WARNING("주의", "기준 시간이 지나 확인이 필요한 건입니다."),
+        CRITICAL("긴급", "처리에 실패해 바로 확인이 필요한 건입니다.");
+
+        private final String displayName;
+        private final String description;
     }
 }
