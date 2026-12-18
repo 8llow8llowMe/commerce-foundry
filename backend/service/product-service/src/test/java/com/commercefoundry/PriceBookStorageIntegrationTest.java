@@ -145,6 +145,47 @@ class PriceBookStorageIntegrationTest {
         assertThatThrownBy(() -> port.insertAll(List.of(product(2, 10, USD)), List.of())).isInstanceOf(RuntimeException.class);
     }
 
+    /** #20 B2 삭제 계약 — 일부만 지우는 상태를 만들지 않고, 지운 논리 키는 같은 TX 에서 다시 쓸 수 있다. */
+    @Test
+    void deleteAllChecksEveryRowFirstAndFreesTheLogicalKeyInTheSameTransaction() {
+        tx.executeWithoutResult(s -> port.insertAll(List.of(product(1, 10, KRW), product(2, 10, USD)),
+            List.of(sku(3, 1, KRW), sku(4, 1, USD), sku(5, 2, USD))));
+        var before = rawRows();
+
+        // ① 없는 아이디가 섞이면 하나도 지우지 않는다
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> port.deleteAll(List.of(product(2, 10, USD)), List.of(sku(4, 1, USD), sku(99, 1, USD)))))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> tx.executeWithoutResult(s -> port.deleteAll(List.of(product(98, 10, USD)), List.of())))
+            .isInstanceOf(IllegalStateException.class);
+        assertThat(rawRows()).isEqualTo(before);
+        // ② 아이디는 있지만 상품 · SKU · 통화가 다르면 앞선 행도 지우지 않는다
+        for (var mismatch : List.of(product(2, 11, USD), product(2, 10, KRW))) {
+            assertThatThrownBy(() -> tx.executeWithoutResult(s -> port.deleteAll(List.of(mismatch), List.of(sku(4, 1, USD)))))
+                .isInstanceOf(IllegalStateException.class);
+            assertThat(rawRows()).isEqualTo(before);
+        }
+        for (var mismatch : List.of(sku(5, 1, USD), sku(5, 2, KRW))) {
+            assertThatThrownBy(() -> tx.executeWithoutResult(s -> port.deleteAll(List.of(product(2, 10, USD)), List.of(sku(4, 1, USD), mismatch))))
+                .isInstanceOf(IllegalStateException.class);
+            assertThat(rawRows()).isEqualTo(before);
+        }
+
+        // ③ 지운 뒤 같은 TX 에서 같은 (상품, 통화) · (SKU, 통화) 를 다시 넣어도 unique 위반이 없다 — 삭제가 먼저 DB 에 나간다
+        tx.executeWithoutResult(s -> {
+            port.deleteAll(List.of(product(2, 10, USD)), List.of(sku(4, 1, USD), sku(5, 2, USD)));
+            port.insertAll(List.of(product(6, 10, USD)), List.of(sku(7, 1, USD)));
+        });
+        assertThat(port.findProductPrices(List.of(10L))).containsExactlyInAnyOrder(product(1, 10, KRW), product(6, 10, USD));
+        assertThat(port.findSkuPrices(List.of(1L, 2L))).containsExactlyInAnyOrder(sku(3, 1, KRW), sku(7, 1, USD));
+        assertThat(jdbc.queryForObject("select count(*) from product.sku_price", Long.class)).isEqualTo(2L);
+    }
+
+    private List<java.util.Map<String, Object>> rawRows() {
+        var rows = new java.util.ArrayList<>(jdbc.queryForList("select * from product.product_price order by id"));
+        rows.addAll(jdbc.queryForList("select * from product.sku_price order by id"));
+        return rows;
+    }
+
     @Test
     void parentlessStorageIsPassiveAndCallerRollbackRemovesBothFlushedKinds() {
         assertThatThrownBy(() -> tx.executeWithoutResult(s -> {

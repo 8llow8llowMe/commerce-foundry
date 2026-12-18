@@ -239,6 +239,9 @@ public final class ProductValidationMessage {
   검증 `{CONTEXT}_101~` 을 자기 `ErrorCode` · `ValidationMessage` 에 두고, 폴백 · 타입 불일치 · 필수 파라미터(`_100` · 대역 끝 2개)는 서비스 공용 코드를 그대로 쓴다.
   서비스 공용 검증 핸들러는 메시지 앞의 코드를 읽으므로 접두어가 달라도 고칠 것이 없다. 예: product-service 룩(#62) — `PRODUCT_1xx` 소진, `LOOK_001~008` · `LOOK_101~122`.
   SKU 원가(#361)도 같다 — `SKU_COST_001~006` · `SKU_COST_101~110`.
+  상품 추가 통화 가격(#20 B2)은 같은 상품 컨텍스트지만 `PRODUCT_0xx` 남은 번호(`009`)를 #20 C 에 두고 `PRODUCT_PRICE_` 를 연다 — 업무 오류 `001`(기능 꺼짐, 409) ·
+  `002~005`(기준통화 편집 · 소속 아닌 SKU · 지원 SKU 0개 · 가격 규칙, 400), 검증 `101~105`. version · 경로 · 폴백은 `PRODUCT_EDIT_101` · `PRODUCT_105` · `PRODUCT_100` 을 재사용한다.
+  업무 오류 핸들러 `ProductPriceExceptionHandler` 는 `adapter/in/admin/exception` 에 두고, 검증은 서비스 공용 `ProductExceptionHandler` 가 메시지 앞 코드로 답한다.
   payment-service 정산(#219)은 `PAYMENT_1xx` 가 남아 있지만 컨텍스트가 달라 `SETTLEMENT_001~` · `SETTLEMENT_101~` 을 연다 — `SETTLEMENT_001`(기능 꺼짐, 409) ·
   `002`(같은 매출일 동시 실행, 409) · `003`(PG 수집 실패, 503) · `004`(저장 · 대사 시간 초과, 503) · `101`(매출일 필수, 400) · `102`(매출일 범위 밖, 400).
   어드민 정산 조회(#219 PR3a)는 `103`(조회 시작일 필수) · `104`(시작일 형식) · `105`(종료일 필수) · `106`(종료일 형식) · `107`(페이지) · `108`(크기) · `109`(처리 상태 값) ·

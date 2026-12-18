@@ -121,6 +121,10 @@ Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` �
 | `TIME_ZONE` | - | `:-UTC` | O | O | O | O | O | O | O | O |
 | `COMMERCE_DOCKER_NETWORK` · 포트 · 메모리 (§3) | - | 네트워크 · 포트 `:?`, 메모리 `:-` | O | O | O | O | O | O | O | O |
 
+product-service 의 `ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED`(#20 B2 어드민 추가 통화 가격 편집, 비밀 아님)는 `application.yml` 이
+`${…:false}` 로 읽지만 **compose 가 아직 넘기지 않는다** — dev · prod 는 항상 꺼짐(GET · PATCH `/currency-prices` 409 `PRODUCT_PRICE_001`)이다.
+켤 때는 FE 화면 준비를 확인하고 INFRA 승인으로 §4-2 규칙(`:-false`)에 맞춰 product 의 compose environment 에 더한 뒤 이 표에 행을 올린다(`usd-pricing-guide.md` §4-1 · §7-2).
+
 compose 가 env 파일과 무관하게 고정하는 값:
 
 | 키 | 값 | 이유 |

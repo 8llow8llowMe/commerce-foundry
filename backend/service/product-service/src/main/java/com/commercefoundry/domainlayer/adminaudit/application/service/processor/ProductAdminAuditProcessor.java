@@ -59,6 +59,10 @@ public class ProductAdminAuditProcessor {
         write(ProductAdminAuditAction.PRODUCT_PRICING_REPLACE, actorMemberId, AdminAuditLog.target(PRODUCT, productId), succeeded);
     }
 
+    public void productCurrencyPricesUpdated(long actorMemberId, long productId, boolean succeeded) {
+        write(ProductAdminAuditAction.PRODUCT_CURRENCY_PRICES_UPDATE, actorMemberId, AdminAuditLog.target(PRODUCT, productId), succeeded);
+    }
+
     public void productDeleted(long actorMemberId, long productId, boolean succeeded) {
         write(ProductAdminAuditAction.PRODUCT_DELETE, actorMemberId, AdminAuditLog.target(PRODUCT, productId), succeeded);
     }

@@ -21,6 +21,10 @@ store:
     product-video: true
     looks: true
 
+# 추가 통화 가격 어드민 편집 (#20 B2). 로컬만 켠다 — dev · 운영은 기본 false 다
+additional-currency-pricing:
+  admin-edit-enabled: true
+
 springdoc:
   api-docs:
     enabled: true

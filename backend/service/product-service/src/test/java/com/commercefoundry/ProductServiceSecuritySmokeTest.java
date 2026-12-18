@@ -128,6 +128,37 @@ class ProductServiceSecuritySmokeTest extends ResourceServerSmokeTestSupport {
     }
 
     @Test
+    @DisplayName("추가 통화 가격(#20 B2)은 기본 꺼짐이다 — 익명 401 · CUSTOMER 403 · MANAGER PATCH 403(편집 감사 없음), "
+        + "ADMIN 의 GET · PATCH 는 409 PRODUCT_PRICE_001 이고 PATCH 만 FAILURE 감사 한 줄이다")
+    void additionalCurrencyPricingDisabledByDefault() throws Exception {
+        String path = "/api/v1/admin/products/1/currency-prices";
+        String body = "{\"version\": 0, \"currencyPrices\": {\"USD\": null}}";
+        String disabled = "추가 통화 가격 편집이 꺼져 있습니다.";
+        assertEnvelope(perform(get(path)), SecurityErrorCode.UNAUTHORIZED);
+        assertEnvelope(perform(get(path).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.CUSTOMER))), SecurityErrorCode.FORBIDDEN);
+        assertEnvelope(perform(patch(path).contentType(MediaType.APPLICATION_JSON).content(body)), SecurityErrorCode.UNAUTHORIZED);
+        ListAppender<ILoggingEvent> audit = new ListAppender<>();
+        Logger auditLogger = (Logger) LoggerFactory.getLogger(AdminAuditLog.LOGGER_NAME);
+        audit.start();
+        auditLogger.addAppender(audit);
+        try {
+            // 꺼져 있어도 권한이 먼저다 — CATALOG_MANAGE 가 없는 MANAGER 의 PATCH 는 403 이고 업무에 닿지 않아 편집 감사가 없다(보안 계층의 거절 감사 한 줄뿐)
+            assertEnvelope(perform(patch(path).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.MANAGER))
+                .contentType(MediaType.APPLICATION_JSON).content(body)), SecurityErrorCode.FORBIDDEN);
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage)
+                .containsExactly("action=ADMIN_ACCESS_DENIED actorMemberId=" + TestTokens.MEMBER_ID + " target=admin-api?method=PATCH&resource=products result=FAILURE");
+            audit.list.clear();
+            assertEnvelope(perform(get(path).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN))), 409, "PRODUCT_PRICE_001", disabled);
+            assertEnvelope(perform(patch(path).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN))
+                .contentType(MediaType.APPLICATION_JSON).content(body)), 409, "PRODUCT_PRICE_001", disabled);
+            assertThat(audit.list).extracting(ILoggingEvent::getFormattedMessage)
+                .containsExactly("action=PRODUCT_CURRENCY_PRICES_UPDATE actorMemberId=" + TestTokens.MEMBER_ID + " target=product:1 result=FAILURE");
+        } finally {
+            auditLogger.detachAppender(audit);
+        }
+    }
+
+    @Test
     @DisplayName("메인 전시의 Cache-Control(max-age=60, public)이 보안 필터의 캐시 금지 헤더에 덮이지 않는다 — 어드민 응답에는 공유 캐시 허용이 없다")
     void mainDisplayKeepsCacheControl() throws Exception {
         assertThat(perform(get("/api/v1/displays/main")).getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("max-age=60, public");
