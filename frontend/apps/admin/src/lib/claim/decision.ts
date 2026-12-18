@@ -9,6 +9,7 @@ import {
 
 /**
  * 결제 후 취소 · 승인된 반품의 운영자 결정(#30 · BE #17 A3 · A4 · B2b · PR #696) — 수동 환불 확정 · 재고 복원 없이 종결 · 결제 후 취소 거절(#816).
+ * 취소 거절이 409 `ORDER_078` 이면 '환불 없음' 수동 확정(#795, `no-refund.ts`)으로 잇는다.
  * 수동 확정은 결제 기록에서 외부 환불을 확인한 뒤 클레임과 주문을 정리한다. 서버가 필요에 따라 재고 복원을 이어 간다.
  * 수동 환불 확정 본문에는 `channel`도 필수다.
  * 중복 확정은 주문의 버전 검증과 기존 결제 기록 재사용으로 제어한다.
@@ -178,8 +179,17 @@ export type DecisionFailure =
   | { kind: 'channel'; message: string }
   /** 쓰기 401 — 확인 단계와 입력을 그대로 두고 확인 단계 전체 오류로 보인다(사유가 틀린 것이 아니다) */
   | { kind: 'form'; message: string }
-  /** 칸 밖에 붙이는 결과 문구. 확인 단계는 닫는다. `reload` 면 상세를 다시 읽는다 */
-  | { kind: 'inline'; message: string; reload: boolean; retryRejectionIfUnchanged?: true };
+  /**
+   * 칸 밖에 붙이는 결과 문구. 확인 단계는 닫는다. `reload` 면 상세를 다시 읽는다.
+   * `openNoRefund` 면 '환불 없음' 수동 확정 폼을 연다(취소 거절의 409 `ORDER_078`, #795)
+   */
+  | {
+      kind: 'inline';
+      message: string;
+      reload: boolean;
+      retryRejectionIfUnchanged?: true;
+      openNoRefund?: true;
+    };
 
 /** 확정 · 종결 실패 → 화면 처리. 결과 모름(502 · 504)과 알 수 없는 실패는 상세를 다시 읽어 실제 상태를 보인다 */
 export function decisionFailure(cause: unknown, decision?: DecisionKind): DecisionFailure {
@@ -216,6 +226,10 @@ export function decisionFailure(cause: unknown, decision?: DecisionKind): Decisi
       reload: true,
       retryRejectionIfUnchanged: true,
     };
+  // 결제사 조회로 확인할 수 없는 결제 — 서버 문구가 다음 할 일('환불 없음' 수동 확정)을 안내한다. 아무것도 바뀌지 않아 다시 읽지 않는다.
+  // 기능이 꺼져 있으면 서버는 이 코드 대신 `ORDER_053` 을 준다
+  if (cancellation && cause.code === 'ORDER_078')
+    return { kind: 'inline', message: cause.message, reload: false, openNoRefund: true };
   const paymentCheck = cause.code ? PAYMENT_CHECK_MESSAGES[cause.code] : undefined;
   if (paymentCheck) return { kind: 'inline', message: paymentCheck, reload: false };
   if (cause.code && REASON_CODES.has(cause.code)) return { kind: 'reason', message: cause.message };
