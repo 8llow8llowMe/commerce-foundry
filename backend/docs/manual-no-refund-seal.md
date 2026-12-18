@@ -2,7 +2,7 @@
 
 ## 주문 재처리 검증 범위
 
-대표 권한(`SETTLEMENT_MANAGE`)의 기존 취소 거절은 일반 `/void`를 호출한다. 첫 호출부터 구조적 대조 불가로 `PG_CHECK_UNSUPPORTED`가 오면 409 `ORDER_053`으로 차단하고 클레임·주문·이력을 유지한다. 수동 봉인 명령은 payment 내부에 있으며 order 운영 경로와 어드민 화면의 연결은 보류 중이다. [#17 A4 결정](https://github.com/8llow8llowMe/commerce-foundry/issues/17#issuecomment-7240745045) · [#1071](https://github.com/8llow8llowMe/commerce-foundry/pull/1071)
+대표 권한(`SETTLEMENT_MANAGE`)의 기존 취소 거절은 일반 `/void`를 호출한다. 첫 호출부터 구조적 대조 불가로 `PG_CHECK_UNSUPPORTED`가 오면 409 `ORDER_053`으로 차단하고 클레임·주문·이력을 유지한다. 수동 봉인 명령은 payment 내부에 있다. order 에는 이를 부르는 포트·어댑터만 있고([order 연결 계약](#order-연결-계약)), 이를 부르는 어드민 동작과 화면은 아직 없다. [#17 A4 결정](https://github.com/8llow8llowMe/commerce-foundry/issues/17#issuecomment-7240745045) · [#1071](https://github.com/8llow8llowMe/commerce-foundry/pull/1071)
 
 H2와 PostgreSQL 17 주문 웹 시험은 payment 포트 대역이 첫 무환불 확정을 반환한 뒤 실제 주문 버전 충돌로 거절 기록이 롤백되는 상황을 만든다. 같은 클레임 버전으로 다시 보내면 payment 결과를 다시 판정한다. 다시 확정되면 클레임은 `REJECTED`가 되고, 주문은 이력의 직전 상태로 복귀한다. 결정과 성공 감사는 한 번 남는다. 같은 결제의 다른 클레임이 대기 또는 거절 정착 유예 중이면 `ORDER_053`으로 차단한다.
 
@@ -48,3 +48,31 @@ H2와 PostgreSQL 17 주문 웹 시험은 payment 포트 대역이 첫 무환불 
 - 운영 적용은 [payment-manual-no-refund-evidence.sql](../service/payment-service/src/test/resources/ddl/payment-manual-no-refund-evidence.sql)을 새 payment-service 기동 전에 한 번 실행한다. 기존 원장 행과 상태 제약을 유지하며 앱 롤백 시에도 근거 테이블을 보존한다.
 
 운영자가 외부 화면을 확인한 시점과 요청 시점 사이의 외부 변경은 결제 행 잠금으로 확인할 수 없다. 근거 유효성·보존과 비가역 결정 안내, 어드민 권한·주문 상태 전이·서비스 간 재처리 UI는 후속 범위다.
+
+## order 연결 계약
+
+order-service 는 `PaymentCancelPort#confirmNoRefundManually(paymentId, orderId, claimId, amount, actorId, source, memo)` 로 수동 봉인을 부른다. 구현은 `PaymentCancelClientAdapter` → Feign `PaymentCancelClient#sealManualNoRefund` 이다. **이 PR(#795 PR-A)에는 호출부가 없어 동작 변화가 없다.** 어드민 엔드포인트와 흐름, 오류 코드, 호출자 제한 ArchUnit 규칙은 다음 PR(PR-B)에서 추가한다.
+
+- **요청.** `POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/manual-no-refund` 를 payment 대상 서비스 토큰으로 보낸다. 본문은 `PaymentManualNoRefundInternalRequest` 다. 칸 이름은 payment `PaymentManualNoRefundRequest` 와 같은 `orderId`, `amount`, `currency`, `actorId`, `source`(`PG_CONSOLE`), `memo` 이고, 결제·클레임 아이디는 경로에만 싣는다. `Idempotency-Key` 헤더는 없다.
+- **메모.** 다듬지 않고 원문 그대로 보낸다(trim·정규화 없음). payment 가 재호출의 메모 문자열을 최초 근거와 정확히 대조하기 때문이다. 요청 DTO 의 `toString` 에는 `memo`·`actorId` 가 없고, 응답 분류 support 에는 메모와 행위자가 전달되지 않으므로 로그에 남을 수 없다.
+- **행위자.** `actorId` 는 order 가 인증하고 `SETTLEMENT_MANAGE` 로 인가한 관리자의 JWT 식별자다. 본문으로 받은 값은 쓰지 않는다.
+- **서킷·시간 제한.** void 와 같은 `payment-cancellation-void` 인스턴스와 `paymentCancelClient` read timeout 10초를 쓴다. payment 는 PG 를 부르지 않고 트랜잭션 제한이 5초라서 읽기 제한 안에 끝난다. 다만 응답 유실 가능성은 0 이 아니다.
+- **응답.** void 와 같은 판정 봉투(`PaymentCancelVoidInternalResponse`)를 `PaymentCancelVoidInternalResponseSupport#sealManualNoRefund` 가 `PaymentManualNoRefundQueryResult` 로 분류한다. 원격 본문·메시지·cause 는 밖으로 내보내지 않는다.
+
+| payment 응답 | order 결과 | 안내 묶음(`unconfirmedReason`) |
+|---|---|---|
+| 200 성공 봉투, 같은 결제·클레임, `NO_REFUND_CONFIRMED`, `sealed=true`, 이유 `MANUAL_CONFIRMATION` | `CONFIRMED` (거절을 허락하는 유일한 값) | — |
+| 200 `NO_REFUND_CONFIRMED` 인데 이유가 `MANUAL_CONFIRMATION` 이 아니거나(`PG_REJECTED`·`CLAIM_NEVER_REQUESTED`·없음 포함) `sealed` 가 true 가 아님 | `UNAVAILABLE` · `CONTRACT_VIOLATION` | — |
+| 200 다른 결제·클레임, 모르는 `outcome`, 실패 봉투, 본문 없음, JSON 아님 | `UNAVAILABLE` · `CONTRACT_VIOLATION` | — |
+| 200 `REFUNDED` | `REFUNDED` | — |
+| 200 `UNCONFIRMED` · `CLAIM_REFUND_PENDING`, `REJECTION_SETTLING`, `OTHER_CANCEL_PENDING`, `OTHER_CANCEL_SETTLING` | `UNCONFIRMED` | `REFUND_IN_PROGRESS` |
+| 200 `UNCONFIRMED` · `PG_CHECK_SUPPORTED` | `UNCONFIRMED` | `PG_VERIFIABLE` (일반 취소 거절을 쓴다) |
+| 200 `UNCONFIRMED` · `LOCAL_LEDGER_MISMATCH`, `RETAINED_SHORT`, `AUTO_CANCEL_UNRESOLVED`, `PAYMENT_STATE_UNSUPPORTED`, `CLAIM_STATE_UNSUPPORTED` | `UNCONFIRMED` | `PAYMENT_RECORD_ANOMALY` |
+| 200 `UNCONFIRMED` · 표 밖 이유(없음, `PG_UNAVAILABLE` 등 자동 판정 전용 이유, 모르는 이유) | `UNCONFIRMED` (error 로그) | `PAYMENT_RECORD_ANOMALY` |
+| 4xx `PAYMENT_012` | `UNCONFIRMED` | `REFUND_IN_PROGRESS` |
+| 4xx `PAYMENT_019` | `UNCONFIRMED` | `EVIDENCE_CONFLICT` (근거 충돌일 수도 있고 주문·금액 불일치일 수도 있다) |
+| 그 밖의 4xx `PAYMENT_*` (`001`·`017`·검증 `1xx`·근거 `128`~`130`) | `UNCONFIRMED` (error 로그) | `PAYMENT_RECORD_ANOMALY` |
+| `PAYMENT_` 코드가 없는 4xx(401·403·408·429·봉투 없음·다른 도메인 코드) | `UNAVAILABLE` · `CLIENT_ERROR` | — |
+| 5xx, 시간 초과, 전송 실패, 서킷 열림 | `UNAVAILABLE` · `SERVER_ERROR` / `TRANSPORT_FAILURE` / `CIRCUIT_OPEN` | — |
+
+`UNAVAILABLE` 은 "봉인되지 않음"을 뜻하지 않는다. payment 에는 이미 봉인과 근거가 기록됐을 수 있다. 수습은 같은 행위자가 같은 메모로 다시 요청하는 것이다. 다른 행위자나 다른 메모로 보내면 `PAYMENT_019`(`EVIDENCE_CONFLICT`)가 된다. 운영자 안내 문구와 order 오류 코드 매핑은 호출부와 함께 PR-B 에서 정한다. 분류 시험은 `PaymentCancelClientAdapterTest` 의 `manual*` 시험과 `PaymentManualNoRefundQueryResultTest` 다.

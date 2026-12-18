@@ -26,8 +26,10 @@ import com.commercefoundry.domainlayer.order.application.port.out.StockRestorati
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentExternalRefundQueryResult;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentManualNoRefundQueryResult;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
+import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderCancelReason;
@@ -148,6 +150,14 @@ class OrderCancellationEngineTest {
             ) {
                 // 취소 엔진은 외부 확인 환불 기록(#693 수동 환불 확정)을 부르지 않는다
                 throw new AssertionError("recordExternalRefund must not be called by the cancellation engine");
+            }
+
+            @Override
+            public PaymentManualNoRefundQueryResult confirmNoRefundManually(
+                long paymentId, long orderId, long claimId, Money amount, long actorId, ManualNoRefundSource source, String memo
+            ) {
+                // 취소 엔진은 수동 무환불 봉인(#795 취소 거절)을 부르지 않는다
+                throw new AssertionError("confirmNoRefundManually must not be called by the cancellation engine");
             }
         };
         StockRestorationPort stockRestorationPort = new StockRestorationPort() {

@@ -35,6 +35,7 @@ import com.commercefoundry.domainlayer.order.application.port.out.StockRestorati
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentExternalRefundQueryResult;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentManualNoRefundQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentQueryResult;
 import com.commercefoundry.domainlayer.order.application.service.OrderPartialCancellationWebFacade;
 import com.commercefoundry.domainlayer.order.domain.model.CancellationRefundPolicy;
@@ -42,6 +43,7 @@ import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimAdminRecoveryPolicy;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimItem;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimRecoverySituation;
+import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderCancelReason;
@@ -182,6 +184,13 @@ class OrderPartialCancellationEngineTest {
                 long paymentId, long orderId, long claimId, Money amount, ManualRefundChannel channel
             ) {
                 throw new AssertionError("부분 취소 접수 · 엔진은 외부 확인 환불 기록을 부르지 않는다");
+            }
+
+            @Override
+            public PaymentManualNoRefundQueryResult confirmNoRefundManually(
+                long paymentId, long orderId, long claimId, Money amount, long actorId, ManualNoRefundSource source, String memo
+            ) {
+                throw new AssertionError("부분 취소 접수 · 엔진은 수동 무환불 봉인을 부르지 않는다");
             }
         };
         StockRestorationPort stockRestorationPort = new StockRestorationPort() {
