@@ -423,19 +423,24 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
   메시징(`MESSAGING_ENABLED`)은 보지 않는다 — 꺼져 있으면 첫 이관 알림이 없으므로 대기 대화는 `interval` 뒤 재알림으로 처음 알려진다.
 - **한 주기**(`initial-delay` 2분 뒤, `fixed-delay` 5분 간격): ShedLock `operations-cs-handoff-reminder` → 받는 사람(auth, `CS_READ` 보유 활성 대표 관리자 — 이관 알림과 같다)
   → 관측 API 를 `minWaitMinutes = interval 분`, `size = page-size` 로 첫 페이지부터 직전 마지막 item 을 커서로 `hasMore=false` 또는 `max-pages` 까지 읽는다
-  → 페이지마다 그 응답의 `observedAt` 으로 경과(`observedAt − waitingSince`)를 재 `[interval, interval × (max-count + 1))` 이면 후보(`CsHandoffReminderPolicy`)
+  → 페이지마다 그 응답의 `observedAt` 으로 대기 경과(`observedAt − waitingSince`)가 `[interval, interval × (max-count + 1))` 이고
+  이관 경과(`observedAt − handoffRequestedAt`)가 `give-up-after` 미만이면 후보(`CsHandoffReminderPolicy`)
   → 후보마다 한 트랜잭션에서 `cs_handoff_alert_window` 조건부 UPDATE(창 = `interval`, 처음 보는 대화면 INSERT)가 이기면 받는 사람마다 알림 → 커밋 뒤 SSE 전달.
   원격 호출(auth · support)은 모두 트랜잭션 밖이다(Facade `NOT_SUPPORTED`).
 - **알림**: `CS_HANDOFF`(WARNING), 제목 "상담원 연결을 오래 기다리는 문의가 있습니다", 링크 `/admin/support/conversations/{id}`, `sourceType=CS_HANDOFF_REMINDER`
   (`sourceId` = 받는 사람별 알림 아이디). 고객 정보 없음. 종류가 같아 FE 는 이관 알림과 같은 링크 · 토스트를 쓴다 — FE 계약 변경 없음.
-- **횟수 · 간격**: 억제 창을 `interval` 로 주므로 한 대화는 `interval` 에 한 번 이하이고, 후보 구간 길이가 `interval × max-count` 라 한 대기 구간에서 최대 `max-count` 번이다
+- **횟수 · 간격**: 억제 창을 `interval` 로 주므로 한 대화는 `interval` 에 한 번 이하이고, 후보 구간 길이가 `interval × max-count` 라 한 대기 구간에서 보통 `max-count` 번까지다
   (기본 30분 · 3회 → 대기 30 · 60 · 90분 무렵, 120분부터는 알리지 않는다 — 그 뒤는 어드민 상담 큐에서 본다). 주기 간격만큼 늦게 잡히면 횟수가 줄 수 있다.
-  영업시간 밖은 support 가 빈 목록을 줘 밤사이 재알림이 없고, 점심 휴식처럼 영업 구간이 끊기거나 다시 이관하면 대기 시작점이 새로 잡혀 다시 셀 수 있다.
+  다만 후보 판정은 support 의 `observedAt`, 억제 창 claim 은 operations 시각으로 재므로 관측 · 처리 지연 차이만큼 드물게 `max-count + 1` 번째가 나갈 수 있다.
+  영업시간 밖은 support 가 빈 목록을 줘 밤사이 재알림이 없다. 대기 시작점은 개장 · 점심 휴식 뒤처럼 영업 구간이 열릴 때마다(그리고 다시 이관하면) 다시 잡혀
+  영업 구간마다 다시 셀 수 있으며, 이관 요청 뒤 `give-up-after`(기본 3일)가 지나면 더는 재알림하지 않는다 — support 에 `WAITING_AGENT` 자동 종료가 없으므로
+  고객이 떠난 방치 대화는 어드민이 종료한다.
 - **이관 알림과의 맞물림**: 재알림도 같은 억제 행의 마지막 알림 시각을 갱신한다. 그래서 이관 알림 직후 `interval` 안에는 재알림이 없고, 재알림 직후 `suppression-window` 안의
   새 이관 이벤트는 기록만 한다. 켤 때 `interval ≥ suppression-window` 를 기동 검증한다(재알림이 꺼져 있으면 보지 않는다 — 기존 억제 창 설정을 깨지 않게).
 - **동시성**: 인스턴스 주기가 겹쳐도(lease 만료) 같은 대화는 조건부 UPDATE 가 줄을 세워 한 번만 알린다. 처음 보는 대화의 동시 INSERT 는 한쪽이 기본키 충돌로 실패하고
   Facade 가 그 대화만 건너뛴다(다음 주기에는 간격 안이라 알리지 않는다). 재알림과 새 이관 이벤트가 동시에 와도 둘 중 하나만 알린다(PostgreSQL 시험).
 - **실패**: 락 · 받는 사람 · 관측(어느 페이지든) 실패는 아무것도 저장하지 않고 고정 사유 WARN(`cs_handoff_reminder_failed reason=lock|recipient|observation`) 뒤 다음 주기에 처음부터 다시 읽는다.
+  락을 얻은 뒤 주기 안의 예상 밖 예외는 `reason=unexpected` 로 따로 남긴다(예외 원문 없음).
   관측 응답 계약 위반(봉투 · 아이디 정규형 · 시각 · 커서 뒤 엄격 오름차순 · `waitingSince` 가 요청 시각 이후 · 관측 시각 이전 · `hasMore` 인데 빈 목록 · `CLOSED` 인데 item 있음)도
   관측 실패다 — 0건으로 바꾸지 않는다. 한 대화의 저장 실패는 그 대화만 건너뛰고(`reason=storage conversations=n`), SSE 실패는 저장을 되돌리지 않는다.
   `max-pages` 에 걸려 `hasMore=true` 로 끝나면 읽은 범위(가장 오래 기다린 쪽)만 판정하고 WARN 한 줄(`cs_handoff_reminder_truncated reason=page_limit`)을 남긴다 —
@@ -448,9 +453,10 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
   |----|------|------|
   | `interval` | 30m | 분 단위, 1분~1일(관측 API `minWaitMinutes` 상한 1440), 켜면 `suppression-window` 이상 |
   | `max-count` | 3 | 1~10 |
+  | `give-up-after` | 3d | 1시간~30일, `interval × (max-count + 1)` 이상(꺼져 있어도 기동 검증). 이관 요청 뒤 이 시간이 지난 대화는 더 알리지 않는다 |
   | `initial-delay` · `fixed-delay` | 2m · 5m | 1초~1일 |
   | `page-size` · `max-pages` | 100 · 10 | 1~100 · 1~50 |
-  | `lock-at-most` | 5m | 1초~30분 |
+  | `lock-at-most` | 5m | 1초~30분. 최악 주기(받는 사람 조회 + `max-pages` × 관측 호출 + 대화별 저장)보다 길게 둔다 — 짧으면 lease 가 먼저 풀려 다음 인스턴스 주기와 겹친다(중복 알림은 억제 창이 막는다) |
 
 - **저장 · 선행 조건**: 새 테이블 · DDL 없음 — 이관 알림의 `operations.cs_handoff_alert_window` 를 같이 쓴다(운영 DDL `operations-cs-handoff-alert.sql` 선행).
   새 Kafka 토픽 없음. 켜는 순서는 deploy-guide.md "상담 장기 미수락 재알림 활성화 (#471 PR-2b)".
@@ -459,6 +465,8 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 - AI 스트림 취소 · 상담원 부재 감지는 범위 밖이다. 장기 미수락 재알림은 support 관측 원천(아래 "장기 미수락 관측 internal API")과
   operations 재알림(위 "장기 미수락 재알림 — operations")으로 나뉘어 있다. 둘 다 기본 꺼짐이다.
+- 재알림 상한(`max-count` · `give-up-after`)을 넘긴 오래된 대기가 `page-size × max-pages` 를 넘게 쌓이면 그 뒤 대기는 판정되지 않는다. 관측 API 가 오래 기다린 순이라
+  제외 대상이 그대로 앞을 채우므로 `give-up-after` 로도 대부분 막히지 않는다. 후속으로 support 관측 API 에 최대 대기 상한 파라미터를 더하는 안이 있다.
 
 ### 상담 영업시간 (#471)
 

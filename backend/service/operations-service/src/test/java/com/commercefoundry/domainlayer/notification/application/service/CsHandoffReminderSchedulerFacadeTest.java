@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.notification.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -30,6 +31,8 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
@@ -69,7 +72,8 @@ class CsHandoffReminderSchedulerFacadeTest {
         when(source.observe(30, 100, null)).thenReturn(new CsHandoffWaitingPage(NOW, List.of(
             waiting(1, NOW.minus(Duration.ofHours(3))),       // 상한(120분) 지남
             waiting(2, NOW.minus(Duration.ofMinutes(45))),
-            waiting(3, NOW.minus(INTERVAL))), false));
+            waiting(3, NOW.minus(INTERVAL)),
+            new CsHandoffWaitingPage.Waiting(4, NOW.minus(Duration.ofDays(3)), NOW.minus(Duration.ofMinutes(45)))), false)); // 이관 뒤 기본 포기 시간(3일)
 
         facade(true, true, 10).observe();
 
@@ -82,6 +86,7 @@ class CsHandoffReminderSchedulerFacadeTest {
         order.verify(reminders).remind(3, RECIPIENTS, NOW, INTERVAL);
         order.verify(push).enqueue(saved(3));
         verify(reminders, never()).remind(eq(1L), anyList(), any(), any());
+        verify(reminders, never()).remind(eq(4L), anyList(), any(), any());
     }
 
     @Test
@@ -157,6 +162,31 @@ class CsHandoffReminderSchedulerFacadeTest {
         assertThat(output).contains("cs_handoff_reminder_failed reason=lock").doesNotContain(SECRET);
     }
 
+    /** 락을 얻은 뒤의 예상 밖 예외(여기서는 원천 순회 Processor 가 빈 페이지 목록을 준 계약 위반)는 락 실패와 다른 고정 사유다. */
+    @Test
+    void unexpectedFailureAfterTheLockIsNotReportedAsALockFailure(CapturedOutput output) {
+        var brokenObservations = mock(CsHandoffReminderObservationProcessor.class);
+        doAnswer(call -> {
+            call.getArgument(0, Runnable.class).run();
+            return null;
+        }).when(brokenObservations).runLocked(any());
+        when(brokenObservations.recipients()).thenReturn(RECIPIENTS);
+        when(brokenObservations.scan(anyInt(), anyInt(), anyInt())).thenReturn(List.of());
+
+        assertThatCode(() -> facade(brokenObservations, true, true, 10).observe()).doesNotThrowAnyException();
+
+        verifyNoInteractions(reminders, push);
+        assertThat(output).contains("cs_handoff_reminder_failed reason=unexpected").doesNotContain("reason=lock");
+    }
+
+    /** 페이지 크기 · 페이지 수가 관측 API · 절대 상한 밖이면 원천을 부르지 않고 거절한다. */
+    @ParameterizedTest
+    @CsvSource({"0,1", "101,1", "100,0", "100,51"})
+    void scanRejectsOutOfRangeArgumentsWithoutCallingTheSource(int pageSize, int maxPages) {
+        assertThatThrownBy(() -> observations.scan(30, pageSize, maxPages)).isInstanceOf(IllegalArgumentException.class);
+        verifyNoInteractions(source);
+    }
+
     /** 한 대화의 저장 실패 · 이미 간격 안에 알림 · 전달 실패는 그 대화에서 끝나고 다음 대화로 간다. */
     @Test
     void oneConversationsFailureDoesNotStopTheOthers(CapturedOutput output) {
@@ -180,9 +210,14 @@ class CsHandoffReminderSchedulerFacadeTest {
     }
 
     private CsHandoffReminderSchedulerFacade facade(boolean alertEnabled, boolean reminderEnabled, int maxPages) {
-        var reminder = new CsHandoffAlertProperties.Reminder(reminderEnabled, INTERVAL, 3, null, null, 100, maxPages, null);
+        return facade(observations, alertEnabled, reminderEnabled, maxPages);
+    }
+
+    private CsHandoffReminderSchedulerFacade facade(CsHandoffReminderObservationProcessor processor, boolean alertEnabled, boolean reminderEnabled,
+                                                    int maxPages) {
+        var reminder = new CsHandoffAlertProperties.Reminder(reminderEnabled, INTERVAL, 3, null, null, null, 100, maxPages, null);
         var properties = new CsHandoffAlertProperties(alertEnabled, Duration.ofMinutes(10), reminder);
-        return new CsHandoffReminderSchedulerFacade(observations, reminders, push, properties, Clock.fixed(NOW, ZoneOffset.UTC));
+        return new CsHandoffReminderSchedulerFacade(processor, reminders, push, properties, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     private static CsHandoffWaitingPage.Waiting waiting(long conversationId, Instant waitingSince) {

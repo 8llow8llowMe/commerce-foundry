@@ -376,7 +376,7 @@ operations:
       # 같은 대화에서 이 시간 안에 이미 알렸으면 새 이관 회차도 알림 없이 기록만 한다 (0 초과 · 1일 이하)
       suppression-window: 10m
       # 장기 미수락 재알림 (#471 PR-2b, support-conversation-guide.md). support 관측 API(GET /internal/v1/support/handoff-observations)를 주기 조회해
-      # 대기 시작점부터 interval 이상 기다린 대화를 interval 마다 한 번, 최대 max-count 번 다시 알린다(영업시간 밖은 support 가 빈 목록을 준다).
+      # 대기 시작점부터 interval 이상 기다린 대화를 interval 마다 한 번, 한 대기 구간에서 대략 max-count 번 다시 알린다(영업시간 밖은 support 가 빈 목록을 준다).
       # 기본 OFF — 위 이관 알림 게이트와 둘 다 켜야 스케줄러가 뜬다. 운영 DDL(cs_handoff_alert_window) · support 관측 API 배포 뒤 켠다. 롤백은 OFF.
       # 값이 빠지면 아래 기본값, 범위를 벗어나면 기동하지 않는다(CsHandoffAlertProperties)
       reminder:
@@ -385,12 +385,15 @@ operations:
         interval: 30m
         # 한 대기 구간에서 다시 알리는 최대 횟수(1~10). 경과가 interval × (max-count + 1) 이상인 대기는 더 알리지 않는다
         max-count: 3
+        # 이관 요청 뒤 이 시간이 지난 대화는 더 알리지 않는다(1h~30d, interval × (max-count + 1) 이상). 대기 시작점이 개장 · 점심 뒤마다 다시 잡혀
+        # 방치된 대기 대화가 영업일마다 다시 알려지는 것을 끊는다 — 그 뒤 대화는 어드민이 종료한다
+        give-up-after: 3d
         initial-delay: 2m
         fixed-delay: 5m
         # 관측 한 페이지 크기(1~100) · 한 주기에 읽는 최대 페이지(1~50). 상한에 걸리면 WARN 한 줄(reason=page_limit)
         page-size: 100
         max-pages: 10
-        # 한 주기의 상한(ShedLock lease, 1초~30분)
+        # 한 주기의 상한(ShedLock lease, 1초~30분). 최악 주기(받는 사람 조회 + max-pages × 관측 호출 + 대화별 저장)보다 길게 둔다
         lock-at-most: 5m
     # 품절 임박 정기 점검 (#229, stock-alert-guide.md). 운영 DDL(low_stock_alert_state · low_stock_alert_sku) 적용 · 배포 뒤 켠다. 롤백은 OFF.
     # 값이 빠지면 아래 기본값, 범위를 벗어나면 기동하지 않는다 (LowStockAlertProperties). max-pages 상한 40 (페이지당 SKU 100개)

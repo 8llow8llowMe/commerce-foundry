@@ -73,7 +73,7 @@ class CsHandoffReminderActivationTest {
             var properties = context.getBean(CsHandoffAlertProperties.class);
             assertThat(properties.reminderActive()).isTrue();
             var reminder = properties.reminder();
-            assertThat(reminder.policy()).isEqualTo(new CsHandoffReminderPolicy(Duration.ofMinutes(30), 3));
+            assertThat(reminder.policy()).isEqualTo(new CsHandoffReminderPolicy(Duration.ofMinutes(30), 3, Duration.ofDays(3)));
             assertThat(reminder.pageSize()).isEqualTo(100);
             assertThat(reminder.maxPages()).isEqualTo(10);
             assertThat(reminder.lockAtMost()).isEqualTo(Duration.ofMinutes(5));
@@ -88,14 +88,15 @@ class CsHandoffReminderActivationTest {
     @Test
     void configuredValuesBindAndScheduleFollowsThem() {
         runner.withPropertyValues(PREFIX + "enabled=true", PREFIX + "suppression-window=1h", PREFIX + "reminder.enabled=true",
-            PREFIX + "reminder.interval=1h", PREFIX + "reminder.max-count=10", PREFIX + "reminder.initial-delay=30s", PREFIX + "reminder.fixed-delay=1m",
+            PREFIX + "reminder.interval=1h", PREFIX + "reminder.max-count=10", PREFIX + "reminder.give-up-after=11h",
+            PREFIX + "reminder.initial-delay=30s", PREFIX + "reminder.fixed-delay=1m",
             PREFIX + "reminder.page-size=1", PREFIX + "reminder.max-pages=50", PREFIX + "reminder.lock-at-most=30m").run(context -> {
                 assertThat(context).hasNotFailed();
                 var task = (FixedDelayTask) context.getBean(ScheduledAnnotationBeanPostProcessor.class).getScheduledTasks().iterator().next().getTask();
                 assertThat(task.getInitialDelayDuration()).isEqualTo(Duration.ofSeconds(30));
                 assertThat(task.getIntervalDuration()).isEqualTo(Duration.ofMinutes(1));
                 var reminder = context.getBean(CsHandoffAlertProperties.class).reminder();
-                assertThat(reminder.policy()).isEqualTo(new CsHandoffReminderPolicy(Duration.ofHours(1), 10));
+                assertThat(reminder.policy()).isEqualTo(new CsHandoffReminderPolicy(Duration.ofHours(1), 10, Duration.ofHours(11)));
                 assertThat(reminder.pageSize()).isEqualTo(1);
                 assertThat(reminder.maxPages()).isEqualTo(50);
                 assertThat(reminder.lockAtMost()).isEqualTo(Duration.ofMinutes(30));
@@ -105,7 +106,8 @@ class CsHandoffReminderActivationTest {
     @ParameterizedTest
     @ValueSource(strings = {"reminder.max-count=0", "reminder.max-count=11", "reminder.page-size=0", "reminder.page-size=101", "reminder.max-pages=0",
         "reminder.max-pages=51", "reminder.interval=90s", "reminder.interval=25h", "reminder.interval=0s", "reminder.fixed-delay=0s",
-        "reminder.initial-delay=2d", "reminder.lock-at-most=31m"})
+        "reminder.initial-delay=2d", "reminder.lock-at-most=31m", "reminder.give-up-after=59m", "reminder.give-up-after=31d",
+        "reminder.give-up-after=119m"})
     void outOfRangeValuesFailStartupEvenWhenOff(String invalid) {
         runner.withPropertyValues(PREFIX + invalid).run(context -> assertThat(context).hasFailed());
     }
@@ -128,9 +130,10 @@ class CsHandoffReminderActivationTest {
         assertThat(properties.reminder().enabled()).isFalse();
         assertThat(properties.reminder().interval()).isEqualTo(Duration.ofMinutes(30));
         assertThat(properties.reminder().maxCount()).isEqualTo(3);
+        assertThat(properties.reminder().giveUpAfter()).isEqualTo(Duration.ofDays(3));
         assertThat(properties.reminder().initialDelay()).isEqualTo(Duration.ofMinutes(2));
         assertThat(properties.reminder().fixedDelay()).isEqualTo(Duration.ofMinutes(5));
-        assertThatThrownBy(() -> new CsHandoffAlertProperties.Reminder(true, Duration.ofSeconds(90), null, null, null, null, null, null))
+        assertThatThrownBy(() -> new CsHandoffAlertProperties.Reminder(true, Duration.ofSeconds(90), null, null, null, null, null, null, null))
             .isInstanceOf(IllegalArgumentException.class);
     }
 
