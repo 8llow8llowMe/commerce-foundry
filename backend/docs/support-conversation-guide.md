@@ -457,8 +457,8 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 ### 범위 밖 · 후속
 
-- AI 스트림 취소 · 상담원 부재 감지는 범위 밖이다. 장기 미수락 재알림은 support 관측 원천(아래 "장기 미수락 관측 internal API")까지 있고,
-  operations 의 재알림 판정 · 알림 생성은 #471 PR-2b 다.
+- AI 스트림 취소 · 상담원 부재 감지는 범위 밖이다. 장기 미수락 재알림은 support 관측 원천(아래 "장기 미수락 관측 internal API")과
+  operations 재알림(위 "장기 미수락 재알림 — operations")으로 나뉘어 있다. 둘 다 기본 꺼짐이다.
 
 ### 상담 영업시간 (#471)
 
