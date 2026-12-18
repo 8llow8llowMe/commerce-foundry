@@ -455,7 +455,7 @@ class ClaimAdminControllerTest {
     void settlementManagersMayConfirmNoRefund(MemberRole role) {
         assertThat(decide(NO_REFUND_CONFIRMATION, role, NO_REFUND_BODY)).hasStatusOk();
 
-        verify(claimAdminUseCase).confirmNoRefund(new ClaimNoRefundConfirmationCommand(1L, 3L, NO_REFUND_MEMO, ManualNoRefundSource.PG_CONSOLE),
+        verify(claimAdminUseCase).confirmNoRefundManually(new ClaimNoRefundConfirmationCommand(1L, 3L, NO_REFUND_MEMO, ManualNoRefundSource.PG_CONSOLE),
             TestTokens.MEMBER_ID);
     }
 
@@ -467,7 +467,7 @@ class ClaimAdminControllerTest {
 
         assertThat(decide(NO_REFUND_CONFIRMATION, MemberRole.OWNER, forged)).hasStatusOk();
 
-        verify(claimAdminUseCase).confirmNoRefund(new ClaimNoRefundConfirmationCommand(1L, 3L, "확인", ManualNoRefundSource.PG_CONSOLE), TestTokens.MEMBER_ID);
+        verify(claimAdminUseCase).confirmNoRefundManually(new ClaimNoRefundConfirmationCommand(1L, 3L, "확인", ManualNoRefundSource.PG_CONSOLE), TestTokens.MEMBER_ID);
         assertThat(ClaimNoRefundConfirmationRequest.class.getRecordComponents()).extracting(java.lang.reflect.RecordComponent::getName)
             .containsExactly("expectedVersion", "reason", "evidenceSource", "irreversibleAcknowledged");
     }
@@ -524,7 +524,7 @@ class ClaimAdminControllerTest {
 
         assertThat(tooLong).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_148");
         assertThat(nonPositive).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_166");
-        verify(claimAdminUseCase).confirmNoRefund(new ClaimNoRefundConfirmationCommand(1L, 3L, "가".repeat(200), ManualNoRefundSource.PG_CONSOLE),
+        verify(claimAdminUseCase).confirmNoRefundManually(new ClaimNoRefundConfirmationCommand(1L, 3L, "가".repeat(200), ManualNoRefundSource.PG_CONSOLE),
             TestTokens.MEMBER_ID);
         org.mockito.Mockito.verifyNoMoreInteractions(claimAdminUseCase);
     }

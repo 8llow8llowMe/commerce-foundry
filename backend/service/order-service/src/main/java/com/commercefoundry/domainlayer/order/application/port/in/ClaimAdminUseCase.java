@@ -41,7 +41,7 @@ public interface ClaimAdminUseCase {
      * 결제사 잔액으로 대조할 수 없는 결제(가상계좌 · 해외 통화 · 결제키 없음)의 환불 실패 취소를, 대표가 결제사 화면에서 확인한 '환불 없음'으로 payment 에 봉인한 뒤
      * 거절하고 주문을 취소 요청 전 상태로 되돌린다 — 재고 복원 · 환불 없음 (#795). 기능 플래그가 꺼져 있으면 아무것도 하지 않는다.
      */
-    ClaimAdminResponse confirmNoRefund(ClaimNoRefundConfirmationCommand command, long adminId);
+    ClaimAdminResponse confirmNoRefundManually(ClaimNoRefundConfirmationCommand command, long adminId);
 
     /** 정리 불가 취소의 주문 정리 미리보기 — 잠그지 않고 아무것도 바꾸지 않는다. 대상이 아니어도 막힌 이유와 함께 답한다 (#695 PR-3). */
     ClaimOrderSettlementPreviewResponse previewOrderSettlement(long claimId, long adminId);

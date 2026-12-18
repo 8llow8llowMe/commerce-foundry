@@ -204,12 +204,12 @@ public class ClaimAdminController {
     @PreAuthorize(AdminAuthority.SETTLEMENT_MANAGE)
     @AdminAudited(action = "CLAIM_NO_REFUND_CONFIRM")
     @PostMapping("/{claimId}/no-refund-confirmation")
-    public ResponseEntity<Response<ClaimAdminResponse>> confirmNoRefund(
+    public ResponseEntity<Response<ClaimAdminResponse>> confirmNoRefundManually(
         @AuthenticationPrincipal MemberPrincipal admin,
         @Parameter(description = "클레임 아이디") @PathVariable @Positive(message = OrderValidationMessage.CLAIM_ID_POSITIVE) long claimId,
         @RequestBody @Valid ClaimNoRefundConfirmationRequest request
     ) {
-        return ResponseEntity.ok(Response.success(useCase.confirmNoRefund(request.toCommand(claimId), admin.memberId())));
+        return ResponseEntity.ok(Response.success(useCase.confirmNoRefundManually(request.toCommand(claimId), admin.memberId())));
     }
 
     @Operation(summary = "결제 후 취소 · 반품 주문 정리 미리보기", description = "환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소 · 반품"

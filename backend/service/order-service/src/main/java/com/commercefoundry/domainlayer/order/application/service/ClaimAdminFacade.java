@@ -235,7 +235,7 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
      * 같은 메모로 같은 동작을 다시 하는 것이다(payment 가 최초 근거와 같을 때만 같은 확정을 준다). 성공 감사는 tx2 커밋 뒤에만 남긴다.
      */
     @Override
-    public ClaimAdminResponse confirmNoRefund(ClaimNoRefundConfirmationCommand command, long adminId) {
+    public ClaimAdminResponse confirmNoRefundManually(ClaimNoRefundConfirmationCommand command, long adminId) {
         long claimId = command.claimId();
         try {
             manualNoRefundProcessor.requireEnabled();

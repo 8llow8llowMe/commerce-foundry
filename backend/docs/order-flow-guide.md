@@ -1773,7 +1773,7 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
 - **메모는 한 칸이다** — `reason` 이 payment 근거 메모이자 클레임 결정 사유 · 주문 이력 사유다. **다듬지 않고(trim · 정규화 없이) 그대로 보낸다** — payment 가 같은
   클레임의 재호출을 최초 근거(행위자 · 출처 · 메모)와 정확히 대조하기 때문이다. 검증은 payment `ManualNoRefundEvidence` 와 같은 패턴 문자열 · 같은 200자다(일치는
   `ClaimAdminControllerTest` 가 payment 소스와 대조해 고정한다). 메모 원문은 로그 · 감사에 남기지 않는다(요청 DTO · 명령 `toString` 에서도 뺀다).
-- **순서** — 일반 거절(A4)과 같은 3단계이고 Facade(`ClaimAdminFacade#confirmNoRefund`)는 트랜잭션을 걸지 않는다.
+- **순서** — 일반 거절(A4)과 같은 3단계이고 Facade(`ClaimAdminFacade#confirmNoRefundManually`)는 트랜잭션을 걸지 않는다.
   1. 플래그 확인(꺼지면 081) → **tx1** `ClaimCancellationRejectionProcessor#prepare`(R1~R7, 재사용).
   2. **수동 봉인 1회**(`ClaimManualNoRefundProcessor#confirm`, `Propagation.NEVER`) — `PaymentCancelPort#confirmNoRefundManually(결제, 주문, 클레임, 접수 금액, 실행자,
      PG_CONSOLE, 메모)`. 이 포트를 부르는 main 클래스는 이 Processor 하나이고, 이 Processor 를 쓰는 클래스는 `ClaimAdminFacade` 하나다(`OrderServiceArchitectureTest`).
@@ -1786,13 +1786,15 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
 
 | 경우 | 응답 | 남는 상태 · 수습 |
 |------|------|------------------|
-| 플래그 꺼짐 | 503 `ORDER_081` | 변화 없음, payment 미호출 — 플래그를 켠다 |
+| 플래그 꺼짐 | 503 `ORDER_081` | 변화 없음, payment 미호출 — 플래그를 켠다. **끄기 · 롤백 전에** 봉인 뒤 거절 미기록 클레임(SUCCESS 없는 `CLAIM_NO_REFUND_CONFIRM` FAILURE · Facade warn)을 같은 메모 재요청으로 먼저 닫는다 — 꺼진 뒤에는 같은 메모 재요청이 081, 일반 거절이 053 이라 결제는 봉인 · 주문은 미기록인 채 제품 안 출구가 없다(`deploy-guide.md` "끄기 · 롤백") |
 | 본문 검증 | 400 `ORDER_169` · `170` · `148` · `151` · `178`(출처) · `179`(되돌릴 수 없음 확인), claimId `ORDER_166` | 변화 없음 |
 | tx1 자격(없음 · 버전 · R1~R7) | 404 `ORDER_032` · 409 `ORDER_037` · `041` | 변화 없음, payment 미호출 — 상세 재조회 |
 | payment `REFUNDED` | 409 `ORDER_052` | 양쪽 그대로 — 결제 관리 화면 확인 뒤 환불 완료로 확정 |
 | payment 미확정 | 409 `ORDER_079` + 묶음별 안내(아래) | order 그대로 |
 | 결과 확인 불가(서킷 · 연결 실패 · 시간 초과 · 5xx · 계약 위반 · 포트 예외) | 503 `ORDER_080` — 결제 쪽에는 기록됐을 수 있으니 메모를 바꾸지 말고 같은 내용으로 다시 | order 그대로 — 같은 대표 · 같은 메모로 재요청 |
-| 봉인 뒤 tx2 실패(주문 잠금 · 낙관락 `ORDER_037`, 상태 변화 `ORDER_041`) | 그 코드 그대로 + Facade warn | payment 는 봉인, order 는 `REFUND_FAILED` — 상세 재조회 뒤 같은 메모로 재요청하면 payment 가 같은 확정을 주어 수렴한다 |
+| 봉인 뒤 tx2 충돌(주문 잠금 · 낙관락) | 409 `ORDER_037` + Facade warn | payment 는 봉인, order 는 `REFUND_FAILED` — 상세 재조회 뒤 최신 버전 · 같은 메모로 재요청하면 payment 가 같은 확정을 주어 수렴한다 |
+| 봉인 뒤 tx2 상태 변화(R1~R7 재판정 실패) | 409 `ORDER_041` + Facade warn | payment 는 봉인, order 는 미기록. 재요청도 tx1 `prepare` 에서 같은 041 로 멈추고 payment 를 부르지 않는다 — R1 · R2 · R4~R7 이 다시 성립한 뒤에만 같은 메모 재요청으로 수렴한다. 다시 성립하지 않으면(지속) 개발자 대사 |
+| 봉인 뒤 업무 밖 tx2 실패(DB 오류 등) | 500 + Facade warn | payment 는 봉인, order 는 `REFUND_FAILED` — 원인이 풀린 뒤 상세 재조회 · 같은 메모로 재요청 |
 | 다른 대표 · 다른 메모로 재요청 | 409 `ORDER_079`(`PAYMENT_019`) | 변화 없음 — 처음 확정한 대표가 같은 메모로. 메모를 잃었으면 개발자가 payment 근거 행을 읽기 전용으로 조회해 전달한다(`manual-no-refund-seal.md` 런북) |
 
 - **`ORDER_079` 안내 묶음** — 어댑터가 payment 이유 · 코드를 묶음으로 옮기고(`manual-no-refund-seal.md` 분류 표), Processor 가 묶음별 업무 문구를 `%s` 에 넣는다.
@@ -1802,7 +1804,8 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
   - 결제 쪽 기록과 요청이 다름(`EVIDENCE_CONFLICT`, `PAYMENT_019`) — 처음 확정한 대표가 같은 메모로 다시 해도 풀리지 않으면 개발자 확인. `PAYMENT_019` 는 근거 충돌 말고도
     주문 · 금액 불일치 등에서 나므로 문구가 "근거가 다르다"로 단정하지 않는다.
   - 요청 거절(`REQUEST_REJECTED`, payment 400 검증) · 결제 기록 이상(`PAYMENT_RECORD_ANOMALY`) — 개발자 확인.
-  - payment 가 이미 봉인했다고 답하면(`sealed=true`) "결제 쪽은 이미 '환불 없음'으로 봉인되어 이 취소의 환불 경로가 닫혔다"를 덧붙인다.
+  - payment 가 `sealed=true` 로 답하면 "결제 쪽에 이 취소의 환불 재요청을 막는 기록(결제사 거절 또는 봉인)이 있다"를 덧붙인다. payment 의 `sealed` 는 클레임 행이
+    `REJECTED`(결제사 거절) 또는 `VOIDED`(봉인)라는 뜻이라 수동 근거 없는 결제사 거절 취소에서도 대개 true 다 — '환불 없음' 봉인 · 환불 경로 닫힘으로 단정하지 않는다.
 - **수습은 같은 대표 · 같은 메모 재요청 하나다**(D8) — 대표 계정이 바뀌었거나 비활성이면 제품 안에 출구가 없다("최초 근거 우선" 완화는 후속).
 - **송신 전후 외부 환불은 시스템이 막지 못한다**(D7) — 확정 뒤에는 그 결제를 결제사 화면에서 환불하지 않는다. 확정 뒤 발견된 환불은 수동 대사이고 제품 출구는 #879 다.
 - 발견 신호 — 응답 `ORDER_080`, Facade warn, 같은 `claim:{id}` 에 SUCCESS 없이 남은 `CLAIM_NO_REFUND_CONFIRM` FAILURE, 목록에 계속 남는 `REFUND_FAILED`.

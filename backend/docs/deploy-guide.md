@@ -739,14 +739,19 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
   2. order-service 를 배포한다(꺼짐) — 새 엔드포인트는 503 `ORDER_081` 이고 payment 를 부르지 않는다. 일반 거절의 대조 불가는 지금과 같은 409 `ORDER_053` 이다.
   3. FE(어드민 '환불 없음' 수동 확정 폼)를 배포한다.
   4. 플래그를 켠다. 이때부터 일반 거절의 대조 불가가 409 `ORDER_078`(수동 확정 안내)로 바뀐다 — FE 가 먼저 078 을 알아야 하는 이유다.
-- **끄기 · 롤백** — 플래그만 끄면 된다(그 뒤 수동 확정 081, 일반 거절 053). 이미 만든 거절은 `REJECTED` + `CANCELLATION_REJECTION` 행이라 이전 앱도 그대로 읽고,
-  payment 근거 행은 보존된다. 봉인은 되돌릴 수 없으므로 끈 뒤에도 봉인된 결제를 결제사 화면에서 환불하지 않는다.
+- **끄기 · 롤백** — **먼저 봉인 뒤 거절을 기록하지 못한 클레임을 다 닫는다.** 같은 `claim:{id}` 에 SUCCESS 없이 남은 `CLAIM_NO_REFUND_CONFIRM` FAILURE 와
+  WARN `cancellation no refund sealed in payment but rejection not recorded` 를 찾아, 상세가 아직 `REFUND_FAILED` 면 처음 확정한 대표가 같은 메모로 다시 요청해
+  수렴시킨다(`manual-no-refund-seal.md` 런북). 플래그가 꺼지면 같은 메모 재요청은 payment 를 부르기 전에 503 `ORDER_081` 이고, 일반 거절은 payment 가 대조 불가로
+  답해 409 `ORDER_053` 이다 — 결제는 봉인됐는데 주문은 거절이 기록되지 않은 채 제품 안 출구 없이 남는다(이전 앱으로 롤백해도 같다). 남은 클레임이 없을 때만 플래그를
+  끄거나 롤백한다(그 뒤 수동 확정 081, 일반 거절 053). 이미 만든 거절은 `REJECTED` + `CANCELLATION_REJECTION` 행이라 이전 앱도 그대로 읽고, payment 근거 행은
+  보존된다. 봉인은 되돌릴 수 없으므로 끈 뒤에도 봉인된 결제를 결제사 화면에서 환불하지 않는다. 급히 꺼야 해서 남은 클레임이 생기면 다시 켜고 같은 메모로 닫는다.
 - **권한 · 감사** — `SETTLEMENT_MANAGE`(대표만), 감사 `CLAIM_NO_REFUND_CONFIRM`(`security-guide.md` §3-1 · §11-4). 메모 원문은 감사 · 로그에 남지 않는다.
 - **운영 신호** — 응답 503 `ORDER_080`, 봉인 뒤 기록 실패 WARN `cancellation no refund sealed in payment but rejection not recorded`(일반 거절과 같은 문장),
   같은 `claim:{id}` 에 SUCCESS 없이 남은 `CLAIM_NO_REFUND_CONFIRM` FAILURE. 수습은 처음 확정한 대표가 **같은 메모**로 다시 요청하는 것이다
   (`manual-no-refund-seal.md` 런북).
 - **FE 계약** — 새 경로 1개, 본문 `{expectedVersion, reason, evidenceSource: "PG_CONSOLE", irreversibleAcknowledged: true}`, 새 오류 409 `ORDER_078` · `079`,
-  503 `ORDER_080` · `081`, 검증 400 `ORDER_178` · `179`(`api-design-guide.md` 클레임 어드민 표).
+  503 `ORDER_080` · `081`, 검증 400 `ORDER_178` · `179`(`api-design-guide.md` 클레임 어드민 표). 보낸 메모는 클레임별로 보관해 503 `ORDER_080` 뿐 아니라
+  409 `ORDER_037` · 500 뒤 재시도에도 그대로 다시 채운다(봉인 뒤 업무 밖 tx2 실패는 일반 500 이다).
 
 ### 상담원 답장 (#471 A3)
 
