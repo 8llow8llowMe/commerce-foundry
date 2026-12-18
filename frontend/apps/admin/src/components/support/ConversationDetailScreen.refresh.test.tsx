@@ -4,9 +4,17 @@ import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotificationItem } from '@/lib/notification/types';
-import type { ConversationDetail, ConversationMessage } from '@/lib/support/conversations';
+import {
+  CONVERSATION_SESSION_CHANGED,
+  type ConversationDetail,
+  type ConversationMessage,
+} from '@/lib/support/conversations';
 import { announceHandoffs } from '@/lib/support/handoff-events';
-import { ConversationDetailScreen, DETAIL_REFRESH_INTERVAL } from './ConversationDetailScreen';
+import {
+  CHANGE_NOTICE_REFILL_MS,
+  ConversationDetailScreen,
+  DETAIL_REFRESH_INTERVAL,
+} from './ConversationDetailScreen';
 
 vi.mock('next/link', () => ({
   default: (props: ComponentProps<'a'>) => <a {...props} />,
@@ -20,7 +28,8 @@ const OPERATOR = '100';
 const OTHER = '200';
 const PATH = `/api/v1/admin/support/conversations/${ID}`;
 const ACCEPT = '내가 수락하기';
-const CHANGED = '다른 곳에서 상담 상태가 바뀌어 최신 정보로 갱신했습니다.';
+const CHANGED = '다른 곳에서 상담이 바뀌어 최신 정보로 갱신했습니다';
+const changed = (...items: string[]) => `${CHANGED}: ${items.join(', ')}.`;
 const OVERVIEW = '[aria-labelledby="conversation-overview"]';
 const metadata = (code: string, name: string) => ({ code, name, description: '' });
 
@@ -45,6 +54,12 @@ function acceptedBy(assignee: string): ConversationDetail {
   const detail = waiting();
   detail.conversation.status = metadata('HUMAN_ACTIVE', '상담원 응대 중');
   detail.conversation.assigneeMemberId = assignee;
+  return detail;
+}
+
+function ended(code: 'RESOLVED' | 'CLOSED'): ConversationDetail {
+  const detail = acceptedBy(OPERATOR);
+  detail.conversation.status = metadata(code, code === 'RESOLVED' ? '해결' : '종료');
   return detail;
 }
 
@@ -102,6 +117,8 @@ describe('상담 상세 자동 갱신', () => {
   let detailResponse: () => Response | Promise<Response>;
   /** 메시지 GET 응답(커서별) */
   let messagesResponse: (cursor: number) => Response | Promise<Response>;
+  /** 쓰기(POST · PATCH) 응답 */
+  let writeResponse: (path: string) => Response | Promise<Response>;
   const fetchMock = vi.fn<typeof fetch>();
   const detailReads = () => fetchMock.mock.calls.filter(([input]) => input === PATH).length;
 
@@ -113,8 +130,12 @@ describe('상담 상세 자동 갱신', () => {
     vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => online);
     detailResponse = () => ok(waiting());
     messagesResponse = (cursor) => page([], cursor);
+    writeResponse = (path) => {
+      throw new Error(`unexpected write ${path}`);
+    };
     fetchMock.mockReset();
-    fetchMock.mockImplementation(async (input) => {
+    fetchMock.mockImplementation(async (input, init) => {
+      if (init?.method && init.method !== 'GET') return writeResponse(String(input));
       if (input === PATH) return detailResponse();
       const url = new URL(String(input), 'http://localhost');
       if (url.pathname === `${PATH}/messages`) {
@@ -156,6 +177,19 @@ describe('상담 상세 자동 갱신', () => {
     return [...target.querySelectorAll('button')].find((node) => node.textContent === label);
   }
 
+  const changeNotice = () => target.querySelector('[data-change-notice]');
+
+  async function enterReply(content: string) {
+    const textarea = target.querySelector('textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        textarea,
+        content,
+      );
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
   function field(label: string) {
     const term = [...target.querySelectorAll(`${OVERVIEW} dt`)].find(
       (node) => node.textContent === label,
@@ -166,6 +200,9 @@ describe('상담 상세 자동 갱신', () => {
   it('30초마다 상세를 다시 읽어 다른 운영자의 수락을 반영하고 수락 버튼을 거둔다', async () => {
     await render();
     expect(detailReads()).toBe(1);
+    // 알림 영역은 처음부터 비어 있는 채로 있다(문구를 넣을 때 읽히게)
+    expect(changeNotice()?.getAttribute('role')).toBe('status');
+    expect(changeNotice()?.textContent).toBe('');
     const accept = button(ACCEPT);
     accept?.focus();
 
@@ -178,7 +215,9 @@ describe('상담 상세 자동 갱신', () => {
     expect(button(ACCEPT)).toBeUndefined();
     expect(field('담당자')).toBe('다른 운영자 담당');
     // 초점을 빼앗지 않고 알리되, 사라진 버튼의 초점은 제목으로 옮긴다
-    expect(target.querySelector('[role="status"]')?.textContent).toBe(CHANGED);
+    expect(changeNotice()?.textContent).toBe(
+      changed('상태 상담원 응대 중', '담당자 다른 운영자 담당'),
+    );
     expect(target.querySelector('[role="alert"]')).toBeNull();
     expect(document.activeElement).toBe(target.querySelector('h1'));
     const headers = new Headers(
@@ -186,8 +225,24 @@ describe('상담 상세 자동 갱신', () => {
     );
     expect(headers.get('x-cf-support-operator')).toBe(OPERATOR);
 
+    // 바뀐 것이 없는 재조회는 이전 안내를 지운다
     await advance(DETAIL_REFRESH_INTERVAL);
     expect(detailReads()).toBe(3);
+    expect(changeNotice()?.textContent).toBe('');
+  });
+
+  it('같은 안내가 이어지면 비웠다가 다시 채워 다시 읽히게 한다', async () => {
+    detailResponse = () => ok(acceptedBy(OPERATOR));
+    await render();
+    detailResponse = () => ok(acceptedBy(OTHER));
+    await advance(DETAIL_REFRESH_INTERVAL);
+    expect(changeNotice()?.textContent).toBe(changed('담당자 다른 운영자 담당'));
+
+    detailResponse = () => ok(acceptedBy('300'));
+    await advance(DETAIL_REFRESH_INTERVAL);
+    expect(changeNotice()?.textContent).toBe('');
+    await advance(CHANGE_NOTICE_REFILL_MS);
+    expect(changeNotice()?.textContent).toBe(changed('담당자 다른 운영자 담당'));
   });
 
   it('고객이 이관을 취소하면 이관 요청 정보를 비우고 수락 버튼을 거둔다', async () => {
@@ -198,14 +253,14 @@ describe('상담 상세 자동 갱신', () => {
     expect(button(ACCEPT)).toBeUndefined();
     expect(field('이관 요청')).toBe('현재 이관 요청이 없습니다.');
     expect(field('이관 사유')).toBeNull();
-    expect(target.textContent).toContain(CHANGED);
+    expect(changeNotice()?.textContent).toBe(changed('상태 AI 상담 중', '이관 요청 취소'));
   });
 
   it('바뀐 것이 없으면 안내를 띄우지 않는다', async () => {
     await render();
     await advance(DETAIL_REFRESH_INTERVAL);
     expect(detailReads()).toBe(2);
-    expect(target.textContent).not.toContain(CHANGED);
+    expect(changeNotice()?.textContent).toBe('');
     expect(button(ACCEPT)).toBeDefined();
   });
 
@@ -303,17 +358,80 @@ describe('상담 상세 자동 갱신', () => {
     expect(button(ACCEPT)).toBeUndefined();
   });
 
-  it('재조회가 403 이면 메시지 조회처럼 상담 정보와 대화 이력을 지우고 멈춘다', async () => {
-    messagesResponse = (cursor) =>
-      cursor === 0 ? page([message(1, 'CUSTOMER', '지워질 대화')], 1) : page([], 1);
-    await render();
-    detailResponse = () => failure(403, 'SECURITY_002');
-    await advance(DETAIL_REFRESH_INTERVAL);
+  it.each([
+    { status: 403, code: 'SECURITY_002', shown: '이 기능을 사용할 권한이 없습니다.' },
+    { status: 401, code: 'SECURITY_001', shown: '로그인이 만료되어 상담을 불러올 수 없습니다.' },
+    {
+      status: 401,
+      code: CONVERSATION_SESSION_CHANGED,
+      shown: '이 상담을 열었던 계정으로 다시 로그인해 주세요.',
+    },
+    { status: 404, code: 'SUPPORT_010', shown: '상담을 찾을 수 없습니다.' },
+  ])(
+    '재조회가 $status $code 이면 메시지 조회처럼 상담 정보와 대화 이력을 지우고 멈춘다',
+    async ({ status, code, shown }) => {
+      messagesResponse = (cursor) =>
+        cursor === 0 ? page([message(1, 'CUSTOMER', '지워질 대화')], 1) : page([], 1);
+      await render();
+      expect(field('고객 마지막 문의')).toBe('지워질 대화');
+      detailResponse = () => failure(status, code);
+      await advance(DETAIL_REFRESH_INTERVAL);
 
-    expect(target.querySelector(OVERVIEW)).toBeNull();
-    expect(target.textContent).not.toContain('지워질 대화');
-    await advance(DETAIL_REFRESH_INTERVAL * 2);
+      expect(target.querySelector(OVERVIEW)).toBeNull();
+      expect(target.textContent).not.toContain('지워질 대화');
+      expect(target.textContent).toContain(shown);
+      expect(button(ACCEPT)).toBeUndefined();
+      // 같은 상담의 알림 · 새 주기에도 다시 읽지 않는다
+      await act(async () => void announceHandoffs([handoffNotification(ID)]));
+      await advance(DETAIL_REFRESH_INTERVAL * 2);
+      expect(detailReads()).toBe(2);
+    },
+  );
+
+  it('화면을 떠나면 30초가 지나도 다시 읽지 않는다', async () => {
+    await render();
+    const calls = fetchMock.mock.calls.length;
+    await act(async () => root.unmount());
+    root = createRoot(target);
+    await act(async () => void announceHandoffs([handoffNotification(ID)]));
+    await advance(DETAIL_REFRESH_INTERVAL * 3);
+    expect(fetchMock.mock.calls.length).toBe(calls);
+  });
+
+  it.each(['RESOLVED', 'CLOSED'] as const)(
+    '%s 로 끝난 상담은 상세 재조회를 멈춘다',
+    async (code) => {
+      await render();
+      detailResponse = () => ok(ended(code));
+      await advance(DETAIL_REFRESH_INTERVAL);
+      expect(detailReads()).toBe(2);
+      expect(button(ACCEPT)).toBeUndefined();
+      await act(async () => void announceHandoffs([handoffNotification(ID)]));
+      await advance(DETAIL_REFRESH_INTERVAL * 3);
+      expect(detailReads()).toBe(2);
+    },
+  );
+
+  it('숨긴 탭이 되면 진행 중인 재조회를 취소하고, 밀린 요청은 돌아온 뒤 한 번만 읽는다', async () => {
+    await render();
+    detailResponse = () => new Promise<Response>(() => {});
+    await advance(DETAIL_REFRESH_INTERVAL);
     expect(detailReads()).toBe(2);
+    const signal = fetchMock.mock.calls.findLast(([input]) => input === PATH)?.[1]?.signal;
+    // 읽는 중 들어온 요청(끝난 뒤 한 번 더)은 숨김으로 버린다
+    await act(async () => void announceHandoffs([handoffNotification(ID)]));
+
+    hidden = true;
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(signal?.aborted).toBe(true);
+
+    detailResponse = () => ok(acceptedBy(OTHER));
+    hidden = false;
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(detailReads()).toBe(3);
+    expect(button(ACCEPT)).toBeUndefined();
+    await advance(DETAIL_REFRESH_INTERVAL - 1);
+    expect(detailReads()).toBe(3);
   });
 
   it('읽는 중 들어온 요청은 겹쳐 보내지 않고 끝난 뒤 한 번만 더 읽는다', async () => {
@@ -384,6 +502,70 @@ describe('상담 상세 자동 갱신', () => {
     expect(detailReads()).toBe(2);
   });
 
+  it('답장 중 늦게 도착한 재조회 결과는 버리고, 답장 뒤에는 상세를 한 번만 읽는다', async () => {
+    detailResponse = () => ok(acceptedBy(OPERATOR));
+    // 답장은 보낸 뒤에야 메시지 조회에 나타난다
+    let replied = false;
+    messagesResponse = (cursor) =>
+      cursor === 0
+        ? page([message(1, 'CUSTOMER', '문의')], 1)
+        : cursor === 1 && replied
+          ? page([message(2, 'AGENT', '보낸 답장')], 2)
+          : page([], cursor);
+    await render();
+    let finishRead!: (response: Response) => void;
+    detailResponse = () => new Promise<Response>((resolve) => (finishRead = resolve));
+    await advance(DETAIL_REFRESH_INTERVAL);
+    expect(detailReads()).toBe(2);
+
+    let finishReply!: (response: Response) => void;
+    writeResponse = () => new Promise<Response>((resolve) => (finishReply = resolve));
+    await enterReply('보낸 답장');
+    await act(async () => button('답장 보내기')?.click());
+
+    // 답장 전에 나간 재조회가 "다른 운영자 담당"을 늦게 가져와도 버린다
+    await act(async () => finishRead(ok(acceptedBy(OTHER))));
+    expect(field('담당자')).toBe('내 담당');
+    expect(changeNotice()?.textContent).toBe('');
+
+    detailResponse = () => ok(acceptedBy(OPERATOR));
+    replied = true;
+    await act(async () => finishReply(ok(message(2, 'AGENT', '보낸 답장'))));
+    await advance(0);
+    // 답장 뒤 상세 읽기는 화면의 재조회 한 번뿐이다 — 내가 보낸 답장은 새 메시지 알림이 아니다
+    expect(detailReads()).toBe(3);
+    expect(target.textContent).toContain('보낸 답장');
+    // 메시지 조회가 답장을 커서로 지나갔는지(답장 뒤 GET 이 cursor=1 로 나갔는지) 확인한다
+    expect(fetchMock.mock.calls.map(([input]) => input)).toContain(
+      `${PATH}/messages?cursor=1&size=20`,
+    );
+    await advance(10_000);
+    expect(detailReads()).toBe(3);
+    expect(field('담당자')).toBe('내 담당');
+  });
+
+  it('Retry-After 는 쓰기 뒤 재조회로 자동 갱신이 다시 시작돼도 지킨다', async () => {
+    detailResponse = () => ok(acceptedBy(OPERATOR));
+    await render();
+    detailResponse = () => failure(429, 'GATEWAY_006', '45');
+    await advance(DETAIL_REFRESH_INTERVAL);
+    expect(detailReads()).toBe(2);
+
+    detailResponse = () => ok(acceptedBy(OPERATOR));
+    writeResponse = () => ok(message(1, 'AGENT', '답장'));
+    await enterReply('답장');
+    await act(async () => button('답장 보내기')?.click());
+    await advance(0);
+    // 답장 뒤 재조회는 사용자 동작이라 바로 읽는다(t=30초)
+    expect(detailReads()).toBe(3);
+
+    // 새로 시작한 주기(t=60초)도 Retry-After(t=75초)까지 미룬다
+    await advance(45_000 - 1);
+    expect(detailReads()).toBe(3);
+    await advance(1);
+    expect(detailReads()).toBe(4);
+  });
+
   it('수락 요청 중 늦게 도착한 재조회 결과로 수락 결과를 덮지 않는다', async () => {
     await render();
     let finishRead!: (response: Response) => void;
@@ -399,7 +581,7 @@ describe('상담 상세 자동 갱신', () => {
     await act(async () => finishRead(ok(waiting())));
     expect(field('담당자')).toBe('내 담당');
     expect(button(ACCEPT)).toBeUndefined();
-    expect(target.textContent).not.toContain(CHANGED);
+    expect(changeNotice()?.textContent).toBe('');
   });
 
   describe('고객 마지막 문의', () => {

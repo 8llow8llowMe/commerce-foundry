@@ -40,6 +40,8 @@ type Notice = 'accepted' | 'conflict' | 'forbidden' | 'uncertain';
 
 /** 상세를 화면 뒤에서 다시 읽는 간격. 새 메시지 · 같은 상담의 이관 알림이 오면 그 전에 읽는다 */
 export const DETAIL_REFRESH_INTERVAL = 30_000;
+/** 같은 변경 안내가 이어질 때 비웠다 다시 채우기까지의 간격(스크린리더가 다시 읽게) */
+export const CHANGE_NOTICE_REFILL_MS = 100;
 
 export function ConversationDetailScreen({
   conversationId,
@@ -69,9 +71,13 @@ export function ConversationDetailScreen({
   const [pending, setPending] = useState(false);
   const [writeForbidden, setWriteForbidden] = useState(false);
   const [customerInquiry, setCustomerInquiry] = useState<CustomerInquiry>(NO_CUSTOMER_INQUIRY);
-  // 화면 뒤 재조회가 상태 · 담당자 · 이관 요청을 바꿨다. 초점을 옮기지 않고 알린다
-  const [changedElsewhere, setChangedElsewhere] = useState(false);
+  // 화면 뒤 재조회가 상태 · 담당자 · 이관 요청을 바꿨을 때의 안내. 늘 있는 status 영역에 넣어 초점을 옮기지 않고 읽힌다
+  const [changeNotice, setChangeNotice] = useState('');
+  const shownChangeNotice = useRef('');
+  const changeNoticeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const mutationLock = useRef(false);
+  // Retry-After 는 effect 가 다시 시작해도(쓰기 뒤 재조회 등) 지킨다
+  const detailRetryAt = useRef(0);
   // 쓰기를 시작하거나 수락 응답을 반영할 때 올린다. 그 전에 나간 화면 뒤 재조회 결과는 버린다
   const detailEpoch = useRef(0);
   const shownDetail = useRef<ConversationDetail>(null);
@@ -86,6 +92,21 @@ export function ConversationDetailScreen({
     if (notice) heading.current?.focus();
   }, [notice]);
 
+  /** 바뀐 항목이 같은 안내가 이어지면 비웠다가 다시 채운다. 빈 문자열은 안내를 지운다 */
+  const announceChange = useCallback((text: string) => {
+    clearTimeout(changeNoticeTimer.current);
+    const repeated = text !== '' && text === shownChangeNotice.current;
+    shownChangeNotice.current = repeated ? '' : text;
+    setChangeNotice(shownChangeNotice.current);
+    if (!repeated) return;
+    changeNoticeTimer.current = setTimeout(() => {
+      shownChangeNotice.current = text;
+      setChangeNotice(text);
+    }, CHANGE_NOTICE_REFILL_MS);
+  }, []);
+
+  useEffect(() => () => clearTimeout(changeNoticeTimer.current), []);
+
   const clearReadData = useCallback(() => {
     // 권한 확인으로 이력 영역을 제거할 때만 그 안의 키보드 초점을 이어준다.
     if (historyRegion.current?.contains(document.activeElement)) heading.current?.focus();
@@ -94,8 +115,8 @@ export function ConversationDetailScreen({
     setConfirmedEnded(null);
     setSentReplies([]);
     setCustomerInquiry(NO_CUSTOMER_INQUIRY);
-    setChangedElsewhere(false);
-  }, []);
+    announceChange('');
+  }, [announceChange]);
 
   const invalidateDetail = useCallback(
     (result: LoadResult) => {
@@ -195,7 +216,11 @@ export function ConversationDetailScreen({
         ? freshDetail
         : (confirmedEnded ?? freshDetail);
   const waiting = detail?.conversation.status.code === 'WAITING_AGENT';
-  const backgroundReady = current?.kind === 'ready' && !sessionChanged;
+  // 해결 · 종료된 상담은 더 바뀌지 않는다(재개 전이 없음 — 재문의는 새 상담)
+  const backgroundReady =
+    current?.kind === 'ready' &&
+    !sessionChanged &&
+    !isConversationEnded(detail?.conversation.status.code);
 
   useEffect(() => {
     shownDetail.current = freshDetail;
@@ -221,7 +246,6 @@ export function ConversationDetailScreen({
     let active: AbortController | null = null;
     let again = false;
     let due = false;
-    let retryAt = 0;
     const visible = () => !document.hidden && navigator.onLine;
 
     function schedule(delay: number) {
@@ -246,7 +270,7 @@ export function ConversationDetailScreen({
         again = true;
         return;
       }
-      const wait = retryAt - Date.now();
+      const wait = detailRetryAt.current - Date.now();
       if (wait > 0) return schedule(wait);
       if (!visible()) {
         due = true;
@@ -267,15 +291,8 @@ export function ConversationDetailScreen({
           if (active !== controller) return;
           if (epoch === detailEpoch.current && !mutationLock.current && !readsBlocked.current) {
             const before = shownDetail.current?.conversation;
-            const after = fresh.conversation;
-            if (
-              before &&
-              (before.status.code !== after.status.code ||
-                before.assigneeMemberId !== after.assigneeMemberId ||
-                before.handoffRequestedAt !== after.handoffRequestedAt)
-            ) {
-              setChangedElsewhere(true);
-            }
+            // 바뀐 것이 없으면 이전 안내를 지운다
+            announceChange(before ? changeNoticeText(before, fresh.conversation, operatorId) : '');
             focusBeforeBackground.current = document.activeElement;
             setLoaded({ refresh, result: { kind: 'ready', detail: fresh } });
           }
@@ -301,8 +318,8 @@ export function ConversationDetailScreen({
           }
           if (cause instanceof ApiError && cause.kind === 'rateLimited') {
             const wait = Math.min(3_600, Math.max(1, cause.retryAfterSec ?? 3)) * 1_000;
-            retryAt = Date.now() + wait;
-            // 그 사이 들어온 요청은 Retry-After 가 지난 뒤 읽는다(run 이 retryAt 까지 미룬다)
+            detailRetryAt.current = Date.now() + wait;
+            // 그 사이 들어온 요청은 Retry-After 가 지난 뒤 읽는다(run 이 detailRetryAt 까지 미룬다)
             finish(controller, Math.max(wait, DETAIL_REFRESH_INTERVAL));
             return;
           }
@@ -315,15 +332,22 @@ export function ConversationDetailScreen({
       if (due && visible()) run();
     }
 
+    // 오프라인 · 숨김 — 진행 중인 조회를 버리고 돌아오면 한 번 읽는다(밀린 요청은 그 한 번에 합친다)
     function pause() {
+      again = false;
       if (!active) return;
       active.abort();
       active = null;
       due = true;
     }
 
+    function onVisibilityChange() {
+      if (document.hidden) pause();
+      else resume();
+    }
+
     requestDetailRefresh.current = run;
-    document.addEventListener('visibilitychange', resume);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('online', resume);
     window.addEventListener('offline', pause);
     schedule(DETAIL_REFRESH_INTERVAL);
@@ -332,11 +356,19 @@ export function ConversationDetailScreen({
       active?.abort();
       active = null;
       clearTimeout(timer);
-      document.removeEventListener('visibilitychange', resume);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('online', resume);
       window.removeEventListener('offline', pause);
     };
-  }, [backgroundReady, path, operatorId, refresh, handleReadDenial, handleReadMissing]);
+  }, [
+    backgroundReady,
+    path,
+    operatorId,
+    refresh,
+    handleReadDenial,
+    handleReadMissing,
+    announceChange,
+  ]);
 
   useEffect(
     () =>
@@ -365,7 +397,7 @@ export function ConversationDetailScreen({
     if (mutationLock.current) return false;
     mutationLock.current = true;
     detailEpoch.current += 1;
-    setChangedElsewhere(false);
+    announceChange('');
     return true;
   }
 
@@ -461,11 +493,10 @@ export function ConversationDetailScreen({
           {message}
         </p>
       )}
-      {changedElsewhere && detail && (
-        <p role="status" className="text-sm text-muted-fg">
-          다른 곳에서 상담 상태가 바뀌어 최신 정보로 갱신했습니다.
-        </p>
-      )}
+      {/* 늘 두는 알림 영역 — 문구를 새로 넣을 때 읽힌다. 비어 있으면 자리를 차지하지 않는다 */}
+      <p role="status" data-change-notice className="text-sm text-muted-fg empty:sr-only">
+        {changeNotice}
+      </p>
       {!current && (
         <p role="status" className="text-sm text-muted-fg">
           상담을 불러오는 중…
@@ -567,6 +598,33 @@ function noticeText(
   }
 }
 
+function assignmentLabel(assigneeMemberId: string | null, operatorId: string | null): string {
+  if (!assigneeMemberId) return '미지정';
+  if (assigneeMemberId === operatorId) return '내 담당';
+  return operatorId ? '다른 운영자 담당' : '배정됨';
+}
+
+type ConversationState = ConversationDetail['conversation'];
+
+/** 화면 뒤 재조회에서 바뀐 항목(상태 · 담당자 · 이관 요청)을 새 값과 함께 적는다. 바뀐 것이 없으면 '' */
+export function changeNoticeText(
+  before: ConversationState,
+  after: ConversationState,
+  operatorId: string | null,
+): string {
+  const changes: string[] = [];
+  if (before.status.code !== after.status.code) changes.push(`상태 ${after.status.name}`);
+  if (before.assigneeMemberId !== after.assigneeMemberId) {
+    changes.push(`담당자 ${assignmentLabel(after.assigneeMemberId, operatorId)}`);
+  }
+  if (before.handoffRequestedAt !== after.handoffRequestedAt) {
+    changes.push(after.handoffRequestedAt ? '새 이관 요청' : '이관 요청 취소');
+  }
+  return changes.length === 0
+    ? ''
+    : `다른 곳에서 상담이 바뀌어 최신 정보로 갱신했습니다: ${changes.join(', ')}.`;
+}
+
 function ConversationOverview({
   detail,
   operatorId,
@@ -587,13 +645,7 @@ function ConversationOverview({
     latestHandoff.reason?.code === handoffReason?.code
       ? latestHandoff.actorType.name
       : '기록 없음';
-  const assignment = assigneeMemberId
-    ? assigneeMemberId === operatorId
-      ? '내 담당'
-      : operatorId
-        ? '다른 운영자 담당'
-        : '배정됨'
-    : '미지정';
+  const assignment = assignmentLabel(assigneeMemberId, operatorId);
   // [이름, 값, 한 줄 전체를 쓰는지]
   const fields: [string, ReactNode, boolean?][] = [
     ['상태', conversation.status.name],

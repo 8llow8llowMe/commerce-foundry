@@ -44,7 +44,10 @@ export function ConversationMessages({
   onReadMissing: () => void;
   /** 읽은 페이지마다(순번 오름차순, 표시하지 않는 작성자 포함). 개요의 고객 마지막 문의를 계산한다 */
   onPageRead?: (messages: ConversationMessage[], hasNext: boolean) => void;
-  /** 마지막 페이지를 따라가는 중 새 메시지를 받아 끝까지 읽었을 때 한 번. 상세 상태를 다시 읽는다 */
+  /**
+   * 마지막 페이지를 따라가는 중 새 메시지를 받아 끝까지 읽었을 때 한 번. 상세 상태를 다시 읽는다.
+   * 새 메시지가 모두 이 화면에서 보낸 답장(`sentReplies`)이면 알리지 않는다
+   */
   onNewMessages?: () => void;
   /** AI 답변 · 피드백(#472)을 보일 때만 준다. null 이면 AI 답변을 읽지 않는다 */
   aiAnswers?: { canFeedback: boolean } | null;
@@ -67,6 +70,10 @@ export function ConversationMessages({
     onPageRead?.(messages, hasNext),
   );
   const newMessages = useEffectEvent(() => onNewMessages?.());
+  // 이 화면에서 보낸 답장은 새 소식이 아니다 — 답장 뒤에는 화면이 이미 상세를 다시 읽는다
+  const othersWrote = useEffectEvent((incoming: ConversationMessage[]) =>
+    incoming.some((message) => !sentReplies.some((reply) => reply.seq === message.seq)),
+  );
   const [retryReadyAt, setRetryReadyAt] = useState(0);
   const previous = response?.result;
   const paused =
@@ -119,7 +126,7 @@ export function ConversationMessages({
           setMessages((previous) => mergeMessages(previous, visibleMessages));
         setHasReadPage(true);
         pageRead(page.messages, page.hasNext);
-        if (followingTail.current && page.messages.length > 0) unannouncedMessages.current = true;
+        if (followingTail.current && othersWrote(page.messages)) unannouncedMessages.current = true;
         if (unannouncedMessages.current && !page.hasNext) {
           unannouncedMessages.current = false;
           newMessages();

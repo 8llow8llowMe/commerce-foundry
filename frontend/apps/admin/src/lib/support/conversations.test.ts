@@ -177,6 +177,18 @@ describe('고객 마지막 문의', () => {
     });
   });
 
+  it('끝까지 읽은 뒤 따라잡기 중(다음 페이지 남음)에도 아는 마지막 값을 보이다 끝에서 바꾼다', () => {
+    const atTail = advanceCustomerInquiry(NO_CUSTOMER_INQUIRY, [message(1, 'CUSTOMER')], false);
+    const catchingUp = advanceCustomerInquiry(atTail, [message(2, 'CUSTOMER')], true);
+    expect(customerInquirySummary(catchingUp)).toEqual({
+      kind: 'shown',
+      text: '메시지 2',
+      truncated: false,
+    });
+    const caughtUp = advanceCustomerInquiry(catchingUp, [message(3, 'CUSTOMER')], false);
+    expect(customerInquirySummary(caughtUp)).toMatchObject({ text: '메시지 3' });
+  });
+
   it('다 읽었는데 고객 메시지가 없거나 본문이 비면 숨긴다', () => {
     expect(summaryOf([[message(1, 'AGENT'), message(2, 'CUSTOMER')], false])).toEqual({
       kind: 'hidden',
@@ -194,19 +206,43 @@ describe('고객 마지막 문의', () => {
     ).toEqual({ kind: 'shown', text: '메시지 1', truncated: false });
   });
 
-  it('공백을 한 칸으로 줄이고 80자(코드 포인트)를 넘으면 자른다', () => {
+  it('공백을 한 칸으로 줄이고 80글자(문자소)를 넘으면 결합 문자를 자르지 않고 자른다', () => {
     const exact = '가'.repeat(80);
     expect(summaryOf([[message(1, 'CUSTOMER', `  ${exact}\n`)], false])).toEqual({
       kind: 'shown',
       text: exact,
       truncated: false,
     });
-    const emoji = '😀'.repeat(81);
-    expect(summaryOf([[message(1, 'CUSTOMER', emoji)], false])).toEqual({
+    // 가족 이모지(ZWJ 결합)와 국기는 여러 코드 포인트지만 한 글자다
+    const family = '👨‍👩‍👧';
+    expect(summaryOf([[message(1, 'CUSTOMER', family.repeat(81))], false])).toEqual({
+      kind: 'shown',
+      text: `${family.repeat(80)}…`,
+      truncated: true,
+    });
+    expect(summaryOf([[message(1, 'CUSTOMER', '🇰🇷'.repeat(80))], false])).toEqual({
+      kind: 'shown',
+      text: '🇰🇷'.repeat(80),
+      truncated: false,
+    });
+  });
+
+  it('Intl.Segmenter 가 없으면 코드 포인트 단위로 자른다', () => {
+    const inquiry = advanceCustomerInquiry(
+      NO_CUSTOMER_INQUIRY,
+      [message(1, 'CUSTOMER', '😀'.repeat(81))],
+      false,
+    );
+    expect(customerInquirySummary(inquiry, 80, null)).toEqual({
       kind: 'shown',
       text: `${'😀'.repeat(80)}…`,
       truncated: true,
     });
+    // 이모지 하나는 한 코드 포인트이자 한 글자라 결과가 같다
+    expect(customerInquirySummary(inquiry, 80, null)).toEqual(customerInquirySummary(inquiry, 80));
+  });
+
+  it('줄 바꿈 · 연속 공백을 한 칸으로 줄인 뒤 자른다', () => {
     expect(
       customerInquirySummary(
         advanceCustomerInquiry(

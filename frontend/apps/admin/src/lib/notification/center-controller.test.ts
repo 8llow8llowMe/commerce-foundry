@@ -379,7 +379,7 @@ describe('createNotificationCenterController — 새 알림 전달(onReceive)', 
 
   async function startedWith(visibility = fakeVisibility().visibility) {
     const onReceive = vi.fn<(items: NotificationItem[]) => void>();
-    const controller = createNotificationCenterController(visibility, { onReceive });
+    const controller = createNotificationCenterController({ visibility, onReceive });
     controller.start();
     await flush();
     return { controller, onReceive };

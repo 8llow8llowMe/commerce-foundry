@@ -8,7 +8,6 @@ import {
 } from '@/lib/notification/center-controller';
 import { notificationActionHref } from '@/lib/notification/link';
 import type { NotificationItem } from '@/lib/notification/types';
-import { documentVisibility } from '@/lib/job/detail-controller';
 import { CONVERSATION_HANDOFF_REOPENED } from '@/lib/support/conversations';
 import { announceHandoffs } from '@/lib/support/handoff-events';
 import { NotificationList } from './NotificationList';
@@ -28,9 +27,7 @@ export function unreadBadgeText(count: number | null): string {
 export function NotificationCenter() {
   // 새 상담 이관 알림은 열린 상담 목록 · 상세가 다시 읽게 알린다(#473)
   const [controller] = useState(() =>
-    createNotificationCenterController(documentVisibility, {
-      onReceive: (items) => void announceHandoffs(items),
-    }),
+    createNotificationCenterController({ onReceive: (items) => void announceHandoffs(items) }),
   );
   const state = useSyncExternalStore(
     controller.subscribe,

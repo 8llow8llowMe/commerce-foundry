@@ -73,6 +73,8 @@ export type NotificationCenterController = {
 };
 
 export type NotificationCenterOptions = {
+  /** 탭 숨김 판정. 기본은 문서의 visibilityState */
+  visibility?: Visibility;
   /**
    * 새로 들어온 알림을 받는다 — 스트림으로 온 처음 보는 알림, 끊긴 사이를 따라잡아 처음 본 알림(기준보다 새 것).
    * 읽음 여부와 관계없다. 첫 읽기(기준 잡기)는 알리지 않는다. 상담 이관 알림으로 상담 화면을 다시 읽는 데 쓴다(#473)
@@ -122,10 +124,11 @@ function mergeItems(current: NotificationItem[], incoming: NotificationItem[]): 
  * - 401 · 403 이면 연결과 읽기를 멈춘다(`denied`). 로그인 화면으로 보내지 않는다 — 헤더는 모든 화면에 있고, 쓰던 폼을 지켜야 한다.
  */
 export function createNotificationCenterController(
-  visibility: Visibility = documentVisibility,
-  options: NotificationCenterOptions = {},
+  /** 옵션. 예전 호출처럼 `Visibility` 하나만 줘도 된다 */
+  config: NotificationCenterOptions | Visibility = {},
 ): NotificationCenterController {
-  const { onReceive } = options;
+  const { visibility = documentVisibility, onReceive }: NotificationCenterOptions =
+    'hidden' in config ? { visibility: config } : config;
   let state: NotificationCenterState = {
     unreadCount: null,
     items: [],
