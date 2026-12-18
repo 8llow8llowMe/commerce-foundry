@@ -394,7 +394,7 @@ operations 쪽 Feign · 기준 · 알림 연결은 후속이다.
 `GET /internal/v1/payment-observations/unknown-candidates?fromInclusive=&cutoffExclusive=&limit=`은 읽기 전용이며
 `SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`). 세 인자는 필수다.
 범위는 결제의 마지막 **승인 요청 시작 시각**(`approval_started_at`)이다 — ISO-8601, 마이크로초 정밀도, 시작 포함·컷오프 제외,
-시작 < 컷오프 ≤ 서버 현재 시각, 기간 최대 **366일**(§1-5d · §1-5f의 31일과 다르다), 반환 상한 1~50.
+1970-01-01Z ≤ 시작 < 컷오프 ≤ 서버 현재 시각, 기간 최대 **366일**(§1-5d · §1-5f의 31일과 다르다), 반환 상한 1~50.
 
 성공은 공통 봉투의 `{candidates: [{paymentId(문자열), approvalStartedAt, unknownReason}], truncated}`다.
 `UNKNOWN` 결제 전부(수동 검토 `MANUAL_REVIEW` 포함, PG 구분 없음)를 승인 요청 시작 시각·결제 ID 오름차순으로 반환하고, `truncated`는 반환 상한 초과 여부다.

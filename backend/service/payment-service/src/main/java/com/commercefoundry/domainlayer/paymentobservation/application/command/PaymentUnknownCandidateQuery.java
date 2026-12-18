@@ -13,9 +13,11 @@ public record PaymentUnknownCandidateQuery(Instant fromInclusive, Instant cutoff
     public static final Duration MAX_WINDOW = Duration.ofDays(366);
 
     public PaymentUnknownCandidateQuery {
-        if (!microsecondPrecision(fromInclusive) || !microsecondPrecision(cutoffExclusive) || !fromInclusive.isBefore(cutoffExclusive)
+        // 하한 1970-01-01Z 는 order 의 #224 원천 조회(§1-5d · §1-5f)와 같다 — 저장할 수 없는 먼 시각이 503 이 아니라 400 으로 끝난다.
+        if (!microsecondPrecision(fromInclusive) || !microsecondPrecision(cutoffExclusive) || fromInclusive.isBefore(Instant.EPOCH)
+            || !fromInclusive.isBefore(cutoffExclusive)
             || Duration.between(fromInclusive, cutoffExclusive).compareTo(MAX_WINDOW) > 0) {
-            throw new IllegalArgumentException("승인 요청 시작 시각 범위는 마이크로초 정밀도로 최대 366일까지 지정해야 합니다.");
+            throw new IllegalArgumentException("승인 요청 시작 시각 범위는 마이크로초 정밀도로 1970-01-01 이후로 최대 366일까지 지정해야 합니다.");
         }
         if (limit < 1 || limit > MAX_LIMIT) {
             throw new IllegalArgumentException("반환 상한은 1~50이어야 합니다.");

@@ -54,6 +54,7 @@ class PaymentUnknownCandidateFacadeTest {
             Arguments.of("시작 > 컷오프", CUTOFF, FROM, 10),
             Arguments.of("컷오프가 현재 시각 뒤", FROM, now.plusNanos(1_000), 10),
             Arguments.of("366일 + 1µs", CUTOFF.minus(Duration.ofDays(366)).minusNanos(1_000), CUTOFF, 10),
+            Arguments.of("시작이 1970 이전", Instant.EPOCH.minusNanos(1_000), Instant.EPOCH.plusSeconds(60), 10),
             Arguments.of("시작 나노초", FROM.plusNanos(1), CUTOFF, 10),
             Arguments.of("컷오프 나노초", FROM, CUTOFF.minusNanos(1), 10),
             Arguments.of("상한 0", FROM, CUTOFF, 0),
