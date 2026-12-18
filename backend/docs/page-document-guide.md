@@ -177,8 +177,9 @@ product-service `page-document.schema-v2-write-enabled`(기본 `false`, `applica
    게이트를 닫은 상태에서는 이미지를 지운 문서도 스키마 2라 저장이 105로 거절된다. 그때 회수는 스키마 1 게시본 복원이다
 
 게이트는 운영 DDL 적용이 먼저라 코드 PR에서 열지 않는다. 위 조건을 갖춘 뒤 운영자가 product-service `application.yml`의
-`page-document.schema-v2-write-enabled`를 `true`로 바꾸는 PR을 올리거나, 배포 환경 변수 `PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED=true`로 연다.
-되돌릴 때는 같은 값을 `false`로 돌린다.
+`page-document.schema-v2-write-enabled`를 `true`로 바꾸는 PR을 올려 연다. 되돌릴 때는 같은 값을 `false`로 돌린다.
+값은 yml 리터럴이고 배포 compose(`docker-compose-product-service.yml`)가 이 키를 환경 변수로 넘기지 않으므로, 컨테이너 환경 변수만으로는 열리지 않는다.
+어드민 `ADMIN_PAGE_IMAGE_BLOCK_ENABLED`·스토어프론트 `STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED`는 화면 플래그라 게이트와 별개다([배포 문서](../../frontend/docs/deploy.md)).
 
 ### 페이지 이미지 자산
 
