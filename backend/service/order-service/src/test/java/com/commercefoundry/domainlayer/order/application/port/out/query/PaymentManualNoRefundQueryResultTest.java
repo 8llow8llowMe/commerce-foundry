@@ -28,19 +28,49 @@ class PaymentManualNoRefundQueryResultTest {
     @EnumSource(value = Outcome.class, names = "UNCONFIRMED", mode = EnumSource.Mode.EXCLUDE)
     @DisplayName("안내 묶음은 UNCONFIRMED 에만 싣는다 — 다른 결과에 묶음이 있으면 만들지 않는다")
     void unconfirmedReasonOnlyForUnconfirmed(Outcome outcome) {
-        assertThatThrownBy(() -> new PaymentManualNoRefundQueryResult(outcome, UnconfirmedReason.REFUND_IN_PROGRESS, "MANUAL_CONFIRMATION"))
+        Boolean sealed = outcome == Outcome.CONFIRMED ? Boolean.TRUE : null;
+        assertThatThrownBy(() -> new PaymentManualNoRefundQueryResult(outcome, UnconfirmedReason.REFUND_IN_PROGRESS, "MANUAL_CONFIRMATION", sealed))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThat(new PaymentManualNoRefundQueryResult(outcome, null, "MANUAL_CONFIRMATION").unconfirmedReason()).isNull();
+        assertThat(new PaymentManualNoRefundQueryResult(outcome, null, "MANUAL_CONFIRMATION", sealed).unconfirmedReason()).isNull();
     }
 
     @Test
     @DisplayName("UNCONFIRMED 는 안내 묶음이 반드시 있다")
     void unconfirmedRequiresReason() {
-        assertThatThrownBy(() -> new PaymentManualNoRefundQueryResult(Outcome.UNCONFIRMED, null, "OTHER_CANCEL_PENDING"))
+        assertThatThrownBy(() -> new PaymentManualNoRefundQueryResult(Outcome.UNCONFIRMED, null, "OTHER_CANCEL_PENDING", null))
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> PaymentManualNoRefundQueryResult.unconfirmed(null, "OTHER_CANCEL_PENDING")).isInstanceOf(IllegalArgumentException.class);
         assertThat(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.EVIDENCE_CONFLICT, "PAYMENT_019"))
-            .isEqualTo(new PaymentManualNoRefundQueryResult(Outcome.UNCONFIRMED, UnconfirmedReason.EVIDENCE_CONFLICT, "PAYMENT_019"));
+            .isEqualTo(new PaymentManualNoRefundQueryResult(Outcome.UNCONFIRMED, UnconfirmedReason.EVIDENCE_CONFLICT, "PAYMENT_019", null));
+    }
+
+    @Test
+    @DisplayName("paymentSealed — 확정은 항상 true, 4xx 미확정 · 환불됨 · 결과 없음은 null, 200 미확정은 응답 값 그대로(true · false · null)다")
+    void paymentSealedFollowsOutcome() {
+        assertThat(PaymentManualNoRefundQueryResult.confirmed("MANUAL_CONFIRMATION").paymentSealed()).isTrue();
+        assertThat(PaymentManualNoRefundQueryResult.refunded("CLAIM_REFUND_SUCCEEDED").paymentSealed()).isNull();
+        assertThat(PaymentManualNoRefundQueryResult.unavailable("CIRCUIT_OPEN").paymentSealed()).isNull();
+        assertThat(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.EVIDENCE_CONFLICT, "PAYMENT_019").paymentSealed()).isNull();
+        assertThat(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.REFUND_IN_PROGRESS, "OTHER_CANCEL_PENDING", true).paymentSealed()).isTrue();
+        assertThat(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.REFUND_IN_PROGRESS, "OTHER_CANCEL_PENDING", false).paymentSealed()).isFalse();
+        assertThat(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.REFUND_IN_PROGRESS, "OTHER_CANCEL_PENDING", null).paymentSealed()).isNull();
+        assertThat(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.REFUND_IN_PROGRESS, "OTHER_CANCEL_PENDING", true).isConfirmed())
+            .as("봉인돼 있어도 미확정은 거절을 허락하지 않는다").isFalse();
+    }
+
+    @Test
+    @DisplayName("paymentSealed 가 결과와 어긋나면 만들지 않는다 — 봉인 아닌 확정 · 봉인 값이 있는 환불됨 · 결과 없음")
+    void paymentSealedMustMatchOutcome() {
+        assertThatThrownBy(() -> new PaymentManualNoRefundQueryResult(Outcome.CONFIRMED, null, "MANUAL_CONFIRMATION", false))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new PaymentManualNoRefundQueryResult(Outcome.CONFIRMED, null, "MANUAL_CONFIRMATION", null))
+            .isInstanceOf(IllegalArgumentException.class);
+        for (Boolean sealed : new Boolean[] {true, false}) {
+            assertThatThrownBy(() -> new PaymentManualNoRefundQueryResult(Outcome.REFUNDED, null, "CLAIM_REFUND_SUCCEEDED", sealed))
+                .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> new PaymentManualNoRefundQueryResult(Outcome.UNAVAILABLE, null, "CIRCUIT_OPEN", sealed))
+                .isInstanceOf(IllegalArgumentException.class);
+        }
     }
 
     @ParameterizedTest
@@ -54,7 +84,7 @@ class PaymentManualNoRefundQueryResultTest {
     @Test
     @DisplayName("결과 · 사유 코드가 없으면 만들지 않는다")
     void outcomeAndReasonCodeAreRequired() {
-        assertThatThrownBy(() -> new PaymentManualNoRefundQueryResult(null, null, "CIRCUIT_OPEN")).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new PaymentManualNoRefundQueryResult(null, null, "CIRCUIT_OPEN", null)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> PaymentManualNoRefundQueryResult.confirmed(null)).isInstanceOf(NullPointerException.class);
         assertThat(PaymentManualNoRefundQueryResult.isReasonCode(null)).isFalse();
     }

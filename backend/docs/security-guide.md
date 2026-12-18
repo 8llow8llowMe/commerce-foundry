@@ -1032,6 +1032,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/payments/{paymentId}` | `SERVICE_order-service` | 읽기, 회원 필터 없음 — `payment-approved` 진위 재조회 (#308). 결제키 · 멱등 키 · 주문명은 내리지 않는다 |
   | `POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/void` | `SERVICE_order-service` | 쓰기(무환불 봉인), 회원 필터 없음 — 환불 실패 클레임 거절 전 판정 (#691). 결제키 · PG 원문은 내리지 않는다 |
   | `POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/external-refund` | `SERVICE_order-service` | 쓰기(외부 확인 환불 기록 · PG 채널이면 결제 상태 전이), 회원 필터 없음 — 수동 환불 확정 전 PG 검증 (#693). 운영자 · 사유는 받지 않고, 결제키 · PG 원문 · 관측 잔액은 내리지 않는다 |
+  | `POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/manual-no-refund` | `SERVICE_order-service` | 쓰기(대조 불가 결제의 수동 무환불 봉인 · 근거 저장), 회원 필터 없음 (#795). 운영자 `actorId`(order 가 JWT 로 인증하고 `SETTLEMENT_MANAGE` 로 인가한 값)와 메모(최대 200자)를 받아 근거로 저장한다. 메모 · 행위자는 로그 · 응답 · `toString` 에 남기지 않는다 |
   | `GET /internal/v1/manual-refund-reconciliations/candidates` | `SERVICE_order-service` | 읽기, 클레임·결제 ID와 외부 확인 상태만 반환. `no-store` (#910) |
   | `GET /internal/v1/payments/approval-summary` | `SERVICE_operations-service` | 읽기, 최대 31일의 정상 승인 건수 · 원금 집계만 반환. 식별자 · 결제키 없음, `no-store` (#550) |
   | `POST /internal/v1/settlements/reconcile` | `SERVICE_operations-service` | 쓰기(정산 거래 · 매출일 · 불일치), 회원 필터 없음, 응답에 결제키 · 식별자 없음, `no-store`, 플래그 `payment.settlement.enabled` 기본 OFF (#219) |
