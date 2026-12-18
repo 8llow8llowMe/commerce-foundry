@@ -169,12 +169,19 @@ class ClaimManualNoRefundProcessorTest {
     }
 
     @Test
-    @DisplayName("미확정이어도 결제 쪽이 이미 봉인했으면(paymentSealed=true) 환불 경로가 닫혔다는 문장을 덧붙인다 — false · null 이면 붙이지 않는다")
-    void sealedUnconfirmedAppendsClosedRefundPath() {
+    @DisplayName("미확정이어도 결제 쪽 클레임 행이 환불을 거부하면(paymentSealed=true — 결제사 거절 또는 봉인) 재요청을 막는 기록이 있다는 문장을 덧붙인다 — "
+        + "'환불 없음' 봉인으로 단정하지 않고, false · null 이면 붙이지 않는다")
+    void sealedUnconfirmedAppendsRefundRefusingRecord() {
         answers(PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.PAYMENT_RECORD_ANOMALY, "RETAINED_SHORT", true));
 
-        assertThat(refusal().getMessage()).endsWith("시스템 관리자에게 확인을 요청해 주세요. 결제 쪽은 이미 '환불 없음'으로 봉인되어 이 취소의 환불 경로가 닫혔습니다.");
+        assertThat(refusal().getMessage()).endsWith("시스템 관리자에게 확인을 요청해 주세요. 결제 쪽에 이 취소의 환불 재요청을 막는 기록(결제사 거절 또는 봉인)이 있습니다.");
+        // payment 의 sealed 는 REJECTED(결제사 거절) · VOIDED(봉인) 둘 다라 '환불 없음' 봉인 · 환불 경로 닫힘으로 단정하지 않는다 — "환불 진행 중" 문구와도 어긋나지 않는다
+        for (UnconfirmedReason group : UnconfirmedReason.values()) {
+            assertThat(ClaimManualNoRefundProcessor.guidance(group, true)).as(group.name())
+                .doesNotContain("'환불 없음'으로 봉인", "닫혔", "근거 충돌").doesNotContainPattern("[A-Z_]{3,}");
+        }
         assertThat(ClaimManualNoRefundProcessor.guidance(UnconfirmedReason.REFUND_IN_PROGRESS, false)).doesNotContain("봉인");
+        assertThat(ClaimManualNoRefundProcessor.guidance(UnconfirmedReason.REFUND_IN_PROGRESS, null)).doesNotContain("봉인");
     }
 
     @Test

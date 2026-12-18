@@ -57,6 +57,8 @@ tasks.named('test') {
     def testRuntimeClasspath = classpath
     systemProperty 'order.test.runtimeClasspathFile', testRuntimeClasspathFile.absolutePath
     outputs.file(testRuntimeClasspathFile)
+    // ClaimAdminControllerTest 가 메모 검증 패턴을 payment 원본과 대조한다(#795) — payment 쪽만 바뀌어도 이 시험이 다시 돌고 CI 가 order 를 고른다
+    inputs.file(rootProject.file('service/payment-service/src/main/java/com/commercefoundry/domainlayer/payment/domain/model/ManualNoRefundEvidence.java'))
     doFirst {
         testRuntimeClasspathDirectory.mkdirs()
         testRuntimeClasspathFile.setText(testRuntimeClasspath.asPath, 'UTF-8')

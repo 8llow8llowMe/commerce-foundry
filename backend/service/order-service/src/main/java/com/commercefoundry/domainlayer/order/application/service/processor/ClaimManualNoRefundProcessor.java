@@ -109,8 +109,10 @@ public class ClaimManualNoRefundProcessor {
     }
 
     /**
-     * {@code ORDER_079} 의 운영자 문장 — 묶음마다 할 일을 적고, 결제 쪽이 이미 봉인했으면(미확정이어도 {@code paymentSealed=true}) 그 사실을 덧붙인다. 기술 코드는 넣지 않는다.
-     * 결제 쪽 기록과 다름({@code EVIDENCE_CONFLICT}, {@code PAYMENT_019})은 근거 충돌 말고도 주문 · 금액 불일치에서 나므로 근거 충돌로 단정하지 않는다.
+     * {@code ORDER_079} 의 운영자 문장 — 묶음마다 할 일을 적고, 결제 쪽 클레임 행이 환불을 거부하는 상태면(미확정이어도 {@code paymentSealed=true}) 그 사실을 덧붙인다.
+     * 기술 코드는 넣지 않는다. payment 의 {@code sealed} 는 클레임 행이 {@code REJECTED}(결제사 거절) 또는 {@code VOIDED}(봉인)라는 뜻이라 수동 근거가 없는 결제사 거절
+     * 취소에서도 대개 true 다 — 그래서 "'환불 없음'으로 봉인됐다"고 단정하지 않는다. 결제 쪽 기록과 다름({@code EVIDENCE_CONFLICT}, {@code PAYMENT_019})은 근거 충돌 말고도
+     * 주문 · 금액 불일치에서 나므로 근거 충돌로 단정하지 않는다.
      */
     static String guidance(UnconfirmedReason reason, Boolean paymentSealed) {
         String action = switch (reason) {
@@ -120,6 +122,6 @@ public class ClaimManualNoRefundProcessor {
             case REQUEST_REJECTED -> "결제 쪽이 이 요청 값을 받지 않아 아무것도 기록되지 않았습니다. 시스템 관리자에게 확인을 요청해 주세요.";
             case PAYMENT_RECORD_ANOMALY -> "결제 기록에 확인이 필요한 상태가 있습니다. 시스템 관리자에게 확인을 요청해 주세요.";
         };
-        return Boolean.TRUE.equals(paymentSealed) ? action + " 결제 쪽은 이미 '환불 없음'으로 봉인되어 이 취소의 환불 경로가 닫혔습니다." : action;
+        return Boolean.TRUE.equals(paymentSealed) ? action + " 결제 쪽에 이 취소의 환불 재요청을 막는 기록(결제사 거절 또는 봉인)이 있습니다." : action;
     }
 }

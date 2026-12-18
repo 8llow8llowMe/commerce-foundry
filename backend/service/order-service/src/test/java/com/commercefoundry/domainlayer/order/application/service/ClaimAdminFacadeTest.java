@@ -591,10 +591,10 @@ class ClaimAdminFacadeTest {
 
     @Test
     @DisplayName("수동 확정 — 플래그 확인 → 자격 확인(tx1) → 수동 봉인(트랜잭션 밖) → 거절 기록(tx2) → 성공 감사 → 다시 읽은 상세 순이고, 메모는 그대로 봉인 · 거절 사유에 간다")
-    void confirmNoRefundRunsStepsInOrder() {
+    void confirmNoRefundManuallyRunsStepsInOrder() {
         rejectionReady();
 
-        assertThat(facade.confirmNoRefund(NO_REFUND, ADMIN)).isSameAs(response);
+        assertThat(facade.confirmNoRefundManually(NO_REFUND, ADMIN)).isSameAs(response);
 
         InOrder order = inOrder(manualNoRefund, cancellationRejection, audit, processor);
         order.verify(manualNoRefund).requireEnabled();
@@ -613,7 +613,7 @@ class ClaimAdminFacadeTest {
         OrderException disabled = new OrderException(OrderErrorCode.NO_REFUND_CONFIRMATION_DISABLED);
         doThrow(disabled).when(manualNoRefund).requireEnabled();
 
-        assertThatThrownBy(() -> facade.confirmNoRefund(NO_REFUND, ADMIN)).isSameAs(disabled);
+        assertThatThrownBy(() -> facade.confirmNoRefundManually(NO_REFUND, ADMIN)).isSameAs(disabled);
 
         verifyNoInteractions(cancellationRejection);
         verify(manualNoRefund, never()).confirm(any(), anyLong(), any(), any());
@@ -631,7 +631,7 @@ class ClaimAdminFacadeTest {
             OrderException refused = new OrderException(code);
             doThrow(refused).when(cancellationRejection).prepare(2, 4);
 
-            assertThatThrownBy(() -> facade.confirmNoRefund(NO_REFUND, ADMIN)).isSameAs(refused);
+            assertThatThrownBy(() -> facade.confirmNoRefundManually(NO_REFUND, ADMIN)).isSameAs(refused);
         }
 
         verify(manualNoRefund, never()).confirm(any(), anyLong(), any(), any());
@@ -650,7 +650,7 @@ class ClaimAdminFacadeTest {
             OrderException refused = new OrderException(code, "안내");
             doThrow(refused).when(manualNoRefund).confirm(eligible, ADMIN, ManualNoRefundSource.PG_CONSOLE, MEMO);
 
-            assertThatThrownBy(() -> facade.confirmNoRefund(NO_REFUND, ADMIN)).isSameAs(refused);
+            assertThatThrownBy(() -> facade.confirmNoRefundManually(NO_REFUND, ADMIN)).isSameAs(refused);
         }
 
         neverRecordsRejection();
@@ -669,7 +669,7 @@ class ClaimAdminFacadeTest {
         OrderException lost = new OrderException(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
         when(cancellationRejection.reject(2, 4, MEMO, ADMIN)).thenThrow(lost);
 
-        assertThatThrownBy(() -> facade.confirmNoRefund(NO_REFUND, ADMIN)).isSameAs(lost);
+        assertThatThrownBy(() -> facade.confirmNoRefundManually(NO_REFUND, ADMIN)).isSameAs(lost);
 
         verify(manualNoRefund).confirm(eligible, ADMIN, ManualNoRefundSource.PG_CONSOLE, MEMO);
         assertThat(appender.list).singleElement().satisfies(event -> {

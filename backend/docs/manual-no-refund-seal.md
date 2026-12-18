@@ -25,7 +25,7 @@ H2와 PostgreSQL 17 주문 웹 시험은 payment 포트 대역이 첫 무환불 
 | 외부 환불 (D7) | 화면 확인과 송신 사이의 외부 환불은 시스템이 막지 못한다. 확정 뒤에는 그 결제를 결제사 화면에서 환불하지 않는다. 확정 뒤 발견된 환불은 수동 대사(제품 출구는 #879) |
 | 수습 (D8) | 같은 대표·같은 메모로 같은 엔드포인트를 다시 요청하는 것 하나다. 다른 대표·다른 메모는 `PAYMENT_019` → 409 `ORDER_079`. 인계 절차는 두지 않는다("최초 근거 우선" 완화는 후속) |
 | 결정 이력 (D11) | 일반 취소 거절과 같은 `CANCELLATION_REJECTION`(DDL 없음). 수동과 자동은 payment 근거 행과 감사 행위로 가른다 |
-| 플래그 (D12) | `order.claim.manual-no-refund.enabled`, 기본 false. 꺼지면 503 `ORDER_081`(payment 미호출), 일반 거절은 `ORDER_053` 그대로. 켜는 순서는 `deploy-guide.md` "'환불 없음' 수동 확정 켜기" |
+| 플래그 (D12) | `order.claim.manual-no-refund.enabled`, 기본 false. 꺼지면 503 `ORDER_081`(payment 미호출), 일반 거절은 `ORDER_053` 그대로. 끄기·롤백 전에는 봉인 뒤 거절이 기록되지 않은 클레임을 같은 메모 재요청으로 먼저 닫는다(꺼진 뒤에는 출구가 없다, [운영 런북](#운영-런북-795-pr-b) 7). 켜는 순서는 `deploy-guide.md` "'환불 없음' 수동 확정 켜기" |
 | payment (D15) | 변경 없음. 이 문서의 내부 계약 그대로다 |
 
 ## 주문 관리자 합성 시험 가이드
@@ -77,7 +77,7 @@ order-service 는 `PaymentCancelPort#confirmNoRefundManually(paymentId, orderId,
 - **서킷·시간 제한.** void 와 같은 `payment-cancellation-void` 인스턴스와 `paymentCancelClient` read timeout 10초를 쓴다. payment 는 PG 를 부르지 않고 트랜잭션 제한이 5초라서 대개 읽기 제한 안에 끝난다. 다만 트랜잭션 제한은 DB 연결 대기를 덮지 않는다. 연결 풀 대기가 길면 order 가 10초에 끊은 뒤 payment 가 늦게 커밋할 수 있다. 그래서 `UNAVAILABLE` 이어도 봉인됐을 수 있다. void 서킷 `payment-cancellation-void` 를 공유하므로 수동 봉인의 연속 5xx(예: 근거 테이블 DDL 미적용)는 일반 취소 거절도 60초 막는다. 플래그를 켜기 전에 [근거 DDL](../service/payment-service/src/test/resources/ddl/payment-manual-no-refund-evidence.sql) 적용을 반드시 확인한다.
 - **응답.** void 와 같은 판정 봉투(`PaymentCancelVoidInternalResponse`)를 `PaymentCancelVoidInternalResponseSupport#sealManualNoRefund` 가 `PaymentManualNoRefundQueryResult` 로 분류한다. 원격 본문·메시지·cause 는 밖으로 내보내지 않는다. 판정 이유는 `PaymentManualNoRefundQueryResult.isReasonCode` 를 통과할 때만 싣고, 그 밖은 `UNRECOGNIZED` 다. 결과 생성자와 같은 식이라 원격 이유 문자열 때문에 생성자 예외가 나지 않는다.
 - **봉인 여부(`paymentSealed`).** 결과는 payment 응답의 `sealed` 를 `paymentSealed` 로 싣는다. `CONFIRMED` 는 항상 true 다. 200 `UNCONFIRMED` 는 응답 값을 그대로 옮기고, 값이 없으면 null 이다. 4xx 미확정·`REFUNDED`·`UNAVAILABLE` 은 null 이다. 거절 허락은 `CONFIRMED` 로만 판단하고 이 값은 쓰지 않는다.
-- **봉인은 되돌릴 수 없다.** 클레임 행이 없던 결제는 봉인으로 `VOIDED` 행이 생긴다. 그 뒤 이 클레임의 환불 실행과 외부 환불 기록이 모두 닫힌다. 미확정이어도 `paymentSealed=true` 면 결제 쪽은 이미 봉인된 것이다. PR-B 는 이 값이 true 면 `ORDER_079` 메시지에 "결제 쪽은 이미 '환불 없음'으로 봉인되어 이 취소의 환불 경로가 닫혔다"를 덧붙인다.
+- **봉인은 되돌릴 수 없다.** 클레임 행이 없던 결제는 봉인으로 `VOIDED` 행이 생긴다. 그 뒤 이 클레임의 환불 실행과 외부 환불 기록이 모두 닫힌다. payment 의 `sealed` 는 이 클레임 행이 환불을 거부하는 상태(`REJECTED` 결제사 거절 또는 `VOIDED` 봉인, `refusesRefund()`)라는 뜻이다. 그래서 수동 근거가 없는 결제사 거절 취소에서도 미확정 `sealed=true` 가 대개 나오며, '환불 없음' 수동 봉인을 뜻하지 않는다. PR-B 는 이 값이 true 면 `ORDER_079` 메시지에 "결제 쪽에 이 취소의 환불 재요청을 막는 기록(결제사 거절 또는 봉인)이 있다"를 덧붙인다(봉인 · 환불 경로 닫힘으로 단정하지 않는다).
 
 | payment 응답 | order 결과 | 안내 묶음(`unconfirmedReason`) |
 |---|---|---|
@@ -108,7 +108,7 @@ PR-B 의 order 오류 코드 매핑(`ClaimManualNoRefundProcessor`)은 아래와
 | `UNCONFIRMED` · `PG_VERIFIABLE` | 409 `ORDER_079` | 결제사 조회가 되는 결제라 일반 '결제 후 취소 거절'을 쓴다 |
 | `UNCONFIRMED` · `EVIDENCE_CONFLICT` | 409 `ORDER_079` | 결제 쪽 기록과 요청이 다르다. 처음 확정한 대표가 같은 메모로 다시 해도 풀리지 않으면 개발자 확인(근거 충돌로 단정하지 않는다) |
 | `UNCONFIRMED` · `REQUEST_REJECTED` · `PAYMENT_RECORD_ANOMALY` | 409 `ORDER_079` | 개발자 확인 |
-| `UNCONFIRMED` 이고 `paymentSealed=true` | 409 `ORDER_079` | 위 문구에 "결제 쪽은 이미 봉인되어 환불 경로가 닫혔다"를 덧붙인다 |
+| `UNCONFIRMED` 이고 `paymentSealed=true` | 409 `ORDER_079` | 위 문구에 "결제 쪽에 이 취소의 환불 재요청을 막는 기록(결제사 거절 또는 봉인)이 있다"를 덧붙인다 |
 | `UNAVAILABLE`, 포트 예외 | 503 `ORDER_080` | 결제 쪽에는 기록됐을 수 있으니 메모를 바꾸지 말고 같은 내용으로 다시 |
 
 ## 운영 런북 (#795 PR-B)
@@ -120,7 +120,9 @@ PR-B 의 order 오류 코드 매핑(`ClaimManualNoRefundProcessor`)은 아래와
 2. **상세 재조회** — `GET /api/v1/admin/claims/{claimId}`(`ORDER_READ`). `REJECTED` 와 취소 거절 결정이 보이면 끝이다(재전송은 `ORDER_037`).
 3. **같은 메모 재요청** — 아직 `REFUND_FAILED` 면 **처음 확정한 대표**가 상세의 최신 `recovery.version` 과 **처음과 같은 메모**(앞뒤 공백까지 그대로)로
    `no-refund-confirmation` 을 다시 보낸다. payment 가 최초 근거와 같으면 같은 확정을 돌려주고 order 가 거절을 기록해 수렴한다. FE 는 클레임별로 보낸 메모를 보관해
-   다시 채운다.
+   503 `ORDER_080` 뿐 아니라 409 `ORDER_037`, 500 뒤 재시도에도 다시 채운다 — 봉인 뒤 업무 밖 tx2 실패(DB 오류 등)는 일반 500 으로 온다.
+   재요청이 409 `ORDER_041` 이면 tx1 자격에서 멈춘 것이라 payment 를 부르지 않는다 — 취소 거절 조건(R1·R2·R4~R7)이 다시 성립한 뒤에만 수렴하고,
+   지속되면 개발자 대사다.
 4. **`ORDER_079`(결제 쪽 기록과 요청이 다름)** — 대표 계정과 메모가 처음과 같은지 확인한다. 메모를 잃었으면 개발자가 payment 근거 행을 **읽기 전용**으로 조회해
    대표에게 직접 전달한다(채팅·이슈·PR 에 붙이지 않는다). 메모는 바이트 단위로 대조하므로 길이로 앞뒤 공백을 확인한다.
 
@@ -136,3 +138,6 @@ PR-B 의 order 오류 코드 매핑(`ClaimManualNoRefundProcessor`)은 아래와
    - `actor_id` 가 지금 대표와 다르면(계정 교체·비활성) 제품 안에 출구가 없다(D8). 개발자 판단으로 처리하고 "최초 근거 우선" 완화 후속 이슈에 사례를 남긴다.
 5. **봉인 뒤 차단 조건**(`RETAINED_SHORT`·원장 불일치 등 `PAYMENT_RECORD_ANOMALY`) — 일시적이면 기다렸다가 3단계를 다시 한다. 지속되면 개발자 대사다.
 6. **확정 뒤 외부 환불 발견** — order 는 `REJECTED`·재출고, payment 는 봉인 상태다. 결제사 거래 내역과 수동 대사한다. '환불함' 기록 출구는 #879(미구현)다.
+7. **플래그 끄기·롤백 전** — 1단계 신호(SUCCESS 없는 `CLAIM_NO_REFUND_CONFIRM` FAILURE, WARN `cancellation no refund sealed in payment but rejection not recorded`)로
+   남은 클레임을 찾아 3단계로 먼저 닫는다. 플래그가 꺼지면 같은 메모 재요청은 payment 를 부르기 전에 503 `ORDER_081`, 일반 거절은 대조 불가로 409 `ORDER_053` 이라
+   결제는 봉인·주문은 거절 미기록인 채 제품 안 출구가 없다. 이미 꺼서 남았으면 다시 켜고 3단계를 한다(`deploy-guide.md` "끄기 · 롤백").
