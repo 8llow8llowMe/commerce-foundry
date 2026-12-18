@@ -304,3 +304,35 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 종류마다 따�
   `AssistantFindingScanLockAdapterTest`(종류별 락 이름), `AssistantFindingScanSchedulerFacadeTest`(종류별 락 · 한 종류 실패가 다른 종류를 막지 않음),
   `UnresolvedReturnScanH2Test`(49시간 접수 → OPEN · `ORDER_READ` 수신자 수만큼 알림, 상태별 기준, 재실행 무알림, 대기 → 실패 악화 `CRITICAL` 재알림, 해소, 쪽 크기 1,
   order 실패 시 반품 무변경 · 미출고 정상, 플래그 OFF, NEVER), `AssistantFindingPropertiesTest` · `OperationsServiceApplicationTests`(기본 OFF · 기본값).
+
+## 탐지 결과 조회 (P3-1)
+
+운영자가 위 탐지(미출고 · 미처리 반품)의 결과를 콘솔 목록으로 본다. 알림은 건수만 알리고, 어떤 주문 · 클레임인지는 이 목록과 원천 상세 화면에서 본다.
+계약 표는 [api-design-guide.md](api-design-guide.md) §7-6, 권한은 [security-guide.md](security-guide.md) §3-1.
+
+```text
+GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이트웨이: 정확 경로 GET 하나)
+  AssistantFindingAdminController (@PreAuthorize OPERATOR, no-store)
+    → AssistantFindingAdminUseCase → AssistantFindingAdminFacade (readOnly 트랜잭션, 감사 없음)
+        → AssistantFindingQueryProcessor (보이는 종류 = 역할 권한 ∩ 켜진 종류) → AssistantFindingQueryPort → AssistantFindingQueryAdapter
+        → AssistantFindingAdminPresenter (아이디 문자열 · {code, name, description})
+```
+
+- **보이는 종류** — 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ` — 그 종류의 알림 수신자 권한과 같다)과
+  켜진 종류(공통 `scan.enabled` 와 그 종류의 `enabled` 가 모두 켜짐)의 교집합이다. **꺼진 종류는 숨긴다** — 플래그를 끄면 스캔이 그 종류를 건드리지 않아
+  OPEN 행이 닫히지 않고 남으므로, 보여 주면 이미 처리된 건이 할 일로 보인다. 다시 켜면 다음 완전 스캔이 해소 · 만료를 판정한 뒤의 상태가 보인다.
+- **조건** — `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 을 주면 보이는 종류 중 그 하나만 읽고, 모르는 종류 · 권한 밖 · 꺼진 종류면 403 이 아니라 빈 페이지다.
+  보이는 종류가 없으면 DB 를 읽지 않는다. 질의는 언제나 `status = ? and type in (보이는 종류)` 이고 아이디 내림차순 고정이다 — 인덱스
+  `idx_assistant_finding_status_type_id (status, type, id)` 의 앞 두 칸으로 거른다(DDL 없음). 조건 밖 종류의 행(다른 버전이 남긴 모르는 종류 포함)은 읽지 않는다.
+- **응답 칸** — `findingId`, `type` · `status` · `severity`(`{code, name, description}`), `sourceId`(미출고 주문 아이디 · 미처리 반품 클레임 아이디, 문자열),
+  `linkPath`(원천 상세 콘솔 경로 `/admin/orders/{orderId}` · `/admin/claims/{claimId}` — 알림 링크와 같이 `/admin` 아래로 적고 콘솔이 앞 마디를 뗀다),
+  `occurredAt` · `firstDetectedAt` · `lastSeenAt` · `resolvedAt`. 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다.
+  단계 문구(예: "환불 실패")는 후속이다 — 지금은 `severity` 로만 구분한다.
+- **오류** — 400 `ASSISTANT_FINDING_100`(없는 status · 접두어 없는 검증) · `101`(page) · `102`(size 1~100) · `103`(type 형식) · `198`(숫자 아닌 page · size),
+  저장소 · 트랜잭션 실패 503 `ASSISTANT_FINDING_501`. 모든 응답은 `Cache-Control: no-store` 이고 예외 원문을 싣지 않는다.
+- **종류를 더할 때** — `AssistantFindingType` 에 표시 이름 · 설명을, `AssistantFindingQueryProcessor` 의 세 switch(조회 권한 · 플래그 · 콘솔 경로)에 한 줄씩 더한다 —
+  switch 식이라 빠뜨리면 컴파일이 깨진다.
+- 시험: `AssistantFindingQueryProcessorTest`(역할별 종류 · 권한 밖 · 모르는 종류 빈 페이지 · 꺼진 종류 숨김 · 읽지 않음 · 응답 칸),
+  `AssistantFindingAdminControllerTest`(역할별 200 · 401 · 403, 기본 조건, 내부 칸 없음, 검증 코드, 503, no-store),
+  `AssistantFindingPersistenceContract`(H2 · PG — 상태 · 종류 IN · 아이디 내림차순 · 총건수 · 모르는 종류 행 제외), `OperationsAdminAuthorizationMappingTest`,
+  게이트웨이 `GatewayRouteCoverageTest` · `GatewaySecurityTest`.
