@@ -98,6 +98,20 @@ abstract class PaymentUnknownCandidateQueryContract {
         assertThat(exact.candidates()).extracting(Candidate::paymentId).containsExactly(1L, 2L, 3L);
     }
 
+    @Test
+    void aTieAtTheLimitBoundaryKeepsIdOrderAndTruncates() {
+        // 같은 시각 3건에 limit 2 — 시각이 같아도 아이디 오름차순으로 자르고 잘림을 알린다(소비자는 같은 시각부터 다시 읽어 아이디로 중복을 거른다).
+        unknown(7, MIDDLE, PaymentUnknownReason.TIMEOUT);
+        unknown(5, MIDDLE, PaymentUnknownReason.CONTRACT);
+        unknown(6, MIDDLE, PaymentUnknownReason.MANUAL_REVIEW);
+        flushAndClear();
+
+        var page = new PaymentUnknownCandidateProcessor(adapter).findUnknownCandidates(FROM, CUTOFF, 2);
+
+        assertThat(page.truncated()).isTrue();
+        assertThat(page.candidates()).extracting(Candidate::paymentId).containsExactly(5L, 6L);
+    }
+
     private void flushAndClear() {
         entityManager.flush();
         entityManager.clear();

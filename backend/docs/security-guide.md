@@ -1050,8 +1050,9 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/payment-observations/anomalies` | `SERVICE_operations-service` | 읽기, 고정 여섯 후보 건수·최소시각·관측시각만 반환. 원문 결제 정보 없음, DB 실패는 원인 없는 고정 503 (#477 A4a, [계약](payment-observation-guide.md)) |
   | `GET /internal/v1/payment-observations/unknown-candidates` | `SERVICE_operations-service` | 읽기, UNKNOWN 결제의 결제 아이디 · 승인 요청 시작 시각 · 고정 사유 코드만 반환(최대 50건 + 잘림 여부). 결제키 · 금액 · 주문/회원 아이디 · 사유 원문 없음, `no-store`, DB 실패는 원인 없는 고정 503 (#224, [계약](payment-observation-guide.md#결과-미확정-결제-후보-224-p3-1)) |
 
-  결제 단건 정보는 order-service만, 비식별 승인 집계와 결제별 PG 수수료(결제 아이디 · 수수료 · 확정 여부만, 결제키 없음, #362)는 operations-service만 읽는다. 각 허용 호출자 외 서비스는 403이다(`PaymentInternalControllerTest`, `PaymentApprovalSummaryInternalControllerTest`, `SettlementReconcileInternalControllerTest`,
-  `SettlementPaymentFeeInternalControllerTest`).
+  결제 단건 정보는 order-service만, 비식별 승인 집계와 결제별 PG 수수료(결제 아이디 · 수수료 · 확정 여부만, 결제키 없음, #362), 결과 미확정(UNKNOWN) 결제의 아이디 · 승인 요청 시작 시각 · 사유 코드 목록(#224 — 결제 아이디는 PG 주문번호와 같은 값이라 소비자가 로그 · 알림 · 외부 전송에 싣지 않는다)은 operations-service만 읽는다.
+  각 허용 호출자 외 서비스는 403이다(`PaymentInternalControllerTest`, `PaymentApprovalSummaryInternalControllerTest`, `SettlementReconcileInternalControllerTest`,
+  `SettlementPaymentFeeInternalControllerTest`, `PaymentUnknownCandidateWebTest`).
   정산 대사(#219) · 결제별 수수료(#362)는 operations-service만 부르고, 그 밖의 서비스 토큰은 403, 토큰 없음 · 사용자 토큰은 401 이다 — 컨트롤러 슬라이스 테스트와 `PaymentServiceSecuritySmokeTest` 가 같이 고정한다.
 
   product-service의 카테고리 내부 API 허용 호출자 목록 (#220, #599):
