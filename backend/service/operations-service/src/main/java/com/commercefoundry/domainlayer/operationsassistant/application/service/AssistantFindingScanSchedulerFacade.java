@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.notification.application.service.processo
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationPushProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingAlert;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
@@ -151,8 +152,10 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
                 var page = returnSource.readCandidates(walk.nextFrom(), walk.nextCutoff(), walk.pageSize());
                 more = unresolvedReturns.accept(walk, page);
             } while (more);
-        } catch (RuntimeException ignored) {
-            log.warn("assistant_finding_scan_failed type={} reason=source pages={}", type, walk.pages());
+        } catch (RuntimeException failure) {
+            // 고정 사유 코드만 남긴다(인증 설정 사고 · 계약 위반 · 장애 구분) — 예외 원문은 남기지 않는다.
+            var sourceReason = failure instanceof UnresolvedReturnSourceException source ? source.reason().name() : "UNEXPECTED";
+            log.warn("assistant_finding_scan_failed type={} reason=source source_reason={} pages={}", type, sourceReason, walk.pages());
             recordSourceFailure(type, walk.observedAt(), UnresolvedReturnFindingProcessor.SOURCE_UNAVAILABLE);
             return;
         }

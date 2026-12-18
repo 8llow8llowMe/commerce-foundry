@@ -9,6 +9,7 @@ import java.util.Objects;
  * <p>{@code OPEN} 은 완전 스캔에서 보이지 않으면 {@code RESOLVED}, 원천 기준 시각이 조회 창 밖으로 나가면 {@code EXPIRED} 로만 닫힌다.
  * 닫힌 결과가 다시 관측되면 같은 행이 새 회차로 {@code OPEN} 이 되고 알림 대기로 돌아간다. 전이는 이 레코드의 메서드로만 한다.
  * 알림 대기는 {@code OPEN} 이면서 아직 알리지 않았거나({@code alertedStage == null}) 알린 단계보다 단계가 올라간 경우다.
+ * 같은 회차에서 단계가 내려가면 알린 단계도 함께 내려간다 — 내려간 것은 다시 알리지 않고, 그 뒤 다시 올라가면 알린다(예: 환불 실패 → 재시도 → 재실패).
  *
  * @param stage 원천 규칙이 정한 단계(1 이상). 단계가 올라가면 다시 알림 대기가 된다
  * @param alertedStage 마지막으로 알린 단계. 아직 알리지 않았으면 null
@@ -63,7 +64,8 @@ public record AssistantFinding(
             return new AssistantFinding(id, type, sourceId, Status.OPEN, item.stage(), item.severity(), null, 1, item.occurredAt(), now, now, null, version);
         }
         int count = observedCount == Integer.MAX_VALUE ? observedCount : observedCount + 1;
-        return new AssistantFinding(id, type, sourceId, status, item.stage(), item.severity(), alertedStage, count, item.occurredAt(), firstDetectedAt,
+        Integer alerted = alertedStage == null ? null : Math.min(alertedStage, item.stage());
+        return new AssistantFinding(id, type, sourceId, status, item.stage(), item.severity(), alerted, count, item.occurredAt(), firstDetectedAt,
             later(lastSeenAt, now), null, version);
     }
 

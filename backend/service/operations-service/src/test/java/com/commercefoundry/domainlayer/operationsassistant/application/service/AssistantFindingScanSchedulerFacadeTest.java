@@ -29,6 +29,7 @@ import com.commercefoundry.domainlayer.notification.domain.model.NotificationReq
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
@@ -336,5 +337,33 @@ class AssistantFindingScanSchedulerFacadeTest {
         verify(states).recordSourceFailure(UNRESOLVED_RETURN, NOW, "SOURCE_UNAVAILABLE");
         verify(states, never()).record(any());
         verifyNoInteractions(evidence, summaries, push);
+    }
+
+    @Test
+    void aReturnSourceFailureLogsOnlyTheFixedSourceReasonCode(CapturedOutput output) {
+        when(returnSource.readCandidates(any(), any(), anyInt()))
+            .thenThrow(new UnresolvedReturnSourceException(UnresolvedReturnSourceException.Reason.FORBIDDEN));
+
+        facade(false, true, (type, action) -> action.run()).scan();
+
+        assertThat(output.getAll()).contains("assistant_finding_scan_failed type=UNRESOLVED_RETURN reason=source source_reason=FORBIDDEN pages=0")
+            .doesNotContain("Exception").doesNotContain("\tat ");
+    }
+
+    @Test
+    void anUnexpectedOverdueFailureStillLetsTheReturnScanRun(CapturedOutput output) {
+        // 첫 시각 읽기(미출고 순회 시작)만 실패한다 — 단계별로 잡지 못한 예외라 미출고는 reason=unexpected 로 끝나고 반품은 그대로 돈다.
+        var clock = mock(Clock.class);
+        when(clock.instant()).thenThrow(new IllegalStateException("synthetic clock")).thenReturn(NOW);
+        returnSourceReturnsOneFailedReturn();
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
+
+        assertThatCode(() -> facade(true, true, clock, new AssistantFindingScanProcessor((type, action) -> action.run())).scan())
+            .doesNotThrowAnyException();
+
+        verifyNoInteractions(evidence);
+        verify(returnSource).readCandidates(any(), any(), eq(50));
+        assertThat(output.getAll()).contains("assistant_finding_scan_failed type=OVERDUE_FULFILLMENT reason=unexpected")
+            .contains("assistant_finding_scan_skipped type=UNRESOLVED_RETURN reason=stale").doesNotContain("synthetic clock");
     }
 }
