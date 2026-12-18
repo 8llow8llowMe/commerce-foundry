@@ -1,7 +1,10 @@
 package com.commercefoundry.domainlayer.operationsassistant.domain.model;
 
+import com.commercefoundry.common.dto.metadata.CodeNameDescribable;
 import java.time.Instant;
 import java.util.Objects;
+import lombok.Getter;
+import lombok.RequiredArgsConstructor;
 
 /**
  * 운영 비서 탐지 결과 한 건 (#224) — 종류 · 원천 아이디마다 한 행이고, 원천 건별 처리 상태의 정본이다.
@@ -105,15 +108,27 @@ public record AssistantFinding(
         return now.isAfter(previous) ? now : previous;
     }
 
-    public enum Status {
-        OPEN,
-        RESOLVED,
-        EXPIRED
+    /** 처리 상태. 어드민 탐지 결과 목록이 {@code {code, name, description}} 으로 내린다 (#224 P3-1). */
+    @Getter
+    @RequiredArgsConstructor
+    public enum Status implements CodeNameDescribable {
+        OPEN("확인 필요", "아직 처리되지 않아 확인이 필요한 건입니다."),
+        RESOLVED("해소", "다음 확인에서 더 이상 보이지 않아 닫혔습니다."),
+        EXPIRED("만료", "조회 기간이 지나 더 확인할 수 없어 닫혔습니다.");
+
+        private final String displayName;
+        private final String description;
     }
 
-    public enum Severity {
-        INFO,
-        WARNING,
-        CRITICAL
+    /** 심각도. 어드민 탐지 결과 목록이 {@code {code, name, description}} 으로 내린다 (#224 P3-1). */
+    @Getter
+    @RequiredArgsConstructor
+    public enum Severity implements CodeNameDescribable {
+        INFO("안내", "참고로 알려 드리는 건입니다."),
+        WARNING("주의", "기준 시간이 지나 확인이 필요한 건입니다."),
+        CRITICAL("긴급", "처리에 실패해 바로 확인이 필요한 건입니다.");
+
+        private final String displayName;
+        private final String description;
     }
 }
