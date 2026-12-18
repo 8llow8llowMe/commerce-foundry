@@ -19,6 +19,7 @@ import com.commercefoundry.domainlayer.product.application.port.out.query.Produc
 import com.commercefoundry.domainlayer.product.application.service.ProductWebFacade;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductListProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.StoreCurrencyProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.ImageType;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.domainlayer.product.domain.model.ProductImage;
@@ -51,7 +52,7 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
 @WebMvcTest(ProductWebController.class)
 @Import({
     ResourceServerSecurityConfigurer.class, JwtVerificationPropertiesConfig.class,
-    ProductWebFacade.class, ProductListProcessor.class, ProductDetailProcessor.class, ProductWebPresenter.class
+    ProductWebFacade.class, ProductListProcessor.class, ProductDetailProcessor.class, StoreCurrencyProcessor.class, ProductWebPresenter.class
 })
 class ProductWebFeatureFlagControllerTest {
 

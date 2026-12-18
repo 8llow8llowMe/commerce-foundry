@@ -37,6 +37,7 @@ import com.commercefoundry.domainlayer.product.application.port.out.query.SkuAgg
 import com.commercefoundry.domainlayer.product.application.service.ProductWebFacade;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductListProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.StoreCurrencyProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.domainlayer.product.domain.model.Sku;
@@ -126,7 +127,8 @@ class ProductWebControllerTest {
         var facade = new ProductWebFacade(mock(CategoryProcessor.class), new ProductListProcessor(products, skus, images, store),
             new ProductDetailProcessor(products, options, skus, stocks, images, fields, store,
                 mock(PriceSourceSnapshotRepositoryPort.class), new PriceSourceProperties(null),
-                mock(com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort.class)), new ProductWebPresenter());
+                mock(com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort.class)),
+            new StoreCurrencyProcessor(store), new ProductWebPresenter());
         // Reuse this MVC slice: only the mocked entry port delegates; the entire customer read/formatting path is real.
         given(productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20))
             .willAnswer(invocation -> facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20));
@@ -181,6 +183,11 @@ class ProductWebControllerTest {
             assertThat(detail).bodyJson().extractingPath("$.dataBody.skus[2].saleStatus.description")
                 .isEqualTo(english ? "This item is no longer sold." : "판매가 종료된 상품입니다.");
             assertThat(detail).bodyJson().extractingPath("$.dataBody.skus[1].saleStatus").asMap().containsOnlyKeys("code", "name", "description");
+            // 통화 미지정(#20 C1) — 실제 Facade · Presenter 를 거친 SKU 에도 soldInCurrency 키가 없다(NON_NULL)
+            for (int index = 0; index < 3; index++) {
+                assertThat(detail).bodyJson().extractingPath("$.dataBody.skus[" + index + "]").asMap()
+                    .containsOnlyKeys("skuId", "optionValueIds", "additionalPrice", "salePrice", "saleStatus");
+            }
             var krw = Map.of("amount", 39_000, "currency", "KRW");
             assertThat(list).bodyJson().extractingPath("$.dataBody.contents[0].salePrice").isEqualTo(krw);
             assertThat(detail).bodyJson().extractingPath("$.dataBody.salePrice").isEqualTo(krw);
@@ -487,6 +494,40 @@ class ProductWebControllerTest {
         verify(productWebUseCase).getProduct(7301L, null);
     }
 
+    /**
+     * #20 C1 명시 통화 성공 응답의 JSON 모양 — 그 통화로 팔지 않는 SKU 는 가격 키가 빠지지 않고 {@code null} 로 있고(FE 는 {@code MoneyItem | null}),
+     * {@code soldInCurrency} 는 true · false 로 나간다. 컨트롤러는 {@code Cache-Control} 을 직접 싣지 않는다 — 있다면 Spring Security 기본 헤더다.
+     */
+    @Test
+    @DisplayName("명시 통화 응답 — 미지원 SKU 의 salePrice · additionalPrice 는 null 키로 있고 soldInCurrency 는 true · false 다")
+    void detailExplicitCurrencyJsonShape() {
+        CodeNameDescriptionMetadata onSale = CodeNameDescriptionMetadata.of("ON_SALE", "판매중", "구매할 수 있습니다.");
+        given(productWebUseCase.getProduct(7301L, "USD")).willReturn(ProductDetailResponse.builder()
+            .productId("7301").name("저고리").categoryPath(List.of()).images(List.of())
+            .salePrice(MoneyItem.of(1_237, "USD")).saleStatus(onSale).optionGroups(List.of())
+            .skus(List.of(
+                ProductSkuItem.builder().skuId("10").optionValueIds(List.of())
+                    .additionalPrice(MoneyItem.of(0, "USD")).salePrice(MoneyItem.of(1_237, "USD")).saleStatus(onSale).soldInCurrency(true).build(),
+                ProductSkuItem.builder().skuId("11").optionValueIds(List.of())
+                    .additionalPrice(null).salePrice(null).saleStatus(onSale).soldInCurrency(false).build()))
+            .build());
+
+        MvcTestResult result = mvc.get().uri("/api/v1/products/7301").param("currency", "USD").exchange();
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.skus[0]").asMap()
+            .containsOnlyKeys("skuId", "optionValueIds", "additionalPrice", "salePrice", "saleStatus", "soldInCurrency");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.skus[0].soldInCurrency").isEqualTo(true);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.skus[0].salePrice").isEqualTo(Map.of("amount", 1_237, "currency", "USD"));
+        assertThat(result).bodyJson().extractingPath("$.dataBody.skus[1]").asMap()
+            .containsOnlyKeys("skuId", "optionValueIds", "additionalPrice", "salePrice", "saleStatus", "soldInCurrency")
+            .containsEntry("salePrice", null).containsEntry("additionalPrice", null).containsEntry("soldInCurrency", false);
+        assertThat(result.getResponse().getHeader("Vary")).contains("Accept-Language");
+        // 컨트롤러는 Cache-Control 을 싣지 않는다 — 아래는 Spring Security 기본 헤더(실제 ResourceServerSecurityConfigurer)라 공유 캐시가 저장하지 않는다
+        assertThat(result.getResponse().getHeaders("Cache-Control")).containsExactly("no-cache, no-store, max-age=0, must-revalidate");
+        assertThat(result.getResponse().getHeaders("Pragma")).containsExactly("no-cache");
+    }
+
     /** 선택 통화 목록(';' 구분, 빈 문자열은 빈 목록)만 다른 실제 Facade. 통화 판정이 상품 조회보다 먼저라 나머지 포트는 부르지 않는다. */
     private static ProductWebFacade currencyFacade(ProductRepositoryPort products, String selectable) {
         List<CurrencyCode> currencies = selectable.isEmpty()
@@ -498,7 +539,8 @@ class ProductWebControllerTest {
         return new ProductWebFacade(mock(CategoryProcessor.class), new ProductListProcessor(products, skus, images, store),
             new ProductDetailProcessor(products, mock(ProductOptionRepositoryPort.class), skus, mock(StockRepositoryPort.class), images,
                 mock(ProductCustomOrderFieldRepositoryPort.class), store, mock(PriceSourceSnapshotRepositoryPort.class), new PriceSourceProperties(null),
-                mock(com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort.class)), new ProductWebPresenter());
+                mock(com.commercefoundry.domainlayer.product.application.port.out.ProductContentBlockRepositoryPort.class)),
+            new StoreCurrencyProcessor(store), new ProductWebPresenter());
     }
 
     @Test

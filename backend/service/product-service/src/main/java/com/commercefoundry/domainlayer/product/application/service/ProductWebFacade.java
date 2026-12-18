@@ -10,6 +10,7 @@ import com.commercefoundry.domainlayer.product.application.model.ProductSortType
 import com.commercefoundry.domainlayer.product.application.port.in.ProductWebUseCase;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductListProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.StoreCurrencyProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.persistence.dto.SliceResponse;
 import com.commercefoundry.shared.commerce.CurrencyCode;
@@ -34,6 +35,7 @@ public class ProductWebFacade implements ProductWebUseCase {
     private final CategoryProcessor categoryProcessor;
     private final ProductListProcessor productListProcessor;
     private final ProductDetailProcessor productDetailProcessor;
+    private final StoreCurrencyProcessor storeCurrencyProcessor;
     private final ProductWebPresenter productWebPresenter;
 
     /**
@@ -66,7 +68,7 @@ public class ProductWebFacade implements ProductWebUseCase {
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ProductDetailResponse getProduct(long productId, String currency) {
-        CurrencyCode requestedCurrency = productDetailProcessor.selectCurrency(currency).orElse(null);
+        CurrencyCode requestedCurrency = storeCurrencyProcessor.select(currency).orElse(null);
         Locale locale = LocaleContextHolder.getLocale();
         Product product = productDetailProcessor.getVisibleProduct(productId);
         List<Category> categoryPath = categoryProcessor.visiblePathOf(product.categoryId());

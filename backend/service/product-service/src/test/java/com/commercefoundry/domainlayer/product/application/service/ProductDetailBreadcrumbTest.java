@@ -68,7 +68,9 @@ class ProductDetailBreadcrumbTest {
     @BeforeEach
     void setUp() {
         CategoryProcessor categoryProcessor = new CategoryProcessor(categoryRepositoryPort, snowflakeIdGenerator);
-        facade = new ProductWebFacade(categoryProcessor, productListProcessor, productDetailProcessor, productWebPresenter);
+        facade = new ProductWebFacade(categoryProcessor, productListProcessor, productDetailProcessor,
+            new com.commercefoundry.domainlayer.product.application.service.processor.StoreCurrencyProcessor(
+                new com.commercefoundry.global.properties.StoreProperties(null)), productWebPresenter);
     }
 
     @ParameterizedTest(name = "{0}")

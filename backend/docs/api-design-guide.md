@@ -1058,13 +1058,13 @@ JSON 모양 `{code, name, description}`과 판매 가능 판정 · code는 유�
 | 요청 | `GET /api/v1/products/{productId}?currency=USD` — 선택. 생략하면 지금 응답 그대로(바이트 동일, `soldInCurrency` 키 없음) |
 | 허용 값 | `store.selectable-currencies` 에 있는 `CurrencyCode` 이름과 정확히 같은 값(대문자). 기본 빈 목록 = 꺼짐, local · dev 는 `KRW,USD` |
 | 400 `PRODUCT_009` | 빈 값 · 공백 · 소문자 · 모르는 통화 · 목록 밖 · 목록이 빔(꺼짐). 상품 존재와 무관하게 먼저 판정하고 메시지에 원문을 싣지 않는다 |
-| 404 `PRODUCT_001` | 기존(없거나 숨긴 상품)과 함께, 그 통화 상품 가격이 없는 상품 |
+| 404 `PRODUCT_001` | 기존(없거나 숨긴 상품)과 함께, 그 통화 상품 가격이 없거나 그 통화로 파는 **보이는(은퇴 옵션이 아닌)** SKU 가 하나도 없는 상품 — "그 통화로 팔지 않음" |
 | `skus[].salePrice` · `additionalPrice` | 명시 통화 요청에서 그 통화로 팔지 않는 SKU 만 `null`(실제 0 과 다름). FE 는 `MoneyItem \| null` 로 받는다 |
 | `skus[].soldInCurrency: boolean` | 명시 통화 요청에만 있다. `false` 면 가격이 null 이고 그 통화로 고를 수 없다. `saleStatus`(품절 · 판매 종료)와 별개다 |
-| 상단 `salePrice` · `listPrice` · `discountRate` · `saleStatus` | 그 통화로 파는 SKU 만으로 미지정과 같은 규칙으로 계산한다. 지원 SKU 가 모두 판매 중지 · 은퇴면 판매 종료 |
+| 상단 `salePrice` · `listPrice` · `discountRate` · `saleStatus` | 그 통화로 파는 보이는 SKU 만으로 미지정과 같은 규칙으로 계산한다. 그 SKU 가 모두 판매 중지 · 품절이면 실제 상태(판매 종료 · 품절) 그대로다 |
 | 기준통화와 같은 통화 | 미지정과 같은 값에 모든 SKU `soldInCurrency=true` |
-| 구매 | 조회 전용. 장바구니 · 주문은 통화를 받지 않아 KRW 기준 상품은 KRW 로 주문된다 — FE 는 명시 통화일 때 담기 · 구매를 비활성화한다(C3). 명시 통화 주문은 #20 D |
-| 캐시 | 서버 캐시 없음, `Cache-Control` 없음 · `Vary: Accept-Language`. `currency` 는 URL 쿼리라 캐시 키를 가른다(CDN 은 쿼리 포함 키, deploy-guide.md) |
+| 구매 | 조회 전용. 장바구니 · 주문은 통화를 받지 않아 KRW 기준 상품은 KRW 로 주문된다 — FE 는 명시 통화일 때 상세 담기 · 바로 구매 · Shop the Look 담기 · 목록 · 카드 빠른 담기를 막고, 통화 선택 UI 와 같은 배포로 낸다(C3). 명시 통화 주문은 #20 D |
+| 캐시 | 서버 캐시 없음. 컨트롤러는 `Cache-Control` 을 싣지 않는다(Security 기본 헤더 `no-cache, no-store, max-age=0, must-revalidate` 는 별개) · `Vary: Accept-Language`. `currency` 는 URL 쿼리라 캐시 키를 가른다(CDN 은 쿼리 포함 키, deploy-guide.md) |
 | 해석 실패 | 가격 원천 drift · 손상은 기존 B4 와 같은 500 `COMMON_000` |
 
 | 응답 | 필드 | 뜻 |

@@ -7,7 +7,9 @@ import com.commercefoundry.domainlayer.product.domain.model.Sku;
 import com.commercefoundry.domainlayer.product.domain.model.SkuStocks;
 import com.commercefoundry.shared.commerce.Money;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LongSummaryStatistics;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -56,12 +58,28 @@ public record ProductSaleSummary(Money salePrice, Money listPrice, Integer disco
      * @param stocks SKU 들의 재고. 재고 행이 없는 SKU 는 품절이다
      */
     public static ProductSaleSummary ofSkus(SaleStatus productSaleStatus, Money basePrice, Money listPrice, Collection<Sku> skus, SkuStocks stocks) {
-        LongSummaryStatistics onSale = skus.stream()
-            .filter(Sku::isOnSale)
-            .mapToLong(sku -> sku.additionalPrice().amount())
+        Map<Long, ProductPricing.SkuPrice> skuPrices = new LinkedHashMap<>();
+        skus.forEach(sku -> skuPrices.put(sku.id(), new ProductPricing.SkuPrice(sku.additionalPrice(), sku.saleStatus())));
+        return ofSkuPrices(productSaleStatus, basePrice, listPrice, skuPrices, stocks);
+    }
+
+    /**
+     * 상세 — SKU 아이디별 추가금 · 판매 상태로 {@link #ofSkus} 와 같은 규칙을 탄다. 명시 통화 상세(#20 C1)는 그 통화로 파는 SKU 와 그 통화 추가금만 넘긴다 —
+     * 기준통화 SKU 모델에 다른 통화 금액을 끼운 가짜 SKU 를 만들지 않으려는 입력이다.
+     *
+     * @param skuPrices SKU 아이디 → 추가금 · 판매 상태. 추가금 통화는 {@code basePrice} 와 같아야 한다
+     * @param stocks SKU 들의 재고. 재고 행이 없는 SKU 는 품절이다
+     */
+    public static ProductSaleSummary ofSkuPrices(
+        SaleStatus productSaleStatus, Money basePrice, Money listPrice, Map<Long, ProductPricing.SkuPrice> skuPrices, SkuStocks stocks
+    ) {
+        LongSummaryStatistics onSale = skuPrices.values().stream()
+            .filter(price -> price.saleStatus() == SaleStatus.ON_SALE)
+            .mapToLong(price -> price.additionalPrice().amount())
             .summaryStatistics();
         boolean hasOnSaleSku = onSale.getCount() > 0;
-        boolean hasPurchasableSku = skus.stream().anyMatch(sku -> sku.isOnSale() && !stocks.snapshotOf(sku.id()).isSoldOut());
+        boolean hasPurchasableSku = skuPrices.entrySet().stream()
+            .anyMatch(entry -> entry.getValue().saleStatus() == SaleStatus.ON_SALE && !stocks.snapshotOf(entry.getKey()).isSoldOut());
         return of(
             productSaleStatus, basePrice, listPrice,
             hasOnSaleSku, hasPurchasableSku, hasOnSaleSku ? onSale.getMin() : null, hasOnSaleSku ? onSale.getMax() : null

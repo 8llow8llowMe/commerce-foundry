@@ -46,6 +46,7 @@ import com.commercefoundry.domainlayer.product.application.service.processor.Pri
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductListProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.SkuInternalProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.StoreCurrencyProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.domainlayer.product.domain.model.Sku;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
@@ -98,7 +99,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Import({ProductServiceFeaturesConfig.class, QuerydslConfigurer.class, PriceSourceSnapshotRepositoryAdapter.class,
     ProductMapperImpl.class, SkuMapperImpl.class, CurrencyPriceMapperImpl.class,
     // 고객 상품 상세 Facade 를 실제 트랜잭션 프록시로 부르는 데 필요한 빈 — 이 클래스 전용 컨텍스트(AFTER_CLASS)라 다른 시험과 공유하지 않는다
-    ProductWebFacade.class, CategoryProcessor.class, ProductListProcessor.class, ProductDetailProcessor.class, ProductWebPresenter.class,
+    ProductWebFacade.class, CategoryProcessor.class, ProductListProcessor.class, ProductDetailProcessor.class, StoreCurrencyProcessor.class, ProductWebPresenter.class,
     ProductRepositoryAdapter.class, ProductOptionRepositoryAdapter.class, SkuRepositoryAdapter.class, StockRepositoryAdapter.class,
     ProductImageRepositoryAdapter.class, ProductCustomOrderFieldRepositoryAdapter.class, ProductContentBlockRepositoryAdapter.class, CategoryRepositoryAdapter.class,
     ProductOptionMapperImpl.class, StockMapperImpl.class, ProductImageMapperImpl.class, ProductCustomOrderFieldMapperImpl.class, CategoryMapperImpl.class,
@@ -113,6 +114,7 @@ class PriceSourceSnapshotIntegrationTest {
     @Autowired PriceSourceSnapshotRepositoryPort port;
     @Autowired ProductWebUseCase productWebUseCase;
     @Autowired ProductDetailProcessor productDetailProcessor;
+    @Autowired StoreCurrencyProcessor storeCurrencyProcessor;
     @Autowired SkuInternalUseCase skuInternalUseCase;
     @Autowired SkuInternalProcessor skuInternalProcessor;
     @Autowired MeterRegistry meterRegistry;
@@ -477,6 +479,38 @@ class PriceSourceSnapshotIntegrationTest {
         assertThat(((ProductException) disabled).getErrorCode()).isEqualTo(ProductErrorCode.CURRENCY_UNSUPPORTED);
     }
 
+    /**
+     * 역방향 — USD 기준 상품(USD 1,237 · SKU 40)을 {@code ?currency=KRW} 로 보면 KRW 행(1,500)으로 내고, 기준통화(USD) 명시는 미지정과 값이 같다.
+     * 두 모드 같다. 서비스 간 SKU 응답은 기준통화(USD) 그대로다.
+     */
+    @ParameterizedTest
+    @EnumSource(PriceSourceProperties.Mode.class)
+    void usdBaseProductWithExplicitKrwUsesTheKrwRows(PriceSourceProperties.Mode mode) {
+        seedVisibleProduct(4);
+        jdbc.update("update product.product set sale_price_currency='USD', sale_price_amount=1237 where id=4");
+        sku(40, 4, "USD", false);
+        jdbc.update("insert into product.stock (sku_id,available_quantity,stock_managed,created_at,updated_at) values (40,5,true,current_timestamp,current_timestamp)");
+        productPrice(400, 4, "USD", 1_237);
+        skuPrice(410, 40, "USD", 0);
+        productPrice(401, 4, "KRW", 1_500);
+        skuPrice(411, 40, "KRW", 0);
+
+        var unspecified = inMode(mode, () -> productWebUseCase.getProduct(4L));
+        var krw = inMode(mode, () -> withSelectableCurrencies(() -> productWebUseCase.getProduct(4L, "KRW")));
+        var usd = inMode(mode, () -> withSelectableCurrencies(() -> productWebUseCase.getProduct(4L, "USD")));
+
+        assertThat(unspecified.salePrice()).isEqualTo(new MoneyItem(1_237, "USD"));
+        assertThat(krw.salePrice()).isEqualTo(new MoneyItem(1_500, "KRW"));
+        assertThat(krw.saleStatus().code()).isEqualTo("ON_SALE");
+        assertThat(krw.skus()).extracting(ProductSkuItem::skuId, ProductSkuItem::additionalPrice, ProductSkuItem::salePrice, ProductSkuItem::soldInCurrency)
+            .containsExactly(tuple("40", new MoneyItem(0, "KRW"), new MoneyItem(1_500, "KRW"), true));
+        assertThat(usd).usingRecursiveComparison().ignoringFields("skus").isEqualTo(unspecified);
+        assertThat(usd.skus()).usingRecursiveFieldByFieldElementComparatorIgnoringFields("soldInCurrency").containsExactlyElementsOf(unspecified.skus());
+
+        var internal = inPriceBookOrLegacy(mode, () -> skuInternalUseCase.getSkus(List.of(40L)));
+        assertThat(internal.skus()).extracting(SkuInternalItem::skuId, SkuInternalItem::salePrice).containsExactly(tuple("40", new MoneyItem(1_237, "USD")));
+    }
+
     /** 상품 1 — KRW 1,000, SKU 10(추가금 0) · 11(500) 판매중 · 재고 있음, 기준통화 가격행 완비와 USD 상품 1,237 · SKU 10 USD 0. */
     void seedUsdPricedProduct() {
         seedVisibleProduct(1);
@@ -500,9 +534,9 @@ class PriceSourceSnapshotIntegrationTest {
         return mode == PriceSourceProperties.Mode.PRICE_BOOK ? inPriceBookMode(skuInternalProcessor, call) : call.get();
     }
 
-    /** 싱글턴 상세 Processor 의 선택 통화 목록만 잠깐 KRW · USD 로 바꿔 부른다 — 컨텍스트 프로퍼티를 바꾸지 않고, 끝나면 원래 값으로 되돌린다. */
+    /** 싱글턴 통화 판정 Processor 의 선택 통화 목록만 잠깐 KRW · USD 로 바꿔 부른다 — 컨텍스트 프로퍼티를 바꾸지 않고, 끝나면 원래 값으로 되돌린다. */
     <T> T withSelectableCurrencies(Supplier<T> call) {
-        Object target = AopTestUtils.getUltimateTargetObject(productDetailProcessor);
+        Object target = AopTestUtils.getUltimateTargetObject(storeCurrencyProcessor);
         StoreProperties original = (StoreProperties) ReflectionTestUtils.getField(target, "storeProperties");
         ReflectionTestUtils.setField(target, "storeProperties", new StoreProperties(original.features(), List.of(KRW, USD)));
         try {
