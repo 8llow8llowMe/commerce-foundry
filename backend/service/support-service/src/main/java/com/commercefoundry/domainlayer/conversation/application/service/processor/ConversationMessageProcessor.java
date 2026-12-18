@@ -198,6 +198,8 @@ public class ConversationMessageProcessor {
                                Long authorGuestSessionId, Predicate<Conversation> writable, ConversationErrorCode unavailable) {
         contentPolicy.validateKey(key);
         String content = contentPolicy.canonicalize(raw);
+        // 민감 정보 판정은 마스킹 전 원문으로 한다(#471) — 결과(참 · 거짓)만 넘기고 원문은 저장 · 로그하지 않는다
+        boolean sensitive = authorType == MessageAuthorType.CUSTOMER && InquiryClassifier.containsSensitiveData(raw);
         var existing = messages.findByConversationIdAndClientMessageId(conversation.id(), key);
         if (existing.isPresent()) {
             Message found = existing.get();
@@ -206,7 +208,7 @@ public class ConversationMessageProcessor {
                 || !Objects.equals(found.authorGuestSessionId(), authorGuestSessionId)) {
                 throw new ConversationException(ConversationErrorCode.MESSAGE_CONFLICT);
             }
-            return new MessageAppendInfo(MessageInfo.from(found), false, conversation.version());
+            return new MessageAppendInfo(MessageInfo.from(found), false, conversation.version(), sensitive);
         }
         if (!writable.test(conversation)) {
             throw new ConversationException(unavailable);
@@ -214,7 +216,7 @@ public class ConversationMessageProcessor {
         Conversation advanced = advanceSequence(conversation);
         Message message = new Message(ids.generateId(), conversation.id(), advanced.lastSeq(), authorType, authorMemberId, authorGuestSessionId,
             MessageStatus.COMPLETED, key, content);
-        return new MessageAppendInfo(MessageInfo.from(messages.insertAndFlush(message)), true, advanced.version());
+        return new MessageAppendInfo(MessageInfo.from(messages.insertAndFlush(message)), true, advanced.version(), sensitive);
     }
 
     private Conversation advanceSequence(Conversation conversation) {

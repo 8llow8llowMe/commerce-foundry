@@ -57,6 +57,144 @@ class InquiryClassifierTest {
         assertThat(classification.requiresHuman()).isEqualTo(urgency != InquiryClassifier.Urgency.NORMAL);
     }
 
+    /** 민감 정보(#471) — 모두 합성 값이다. 원문 판정({@code containsSensitiveData})과 규칙 분류(사람 검토) 둘 다 잡는다. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "본인 확인용 주민번호 900101-1234567 입니다",
+        "주민등록번호 900101 1234567",
+        "주민번호 9001011234567 이에요",
+        "외국인등록번호 020229-5123456",
+        "결제 카드 4111-1111-1111-1111 로 다시 결제해 주세요",
+        "4111 1111 1111 1111",
+        "카드번호 4111111111111111",
+        "아멕스 카드 3782-822463-10005",
+        "환불 계좌는 신한 110-123-456789 입니다",
+        "계좌번호 1002123456789",
+        "110-123-456789 계좌로 환불해 주세요",
+        "로그인 비밀번호는 qwer1234 입니다",
+        "비밀번호 1234",
+        "카드 비밀번호 앞 두자리 12",
+        "인증번호 482913 입니다",
+        "인증번호가 482913인데 안 돼요",
+        "OTP 482913",
+        "CVC는 123 이에요",
+        "My SSN is 123-45-6789",
+        "ssn 123456789",
+        "My card number is 4012888888881881",
+        "Card number: 4012 8888 8888 1881",
+        "Bank account number: 123456789012",
+        "My password is hunter22",
+        "The OTP is 482913",
+        "verification code: 482913",
+        "CVV 123"
+    })
+    void detectsSensitiveDataInTheRawMessage(String content) {
+        assertThat(InquiryClassifier.containsSensitiveData(content)).isTrue();
+        assertThat(InquiryClassifier.classify(content).requiresHuman()).isTrue();
+    }
+
+    /** NFKC — 전각 숫자 · 전각 하이픈 · 전각 공백 · en dash(소스의 유니코드 이스케이프)도 같은 값으로 본다. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "주민번호 ９００１０１－１２３４５６７",
+        "카드 ４１１１　１１１１　１１１１　１１１１",
+        "카드번호 4111\u20131111\u20131111\u20131111",
+        "비밀번호는 ｑｗｅｒ１２３４"
+    })
+    void normalizesFullWidthDigitsAndSeparators(String content) {
+        assertThat(InquiryClassifier.containsSensitiveData(content)).isTrue();
+        assertThat(InquiryClassifier.classify(content).urgency()).isEqualTo(InquiryClassifier.Urgency.ELEVATED);
+    }
+
+    /** 주문번호 · 송장번호 · 전화번호 · 날짜 · 금액 · 치수 · Luhn 실패 · 날짜 아닌 앞자리 · 문맥 없는 연속 숫자는 이관하지 않는다. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "주문번호 4611686018427387904 배송은 언제 오나요? | DELIVERY",
+        "Track order 4611686018427387904 | ORDER",
+        "Order 4012888888881881 has not arrived | ORDER",
+        "주문번호 4111-1111-1111-1111 배송 조회 | DELIVERY",
+        "주문 9001011234567 상태 알려주세요 | ORDER",
+        "송장번호 6012345678901 조회가 안 돼요 | DELIVERY",
+        "운송장 900101-1234567 확인 부탁 | DELIVERY",
+        "휴대폰 010-1234-5678 로 연락 주세요 | OTHER",
+        "계좌 문의는 010-1234-5678 로 하면 되나요 | OTHER",
+        "2026-12-18 에 받았어요 | OTHER",
+        "30,000원 결제했는데 사이즈 95 맞나요 | SIZE",
+        "키 165 몸무게 55 사이즈 66 추천해 주세요 | SIZE",
+        "구매 금액 129000원, 2026년 12월 18일 주문 | ORDER",
+        "4111-1111-1111-1112 | OTHER",
+        "4111111111111111 | OTHER",
+        "901301-1234567 | OTHER",
+        "900101-9234567 | OTHER",
+        "9001011234567 | OTHER",
+        "110-123-456789 | OTHER",
+        "000-12-3456 | OTHER",
+        "123456789 | OTHER",
+        "비밀번호를 잊어버렸어요 | OTHER",
+        "비밀번호 변경은 어떻게 하나요? | OTHER",
+        "인증번호가 안 와요 | OTHER",
+        "인증번호 6자리를 입력하라는데요 | OTHER",
+        "OTP 30초 지나면 다시 받나요 | OTHER",
+        "비밀번호는 8~16자로 해야 하나요? | OTHER",
+        "인증번호를 010-1234-5678로 받았어요 | OTHER",
+        "How do I reset my password? | OTHER",
+        "My account was created in 2024 | OTHER"
+    })
+    void keepsOrderTrackingPhoneDateAmountAndSizeNumbersWithTheAutomaticAnswer(String content, InquiryClassifier.Type type) {
+        assertThat(InquiryClassifier.containsSensitiveData(content)).isFalse();
+        var classification = InquiryClassifier.classify(content);
+        assertThat(classification.type()).isEqualTo(type);
+        assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
+    }
+
+    /** 금전 약속 요구(#471)는 사람 검토다. '보상'은 기존 APPROVAL 이 이미 잡는다 — 단순 안내 질문이어도 ELEVATED 인 기존 동작을 바꾸지 않는다. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "손해배상 청구하겠습니다",
+        "정신적 피해 위자료 요구합니다",
+        "소송 걸겠습니다",
+        "고소장 접수할게요",
+        "법적 조치 하겠습니다",
+        "한국소비자원에 신고할게요",
+        "소비자 보호원에 민원 넣겠습니다",
+        "공정위에 신고하겠습니다",
+        "불량이니 3만원 돌려주세요",
+        "배송 지연으로 5,000원 물어 주세요",
+        "쿠폰 주세요",
+        "적립금 지급해 주세요",
+        "포인트로 좀 넣어 주세요",
+        "보상 판매 정책이 뭐예요?",
+        "3만원 보상해 주세요",
+        "I will file a lawsuit",
+        "I'll contact my lawyer",
+        "I will take you to court",
+        "I will sue you",
+        "I want a $20 coupon",
+        "Give me store credit",
+        "You owe me $30",
+        "I expect compensation"
+    })
+    void monetaryPromisesRequireHumanReview(String content) {
+        assertThat(InquiryClassifier.classify(content).urgency()).isEqualTo(InquiryClassifier.Urgency.ELEVATED);
+        assertThat(InquiryClassifier.containsSensitiveData(content)).isFalse();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "택배상자가 찢어져 왔어요 | DELIVERY",
+        "쿠폰은 어떻게 사용하나요? | OTHER",
+        "적립금 언제 지급되나요? | OTHER",
+        "3만원 이상 무료배송인가요? | DELIVERY",
+        "My name is Sue | OTHER",
+        "Do you offer coupons? | OTHER",
+        "How much is shipping in dollars? | DELIVERY"
+    })
+    void plainMoneyQuestionsStayNormal(String content, InquiryClassifier.Type type) {
+        var classification = InquiryClassifier.classify(content);
+        assertThat(classification.type()).isEqualTo(type);
+        assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
+    }
+
     @Test
     void keepsOrderChangePhrasesOnSeparateLines() {
         var classification = InquiryClassifier.classify("Can you update me\nMy order has not shipped.");

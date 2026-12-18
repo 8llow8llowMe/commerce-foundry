@@ -25,6 +25,21 @@ final class InquiryClassifier {
             + "|(?:^|[.!?])\\s*(?:return|exchange|refund)\\s+(?:this|that|it|my|the)\\b");
     private static final Pattern APPROVAL = Pattern.compile(
         "승인|예외|보상|환불\\s*(?:해\\s*줘|해\\s*주|처리)|\\b(?:approv\\w*|exception|compensat\\w*|process my refund|refund me)\\b");
+    // 금전 약속 요구(#471) — 배상 · 위자료 · 법적 조치 · 소비자원 신고 · 금액을 특정한 지급 요구 · 쿠폰/적립금 지급 요구.
+    // '보상' · compensat* 는 APPROVAL 이 이미 잡는다(보상 판매 같은 단순 문의도 그대로 ELEVATED). 여기에는 APPROVAL 에 없는 표현만 둔다.
+    private static final String KO_AMOUNT = "(?:\\d[\\d,]*+(?:\\.\\d+)? ?(?:만|천)? ?원|[일이삼사오육칠팔구십백천]+ ?만 ?원|(?<![가-힣])만 ?원)";
+    private static final String EN_AMOUNT = "(?:\\$ ?\\d[\\d,]*+(?:\\.\\d{1,2})?|\\d[\\d,]*+(?:\\.\\d{1,2})? ?(?:dollars?|usd|krw|won)\\b)";
+    private static final Pattern MONETARY_CLAIM = Pattern.compile(
+        "(?<!택)배상(?![자품])|위자료|소송|고소 ?(?:장|하겠|할 ?(?:거|게|겁|것|예정|생각))|법적 ?(?:조치|대응|절차)|변호사"
+            + "|(?:한국 ?)?소비자원|소비자 ?(?:보호원|상담 ?센터)|공정 ?(?:거래 ?)?위(?:원회)? ?(?:에 ?)?(?:신고|민원)"
+            + "|" + KO_AMOUNT + " ?(?:[을를] ?|정도 ?|만큼 ?)?(?:환급 ?해|돌려 ?(?:줘|주|받)|물어 ?(?:줘|주|내)|지급 ?해|변상|보전)"
+            + "|(?:쿠폰|적립금|포인트|마일리지) ?(?:[을를]|으로|로)? ?(?:좀 ?)?"
+            + "(?:주세요|줘|주시|주실|달라|지급 ?(?:해|하|바랍|부탁|요청)|발급 ?(?:해|바랍|부탁)|보내 ?(?:줘|주)|넣어 ?(?:줘|주)|챙겨 ?(?:줘|주)|요구|요청)"
+            + "|\\b(?:lawsuit|lawyer|attorney|legal action|small claims|chargeback|better business bureau|bbb|consumer (?:protection|agency|council|affairs))\\b"
+            + "|\\b(?:sue|suing) (?:you|your|the|this|them)\\b|\\btake (?:you|this|it|them) to court\\b"
+            + "|\\b(?:pay|claim|seek|sue)\\w* (?:for )?(?:punitive |compensatory )?damages\\b|\\b(?:punitive|compensatory) damages\\b"
+            + "|\\b(?:give|send|issue|owe|pay|reimburse|credit) (?:me|us) (?:back )?(?:a |an |some )?(?:" + EN_AMOUNT + "|coupons?\\b|vouchers?\\b|store credit|points\\b)"
+            + "|\\bi (?:want|demand|expect|deserve|need) (?:a |an |some )?(?:" + EN_AMOUNT + " ?)?(?:coupons?|vouchers?|store credit|points|reimbursement)\\b");
     private static final Pattern ORDER_CHANGE = Pattern.compile(
         "(?:주문|결제)\\s*(?:[을를]\\s*)?(?:취소|변경)"
             + "|(?:배송지|주소|맞춤\\s*제작[^.!?\\n]{0,20}?)\\s*(?:[을를]\\s*)?(?:변경|수정)"
@@ -38,17 +53,30 @@ final class InquiryClassifier {
     private InquiryClassifier() {
     }
 
+    /**
+     * 저장 · 마스킹 전 원문에 민감 정보가 있는지(#471). 저장 본문은 PiiMasker 가 숫자를 자리표시로 바꿔 주문번호와 구분할 수 없으므로 원문에서 판정하고,
+     * 결과는 분류(참 · 거짓)만 넘긴다 — 원문 · 일치 구간은 반환 · 저장 · 로그하지 않는다.
+     */
+    static boolean containsSensitiveData(String raw) {
+        return SensitiveContentDetector.contains(normalize(raw));
+    }
+
     static Classification classify(String content) {
-        String normalized = Normalizer.normalize(content, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
-        String text = HORIZONTAL_WHITESPACE.matcher(normalized).replaceAll(" ");
+        String text = normalize(content);
         boolean orderChange = ORDER_CHANGE.matcher(text).find();
         Type type = typeOf(text, orderChange);
         if (INCIDENT.matcher(DAMAGE_PREVENTION.matcher(text).replaceAll("$1 ")).find()) {
             return new Classification(type, Urgency.URGENT);
         }
-        boolean review = COMPLAINT.matcher(text).find() || orderChange || APPROVAL.matcher(text).find()
+        boolean review = COMPLAINT.matcher(text).find() || orderChange || APPROVAL.matcher(text).find() || MONETARY_CLAIM.matcher(text).find()
+            || SensitiveContentDetector.contains(text)
             || type == Type.EXCHANGE_RETURN && (RETURN_REQUEST.matcher(text).find() || !RETURN_GUIDANCE.matcher(text).find());
         return new Classification(type, review ? Urgency.ELEVATED : Urgency.NORMAL);
+    }
+
+    private static String normalize(String content) {
+        String normalized = Normalizer.normalize(content, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
+        return HORIZONTAL_WHITESPACE.matcher(normalized).replaceAll(" ");
     }
 
     private static Type typeOf(String text, boolean orderChange) {
