@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service;
 
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.UNRESOLVED_RETURN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -30,9 +31,12 @@ import com.commercefoundry.domainlayer.notification.domain.model.NotificationSev
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
@@ -40,6 +44,8 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.Assistan
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingScan;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidatePage;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
@@ -53,6 +59,7 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.CannotAcquireLockException;
@@ -71,11 +78,14 @@ class AssistantFindingScanSchedulerFacadeTest {
     /** 주문 아이디는 로그에서 찾을 수 있게 다른 숫자와 겹치지 않는 값으로 둔다. */
     private static final long ORDER = 9_007_199_254_740_993L;
     private static final List<Long> OPERATORS = List.of(41L, 42L);
+    /** 결제 아이디(PG 주문번호와 같은 값) — 로그에 없는지 찾는다. */
+    private static final long PAYMENT = 9_007_199_254_741_997L;
 
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final AssistantFindingStateProcessor states = mock(AssistantFindingStateProcessor.class);
     private final FulfillmentEvidenceComparisonProcessor evidence = mock(FulfillmentEvidenceComparisonProcessor.class);
     private final UnresolvedReturnSourceProcessor returnSource = mock(UnresolvedReturnSourceProcessor.class);
+    private final PaymentUnknownSourceProcessor paymentSource = mock(PaymentUnknownSourceProcessor.class);
     private final OperatorNotificationRecipientProcessor recipients = mock(OperatorNotificationRecipientProcessor.class);
     private final OperatorSummaryNotificationProcessor summaries = mock(OperatorSummaryNotificationProcessor.class);
     private final OperatorSummaryNotificationPushProcessor push = mock(OperatorSummaryNotificationPushProcessor.class);
@@ -100,12 +110,39 @@ class AssistantFindingScanSchedulerFacadeTest {
     }
 
     private AssistantFindingScanSchedulerFacade facade(boolean overdueEnabled, boolean returnsEnabled, Clock clock, AssistantFindingScanProcessor scans) {
+        return facade(overdueEnabled, returnsEnabled, false, clock, scans);
+    }
+
+    private AssistantFindingScanSchedulerFacade facade(
+        boolean overdueEnabled, boolean returnsEnabled, boolean paymentsEnabled, Clock clock, AssistantFindingScanProcessor scans
+    ) {
         var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
             new AssistantFindingProperties.OverdueFulfillment(overdueEnabled, null, null, null, null, null),
-            new AssistantFindingProperties.UnresolvedReturn(returnsEnabled, null, null, null, null, null, null));
+            new AssistantFindingProperties.UnresolvedReturn(returnsEnabled, null, null, null, null, null, null),
+            new AssistantFindingProperties.PaymentUnknownStuck(paymentsEnabled, null, null));
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
-            new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource, recipients, summaries,
-            push, transactions);
+            new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
+            new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, recipients, summaries, push, transactions);
+    }
+
+    private AssistantFindingScanSchedulerFacade paymentsOnly(AssistantFindingScanLockPort lock) {
+        return facade(false, false, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock));
+    }
+
+    private void paymentSourceReturnsOneManualReview() {
+        var startedAt = NOW.minus(Duration.ofMinutes(5));
+        when(paymentSource.readCandidates(any(), any(), anyInt())).thenReturn(new PaymentUnknownCandidatePage(
+            List.of(new PaymentUnknownCandidate(PAYMENT, startedAt, PaymentUnknownCandidate.Reason.MANUAL_REVIEW)), startedAt, false));
+    }
+
+    /** 결제 결과 미확정 반영 결과 — 알림 대기(알린 단계 null)가 있어도 이 종류는 알리지 않는다. */
+    private static AssistantFindingRecordResult paymentPendingResult() {
+        var item = new AssistantFindingObservation.Item(PAYMENT, NOW.minus(Duration.ofMinutes(5)), 2, AssistantFinding.Severity.CRITICAL);
+        var opened = AssistantFinding.open(30L, PAYMENT_UNKNOWN_STUCK, item, NOW);
+        var saved = new AssistantFinding(opened.id(), opened.type(), opened.sourceId(), opened.status(), opened.stage(), opened.severity(), null, 1,
+            opened.occurredAt(), opened.firstDetectedAt(), opened.lastSeenAt(), null, 0L);
+        return new AssistantFindingRecordResult(null, new AssistantFindingScan(PAYMENT_UNKNOWN_STUCK, NOW, NOW, null, null, 0L), 1, 0, 0, 0, 0, 1,
+            List.of(saved));
     }
 
     /** 실패 로그가 고정 사유만 담는다 — 예외 원문 · 주문 아이디 · 스택 트레이스가 없다. */
@@ -144,7 +181,93 @@ class AssistantFindingScanSchedulerFacadeTest {
     void aDisabledDetectorDoesNothing() {
         facade(false).scan();
 
-        verifyNoInteractions(recipients, evidence, returnSource, states, summaries, push, transactions);
+        verifyNoInteractions(recipients, evidence, returnSource, paymentSource, states, summaries, push, transactions);
+    }
+
+    @Test
+    void stuckPaymentsAreRecordedWithoutAskingForRecipientsOrNotifyingAnyone(CapturedOutput output) {
+        var locked = new ArrayList<AssistantFindingType>();
+        paymentSourceReturnsOneManualReview();
+        when(states.record(any())).thenReturn(paymentPendingResult());
+
+        paymentsOnly((type, action) -> {
+            locked.add(type);
+            action.run();
+        }).scan();
+
+        assertThat(locked).containsExactly(PAYMENT_UNKNOWN_STUCK);
+        // 창은 승인 요청 시작 시각 [관측 − 1분 − 90일, 관측 − 1분) 을 50건씩 읽는다.
+        verify(paymentSource).readCandidates(NOW.minus(Duration.ofMinutes(1)).minus(Duration.ofDays(90)), NOW.minus(Duration.ofMinutes(1)), 50);
+        var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
+        verify(states).record(observation.capture());
+        assertThat(observation.getValue().type()).isEqualTo(PAYMENT_UNKNOWN_STUCK);
+        assertThat(observation.getValue().items()).singleElement().satisfies(item -> {
+            assertThat(item.sourceId()).isEqualTo(PAYMENT);
+            assertThat(item.stage()).isEqualTo(2);
+            assertThat(item.severity()).isEqualTo(AssistantFinding.Severity.CRITICAL);
+        });
+        verify(transactions).commit(status);
+        // 수신자(auth) · 알림 저장 · 알림 표시 · 전달이 모두 없다 — 결제 이상 알림이 이미 알린다.
+        verifyNoInteractions(recipients, summaries, push, evidence, returnSource);
+        verify(states, never()).markAlerted(any(), anyList());
+        assertThat(output.getAll()).contains("assistant_finding_scan_recorded type=PAYMENT_UNKNOWN_STUCK complete=true seen=1 alerts=0")
+            .doesNotContain("assistant_finding_alert_deferred").doesNotContain(Long.toString(PAYMENT));
+    }
+
+    @Test
+    void aStuckPaymentSourceFailureOnlyRecordsTheScanReasonWithAFixedCodeAndNoPaymentId(CapturedOutput output) {
+        when(paymentSource.readCandidates(any(), any(), anyInt()))
+            .thenThrow(new PaymentUnknownSourceException(PaymentUnknownSourceException.Reason.FORBIDDEN));
+
+        paymentsOnly((type, action) -> action.run()).scan();
+
+        verify(states).recordSourceFailure(PAYMENT_UNKNOWN_STUCK, NOW, "SOURCE_UNAVAILABLE");
+        verify(states, never()).record(any());
+        verifyNoInteractions(recipients, summaries, push);
+        assertThat(output.getAll()).contains("assistant_finding_scan_failed type=PAYMENT_UNKNOWN_STUCK reason=source source_reason=FORBIDDEN pages=0")
+            .doesNotContain("Exception").doesNotContain("\tat ").doesNotContain(Long.toString(PAYMENT));
+    }
+
+    @Test
+    void anUnexpectedStuckPaymentFailureLogsNoPaymentId(CapturedOutput output) {
+        when(paymentSource.readCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic payment " + PAYMENT));
+
+        paymentsOnly((type, action) -> action.run()).scan();
+
+        verify(states).recordSourceFailure(PAYMENT_UNKNOWN_STUCK, NOW, "SOURCE_UNAVAILABLE");
+        assertThat(output.getAll()).contains("assistant_finding_scan_failed type=PAYMENT_UNKNOWN_STUCK reason=source source_reason=UNEXPECTED")
+            .doesNotContain("synthetic payment").doesNotContain(Long.toString(PAYMENT)).doesNotContain("Exception");
+    }
+
+    @Test
+    void otherTypesFailingDoNotStopTheStuckPaymentScanAndItsFailureDoesNotStopThem() {
+        // 미출고는 락 실패, 반품은 원천 실패 — 결제 결과 미확정은 그대로 돈다.
+        var locked = new ArrayList<AssistantFindingType>();
+        AssistantFindingScanLockPort lock = (type, action) -> {
+            locked.add(type);
+            if (type == OVERDUE_FULFILLMENT) {
+                throw new IllegalStateException("synthetic lock");
+            }
+            action.run();
+        };
+        when(returnSource.readCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic source"));
+        when(recipients.findRecipients(AdminPermission.ORDER_READ)).thenReturn(OPERATORS);
+        paymentSourceReturnsOneManualReview();
+        when(states.record(any())).thenReturn(paymentPendingResult());
+
+        facade(true, true, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock)).scan();
+
+        assertThat(locked).containsExactly(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN, PAYMENT_UNKNOWN_STUCK);
+        verify(states).recordSourceFailure(UNRESOLVED_RETURN, NOW, "SOURCE_UNAVAILABLE");
+        verify(states).record(any());
+        verify(recipients).findRecipients(AdminPermission.ORDER_READ);
+        verify(recipients, never()).findRecipients(AdminPermission.SETTLEMENT_READ);
+
+        // 거꾸로 결제 원천이 실패해도 앞의 두 종류는 이미 제 몫을 끝냈다(순서상 마지막) — 결제 실패는 스캔 밖으로 새지 않는다.
+        when(paymentSource.readCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic payment"));
+        assertThatCode(() -> facade(true, true, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock)).scan())
+            .doesNotThrowAnyException();
+        verify(states).recordSourceFailure(PAYMENT_UNKNOWN_STUCK, NOW, "SOURCE_UNAVAILABLE");
     }
 
     @Test

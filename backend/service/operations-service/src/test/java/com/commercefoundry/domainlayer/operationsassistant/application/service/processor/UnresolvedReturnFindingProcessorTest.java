@@ -39,7 +39,7 @@ class UnresolvedReturnFindingProcessorTest {
 
     private static UnresolvedReturnFindingProcessor processor(Duration requested, Duration pending, Duration reminder) {
         var properties = new AssistantFindingProperties(null, null,
-            new AssistantFindingProperties.UnresolvedReturn(true, requested, pending, Duration.ofDays(31), 50, 10, reminder));
+            new AssistantFindingProperties.UnresolvedReturn(true, requested, pending, Duration.ofDays(31), 50, 10, reminder), null);
         return new UnresolvedReturnFindingProcessor(properties, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 

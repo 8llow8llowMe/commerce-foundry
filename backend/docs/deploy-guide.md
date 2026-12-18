@@ -1057,6 +1057,25 @@ order 원천(`GET /internal/v1/orders/overdue-fulfillment-candidates`)은 이미
 범위는 [operations-assistant.md](operations-assistant.md) "미처리 반품 탐지" 표를 따른다. 롤백은 `OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED=false` 재기동(어드민 탐지 결과 목록에서 반품의 OPEN 목록이 비어 보인다)이며 탐지 결과 · 알림 행은 남겨도 무해하다.
 새 Vault 비밀 · FE 계약 변경은 없다(알림은 기존 `ANOMALY` 종류 · 기존 알림 API, 링크는 기존 콘솔 경로 `/claims?type=RETURN`).
 
+### 운영 비서 결제 결과 미확정 탐지 활성화 (#224 P3-1 PR-C)
+
+새 DDL 은 없다 — 위 P1-2 두 테이블(`type` 열에 CHECK 없음)과 기존 `operations.shedlock` 을 쓴다. 알림이 없는 목록 전용 종류라 `operations.notification` 에 쓰지 않고
+auth 수신자 API 도 부르지 않는다. 게이트는 공통 `OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED`(스케줄러) 와 종류 게이트 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED`
+(기본 `false`, 비밀 아님) 둘 다 켜야 돈다. 다른 종류 게이트와 독립이고, 한 종류의 원천 장애는 다른 종류를 막지 않는다.
+
+순서: ① payment 결과 미확정 후보 API(`GET /internal/v1/payment-observations/unknown-candidates`, PR #1785, operations 서비스 토큰만 허용)를 모든 payment 인스턴스에 배포 →
+② P1-2 운영 DDL 이 끝나 있는지 확인(위 절) → ③ 새 operations 를 모든 인스턴스에 배포(게이트 OFF 그대로) →
+④ **운영자가** operations 프로세스에 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동 →
+⑤ 첫 주기 로그 `assistant_finding_scan_recorded type=PAYMENT_UNKNOWN_STUCK ... alerts=0` 과 스캔 행(`type = 'PAYMENT_UNKNOWN_STUCK'`)의 `last_scan_at` · `incomplete_reason` 을 확인한다.
+켜는 것은 운영자가 한다 — 이 PR 은 값을 바꾸지 않는다.
+
+①이 빠지면 주기마다 404 로 `assistant_finding_scan_failed type=PAYMENT_UNKNOWN_STUCK reason=source source_reason=REQUEST_REJECTED` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고
+결과는 바뀌지 않는다. 락은 `operations-assistant-finding-scan-payment-unknown-stuck`, 서킷은 `payment-unknown-candidates`(결제 이상 알림의 `payment-service` 와 분리),
+타임아웃은 Feign default(연결 2초 · 읽기 3초)다. 나머지 키(`operations.assistant.findings.payment-unknown-stuck.*` — 1h · 90d)는 application.yml 기본값을 쓰고 범위는
+[operations-assistant.md](operations-assistant.md) "결제 UNKNOWN 장기 체류" 표를 따른다. 롤백은 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED=false` 재기동(어드민 탐지 결과 목록에서
+결제 결과 미확정의 OPEN 목록이 비어 보인다)이며 탐지 결과 행은 남겨도 무해하다. 이 종류의 결과 행 `source_id` 는 결제 아이디(PG 주문번호와 같은 값)라 운영 DB 조회 결과를
+이슈 · 공개 채널에 붙이지 않는다. 새 Vault 비밀은 없다. FE 는 기존 탐지 결과 목록 API 에 새 `type` 코드가 보이고(ADMIN · OWNER), 링크는 기존 콘솔 경로 `/payments` 다.
+
 ### SKU 재주문 설정 테이블 (#229 ② R1)
 
 product 스키마 스냅숏(`ddl/product-schema.sql`)에서 신규 `product.sku_reorder_setting`(PK `sku_id`, CHECK 4개, 보조 인덱스 없음)의 `create table` · 제약 · 주석만

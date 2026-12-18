@@ -288,6 +288,8 @@ order 가 기준 횟수(`order.claim-refund-recording-alert.threshold`, 기본 3
 [operations-assistant.md](operations-assistant.md) "업무 할 일 탐지 실행" · "미처리 반품 탐지"), 미출고 탐지는 `FULFILLMENT_READ`, 미처리 반품 탐지는 `ORDER_READ` 로
 수신자를 읽어 기존 종류 `ANOMALY` 로 보낸다(출처 `ASSISTANT_OVERDUE_FULFILLMENT` · `ASSISTANT_UNRESOLVED_RETURN`, 링크 `/admin/orders?status=PREPARING` · `/admin/claims?type=RETURN`).
 새 알림 종류 · DB CHECK 변경 · 새 Vault 비밀 · FE 응답 스키마 변경은 없다. 위의 시스템 경보(대표 관리자 전원, `NotificationRecipientPort`)와 수신자 범위가 다르다.
+결제 결과 미확정 탐지(`PAYMENT_UNKNOWN_STUCK`, #224 P3-1 PR-C)는 이 경계를 쓰지 않는다 — 같은 사건을 위 결제 이상 알림(ADMIN · OWNER)이 이미 알려 목록 전용이고,
+조회 권한 `SETTLEMENT_READ` 는 아래 허용 목록 밖이라 스캔 Facade 가 수신자 조회 전에 그 종류를 건너뛴다(`AssistantFindingTypePolicy.notifiesOperators`).
 
 - 수신자: `OperatorNotificationRecipientProcessor.findRecipients(AdminPermission)` — DB 트랜잭션 안에서 부르면 실패한다(NEVER). auth
   `GET /internal/v1/operator-notification-recipients?authority=&afterId=&size=100`(서비스 토큰, 응답 `{memberIds:[String]}`) 을 `afterId=0` 부터 마지막 아이디로 keyset 순회해

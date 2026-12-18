@@ -68,6 +68,10 @@ class AssistantFindingAdminControllerTest {
     private static final Instant NOW = Instant.parse("2026-12-17T03:00:00Z");
     private static final long FINDING_ID = 9007199254740993L;
     private static final long ORDER_ID = 9007199254740995L;
+    private static final long PAYMENT_ID = 9007199254740997L;
+    /** SETTLEMENT_READ 가 없는 역할이 보는 종류. */
+    private static final EnumSet<AssistantFindingType> WITHOUT_PAYMENTS =
+        EnumSet.of(AssistantFindingType.OVERDUE_FULFILLMENT, AssistantFindingType.UNRESOLVED_RETURN);
 
     @Autowired
     private MockMvcTester mvc;
@@ -78,12 +82,13 @@ class AssistantFindingAdminControllerTest {
     @TestConfiguration(proxyBeanMethods = false)
     static class Fixtures {
 
-        /** 스캔과 두 종류가 모두 켜져 있다. */
+        /** 스캔과 세 종류가 모두 켜져 있다. */
         @Bean
         AssistantFindingProperties assistantFindingProperties() {
             return new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
                 new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null),
-                new AssistantFindingProperties.UnresolvedReturn(true, null, null, null, null, null, null));
+                new AssistantFindingProperties.UnresolvedReturn(true, null, null, null, null, null, null),
+                new AssistantFindingProperties.PaymentUnknownStuck(true, null, null));
         }
     }
 
@@ -115,7 +120,7 @@ class AssistantFindingAdminControllerTest {
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER", "STAFF"})
-    @DisplayName("운영자 역할 전체가 200 이고, 기본 조건은 OPEN · 보이는 두 종류 · page 0 · size 20 이다")
+    @DisplayName("운영자 역할 전체가 200 이고, 기본 조건은 OPEN · 보이는 종류(SETTLEMENT_READ 가 있는 ADMIN · OWNER 는 결제 결과 미확정 포함) · page 0 · size 20 이다")
     void operatorsReadOpenFindingsByDefault(MemberRole role) {
         givenFindings();
 
@@ -123,7 +128,35 @@ class AssistantFindingAdminControllerTest {
 
         assertThat(result).hasStatusOk();
         assertThat(result).hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-        verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.allOf(AssistantFindingType.class), 0, 20);
+        var expected = role == MemberRole.ADMIN || role == MemberRole.OWNER ? EnumSet.allOf(AssistantFindingType.class) : WITHOUT_PAYMENTS;
+        verify(queryPort).findPage(AssistantFinding.Status.OPEN, expected, 0, 20);
+    }
+
+    @Test
+    @DisplayName("결제 결과 미확정 행은 결제 아이디를 sourceId 로만 주고 linkPath 는 결제 목록 /admin/payments 고정이다")
+    void stuckPaymentLinksToThePaymentList() {
+        var item = new AssistantFindingObservation.Item(PAYMENT_ID, NOW.minusSeconds(2 * 3600), 2, AssistantFinding.Severity.CRITICAL);
+        givenFindings(AssistantFinding.open(FINDING_ID, AssistantFindingType.PAYMENT_UNKNOWN_STUCK, item, NOW));
+
+        MvcTestResult result = get(PATH + "?type=PAYMENT_UNKNOWN_STUCK", MemberRole.OWNER);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].type.code").isEqualTo("PAYMENT_UNKNOWN_STUCK");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].sourceId").isEqualTo(Long.toString(PAYMENT_ID));
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/payments");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].severity.code").isEqualTo("CRITICAL");
+        verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.of(AssistantFindingType.PAYMENT_UNKNOWN_STUCK), 0, 20);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"MANAGER", "STAFF"})
+    @DisplayName("SETTLEMENT_READ 가 없는 MANAGER · STAFF 가 결제 결과 미확정을 고르면 403 이 아니라 빈 페이지이고 조회하지 않는다")
+    void stuckPaymentsAreInvisibleWithoutSettlementRead(MemberRole role) {
+        MvcTestResult result = get(PATH + "?type=PAYMENT_UNKNOWN_STUCK", role);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents").asArray().isEmpty();
+        verifyNoInteractions(queryPort);
     }
 
     @Test
@@ -190,7 +223,7 @@ class AssistantFindingAdminControllerTest {
 
         assertThat(result).hasStatusOk();
 
-        verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.allOf(AssistantFindingType.class), 0, 20);
+        verify(queryPort).findPage(AssistantFinding.Status.OPEN, WITHOUT_PAYMENTS, 0, 20);
     }
 
     @Test
@@ -217,7 +250,7 @@ class AssistantFindingAdminControllerTest {
     @Test
     @DisplayName("모르는 종류는 403 이 아니라 빈 페이지 200 이고 조회하지 않는다")
     void unknownTypeIsAnEmptyPage() {
-        MvcTestResult result = get(PATH + "?type=PAYMENT_UNKNOWN_STUCK&page=1&size=10", MemberRole.OWNER);
+        MvcTestResult result = get(PATH + "?type=LOW_STOCK&page=1&size=10", MemberRole.OWNER);
 
         assertThat(result).hasStatusOk();
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents").asArray().isEmpty();
