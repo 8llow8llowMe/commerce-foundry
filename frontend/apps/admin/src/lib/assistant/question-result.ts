@@ -1,5 +1,6 @@
 import type { Currency, Money } from '@cf/api-client';
-import { isPeriodType, isReportId, type PeriodType } from '@/lib/sales-report/query';
+import { formatAdminMoney } from '@/lib/admin-money';
+import { isPeriodType, isReportId, PERIOD_LABELS, type PeriodType } from '@/lib/sales-report/query';
 import { isReportDate } from '@/lib/sales-report/report';
 
 export const JOB_STATUS_LABELS = {
@@ -33,7 +34,7 @@ type Source = JobState & {
   currency: Currency;
   evidence: Evidence | null;
 };
-type QuestionResult = JobState & { source: Source | null };
+export type QuestionResult = JobState & { source: Source | null };
 
 export function questionResultHref(questionId: string): string {
   return '/assistant/questions/' + encodeURIComponent(questionId);
@@ -161,4 +162,22 @@ export function readQuestionResult(value: unknown, questionId: string): Question
     return { status: value.status, retryScheduledAt: value.retryScheduledAt, source };
   }
   return null;
+}
+
+/**
+ * 근거가 있는 답 문장. 질문이 끝났고(SUCCEEDED) 저장 근거가 AVAILABLE · PARTIAL 이며 서버가 기간 합계를 줬을 때만 만든다.
+ * 금액은 서버 `periodNetSales` 를 포맷만 한다 — 일별 값을 더하지 않는다. 그 밖(UNVERIFIED · 원천 없음 · 진행 중 · 합계 null)은 null 이다.
+ * 지금 계약에서 PARTIAL 의 합계는 늘 null 이라(`readQuestionResult` 가 다른 값을 거절한다) PARTIAL 꼬리말은 계약이 바뀔 때를 위한 것이다.
+ */
+export function questionAnswerOf(result: QuestionResult | null): string | null {
+  if (result?.status.code !== 'SUCCEEDED') return null;
+  const source = result.source;
+  const evidence = source?.evidence;
+  if (!source || !evidence || evidence.periodNetSales === null) return null;
+  const evidenceStatus = evidence.status.code;
+  if (evidenceStatus !== 'AVAILABLE' && evidenceStatus !== 'PARTIAL') return null;
+  const answer =
+    `${PERIOD_LABELS[source.periodType.code]} ${source.startDate} ~ ${source.endDate} ` +
+    `${source.currency} 순매출은 ${formatAdminMoney(evidence.periodNetSales)}입니다.`;
+  return evidenceStatus === 'PARTIAL' ? `${answer} 근거가 확인된 날짜만 합친 값입니다.` : answer;
 }

@@ -7,6 +7,7 @@ import { AccessNotice } from '@/components/AccessNotice';
 import { formatAdminMoney } from '@/lib/admin-money';
 import {
   JOB_STATUS_LABELS,
+  questionAnswerOf,
   questionResultApiPath,
   questionResultHref,
   readQuestionResult,
@@ -66,6 +67,7 @@ function VisibleQuestionResult({ questionId }: { questionId: string }) {
   const result = state?.kind === 'ready' ? readQuestionResult(state.data, questionId) : null;
   const source = result?.source;
   const evidence = source?.evidence;
+  const answer = questionAnswerOf(result);
   const failed = state?.kind === 'failed' || (state?.kind === 'ready' && !result);
 
   const questionStatus = result?.status.code;
@@ -163,6 +165,14 @@ function VisibleQuestionResult({ questionId }: { questionId: string }) {
               )}
               {evidence && evidence.generatedAt !== null && (
                 <>
+                  {answer && (
+                    <p className="text-base font-medium">
+                      {answer}{' '}
+                      <span className="text-sm font-normal text-muted-fg">
+                        아래 리포트 생성 시각과 일별 순매출이 근거입니다.
+                      </span>
+                    </p>
+                  )}
                   <dl className="space-y-2">
                     <div>
                       <dt className="text-muted-fg">리포트 생성 시각 (이 기기 기준)</dt>

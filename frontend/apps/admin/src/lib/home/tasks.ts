@@ -1,4 +1,10 @@
 import { accessDeniedOf } from '@/lib/api-errors';
+import {
+  DEFAULT_FINDING_QUERY,
+  findingsApiPath,
+  findingsHref,
+} from '@/lib/assistant/findings/query';
+import { FINDINGS_ROUTE } from '@/lib/assistant/findings/types';
 import { canAccessPath, permissionsOf, type OperatorRole } from '@/lib/auth/permissions';
 import { DEFAULT_QUERY, isDate, ordersApiPath, ordersHref } from '@/lib/order/query';
 import { DEFAULT_LOW_QUERY, LOW_STOCK_HREF, lowStockApiPath } from '@/lib/stock/low';
@@ -19,7 +25,7 @@ const REORDER_QUERY = { ...DEFAULT_REORDER_QUERY, status: 'REORDER_NOW' } as con
 const LOW_STOCK_API_PATH = lowStockApiPath(DEFAULT_LOW_QUERY);
 
 type TaskDefinition = {
-  id: 'paid' | 'preparing' | 'handoff' | 'reorder' | 'lowStock';
+  id: 'paid' | 'preparing' | 'handoff' | 'reorder' | 'lowStock' | 'findings';
   title: string;
   /** 운영자가 왜 확인해야 하는지 알려 주는 한 줄 */
   description: string;
@@ -77,6 +83,16 @@ const TASKS: readonly TaskDefinition[] = [
     accessPath: '/stocks',
     apiPath: LOW_STOCK_API_PATH,
     unit: '개',
+  },
+  {
+    // 출고 · 주문 · 정산 조회 중 하나면 부른다(any-of). 볼 종류는 서버가 권한으로 거른다 — 보이는 종류가 없으면 0건이다
+    id: 'findings',
+    title: '확인할 탐지 결과',
+    description: 'AI 운영 비서가 찾은 출고 지연 주문 · 미처리 반품 등 확인이 필요한 업무입니다.',
+    href: findingsHref(DEFAULT_FINDING_QUERY),
+    accessPath: FINDINGS_ROUTE,
+    apiPath: findingsApiPath(DEFAULT_FINDING_QUERY),
+    unit: '건',
   },
 ];
 

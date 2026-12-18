@@ -66,6 +66,16 @@ pnpm workspace + Turborepo. 앱 둘과 패키지 넷이다.
   질문이 바뀌거나 화면을 떠나면 예약과 진행 중인 요청을 취소한다. 탭에 돌아오면 현재 세션으로 같은 결과를 다시 읽는다.
   다른 문서로 이동하면 `pagehide`에서 이전 결과를 지운다. 뒤로/앞으로 캐시에서 돌아오면 `pageshow`의 `persisted`와 탭 표시 상태를 확인하고 현재 세션으로 같은 결과를 한 번 다시 읽는다.
   404는 단일 안내를 사용한다.
+- 질문이 `SUCCEEDED`이고 근거가 `AVAILABLE` 또는 `PARTIAL`이며 서버의 기간 순매출이 있을 때만 근거 위에 답 문장을 둔다(#224 P4-2, `questionAnswerOf`).
+  문장은 기간 · 날짜 · 통화와 서버 합계를 `formatAdminMoney`로 표시만 한다. 일별 값을 더하지 않으며, 그 밖의 상태에서는 답 문장을 만들지 않는다.
+
+### 운영 비서 탐지 결과 목록 (#224)
+
+- 콘솔의 `/assistant/findings`는 BE `GET /api/v1/admin/assistant/findings`를 클라이언트 `apiFetch`로 읽는다. 주소(상태 · 종류 · 페이지)가 조건의 정본이고 한 쪽 20건, 자동 조회는 없다.
+- 진입 권한은 `FULFILLMENT_READ` · `ORDER_READ` · `SETTLEMENT_READ` 중 하나다(아래 역할별 메뉴의 any-of). 보이는 종류는 서버가 권한별로 거른다.
+- 종류 · 심각도 · 상태는 서버 `name`을 쓰고 `description`을 title로 단다. `sourceId`는 표시하지 않는다(결제 결과 미확정은 PG 주문번호와 같은 값이다).
+  원천 링크는 `linkPath`를 `consolePathOf`로 바꾸고, 지금 역할로 들어갈 수 없는 화면이면 링크를 두지 않는다.
+- 정렬은 탐지 결과 행 생성순이므로 이번 회차 첫 탐지 시각을 함께 보여 준다. 닫힌 시각 열은 `RESOLVED` · `EXPIRED`에서만 보인다.
 
 ### 운영 비서 질문 접수 (#225)
 
@@ -547,6 +557,7 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   BE `AdminPermission.grantedTo` · `security-guide.md` 권한표의 **사본**이다(BE 표가 바뀌면 같이 바꾼다). 권한 없는 메뉴는 빼고(`visibleNav`, 비는 묶음은 제목째),
   그런 화면에 주소로 들어오면 본문 대신 403 안내를 그린다(`RouteGate`). 예: MANAGER 는 결제 확인(정산) · 원가 · 쇼핑몰 설정 · 관리자 계정 · 감사 로그가 안 보인다.
   BE 가 권한에 역할까지 묶은 화면(방문 분석 — `REPORT_READ` + ADMIN · OWNER)은 `ROUTE_ROLES` 로 역할도 가른다.
+  BE 가 여러 권한 중 하나를 요구하는 화면(탐지 결과 — `FULFILLMENT_READ` · `ORDER_READ` · `SETTLEMENT_READ`)은 경로 권한을 배열로 적고 그중 하나만 있으면 들어간다.
   **인가의 정본은 서버다** — 숨김은 보조이고, 역할을 읽지 못하면(고객 · 모르는 값 · 모양 다름) 거르지 않고 서버 403 안내에 맡긴다.
   역할 · 권한을 내려주는 BE API 가 생기면 claim 읽기와 사본을 그 응답으로 바꾼다. 버튼 단위(`*_MANAGE`) 숨김은 클레임 상세의 확정 · 종결(`SETTLEMENT_MANAGE`,
   `canManageSettlement` — 대표 ADMIN · OWNER 만)과 반품 승인 · 거절 · 처리 상황의 다시 시도(`ORDER_MANAGE`, `canManageOrders` — STAFF 만 없음),
@@ -577,7 +588,7 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 ### 홈 대시보드 (#225)
 
 - 콘솔 홈의 시작 체크리스트(#358) 아래에 ‘오늘 할 일’을 둔다. 상단 알림(#214)과 시작 체크리스트는 각 화면에서 운영자에게 기존 안내를 제공한다.
-- 오늘 할 일은 현재 상태로 업무를 집계한다. 주문 목록의 `PAID`와 `PREPARING`, 상담 목록의 `WAITING_AGENT`, 재주문 추천 목록의 `REORDER_NOW`를 각각 읽고 날짜 조건은 두지 않는다.
+- 오늘 할 일은 현재 상태로 업무를 집계한다. 주문 목록의 `PAID`와 `PREPARING`, 상담 목록의 `WAITING_AGENT`, 재주문 추천 목록의 `REORDER_NOW`, 운영 비서 탐지 결과의 `OPEN`을 각각 읽고 날짜 조건은 두지 않는다.
   `PREPARING`은 상품 준비 중 주문 수이며, 재주문 추천 수는 지금 주문 필요로 계산된 SKU 수다.
 - `HomeTasks`는 서버에서 `serverFetch`로 `page=0&size=1`을 병렬 조회한다. 캐시를 쓰지 않고 목록 응답의 전체 건수만 표시한다.
   콘솔에서 사용하는 역할·권한 규칙으로 접근할 수 없는 목록은 호출을 건너뛴다. 401, 403 및 조회 실패는 해당 항목에 표시한다. 401이 있으면 섹션 아래에 로그인 링크를 둔다.
