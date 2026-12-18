@@ -192,6 +192,12 @@ payment 소유 Processor의 domain 관측값을 paymentobservation Facade가 조
 E3a는 잠금 후 필수 HTTP timing 검증과 미연결 단일 worker·대기 16배치 전달 기반을 추가한다. 생성 시 worker는 0개다.
 자동 수집·활성화·커밋 후 알림 전달 연결과 PG 생산 중 포화 검증은 E3b 후속이며 [관측 계약](payment-observation-guide.md)과 [저장 경계](anomaly-notifications.md)를 따른다.
 
+operations-service의 결과 미확정 결제 후보 읽기 권한(#224 P3-1): payment-service가
+`GET /internal/v1/payment-observations/unknown-candidates?fromInclusive=&cutoffExclusive=&limit=`를 operations 전용으로 제공한다.
+승인 요청 시작 시각 구간(최대 366일)의 UNKNOWN 결제(수동 검토 포함)를 결제 아이디 · 승인 요청 시작 시각 · 고정 사유 코드로 최대 50건과 잘림 여부만 돌려준다.
+payment 소유 Processor의 domain 값을 paymentobservation Facade가 검증 · 변환한다. 결제 상태 · PG · outbox는 건드리지 않는다.
+operations 호출(지연 결제 탐지 `PAYMENT_UNKNOWN_STUCK`)은 #224 P3-1 PR-C 후속이다. 계약은 [결제 관측 계약](payment-observation-guide.md#결과-미확정-결제-후보-224-p3-1)이다.
+
 순환 호출(order ↔ payment, order ↔ delivery)이 있다. **같은 요청 안에서 왕복하지 않게** 설계한다 —
 A 가 B 를 부르는 처리 안에서 B 가 다시 A 를 부르면 타임아웃이 겹친다.
 

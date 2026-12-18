@@ -389,6 +389,22 @@ P쪽을 읽으면 대략 P × 전체 취소 클레임 수다. 호출을 연결�
 `idx_claim_type_created_at_order_id (type, created_at, order_id)` 를 운영 DDL(`coding-conventions.md` §9-8)로 따로 더한다(창 범위만 읽게 된다).
 operations 쪽 Feign · 기준 · 알림 연결은 후속이다.
 
+### 1-5h. 결과 미확정 결제 후보 조회 (payment-service, #224)
+
+`GET /internal/v1/payment-observations/unknown-candidates?fromInclusive=&cutoffExclusive=&limit=`은 읽기 전용이며
+`SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`). 세 인자는 필수다.
+범위는 결제의 마지막 **승인 요청 시작 시각**(`approval_started_at`)이다 — ISO-8601, 마이크로초 정밀도, 시작 포함·컷오프 제외,
+시작 < 컷오프 ≤ 서버 현재 시각, 기간 최대 **366일**(§1-5d · §1-5f의 31일과 다르다), 반환 상한 1~50.
+
+성공은 공통 봉투의 `{candidates: [{paymentId(문자열), approvalStartedAt, unknownReason}], truncated}`다.
+`UNKNOWN` 결제 전부(수동 검토 `MANUAL_REVIEW` 포함, PG 구분 없음)를 승인 요청 시작 시각·결제 ID 오름차순으로 반환하고, `truncated`는 반환 상한 초과 여부다.
+`unknownReason`은 고정 코드 일곱 개(`TIMEOUT` · `SERVER_ERROR` · `ALREADY_PROCESSED` · `CONTRACT` · `APPROVAL_MISMATCH` · `STALE_IN_PROGRESS` · `MANUAL_REVIEW`)다.
+결제키 · 금액 · 주문/회원 아이디 · 사유 원문 · PG 응답은 싣지 않는다. 정체 판정 · 알림은 호출자가 정한다.
+
+바인딩 오류 400 `PAYMENT_198`(형식)·`PAYMENT_199`(누락)과 입력 범위 오류 400 `PAYMENT_OBSERVATION_101`을 구분한다.
+DB 조회·트랜잭션 실패와 사유 없는 UNKNOWN 행(DB 제약 위반)은 503 `PAYMENT_OBSERVATION_001`이며 정상 빈 결과는 200의 `candidates: []`다.
+정본은 [결제 관측 계약](payment-observation-guide.md#결과-미확정-결제-후보-224-p3-1)이다.
+
 ## 2. 응답 구조
 
 - 공통 래퍼 `Response<T>` 를 쓰고, Controller 반환은 `ResponseEntity<Response<T>>` 로 통일한다.
