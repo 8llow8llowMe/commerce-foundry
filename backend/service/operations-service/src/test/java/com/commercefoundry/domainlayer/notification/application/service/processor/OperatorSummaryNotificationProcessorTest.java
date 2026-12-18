@@ -4,10 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationBatchInsertPort;
-import com.commercefoundry.domainlayer.notification.application.port.out.OperatorNotificationRecipientQueryPort;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationKind;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
+import com.commercefoundry.domainlayer.notification.domain.model.OperatorNotificationRecipients;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.time.Instant;
@@ -49,19 +49,19 @@ class OperatorSummaryNotificationProcessorTest {
 
     @Test
     void theCapOfRecipientsIsStoredInOneBatchWithDistinctSources() {
-        var recipients = LongStream.rangeClosed(1, OperatorNotificationRecipientQueryPort.MAX_RECIPIENTS).boxed().toList();
+        var recipients = LongStream.rangeClosed(1, OperatorNotificationRecipients.MAX_RECIPIENTS).boxed().toList();
 
         var saved = processor.fanOut(recipients, NotificationKind.ANOMALY, NotificationSeverity.CRITICAL, TITLE, null, SOURCE_TYPE);
 
         assertThat(batch.calls).hasSize(1);
-        assertThat(saved).hasSize(OperatorNotificationRecipientQueryPort.MAX_RECIPIENTS);
+        assertThat(saved).hasSize(OperatorNotificationRecipients.MAX_RECIPIENTS);
         assertThat(saved).extracting(Notification::sourceId).doesNotHaveDuplicates();
         assertThat(saved).extracting(Notification::linkPath).containsOnlyNulls();
     }
 
     @Test
     void invalidRecipientListsAreRejectedBeforeAnyInsert() {
-        var tooMany = LongStream.rangeClosed(1, OperatorNotificationRecipientQueryPort.MAX_RECIPIENTS + 1).boxed().toList();
+        var tooMany = LongStream.rangeClosed(1, OperatorNotificationRecipients.MAX_RECIPIENTS + 1).boxed().toList();
         for (List<Long> recipients : Arrays.asList(null, List.<Long>of(), tooMany, List.of(0L), List.of(-1L), List.of(5L, 5L),
             Arrays.asList(5L, null))) {
             assertThatThrownBy(() -> processor.fanOut(recipients, NotificationKind.ANOMALY, NotificationSeverity.WARNING, TITLE, LINK, SOURCE_TYPE))

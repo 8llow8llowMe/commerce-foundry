@@ -4,12 +4,16 @@ import static com.commercefoundry.domainlayer.operationsassistant.domain.model.A
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingScan;
+import com.commercefoundry.persistence.util.ConstraintViolations;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -28,7 +32,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** 생성 DDL 스냅숏을 PG17 에 적용하고 validate 한 뒤, 공통 계약과 실제 NOWAIT · CHECK · 유니크 · 첫 INSERT 경합을 확인한다 (#224 P1-2). */
+/** 생성 DDL 스냅숏을 PG17 에 적용하고 validate 한 뒤, 공통 계약과 실제 NOWAIT · CHECK · 유니크 · 첫 INSERT 경합(포트 · record 수준)을 확인한다 (#224 P1-2). */
 @SpringJUnitConfig(AssistantFindingPersistenceContract.Config.class)
 @Testcontainers
 @EnabledWithDockerOrOnCi
@@ -115,6 +119,56 @@ class AssistantFindingPersistencePostgresTest extends AssistantFindingPersistenc
             insert.countDown();
             executor.shutdown();
             assertThat(executor.awaitTermination(20, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    @Test
+    void twoFirstScansThroughRecordRaceOnlyOnTheScanPrimaryKey() throws Exception {
+        // 원천 순서를 뒤집어 둔다 — 결과 행을 먼저 쓰면 서로의 유니크(uk_assistant_finding_type_source_id)를 기다리다 교착(40P01)할 수 있는 모양이다.
+        var forward = scan(true, item(7L, 49, 1), item(8L, 60, 1));
+        var reversed = scan(true, item(8L, 60, 1), item(7L, 49, 1));
+        var seenEmpty = new CountDownLatch(2);
+        var held = ThreadLocal.withInitial(() -> false);
+        // 거절 판정의 첫 시각 조회는 빈 잠금 조회 바로 뒤다 — 둘 다 빈 조회를 지난 뒤에 함께 첫 스캔 쓰기로 보낸다.
+        clock.onInstant = () -> {
+            if (!held.get()) {
+                held.set(true);
+                seenEmpty.countDown();
+                await(seenEmpty);
+            }
+        };
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var tasks = List.of(executor.submit(() -> attempt(forward)), executor.submit(() -> attempt(reversed)));
+            var outcomes = new ArrayList<Object>();
+            for (var task : tasks) {
+                outcomes.add(task.get(30, TimeUnit.SECONDS));
+            }
+            clock.onInstant = null;
+
+            assertThat(outcomes).filteredOn(AssistantFindingRecordResult.class::isInstance).singleElement()
+                .satisfies(won -> assertThat(((AssistantFindingRecordResult) won).opened()).isEqualTo(2));
+            // 진 쪽은 결과 행을 쓰기 전에 스캔 PK 에서 끝난다 — 결과 행 유니크 대기 · 교착이 아니다.
+            assertThat(outcomes).filteredOn(Throwable.class::isInstance).singleElement().satisfies(lost -> {
+                assertThat(sqlState((Throwable) lost)).isEqualTo("23505");
+                assertThat(ConstraintViolations.constraintNameOf((Throwable) lost)).isEqualTo("assistant_finding_scan_pkey");
+            });
+            assertThat(statusBySource()).isEqualTo(Map.of(7L, "OPEN", 8L, "OPEN"));
+            assertThat(jdbc.queryForObject("select count(*) from operations.assistant_finding_scan", Long.class)).isOne();
+        } finally {
+            clock.onInstant = null;
+            seenEmpty.countDown();
+            seenEmpty.countDown();
+            executor.shutdown();
+            assertThat(executor.awaitTermination(30, TimeUnit.SECONDS)).isTrue();
+        }
+    }
+
+    private Object attempt(AssistantFindingObservation observation) {
+        try {
+            return record(observation);
+        } catch (Throwable error) {
+            return error;
         }
     }
 

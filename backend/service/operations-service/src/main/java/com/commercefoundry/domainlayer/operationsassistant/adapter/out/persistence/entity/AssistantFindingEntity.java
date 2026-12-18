@@ -28,7 +28,7 @@ import lombok.NoArgsConstructor;
     name = "assistant_finding",
     comment = "운영 비서 탐지 결과 (종류 · 원천별 한 행)",
     uniqueConstraints = @UniqueConstraint(name = "uk_assistant_finding_type_source_id", columnNames = {"type", "source_id"}),
-    indexes = @Index(name = "idx_assistant_finding_status_type_last_seen_at", columnList = "status, type, last_seen_at"),
+    indexes = @Index(name = "idx_assistant_finding_status_type_id", columnList = "status, type, id"),
     check = {
         @CheckConstraint(name = "ck_assistant_finding_ids", constraint = "id > 0 and source_id > 0"),
         @CheckConstraint(name = "ck_assistant_finding_stage",

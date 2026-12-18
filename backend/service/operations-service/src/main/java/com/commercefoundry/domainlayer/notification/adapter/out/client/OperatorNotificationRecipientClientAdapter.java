@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.notification.adapter.out.client.support.O
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationErrorCode;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationException;
 import com.commercefoundry.domainlayer.notification.application.port.out.OperatorNotificationRecipientQueryPort;
+import com.commercefoundry.domainlayer.notification.domain.model.OperatorNotificationRecipients;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,6 +21,7 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class OperatorNotificationRecipientClientAdapter implements OperatorNotificationRecipientQueryPort {
 
+    private static final int MAX_RECIPIENTS = OperatorNotificationRecipients.MAX_RECIPIENTS;
     static final int MAX_PAGES = MAX_RECIPIENTS / OperatorNotificationRecipientInternalResponseSupport.PAGE_SIZE + 1;
 
     private final OperatorNotificationRecipientClient client;
@@ -27,6 +29,7 @@ public class OperatorNotificationRecipientClientAdapter implements OperatorNotif
 
     @Override
     public List<Long> findActiveOperatorIds(AdminPermission authority) {
+        // Processor 가 이미 검증한다. 여기서 다시 막는 것은 auth internal 계약(허용 목록 밖은 400) 보호다 — 포트 주석.
         if (!SUPPORTED_AUTHORITIES.contains(Objects.requireNonNull(authority, "authority"))) {
             throw new IllegalArgumentException("Unsupported operator notification authority");
         }

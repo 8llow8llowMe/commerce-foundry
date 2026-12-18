@@ -23,13 +23,16 @@ public class OperatorNotificationRecipientProcessor {
     private final OperatorNotificationRecipientQueryPort recipients;
 
     /**
-     * @param authority {@link OperatorNotificationRecipientQueryPort#SUPPORTED_AUTHORITIES} 안의 권한. 밖이면 {@code IllegalArgumentException}
+     * @param authority {@link OperatorNotificationRecipientQueryPort#SUPPORTED_AUTHORITIES} 안의 권한. 밖이면 원격 호출 없이 {@code IllegalArgumentException}(프로그래밍 오류)
      * @return 그 권한을 가진 활성 운영자 아이디(오름차순 · 중복 없음 · 최대 1,000명). 없으면 빈 목록이다 — 빈 목록을 더 넓은 수신자로 바꾸지 않는다
      * @throws com.commercefoundry.domainlayer.notification.application.exception.NotificationException {@code RECIPIENTS_UNAVAILABLE} —
      *     auth 실패 · 비정상 페이지 · 1,000명 초과
      */
     @Transactional(propagation = Propagation.NEVER)
     public List<Long> findRecipients(AdminPermission authority) {
-        return recipients.findActiveOperatorIds(Objects.requireNonNull(authority, "authority"));
+        if (!OperatorNotificationRecipientQueryPort.SUPPORTED_AUTHORITIES.contains(Objects.requireNonNull(authority, "authority"))) {
+            throw new IllegalArgumentException("Unsupported operator notification authority");
+        }
+        return recipients.findActiveOperatorIds(authority);
     }
 }

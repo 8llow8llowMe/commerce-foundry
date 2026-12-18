@@ -55,6 +55,9 @@ public class AssistantFindingStateProcessor {
             return AssistantFindingRecordResult.rejected(rejection, previous);
         }
         var now = now();
+        // 첫 스캔은 결과 행보다 스캔 행을 먼저 INSERT · flush 한다 — 동시 첫 스캔의 경합을 스캔 PK 하나로 모아, 진 쪽이 결과 행
+        // 유니크(uk_assistant_finding_type_source_id)에서 기다리거나 교착(40P01)하지 않고 결과 행을 쓰기 전에 PK 충돌(23505)로 끝나게 한다.
+        var inserted = previous == null ? findings.insertScan(AssistantFindingScan.first(observation)) : null;
         var open = new LinkedHashMap<Long, AssistantFinding>();
         findings.findOpen(type).forEach(finding -> open.put(finding.sourceId(), finding));
         var reappearing = observation.items().stream().map(AssistantFindingObservation.Item::sourceId).filter(id -> !open.containsKey(id)).toList();
@@ -105,7 +108,7 @@ public class AssistantFindingStateProcessor {
         }
 
         var saved = changes.isEmpty() ? List.<AssistantFinding>of() : findings.saveAll(changes);
-        var scan = previous == null ? findings.insertScan(AssistantFindingScan.first(observation)) : findings.updateScanLocked(previous.accept(observation));
+        var scan = inserted != null ? inserted : findings.updateScanLocked(previous.accept(observation));
         if (!observation.complete()) {
             log.warn("assistant_finding_scan_incomplete type={} reason={} seen={}", type, observation.incompleteReason(), observation.items().size());
         }

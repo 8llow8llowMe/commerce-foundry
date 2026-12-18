@@ -40,6 +40,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
 import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -60,6 +61,7 @@ abstract class AssistantFindingPersistenceContract {
     @Autowired PlatformTransactionManager transactionManager;
     @Autowired AssistantFindingRepositoryPort port;
     @Autowired AssistantFindingStateProcessor processor;
+    @Autowired AssistantFindingScanRepository scans;
     @Autowired SampleClock clock;
 
     @BeforeEach
@@ -67,6 +69,7 @@ abstract class AssistantFindingPersistenceContract {
         jdbc.update("delete from operations.assistant_finding");
         jdbc.update("delete from operations.assistant_finding_scan");
         clock.now = NOW;
+        clock.onInstant = null;
     }
 
     TransactionTemplate transaction() {
@@ -261,6 +264,38 @@ abstract class AssistantFindingPersistenceContract {
     }
 
     @Test
+    void firstScanRecordAndMarkAlertedCommitTogetherInOneTransaction() {
+        // 첫 스캔이 스캔 행을 INSERT · flush 한 뒤에도 같은 트랜잭션의 표시가 그 행을 잠근 것으로 받아야 한다(Hibernate 는 잠금 모드를 WRITE 로 바꾼다).
+        var marked = inTransaction(() -> {
+            var result = processor.record(scan(true, item(7L, 49, 1), item(8L, 60, 2)));
+            return processor.markAlerted(OVERDUE_FULFILLMENT, result.pendingAlerts());
+        });
+
+        assertThat(marked.lastAlertAt()).isEqualTo(NOW);
+        assertThat(findingRows()).extracting(row -> ((Number) row.get("alerted_stage")).intValue()).containsExactly(1, 2);
+        var scan = scanRow();
+        assertThat(scan.get("last_alert_at")).isNotNull();
+        assertThat(((Number) scan.get("version")).longValue()).isEqualTo(1L);
+    }
+
+    @Test
+    void laterScanRecordAndMarkAlertedCommitTogetherInOneTransaction() {
+        record(scan(true, item(7L, 49, 1)));
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+
+        // 이후 스캔은 잠근 스캔 행을 UPDATE · flush 한다 — 같은 트랜잭션의 표시가 다시 잠가도 그 행을 받아야 한다.
+        var marked = inTransaction(() -> {
+            var result = processor.record(scan(true, item(7L, 49, 1), item(8L, 60, 1)));
+            return processor.markAlerted(OVERDUE_FULFILLMENT, result.pendingAlerts());
+        });
+
+        assertThat(marked.lastAlertAt()).isEqualTo(clock.now);
+        assertThat(marked.lastScanAt()).isEqualTo(clock.now);
+        assertThat(findingRows()).extracting(row -> ((Number) row.get("alerted_stage")).intValue()).containsExactly(1, 1);
+        assertThat(((Number) scanRow().get("version")).longValue()).isEqualTo(2L);
+    }
+
+    @Test
     void scanUpdateRequiresTheLockTakenInTheSameTransaction() {
         record(scan(true));
         var scan = inTransaction(() -> port.findScanLocked(OVERDUE_FULFILLMENT)).orElseThrow();
@@ -269,6 +304,41 @@ abstract class AssistantFindingPersistenceContract {
             .isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> inTransaction(() -> port.insertScan(scan)))
             .isInstanceOf(IllegalArgumentException.class);
+        // 잠금 없이 읽은 행(NONE · READ)은 같은 트랜잭션이어도 잠금 증거가 아니다.
+        assertThatThrownBy(() -> inTransaction(() -> {
+            assertThat(scans.findById(OVERDUE_FULFILLMENT.name())).isPresent();
+            return port.updateScanLocked(scan.alerted(NOW));
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(scanRow().get("last_alert_at")).isNull();
+    }
+
+    @Test
+    void updatingAFindingKeepsItsCreationTime() {
+        record(scan(true, item(7L, 49, 1)));
+        var createdAt = findingRows().getFirst().get("created_at");
+        var scanCreatedAt = scanRow().get("created_at");
+
+        next(Duration.ofMinutes(10), true, item(7L, 49, 2));
+        next(Duration.ofMinutes(10), true);
+
+        var row = findingRows().getFirst();
+        assertThat(row.get("status")).isEqualTo("RESOLVED");
+        assertThat(((Number) row.get("version")).longValue()).isEqualTo(2L);
+        assertThat(row.get("created_at")).isEqualTo(createdAt);
+        assertThat(scanRow().get("created_at")).isEqualTo(scanCreatedAt);
+    }
+
+    @Test
+    void scanStateCheckRejectsACompleteScanWithoutItsTime() {
+        record(scan(true));
+
+        // 완전 스캔(사유 없음)인데 last_complete_scan_at 이 null 이면 거절한다 — 비교가 NULL 로 CHECK 를 통과하지 않게.
+        for (String update : List.of("update operations.assistant_finding_scan set last_complete_scan_at = null",
+            "update operations.assistant_finding_scan set incomplete_reason = 'MAX_PAGES'")) {
+            assertThatThrownBy(() -> transaction().executeWithoutResult(status -> jdbc.update(update)))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        }
+        assertThat(scanRow().get("last_complete_scan_at")).isNotNull();
     }
 
     @Test
@@ -315,6 +385,8 @@ abstract class AssistantFindingPersistenceContract {
 
     static final class SampleClock extends Clock {
         volatile Instant now = NOW;
+        /** 시각을 읽기 직전에 부른다 — 경합 시험이 저장 경계의 첫 시각 조회(잠금 조회 직후)에서 스레드를 맞춘다. */
+        volatile Runnable onInstant;
 
         @Override
         public ZoneId getZone() {
@@ -328,6 +400,10 @@ abstract class AssistantFindingPersistenceContract {
 
         @Override
         public Instant instant() {
+            var hook = onInstant;
+            if (hook != null) {
+                hook.run();
+            }
             return now;
         }
     }
