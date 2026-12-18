@@ -301,6 +301,15 @@ export const SKUS_VALIDATION: Record<string, string> = {
   SKU_ADMIN_115: QUANTITY_INVALID,
 };
 
+/**
+ * `SKU_ADMIN_004`(가격 규칙) 뒤에 덧붙이는 안내(#20 B2). 추가 통화 가격이 있는 상품은 그 통화에서도 "판매중 SKU 중 추가금 0 하나" 를
+ * 지켜야 해서, 기준통화로는 맞는 SKU 저장 · 옵션 은퇴도 거절된다(`backend/docs/api-design-guide.md` "상품 추가 통화 가격" 기존 API 불변의 예외).
+ * 서버 사유는 그대로 두고 고칠 곳만 더 알린다.
+ */
+export const CURRENCY_PRICE_ZERO_HINT =
+  '추가 통화 가격이 원인일 수 있습니다. 추가 통화 가격이 있는 상품은 그 통화에서도 판매중 SKU 중 하나의 추가금이 0 이어야 합니다. 이 화면의 "추가 통화 가격" 을 먼저 고친 뒤 다시 저장해 주세요.';
+export const SKU_PRICE_HINTS: Record<string, string> = { SKU_ADMIN_004: CURRENCY_PRICE_ZERO_HINT };
+
 // ---------- 3. 옵션 값 · 새 조합 SKU 추가 ----------
 
 /** 새 조합 SKU 한 줄 — 등록의 SKU 칸과 같다(처음 재고 포함) */

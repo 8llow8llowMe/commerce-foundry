@@ -549,7 +549,8 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   BE 가 권한에 역할까지 묶은 화면(방문 분석 — `REPORT_READ` + ADMIN · OWNER)은 `ROUTE_ROLES` 로 역할도 가른다.
   **인가의 정본은 서버다** — 숨김은 보조이고, 역할을 읽지 못하면(고객 · 모르는 값 · 모양 다름) 거르지 않고 서버 403 안내에 맡긴다.
   역할 · 권한을 내려주는 BE API 가 생기면 claim 읽기와 사본을 그 응답으로 바꾼다. 버튼 단위(`*_MANAGE`) 숨김은 클레임 상세의 확정 · 종결(`SETTLEMENT_MANAGE`,
-  `canManageSettlement` — 대표 ADMIN · OWNER 만)과 반품 승인 · 거절 · 처리 상황의 다시 시도(`ORDER_MANAGE`, `canManageOrders` — STAFF 만 없음)다.
+  `canManageSettlement` — 대표 ADMIN · OWNER 만)과 반품 승인 · 거절 · 처리 상황의 다시 시도(`ORDER_MANAGE`, `canManageOrders` — STAFF 만 없음),
+  상품 옵션 · SKU 화면의 추가 통화 가격(`CATALOG_MANAGE`, `canManageCatalog` — 대표 ADMIN · OWNER 만, 없으면 읽기 전용, #20 B2)이다.
   숨긴 자리에는 권한 안내를 둔다.
   그 페이지(서버 컴포넌트)가 같은 claim 읽기로 정해 넘기고, 역할을 모르면 숨기지 않는다.
   그 밖의 쓰기는 서버 403 → `AccessNotice` 다.
@@ -900,7 +901,7 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   체형별 착용 정보면 모델 키(100~250) · 착용 사이즈 · 한 · 영 메모. **`fit` 은 FIT 블록에만 보낸다** — 유형을 바꿔도 입력은 폼에 남지만 FIT 가 아니면 싣지 않는다(`PRODUCT_005` 방지). 블록 아이디는 저장마다 새로 발급돼 화면 key 는 따로 쓴다.
   **저장 응답이 편집용 상세가 아니다**(`{productId, version, contentBlocks, sanitized}`) — `useSectionSave<Saved>` 가 응답 모양을 받고, 폼 틀은 `SectionState` 만 읽는다. 오류: 칸 검증 `PRODUCT_EDIT_115~123` 은 그 블록 칸에(`blocks.0.title`),
   `PRODUCT_005`(유형 ↔ 착용 정보) · `PRODUCT_006`(갤러리가 아닌 이미지 — 이미지 수정에서 지우거나 대표로 바꾼 경우)는 폼 전체 문구, 409 `PRODUCT_010` 은 공통 "최신 내용 불러오기". 코드 원문은 화면에 내지 않는다. 멱등 키는 다른 섹션과 같이 없다(버전 전체 교체).
-- **옵션 · SKU**(`ProductOptionsEditor` · `ProductSkuPanels`) — 한 화면에 따로 저장하는 폼 넷이다. 저장마다 버전이 바뀌므로 **한 번에 한 폼만** 고친다(고치는 중인 폼 밖은 잠근다,
+- **옵션 · SKU**(`ProductOptionsEditor` · `ProductSkuPanels` · `CurrencyPricesPanel`) — 한 화면에 따로 저장하는 폼 다섯이다(추가 통화 가격은 기능이 켜졌을 때만). 저장마다 버전이 바뀌므로 **한 번에 한 폼만** 고친다(고치는 중인 폼 밖은 잠근다,
   `option-panel.ts`). 저장 · 다시 읽기 뒤 모든 폼이 새 상세로 다시 그려지고 화면에 남는다.
   - 옵션 이름 · 순서(`PUT .../options`, #576) — 은퇴 행까지 기존 그룹 · 값 전체, 더하거나 빼지 않는다.
     **영문 이름(`nameEn`, #707 · BE #620)** — 그룹 · 값마다 선택 칸(그룹 30자 · 값 50자, 제어 · 서식 문자 금지 — BE 와 같은 검사, 서버 `PRODUCT_EDIT_113` · `114` 는 그 칸에 붙인다).
@@ -912,6 +913,22 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   - 옵션 값 · 조합 추가(`POST .../skus`, #583) — 기존 옵션에 값을 더하고, 아직 없는 조합(판매 종료 포함 기존 조합 제외, `skuCandidates`) 중 고른 것을 처음 재고와 함께 만든다.
     새 옵션(그룹)은 받지 않고, 옵션이 없거나 은퇴 옵션이 있는 상품은 막는다. 쓰지 않는 새 값은 보내지 않는다.
   - 옵션 은퇴(`POST .../option-retirements`, #585) — 되돌릴 수 없어 확인 체크 뒤에만 누른다. 함께 판매 종료될 판매중 SKU 수와, 남는 판매중 SKU 에 추가금 0 이 없어 막힐지(`SKU_ADMIN_004`)를 미리 알린다.
+  - **SKU 저장 · 옵션 은퇴의 `SKU_ADMIN_004`** 는 서버 사유 뒤에 "추가 통화 가격이 원인일 수 있으니 추가 통화 가격을 먼저 고친다" 는 안내를 덧붙인다(`SKU_PRICE_HINTS`, `sectionFailure` 의 `hints`).
+    추가 통화 행이 있는 상품은 그 통화에서도 판매중 SKU 중 추가금 0 하나를 지켜야 해 기준통화로는 맞는 요청도 거절된다(BE "상품 추가 통화 가격" 기존 API 불변의 예외).
+  - **추가 통화 가격**(#20 B2, `GET` · `PATCH .../currency-prices`, 규칙 `lib/product/currency-prices.ts`, BE 계약 `backend/docs/api-design-guide.md` "상품 추가 통화 가격") — 기준통화 밖 통화의
+    판매가 · 정가와 SKU 별 추가금(옵션 조합 이름 · 판매 상태는 상세에서). 편집 통화는 응답의 `editableCurrencies` 로 정한다(통화를 하드코딩하지 않는다).
+    - **기능 꺼짐(409 `PRODUCT_PRICE_001`)은 오류가 아니라 섹션을 숨긴다** — 별도 FE 플래그는 두지 않는다(BE 플래그 하나가 정본). 켜져 있음을 모르는 첫 읽기 중에는 자리도 만들지 않는다.
+    - 금액 칸은 통화의 표시 단위(USD 달러 소수 2자리, KRW 정수 — 자릿수는 `currencyFractionDigits`)로 받고 `parseMoneyInput` 으로 글자 그대로 최소 단위 정수로 바꾼다(부동소수 계산 없음).
+      음수 · 자릿수 초과 · 최소 단위 1억 초과는 칸에서 막는다. **SKU 칸의 빈 값은 "이 통화로 팔지 않음"(null), 0 은 실제 0** 이다.
+    - **PATCH 는 바뀐 것만 싣는다**(`currencyPricesPatch`) — 바뀌지 않은 통화 · SKU 키를 빼 서버가 보존한다. 판매가 · 정가는 한 쌍 교체라 통화를 실으면 둘 다 싣는다(정가를 빼면 지워진다).
+      미리 보는 규칙(판정은 서버): 판매가 필수, 정가 > 판매가, 그 통화로 파는 SKU 하나 이상(`PRODUCT_PRICE_004`), 판매중이고 그 통화로 파는 SKU 중 추가금 0 하나(`005`). 바뀌지 않은 통화는 따지지 않는다.
+    - 통화 "판매 안 함" 은 확인 대화상자(처음 포커스는 취소) 뒤 `{"<통화>": null}` 만 보낸다. 고친 내용이 있으면 저장하거나 되돌린 뒤에 누른다.
+    - **버전** — 응답이 편집용 상세가 아니라 `{version, ...}` 이라 저장 뒤 화면은 상세의 `version` 만 응답 값으로 바꾸고(`ProductOptionsEditor`) 다른 폼을 그 버전으로 다시 그린다.
+      섹션은 그려질 때마다 다시 읽는다(다른 폼 저장이 버전 · SKU 를 바꾼다). 마지막 응답과 버전이 같으면 다시 읽지 않는다. 읽은 통화 가격과 상세의 버전이 다르면 저장을 막고 "최신 내용 불러오기" 다.
+    - 오류 — 409 `PRODUCT_010` 은 다른 섹션과 같은 "최신 내용 불러오기", `PRODUCT_PRICE_003`(SKU 목록이 바뀜)도 다시 불러오기를 같이 낸다. `002` · `005` 는 서버 문구, `004` · `101~105` · `PRODUCT_100` 은 화면 문구다.
+      칸 검증은 미리 막으므로 서버 경로를 칸에 붙이지 않고 폼 전체에 둔다.
+    - **권한** — `GET` 은 `CATALOG_READ`, `PATCH` 는 `CATALOG_MANAGE`(대표 ADMIN · OWNER). 페이지가 claim 역할로 `canManageCatalog` 를 정해 넘기고, false 면 칸을 잠근 읽기 전용(저장 · 판매 안 함 · 등록 없음)이다.
+      역할을 모르면 막지 않고 서버 403 → `AccessNotice` 다. 이 화면의 다른 폼은 지금처럼 서버 403 에 맡긴다.
 - 투어는 기본 정보 수정(`product-edit-v1`)만 있다. 섹션 화면은 도움말(`상품 구역 수정`)만 있다.
 
 ### 상품 등록 (`/products/new`, #29 · BE #9 E1 · F2 · PR-B)

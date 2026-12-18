@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   canAccessPath,
+  canManageCatalog,
   canManageFulfillment,
   canManageInventory,
   canManageOrders,
@@ -223,5 +224,17 @@ describe('canManageInventory', () => {
     expect(requiredPermissionOf('/stocks/low')).toBe('INVENTORY_READ');
     expect(canAccessPath(permissionsOf('STAFF'), '/stocks/low')).toBe(false);
     expect(canAccessPath(permissionsOf('MANAGER'), '/stocks/low')).toBe(true);
+  });
+});
+
+describe('canManageCatalog', () => {
+  it('CATALOG_MANAGE 는 대표(ADMIN · OWNER)만 갖고 MANAGER · STAFF 는 조회만 한다. 역할을 모르면 null', () => {
+    expect(canManageCatalog('ADMIN')).toBe(true);
+    expect(canManageCatalog('OWNER')).toBe(true);
+    expect(canManageCatalog('MANAGER')).toBe(false);
+    expect(canManageCatalog('STAFF')).toBe(false);
+    expect(canManageCatalog(null)).toBeNull();
+    // 조회 권한으로 옵션 · SKU 화면에는 들어간다 — 추가 통화 가격만 읽기 전용이다
+    expect(canAccessPath(permissionsOf('STAFF'), '/products/9/edit/options')).toBe(true);
   });
 });

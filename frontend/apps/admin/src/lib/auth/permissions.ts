@@ -9,7 +9,7 @@
 export const OPERATOR_ROLES = ['ADMIN', 'OWNER', 'MANAGER', 'STAFF'] as const;
 export type OperatorRole = (typeof OPERATOR_ROLES)[number];
 
-/** 화면 진입을 가르는 조회 권한만 둔다(BE `AdminPermission` 의 `*_READ`). 버튼 단위(`*_MANAGE`)는 아래 `canManageSettlement` · `canManageOrders` · `canManageInventory` · `canManageFulfillment` 뿐이다 */
+/** 화면 진입을 가르는 조회 권한만 둔다(BE `AdminPermission` 의 `*_READ`). 버튼 단위(`*_MANAGE`)는 아래 `canManageSettlement` · `canManageOrders` · `canManageInventory` · `canManageFulfillment` · `canManageCatalog` 뿐이다 */
 export type AdminReadPermission =
   | 'CATALOG_READ'
   | 'INVENTORY_READ'
@@ -96,6 +96,15 @@ export function canManageFulfillment(role: OperatorRole | null): boolean | null 
   if (role === null) return null;
   // 허용 목록 — 역할이 늘어도 기본으로 버튼이 보이지 않게
   return role === 'ADMIN' || role === 'OWNER' || role === 'MANAGER';
+}
+
+/**
+ * 상품 쓰기(`CATALOG_MANAGE`) — 추가 통화 가격(#20 B2) 편집을 거른다. BE `grantedTo` 에서 대표(ADMIN · OWNER)만 갖고
+ * MANAGER · STAFF 는 조회(`CATALOG_READ`)만 한다. 그 섹션은 읽기 전용으로 그린다. 역할을 모르면(null) null — 숨기지 않고 서버 403 안내에 맡긴다.
+ */
+export function canManageCatalog(role: OperatorRole | null): boolean | null {
+  if (role === null) return null;
+  return role === 'ADMIN' || role === 'OWNER';
 }
 
 /**

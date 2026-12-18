@@ -92,6 +92,8 @@ auth 서비스도 로그인 · 회원가입 시도를 이메일 단위로 제한
 ## 5. 금액
 
 - `Money = { amount, currency }`, amount 는 최소 화폐 단위 정수(KRW 원, USD 센트).
+- 최소 단위 자릿수는 `currencyFractionDigits(code)`(Intl 표 — KRW 0, USD 2)다. 어드민 입력 칸은 `parseMoneyInput(text, code)` 로 글자를 최소 단위 정수로 옮긴다(계산 없음).
+  둘 다 서버가 준 ISO 4217 코드면 `Currency`(KRW · USD) 밖의 통화도 받는다(어드민 추가 통화 가격, #20 B2).
 - 표시는 `formatMoney(money, locale)` 만 쓴다: 국문 스토어 KRW `129,000원`, 영문 스토어 KRW `₩129,000`, USD `$89.50`. 스토어프론트 클라이언트 컴포넌트는 `useFormatMoney()` 로 지금 언어를 넣는다.
 - 회원 장바구니, 주문서, 결제의 합계·할인·배송비는 서버 값을 표시한다.
   비회원 장바구니는 화면 안내용 상품 예상 합계만 공개 SKU 단가와 로컬 수량으로 계산한다.

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { formatMoney, moneyToDecimalString, parseMoneyInput } from './money';
+import {
+  currencyFractionDigits,
+  formatMoney,
+  moneyToDecimalString,
+  parseMoneyInput,
+} from './money';
 
 describe('formatMoney', () => {
   it('KRW 는 원 단위 정수를 "129,000원" 으로 표시한다', () => {
@@ -34,7 +39,22 @@ describe('moneyToDecimalString', () => {
   });
 });
 
+describe('currencyFractionDigits', () => {
+  it('통화의 최소 단위 자릿수 — `Currency` 밖의 ISO 코드도 Intl 표를 따른다', () => {
+    expect(currencyFractionDigits('KRW')).toBe(0);
+    expect(currencyFractionDigits('USD')).toBe(2);
+    expect(currencyFractionDigits('JPY')).toBe(0);
+    expect(currencyFractionDigits('EUR')).toBe(2);
+  });
+});
+
 describe('parseMoneyInput', () => {
+  it('서버가 준 다른 통화 코드도 그 자릿수로 읽는다', () => {
+    expect(parseMoneyInput('1,500', 'JPY')).toBe(1500);
+    expect(parseMoneyInput('1.5', 'JPY')).toBeNaN();
+    expect(parseMoneyInput('0.1', 'EUR')).toBe(10);
+  });
+
   it('입력 글자를 최소 단위 정수로 바꾼다 — 쉼표 · 공백은 무시한다', () => {
     expect(parseMoneyInput(' 3,000 ', 'KRW')).toBe(3000);
     expect(parseMoneyInput('1,234,567', 'KRW')).toBe(1234567);
