@@ -350,10 +350,48 @@ describe('PurchasePanel 그 통화로 팔지 않는 SKU (#20 C3-1)', () => {
 
   it('정해진 SKU 가 미지원이면 던지지 않고 담기를 막으며 추가금 줄을 그리지 않는다', () => {
     const html = usdProduct([notSold('only', [])], { optionGroups: [] });
-    expect(html).toContain('선택한 옵션은 이 통화로 판매하지 않음 입니다.');
+    expect(html).toContain('선택한 옵션은 이 통화로 판매하지 않습니다.');
+    expect(html).not.toContain('판매하지 않음 입니다');
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>장바구니 담기<\/button>/);
     expect(html).not.toContain('옵션 추가금');
     expect(html).toContain('$99.00');
+  });
+
+  it('미지원 SKU 가 판매 종료뿐이면 그 값은 선택 불가로 보이고 옵션 아래 안내는 없다', () => {
+    const html = usdProduct([
+      usdSku('s', ['s'], 0),
+      usdSku('m', ['m'], 0),
+      notSold('l', ['l'], 'STOP_SELLING'),
+    ]);
+    expect(radio(html, 'l')).toContain('disabled');
+    expect(html).toContain('L<span class="sr-only"> (선택 불가)</span>');
+    expect(html).not.toContain('이 통화로 판매하지 않음');
+    expect(html).not.toContain('일부 옵션은 선택한 통화로 판매하지 않습니다.');
+  });
+
+  it('상품이 판매중이 아니면 미지원 SKU 가 있어도 옵션 아래 안내를 보이지 않는다', () => {
+    const html = usdProduct([usdSku('s', ['s'], 0), notSold('m', ['m'])], {
+      saleStatus: status('SOLD_OUT', '품절'),
+    });
+    expect(html).not.toContain('일부 옵션은 선택한 통화로 판매하지 않습니다.');
+    expect(html).toContain('품절');
+  });
+
+  it('영문 스토어는 정해진 미지원 SKU 를 전용 문구로 알린다', () => {
+    const html = renderToStaticMarkup(
+      <LocaleProvider locale="en" prefix="/en" dict={en}>
+        <PurchasePanel
+          product={product({
+            salePrice: usd(9900),
+            listPrice: null,
+            discountRate: null,
+            optionGroups: [],
+            skus: [notSold('only', [])],
+          })}
+        />
+      </LocaleProvider>,
+    );
+    expect(html).toContain('The selected option isn’t sold in this currency.');
   });
 
   it('파는 SKU 의 추가금은 지금처럼 보인다 — 통화 미지정 · 명시 통화 모두', () => {

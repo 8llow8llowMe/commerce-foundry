@@ -21,9 +21,20 @@ export function isSoldInCurrency(sku: ProductSku): sku is PricedSku {
   return sku.soldInCurrency !== false && sku.salePrice !== null;
 }
 
-/** 그 통화로 팔지 않는 SKU 가 하나라도 있는가 — 옵션 아래 안내 한 줄을 보일지 정한다 */
+/**
+ * 이 SKU 가 옵션값을 notSold 로 만드는가 — 그 통화로 팔지 않고 판매 종료도 아니다.
+ * `optionValueState` 의 notSold 판정과 `hasNotSoldSkus` 가 같이 쓴다(둘이 어긋나지 않게)
+ */
+function marksNotSold(sku: ProductSku): boolean {
+  return !isSoldInCurrency(sku) && sku.saleStatus.code !== 'STOP_SELLING';
+}
+
+/**
+ * 옵션 아래 안내 한 줄을 보일지 정한다 — notSold 로 보일 SKU(그 통화로 팔지 않고 판매 종료가 아닌 것)가 하나라도 있는가.
+ * 판매 종료인 미지원 SKU 만 있으면 그 값은 선택 불가로 보이므로 안내하지 않는다
+ */
 export function hasNotSoldSkus(skus: ProductSku[]): boolean {
-  return skus.some((sku) => !isSoldInCurrency(sku));
+  return skus.some(marksNotSold);
 }
 
 const selectedValueIds = (selection: OptionSelection) => Object.values(selection);
@@ -68,9 +79,7 @@ export function optionValueState(
   const sold = matching.filter(isSoldInCurrency);
   if (sold.some((sku) => sku.saleStatus.code === 'ON_SALE')) return 'available';
   if (sold.some((sku) => sku.saleStatus.code === 'SOLD_OUT')) return 'soldOut';
-  if (matching.some((sku) => !isSoldInCurrency(sku) && sku.saleStatus.code !== 'STOP_SELLING')) {
-    return 'notSold';
-  }
+  if (matching.some(marksNotSold)) return 'notSold';
   return 'unavailable';
 }
 
