@@ -9,8 +9,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.common.dto.item.MoneyItem;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimNoRefundConfirmationRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimOrderSettlementPreviewResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.presenter.ManualRefundReconciliationAdminPresenter;
+import com.commercefoundry.domainlayer.order.application.command.ClaimNoRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimOrderSettlementCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimRefundConfirmationCommand;
 import com.commercefoundry.domainlayer.order.application.command.ClaimReturnApprovalCommand;
@@ -22,6 +24,7 @@ import com.commercefoundry.domainlayer.order.application.service.ManualRefundRec
 import com.commercefoundry.domainlayer.order.application.service.processor.ManualRefundReconciliationAdminProcessor;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Action;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Notice;
+import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundObservationReason;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
@@ -35,6 +38,10 @@ import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
+import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -426,6 +433,123 @@ class ClaimAdminControllerTest {
         assertThat(approval).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_166");
         assertThat(rejection).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_166");
         verifyNoInteractions(claimAdminUseCase);
+    }
+
+    // ---- '환불 없음' 수동 확정 (#795) ----
+
+    private static final String NO_REFUND_CONFIRMATION = "no-refund-confirmation";
+    /** 앞뒤 공백 · 전각 공백을 일부러 넣는다 — 다듬지 않고 그대로 명령에 실리는지 본다. */
+    private static final String NO_REFUND_MEMO = "  결제사 관리자 화면에서 환불 내역 없음 확인\u3000 ";
+    private static final String NO_REFUND_BODY = "{\"expectedVersion\":3,\"reason\":\"  결제사 관리자 화면에서 환불 내역 없음 확인\\u3000 \","
+        + "\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true}";
+    private static final Path PAYMENT_EVIDENCE = Path.of("..", "payment-service", "src", "main", "java", "com", "commercefoundry", "domainlayer", "payment",
+        "domain", "model", "ManualNoRefundEvidence.java");
+
+    private static String noRefundBody(String reason) {
+        return "{\"expectedVersion\":3,\"reason\":\"" + reason + "\",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true}";
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER"})
+    @DisplayName("수동 확정은 SETTLEMENT_MANAGE 라 ADMIN · OWNER 만 유스케이스에 닿고 버전 · 메모(다듬지 않은 원문) · 출처는 본문, 관리자 아이디는 토큰에서 온다 (#795)")
+    void settlementManagersMayConfirmNoRefund(MemberRole role) {
+        assertThat(decide(NO_REFUND_CONFIRMATION, role, NO_REFUND_BODY)).hasStatusOk();
+
+        verify(claimAdminUseCase).confirmNoRefund(new ClaimNoRefundConfirmationCommand(1L, 3L, NO_REFUND_MEMO, ManualNoRefundSource.PG_CONSOLE),
+            TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    @DisplayName("본문에 실행자 칸을 끼워 넣어도 무시하고 토큰의 관리자 아이디만 쓴다 — payment 근거의 행위자를 본문으로 바꿀 수 없다 (#795)")
+    void noRefundActorComesFromTokenOnly() {
+        String forged = "{\"expectedVersion\":3,\"reason\":\"확인\",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true,"
+            + "\"actorId\":\"7\",\"actorMemberId\":7,\"memberId\":7}";
+
+        assertThat(decide(NO_REFUND_CONFIRMATION, MemberRole.OWNER, forged)).hasStatusOk();
+
+        verify(claimAdminUseCase).confirmNoRefund(new ClaimNoRefundConfirmationCommand(1L, 3L, "확인", ManualNoRefundSource.PG_CONSOLE), TestTokens.MEMBER_ID);
+        assertThat(ClaimNoRefundConfirmationRequest.class.getRecordComponents()).extracting(java.lang.reflect.RecordComponent::getName)
+            .containsExactly("expectedVersion", "reason", "evidenceSource", "irreversibleAcknowledged");
+    }
+
+    @Test
+    @DisplayName("MANAGER · STAFF · 고객은 수동 확정 403 · SECURITY_005, 토큰 없으면 401 이고 유스케이스를 부르지 않는다 (#795)")
+    void othersMayNotConfirmNoRefund() {
+        for (MemberRole role : List.of(MemberRole.MANAGER, MemberRole.STAFF, MemberRole.CUSTOMER)) {
+            SecurityEnvelopeAssertions.assertEnvelope(decide(NO_REFUND_CONFIRMATION, role, NO_REFUND_BODY).getResponse(), SecurityErrorCode.FORBIDDEN);
+        }
+        SecurityEnvelopeAssertions.assertEnvelope(mvc.post().uri(PATH + "/1/" + NO_REFUND_CONFIRMATION).contentType(MediaType.APPLICATION_JSON)
+            .content(NO_REFUND_BODY).exchange().getResponse(), SecurityErrorCode.UNAUTHORIZED);
+        verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @ParameterizedTest(name = "{1}: {0}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+        "{\"reason\":\"확인\",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true}|ORDER_169",
+        "{\"expectedVersion\":-1,\"reason\":\"확인\",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true}|ORDER_169",
+        "{\"expectedVersion\":3,\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true}|ORDER_170",
+        "{\"expectedVersion\":3,\"reason\":\"   \",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true}|ORDER_170",
+        "{\"expectedVersion\":3,\"reason\":\"\\u3000\\u3000\",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true}|ORDER_170",
+        "{\"expectedVersion\":3,\"reason\":\"확인\\n완료\",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true}|ORDER_151",
+        "{\"expectedVersion\":3,\"reason\":\"확인\\u2028완료\",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true}|ORDER_151",
+        "{\"expectedVersion\":3,\"reason\":\"확인\\u200B완료\",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":true}|ORDER_151",
+        // 출처는 문자열로 받아 정확 일치만 통과시킨다 — enum 역직렬화 폴백 ORDER_100 이 아니다
+        "{\"expectedVersion\":3,\"reason\":\"확인\",\"irreversibleAcknowledged\":true}|ORDER_178",
+        "{\"expectedVersion\":3,\"reason\":\"확인\",\"evidenceSource\":null,\"irreversibleAcknowledged\":true}|ORDER_178",
+        "{\"expectedVersion\":3,\"reason\":\"확인\",\"evidenceSource\":\"\",\"irreversibleAcknowledged\":true}|ORDER_178",
+        "{\"expectedVersion\":3,\"reason\":\"확인\",\"evidenceSource\":\"pg_console\",\"irreversibleAcknowledged\":true}|ORDER_178",
+        "{\"expectedVersion\":3,\"reason\":\"확인\",\"evidenceSource\":\"PG_CONSOLE \",\"irreversibleAcknowledged\":true}|ORDER_178",
+        "{\"expectedVersion\":3,\"reason\":\"확인\",\"evidenceSource\":\"PG\",\"irreversibleAcknowledged\":true}|ORDER_178",
+        "{\"expectedVersion\":3,\"reason\":\"확인\",\"evidenceSource\":\"PG_CONSOLE\"}|ORDER_179",
+        "{\"expectedVersion\":3,\"reason\":\"확인\",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":null}|ORDER_179",
+        "{\"expectedVersion\":3,\"reason\":\"확인\",\"evidenceSource\":\"PG_CONSOLE\",\"irreversibleAcknowledged\":false}|ORDER_179"
+    })
+    @DisplayName("수동 확정 본문 — expectedVersion ORDER_169, 메모 없음 · 공백 ORDER_170, 금지 문자 ORDER_151, 출처 ORDER_178, 되돌릴 수 없음 확인 ORDER_179 이고 "
+        + "유스케이스를 부르지 않는다 (#795)")
+    void noRefundConfirmationBodyValidation(String body, String code) {
+        MvcTestResult result = decide(NO_REFUND_CONFIRMATION, MemberRole.OWNER, body);
+
+        assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
+        verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @Test
+    @DisplayName("수동 확정 메모는 200자까지 받고 201자는 400 · ORDER_148, 양수가 아닌 아이디는 400 · ORDER_166 이다 (#795)")
+    void noRefundConfirmationMemoLengthAndClaimId() {
+        assertThat(decide(NO_REFUND_CONFIRMATION, MemberRole.OWNER, noRefundBody("가".repeat(200)))).hasStatusOk();
+        MvcTestResult tooLong = decide(NO_REFUND_CONFIRMATION, MemberRole.OWNER, noRefundBody("가".repeat(201)));
+        MvcTestResult nonPositive = mvc.post().uri(PATH + "/0/" + NO_REFUND_CONFIRMATION).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.OWNER))
+            .contentType(MediaType.APPLICATION_JSON).content(NO_REFUND_BODY).exchange();
+
+        assertThat(tooLong).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_148");
+        assertThat(nonPositive).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_166");
+        verify(claimAdminUseCase).confirmNoRefund(new ClaimNoRefundConfirmationCommand(1L, 3L, "가".repeat(200), ManualNoRefundSource.PG_CONSOLE),
+            TestTokens.MEMBER_ID);
+        org.mockito.Mockito.verifyNoMoreInteractions(claimAdminUseCase);
+    }
+
+    @Test
+    @DisplayName("메모 검증은 payment ManualNoRefundEvidence 와 같은 패턴 문자열 · 같은 200자다 — 어긋나면 order 가 받은 메모를 payment 가 요청 거절로 막는다 (#795)")
+    void memoValidationMatchesPaymentEvidence() throws Exception {
+        String payment = Files.readString(PAYMENT_EVIDENCE, StandardCharsets.UTF_8);
+        String literal = ClaimNoRefundConfirmationRequest.MEMO_PATTERN.replace("\\", "\\\\").replace("\"", "\\\"");
+
+        assertThat(payment).contains("MEMO_PATTERN = \"" + literal + "\";")
+            .contains("MEMO_MAX_LENGTH = " + ClaimNoRefundConfirmationRequest.MEMO_MAX_LENGTH + ";");
+        Field reason = ClaimNoRefundConfirmationRequest.class.getDeclaredField("reason");
+        assertThat(reason.getAnnotationsByType(jakarta.validation.constraints.Pattern.class)).extracting(jakarta.validation.constraints.Pattern::regexp)
+            .contains(ClaimNoRefundConfirmationRequest.MEMO_PATTERN);
+        assertThat(reason.getAnnotation(jakarta.validation.constraints.Size.class).max()).isEqualTo(ClaimNoRefundConfirmationRequest.MEMO_MAX_LENGTH);
+    }
+
+    @Test
+    @DisplayName("수동 확정 요청 · 명령의 toString 에는 메모 원문이 없다 — 로그로 새지 않는다 (#795)")
+    void noRefundConfirmationToStringOmitsMemo() {
+        ClaimNoRefundConfirmationRequest request = new ClaimNoRefundConfirmationRequest(3L, NO_REFUND_MEMO, "PG_CONSOLE", true);
+
+        assertThat(request.toString()).doesNotContain("결제사 관리자 화면").contains("expectedVersion=3", "evidenceSource=PG_CONSOLE");
+        assertThat(request.toCommand(1L).toString()).doesNotContain("결제사 관리자 화면").contains("claimId=1", "expectedVersion=3");
     }
 
     // ---- 주문 정리 (#695 PR-3) ----

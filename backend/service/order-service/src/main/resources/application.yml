@@ -306,3 +306,7 @@ order:
   claim:
     order-settlement:
       enabled: false
+    # 대조 불가 결제의 '환불 없음' 수동 확정 (ClaimManualNoRefundProperties, #795). 기본 OFF — 켜는 순서는 payment 근거 DDL(payment-manual-no-refund-evidence.sql)
+    # 적용 확인 → order 배포(꺼짐) → FE 배포 → 이 값. 꺼져 있으면 수동 확정은 503 ORDER_081, 일반 취소 거절의 대조 불가 결제는 409 ORDER_053 그대로다
+    manual-no-refund:
+      enabled: false

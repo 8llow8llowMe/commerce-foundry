@@ -263,7 +263,7 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
 | 이름 | **namespace `commerce-foundry.<env>`**(local · dev · prod). 토픽 `<ns>.<생산 서비스>.<aggregate>-<event>`(예: `commerce-foundry.dev.order.order-expired`), DLT `<토픽>.dlt`, 컨슈머 그룹 `<ns>.<소비 서비스>.<목적>`(예: `commerce-foundry.dev.product.order-stock-release`). 다른 고객사가 같은 클러스터를 쓰면 namespace 만 바꾼다 — 코드에 스토어 이름을 넣지 않는다 | prefix 를 `commerce-foundry` 로 둘지 `cf` 로 줄일지(#304 Q7 — 권장 `commerce-foundry`) |
 | 토픽 생성 | **앱은 만들지 않는다**(브로커 자동 생성 끔 · `spring.kafka.admin.auto-create=false` · `NewTopic` 빈 금지 — #306). 목록의 정본은 `backend/docker/kafka/topics.txt`(`<생산 서비스>.<aggregate>-<event> <보존 ms>`). 생산 서비스는 `create-topics.sh` 가 허용 목록(auth · product · order · payment · delivery · operations · support)으로 검사한다 — 새 서비스가 이벤트를 내면 그 PR 이 목록을 넓힌다(support 는 #471-B). 로컬은 `create-topics.sh` 가 만들고, dev · prod 는 `create-topics.sh dev` · `prod` 가 출력한 목록을 Infra 레포의 선언 스크립트가 `--if-not-exists` 로 만든다. 파티션 local 3 · dev 3 · prod 6, 복제 local 1 · dev · prod 3, DLT 는 같이 만든다 | prod 파티션 6 · 보존 168h 확정, dev · prod 가 한 클러스터를 namespace 로만 나눠 써도 되는지(#304 Q6) |
 | 토픽 추가 절차 | **이벤트를 정의하는 PR(#307 · #308 · #309 …)이 `topics.txt` 에 그 토픽을 더하고**, PR 본문에 `create-topics.sh dev` · `prod` 출력을 붙여 Infra 반영을 요청한다. 앱은 기동 때 토픽이 있는지 보고 없으면 뜨지 않는다(#306) — Infra 반영이 배포보다 먼저다 | — |
-| 결제 → 주문 반영 켜는 순서 (#308) | 거꾸로 켜면 기동이 실패하거나(토픽 · 테이블 부재) 이벤트가 쌓인다. ① 운영 DDL — 각 PR 본문의 테이블(order 의 `order_payment` · `processed_event` · 확정 증거 테이블, payment 의 `outbox` · `processed_event`) ② 토픽 — `payment.payment-approved` · `order.order-paid` · `order.order-payment-rejected`(+ `.dlt`)를 Infra 에 반영 ③ `MESSAGING_ENABLED=true`(order · payment) — **④ · ⑤ 소비 게이트를 켜기 전에 #582(결제 반영 재고 복원 · 거절 회신 스윕)를 배포하고 스윕 `ORDER_PAYMENT_RESTORATION_SWEEP_ENABLED=true` 를 켠다 — 순서는 아래 "결제 반영 복원 작업원장 배포 (#582 A)" 의 켜는 순서 체크리스트.** 스윕 없이 켜면 DLT · 복원 대기 행이 사람 손으로만 풀리고, 결제 전 취소 거절이 product 장애에 묶인다(`order-flow-guide.md` §3-6) ④ order 컨슈머 `ORDER_PAYMENT_APPROVAL_CONSUMER_ENABLED=true` — 기동 때 위 토픽을 확인한다 ⑤ payment 회신 컨슈머 `payment.order-result.consumer.enabled=true`(#308 PR-C3c 구현 · 기본 OFF — 메시징과 이 게이트가 모두 켜져야 리스너와 두 회신 토픽 · DLT 확인이 등록된다) ⑤-1 payment 주문 만료 컨슈머 `PAYMENT_ORDER_EXPIRY_CONSUMER_ENABLED=true`(#892, 기본 OFF · 새 DDL 없음 — 토픽 `order.order-expired` · `.dlt` 가 있어야 기동한다. 꺼져 있으면 결제 기한으로 만료된 주문의 결제가 `READY`(결제 대기)로 남는다, `payment-guide.md` §5-1) ⑥ 운영 결제 게이트 `payment.enabled`(#15 복구 경로까지 갖춘 뒤, `payment-guide.md` §3-4) ⑦ 결제 후 취소 재시도 `order.cancellation.retry.enabled=true`(환경 변수 `ORDER_CANCELLATION_RETRY_ENABLED`, #16 PR-2 — ⑥ 과 같은 배포 또는 그 전에 켠다. 꺼져 있으면 결제 후 고객 취소가 503 `ORDER_035` 로 닫힌다, `order-flow-guide.md` §1-1 · §5) ⑧ **결제 후 취소 종결 실패 수습 경로 확인 — #17 어드민 처리 또는 #477 알림 연결 전에는 운영 결제를 열지 않는다.** 그 전까지 운영자는 어드민 클레임 목록(`GET /api/v1/admin/claims?type=CANCELLATION&status=`)에서 `REFUND_FAILED` · `RESTORATION_FAILED` 를 매일 확인하고, 실패 코드(`failure_code` — 지금 어드민 응답에는 없어 error 로그 `cancellation claim failed` 또는 DB 로 본다)가 `*_UNCONFIRMED` 면 PG 거래 · 재고의 실제 상태를 먼저 확인한다. **#17 A3 의 수동 환불 확정(`POST /api/v1/admin/claims/{claimId}/refund-confirmation`)은 #693 배포로 이 조건이 풀린다** — 확정 전에 payment 에 외부 확인 환불을 먼저 기록하고 기록됐을 때만 order 를 커밋한다(`payment-guide.md` §8). 배포 순서는 **payment 먼저**(#719 외부 확인 환불 상태 DDL → #721 기록 명령, 모든 인스턴스 새 버전 — 아래 "외부 확인 환불 상태 배포 (#693)"), 그 뒤 order(#693 PR-2)다. order 가 먼저 올라가도 확정이 503 `ORDER_063` 로 막힐 뿐(확정하지 않는 닫힌 쪽) 장부가 갈라지지는 않는다. **대조할 수 없는 결제(가상계좌 · USD · 결제키 없음)는 여전히 막힘이다** — payment 가 PG 잔액으로 확인하지 못해(`PG_CHECK_UNSUPPORTED`) 수동 확정은 409 `ORDER_062`, 취소 거절은 409 `ORDER_053` 이라 그 결제의 결제 후 취소가 환불 실패로 멈추면 어드민 출구가 없다. 후속 #879 전에는 그 결제수단 · 통화를 운영에서 열지 않는다. 끌 때는 거꾸로 — 결제 게이트부터 닫는다 | — |
+| 결제 → 주문 반영 켜는 순서 (#308) | 거꾸로 켜면 기동이 실패하거나(토픽 · 테이블 부재) 이벤트가 쌓인다. ① 운영 DDL — 각 PR 본문의 테이블(order 의 `order_payment` · `processed_event` · 확정 증거 테이블, payment 의 `outbox` · `processed_event`) ② 토픽 — `payment.payment-approved` · `order.order-paid` · `order.order-payment-rejected`(+ `.dlt`)를 Infra 에 반영 ③ `MESSAGING_ENABLED=true`(order · payment) — **④ · ⑤ 소비 게이트를 켜기 전에 #582(결제 반영 재고 복원 · 거절 회신 스윕)를 배포하고 스윕 `ORDER_PAYMENT_RESTORATION_SWEEP_ENABLED=true` 를 켠다 — 순서는 아래 "결제 반영 복원 작업원장 배포 (#582 A)" 의 켜는 순서 체크리스트.** 스윕 없이 켜면 DLT · 복원 대기 행이 사람 손으로만 풀리고, 결제 전 취소 거절이 product 장애에 묶인다(`order-flow-guide.md` §3-6) ④ order 컨슈머 `ORDER_PAYMENT_APPROVAL_CONSUMER_ENABLED=true` — 기동 때 위 토픽을 확인한다 ⑤ payment 회신 컨슈머 `payment.order-result.consumer.enabled=true`(#308 PR-C3c 구현 · 기본 OFF — 메시징과 이 게이트가 모두 켜져야 리스너와 두 회신 토픽 · DLT 확인이 등록된다) ⑤-1 payment 주문 만료 컨슈머 `PAYMENT_ORDER_EXPIRY_CONSUMER_ENABLED=true`(#892, 기본 OFF · 새 DDL 없음 — 토픽 `order.order-expired` · `.dlt` 가 있어야 기동한다. 꺼져 있으면 결제 기한으로 만료된 주문의 결제가 `READY`(결제 대기)로 남는다, `payment-guide.md` §5-1) ⑥ 운영 결제 게이트 `payment.enabled`(#15 복구 경로까지 갖춘 뒤, `payment-guide.md` §3-4) ⑦ 결제 후 취소 재시도 `order.cancellation.retry.enabled=true`(환경 변수 `ORDER_CANCELLATION_RETRY_ENABLED`, #16 PR-2 — ⑥ 과 같은 배포 또는 그 전에 켠다. 꺼져 있으면 결제 후 고객 취소가 503 `ORDER_035` 로 닫힌다, `order-flow-guide.md` §1-1 · §5) ⑧ **결제 후 취소 종결 실패 수습 경로 확인 — #17 어드민 처리 또는 #477 알림 연결 전에는 운영 결제를 열지 않는다.** 그 전까지 운영자는 어드민 클레임 목록(`GET /api/v1/admin/claims?type=CANCELLATION&status=`)에서 `REFUND_FAILED` · `RESTORATION_FAILED` 를 매일 확인하고, 실패 코드(`failure_code` — 지금 어드민 응답에는 없어 error 로그 `cancellation claim failed` 또는 DB 로 본다)가 `*_UNCONFIRMED` 면 PG 거래 · 재고의 실제 상태를 먼저 확인한다. **#17 A3 의 수동 환불 확정(`POST /api/v1/admin/claims/{claimId}/refund-confirmation`)은 #693 배포로 이 조건이 풀린다** — 확정 전에 payment 에 외부 확인 환불을 먼저 기록하고 기록됐을 때만 order 를 커밋한다(`payment-guide.md` §8). 배포 순서는 **payment 먼저**(#719 외부 확인 환불 상태 DDL → #721 기록 명령, 모든 인스턴스 새 버전 — 아래 "외부 확인 환불 상태 배포 (#693)"), 그 뒤 order(#693 PR-2)다. order 가 먼저 올라가도 확정이 503 `ORDER_063` 로 막힐 뿐(확정하지 않는 닫힌 쪽) 장부가 갈라지지는 않는다. **대조할 수 없는 결제(가상계좌 · USD · 결제키 없음)는 '환불 없음' 출구만 있다** — payment 가 PG 잔액으로 확인하지 못해(`PG_CHECK_UNSUPPORTED`) 수동 환불 확정은 409 `ORDER_062`, 일반 취소 거절은 409 `ORDER_078`(수동 확정 플래그 켜짐) · `ORDER_053`(꺼짐)이다. 환불이 없었으면 대표가 '환불 없음' 수동 확정(#795, 아래 "'환불 없음' 수동 확정 켜기 (#795 PR-B)")으로 거절해 닫지만, 실제로 환불이 나간 결제를 기록할 '환불함' 출구(#879)는 아직 없다. #879 전에는 그 결제수단 · 통화를 운영에서 열지 않는다. 끌 때는 거꾸로 — 결제 게이트부터 닫는다 | — |
 | 접속 주소 | `KAFKA_BOOTSTRAP_SERVERS`에 Infra 외부 리스너 주소를 Vault로 주입한다 | — |
 | 보안 | 로컬·전환 중 dev는 `PLAINTEXT`를 지원한다. 공유 클러스터 인증은 `SASL_SSL` · `SCRAM-SHA-512` · 서버 CA와 환경별 ACL을 사용한다 | — |
 
@@ -594,7 +594,7 @@ A3 → A2(A1 이후 · A3 이전) 롤백은 안전하다 — A3 는 새 열이 �
 **#693 PR-2 부터** 수동 확정은 payment 에 외부 확인 환불을 먼저 기록하고 기록됐을 때만 order 를 커밋한다 — 요청 본문에 `channel`(필수)이 더해지고 응답에
 `refundConfirmation` 이 실린다(FE 동시 변경 필요, 아래 "FE 계약"). order DDL · 새 Vault 키는 없다. payment(#719 DDL · #721 기록 명령)를 모든 인스턴스에 먼저 배포한 뒤
 order 를 올린다 — 순서가 바뀌면 확정이 503 `ORDER_063` 로 닫힌다. #693 PR-2 → 이전 order 롤백은 DB 로는 안전하지만(새 열 없음) 수동 확정이 다시 payment 를 거치지 않으므로
-롤백 중에는 확정을 쓰지 않는다. 대사 규칙은 `payment-guide.md` §8 "order 의 수동 환불 확정과 결제 장부", 남은 운영 개방 조건(대조 불가 결제 #879)은 게이트 ⑧ 이다.
+롤백 중에는 확정을 쓰지 않는다. 대사 규칙은 `payment-guide.md` §8 "order 의 수동 환불 확정과 결제 장부", 남은 운영 개방 조건(대조 불가 결제의 '환불함' #879, '환불 없음'은 #795)은 게이트 ⑧ 이다.
 - **FE 계약 (#693)** — `refund-confirmation` 본문 `{expectedVersion, reason, channel}`(channel `PG` · `OFF_PG` 필수, 없거나 다르면 400 `ORDER_175`), 새 오류 409 `ORDER_062`(메시지를 그대로
   보인다) · 503 `ORDER_063`(같은 동작 다시), 응답 `refundConfirmation{outcome, channel|null}`(이 응답에만). 다른 결정(종결 · 반품 거절 · 취소 거절) 본문은 그대로다.
 - **운영 알림 (#693)** — payment 기록 뒤 order 확정(tx2)이 지면 클레임을 다시 읽어 세 문장으로 가른다(결제 · 클레임 아이디만).
@@ -725,6 +725,28 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
   ERROR `CANCELLATION_REFUND_AFTER_REJECTION`(오면 안 되는 결과 — 결제 관리 화면과 대조).
 - **FE 계약** — 새 경로 1개(`api-design-guide.md` 클레임 어드민 표), 상세 `recovery.cancellationRejectable`, 새 오류 코드 `ORDER_052` · `053`(409) · `054`(503),
   고객 취소 409 `ORDER_055`(§2-17). 거절된 주문의 고객 상세 · 내역 `cancelable` 은 false 다(PR-3, FE #817).
+
+### '환불 없음' 수동 확정 켜기 (#795 PR-B)
+
+대조 불가 결제(가상계좌 · USD · 결제키 없음)의 `REFUND_FAILED` 취소를 대표가 결제사 관리자 화면 확인으로 거절해 닫는 어드민 동작
+(`POST /api/v1/admin/claims/{claimId}/no-refund-confirmation`, `order-flow-guide.md` "'환불 없음' 수동 확정 (#795)")이다.
+
+- **DDL 없음(order)** — 결정 이력 종류는 일반 취소 거절과 같은 `CANCELLATION_REJECTION` 이라 기존 check 를 그대로 통과한다. 새 Vault 키도 없다.
+  payment 의 근거 테이블 DDL(`service/payment-service/src/test/resources/ddl/payment-manual-no-refund-evidence.sql`, #1071)은 payment 배포 몫이다.
+- **켜는 순서** — 플래그 `order.claim.manual-no-refund.enabled`(기본 `false`, `ClaimManualNoRefundProperties`)로 연다. 순서가 바뀌면 아래 실패가 난다.
+  1. 모든 환경에 payment 근거 DDL 이 적용됐고 payment-service 모든 인스턴스가 #1071 이상인지 확인한다. 근거 테이블이 없으면 payment 가 500 이고 order 는 503
+     `ORDER_080`(쓰기 없음)이며, 수동 봉인은 일반 거절과 서킷 `payment-cancellation-void` 를 같이 쓰므로 연속 3회 실패하면 일반 취소 거절도 60초 막힌다.
+  2. order-service 를 배포한다(꺼짐) — 새 엔드포인트는 503 `ORDER_081` 이고 payment 를 부르지 않는다. 일반 거절의 대조 불가는 지금과 같은 409 `ORDER_053` 이다.
+  3. FE(어드민 '환불 없음' 수동 확정 폼)를 배포한다.
+  4. 플래그를 켠다. 이때부터 일반 거절의 대조 불가가 409 `ORDER_078`(수동 확정 안내)로 바뀐다 — FE 가 먼저 078 을 알아야 하는 이유다.
+- **끄기 · 롤백** — 플래그만 끄면 된다(그 뒤 수동 확정 081, 일반 거절 053). 이미 만든 거절은 `REJECTED` + `CANCELLATION_REJECTION` 행이라 이전 앱도 그대로 읽고,
+  payment 근거 행은 보존된다. 봉인은 되돌릴 수 없으므로 끈 뒤에도 봉인된 결제를 결제사 화면에서 환불하지 않는다.
+- **권한 · 감사** — `SETTLEMENT_MANAGE`(대표만), 감사 `CLAIM_NO_REFUND_CONFIRM`(`security-guide.md` §3-1 · §11-4). 메모 원문은 감사 · 로그에 남지 않는다.
+- **운영 신호** — 응답 503 `ORDER_080`, 봉인 뒤 기록 실패 WARN `cancellation no refund sealed in payment but rejection not recorded`(일반 거절과 같은 문장),
+  같은 `claim:{id}` 에 SUCCESS 없이 남은 `CLAIM_NO_REFUND_CONFIRM` FAILURE. 수습은 처음 확정한 대표가 **같은 메모**로 다시 요청하는 것이다
+  (`manual-no-refund-seal.md` 런북).
+- **FE 계약** — 새 경로 1개, 본문 `{expectedVersion, reason, evidenceSource: "PG_CONSOLE", irreversibleAcknowledged: true}`, 새 오류 409 `ORDER_078` · `079`,
+  503 `ORDER_080` · `081`, 검증 400 `ORDER_178` · `179`(`api-design-guide.md` 클레임 어드민 표).
 
 ### 상담원 답장 (#471 A3)
 
@@ -1106,7 +1128,7 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 - 적용 뒤 #691 스크립트를 다시 돌리지 않는다. 돌려도 자기 점검이 `P0001` 로 막아 6값이 남는다.
 - 외부 확인 환불 행이 한 건이라도 생기면 이전 payment-service 로 롤백하지 않는다. 기록 명령(internal `.../external-refund`)과 order 의 호출은 payment-service 모든 인스턴스가 새 버전이 된 뒤에 켠다.
 - order 의 호출은 따로 켜는 플래그가 없다 — #693 PR-2 order 배포가 곧 켜기다(어드민 수동 환불 확정 한 번에 한 번). 그래서 위 payment 배포가 끝난 뒤에 order 를 올린다.
-  거꾸로 올라가면 확정이 404 · 계약 위반으로 늘 503 `ORDER_063` 라 확정되지 않는다(장부는 갈라지지 않는다). 운영 개방의 남은 조건은 게이트 ⑧(대조 불가 결제, #879)이다.
+  거꾸로 올라가면 확정이 404 · 계약 위반으로 늘 503 `ORDER_063` 라 확정되지 않는다(장부는 갈라지지 않는다). 운영 개방의 남은 조건은 게이트 ⑧(대조 불가 결제의 '환불함' #879)이다.
 
 ### 결제수단 부분 취소 가능 여부 배포 (#684 PR-3b)
 

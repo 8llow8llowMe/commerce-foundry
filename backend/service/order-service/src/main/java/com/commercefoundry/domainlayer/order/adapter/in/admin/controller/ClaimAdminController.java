@@ -4,6 +4,7 @@ import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.item.ClaimAdminItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimDecisionRequest;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimNoRefundConfirmationRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimOrderSettlementRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimRefundConfirmationRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimRetryRequest;
@@ -40,7 +41,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @Tag(name = "[어드민] 클레임", description = "반품 · 결제 후 취소 클레임 목록 · 상세 조회, 반품 승인 · 거절, 다시 시도 · 수동 환불 확정 · 복원 생략 종결 · 결제 후 취소 거절 · "
-    + "주문 정리")
+    + "'환불 없음' 수동 확정 · 주문 정리")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor
@@ -176,7 +177,8 @@ public class ClaimAdminController {
         + "상세의 recovery.cancellationRejectable 이 true 인 접수만 대상이다. "
         + "버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) 409(ORDER_037), 거절할 수 없는 접수(결제사 거절이 아님 · 결과 미확인 · 자동 처리 중 · 주문이 취소 요청이 아님 · "
         + "같은 주문의 다른 취소 진행 중 · 결제 기록 불일치 · 되돌릴 상태를 확인할 수 없음) 409(ORDER_041), 결제사에서 이미 환불됨 409(ORDER_052 — 환불 완료로 확정), "
-        + "결제사에서 환불 없음을 확인하지 못함 409(ORDER_053), 결제사 확인 불가 503(ORDER_054), 없는 접수 404(ORDER_032), "
+        + "결제사에서 환불 없음을 확인하지 못함 409(ORDER_053), 결제사 조회로 확인할 수 없는 결제 409(ORDER_078 — '환불 없음' 수동 확정이 켜져 있을 때만, "
+        + "꺼져 있으면 ORDER_053), 결제사 확인 불가 503(ORDER_054), 없는 접수 404(ORDER_032), "
         + "본문 검증 400(ORDER_169 · 170 · 148 · 151), 양수가 아닌 아이디 400(ORDER_166).")
     @PreAuthorize(AdminAuthority.SETTLEMENT_MANAGE)
     @AdminAudited(action = "CLAIM_CANCELLATION_REJECT")
@@ -187,6 +189,27 @@ public class ClaimAdminController {
         @RequestBody @Valid ClaimDecisionRequest request
     ) {
         return ResponseEntity.ok(Response.success(useCase.rejectCancellation(claimId, request.expectedVersion(), request.reason(), admin.memberId())));
+    }
+
+    @Operation(summary = "결제 후 취소 '환불 없음' 수동 확정", description = "결제사 조회로 환불 여부를 확인할 수 없는 결제(가상계좌 · 해외 통화 등)의 환불 실패 취소를, "
+        + "대표가 결제사 관리자 화면에서 이 취소의 환불이 없었음을 확인한 근거로 거절(끝)하고 주문을 취소 요청 전 상태로 되돌린 뒤 현재 상세를 준다. 결제사를 부르지 않는다. "
+        + "결제 쪽에 '환불 없음'을 먼저 봉인하고(되돌릴 수 없다 — 이 취소의 환불 경로가 닫힌다) 봉인이 확정된 경우에만 거절한다. 환불 · 재고 복원은 하지 않는다. "
+        + "일반 취소 거절이 409(ORDER_078)로 안내한 접수에 쓴다. 대표 관리자만(SETTLEMENT_MANAGE). "
+        + "본문 {expectedVersion, reason, evidenceSource:\"PG_CONSOLE\", irreversibleAcknowledged:true} — reason 은 결제 기록의 확인 근거이자 결정 사유다. "
+        + "결과를 받지 못했거나(503 ORDER_080) 저장이 겹쳐(409 ORDER_037) 다시 보낼 때는 같은 대표가 메모를 한 글자도 바꾸지 않고 보낸다(버전은 상세를 다시 읽은 값). "
+        + "버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) 409(ORDER_037), 거절할 수 없는 접수 409(ORDER_041), 결제사에서 이미 환불됨 409(ORDER_052), "
+        + "'환불 없음'으로 확정하지 못함 409(ORDER_079 — 메시지가 할 일을 안내한다), 결제 쪽 결과 확인 불가 503(ORDER_080), 기능 꺼짐 503(ORDER_081), 없는 접수 404(ORDER_032), "
+        + "본문 검증 400(expectedVersion ORDER_169 · 메모 ORDER_170 · 148 · 151 · evidenceSource ORDER_178 · irreversibleAcknowledged ORDER_179), "
+        + "양수가 아닌 아이디 400(ORDER_166).")
+    @PreAuthorize(AdminAuthority.SETTLEMENT_MANAGE)
+    @AdminAudited(action = "CLAIM_NO_REFUND_CONFIRM")
+    @PostMapping("/{claimId}/no-refund-confirmation")
+    public ResponseEntity<Response<ClaimAdminResponse>> confirmNoRefund(
+        @AuthenticationPrincipal MemberPrincipal admin,
+        @Parameter(description = "클레임 아이디") @PathVariable @Positive(message = OrderValidationMessage.CLAIM_ID_POSITIVE) long claimId,
+        @RequestBody @Valid ClaimNoRefundConfirmationRequest request
+    ) {
+        return ResponseEntity.ok(Response.success(useCase.confirmNoRefund(request.toCommand(claimId), admin.memberId())));
     }
 
     @Operation(summary = "결제 후 취소 · 반품 주문 정리 미리보기", description = "환불은 기록됐는데 주문 상태가 맞지 않아 멈춘 결제 후 취소 · 반품"

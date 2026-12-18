@@ -115,5 +115,12 @@ public final class OrderValidationMessage {
     /** 주문 정리의 화면 정리 방법 (#695 PR-3) — 미리보기의 {@code action.code} 를 그대로 보낸다. 검증 방식은 {@link #CLAIM_ORDER_SETTLEMENT_EXPECTED_ORDER_STATUS} 와 같다. */
     public static final String CLAIM_ORDER_SETTLEMENT_EXPECTED_ACTION = "ORDER_177:정리 방법(expectedAction)은 CANCEL_ORDER, RESUME_ORDER, KEEP_ORDER, "
         + "CLOSE_WITHOUT_RESTOCK, COMPLETE_RETURN, RESUME_DELIVERED 중 하나여야 합니다.";
+    /**
+     * '환불 없음' 수동 확정의 확인 출처 (#795) — 문자열로 받아 검증한다(없음 · 형식 오류 모두 이 코드, enum 역직렬화 폴백 {@code ORDER_100} 으로 새지 않게 —
+     * {@link #CLAIM_REFUND_CHANNEL} 과 같다). 지금은 결제사 관리자 화면 확인({@code PG_CONSOLE}) 하나다.
+     */
+    public static final String CLAIM_NO_REFUND_EVIDENCE_SOURCE = "ORDER_178:확인 출처(evidenceSource)는 PG_CONSOLE 이어야 합니다.";
+    /** '환불 없음' 수동 확정의 비가역 확인 (#795) — 결제 쪽 봉인은 되돌릴 수 없어 화면의 확인 체크를 true 로 보낸다. 없음 · false 모두 이 코드다. */
+    public static final String CLAIM_NO_REFUND_IRREVERSIBLE_ACKNOWLEDGED = "ORDER_179:되돌릴 수 없다는 확인(irreversibleAcknowledged)에 동의해 주세요.";
     public static final String IDEMPOTENCY_KEY_FORMAT ="ORDER_198:Idempotency-Key 는 완전한 UUID 형식이어야 합니다.";
 }

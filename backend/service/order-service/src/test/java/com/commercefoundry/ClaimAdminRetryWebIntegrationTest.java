@@ -26,6 +26,7 @@ import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
+import com.commercefoundry.global.properties.ClaimManualNoRefundProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
@@ -76,6 +77,8 @@ class ClaimAdminRetryWebIntegrationTest {
     @MockitoSpyBean OrderCancellationPipelineProcessor pipeline;
     /** 경합 창을 만드는 데 쓴다. {@code OrderCancellationWebIntegrationTest} 도 같은 spy 를 둬 컨텍스트를 공유한다. */
     @MockitoSpyBean ClaimRepositoryPort claimRepository;
+    /** 쓰지 않지만 {@code ClaimAdminDecisionWebIntegrationTest} 가 '환불 없음' 수동 확정 플래그를 켜고 끄는 spy 와 빈 구성을 같게 둬 컨텍스트를 공유한다(#795). */
+    @MockitoSpyBean ClaimManualNoRefundProperties manualNoRefundProperties;
     @Autowired ClaimCancellationRetrySchedulerUseCase retryScheduler;
 
     @BeforeEach

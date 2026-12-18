@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.order.application.exception.OrderExceptio
 import com.commercefoundry.domainlayer.order.application.port.out.PaymentCancelPort;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult;
 import com.commercefoundry.domainlayer.order.domain.model.Claim;
+import com.commercefoundry.global.properties.ClaimManualNoRefundProperties;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -21,6 +22,8 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>분기는 결과의 {@code outcome} 만 본다 — 사유 코드는 로그 전용이다. {@code NO_REFUND_CONFIRMED} 만 통과하고 나머지는 예외로 거절을 막는다:
  * {@code REFUNDED} 409 {@code ORDER_052}(이미 갈라진 상태라 warn), {@code UNCONFIRMED} 409 {@code ORDER_053}, {@code UNAVAILABLE} · 포트 예외 503 {@code ORDER_054}.
+ * 대조 불가({@code UNVERIFIABLE}, 어댑터가 {@code PG_CHECK_UNSUPPORTED} 를 옮긴 값 — #795 D5)는 '환불 없음' 수동 확정이 켜져 있으면 409 {@code ORDER_078}
+ * (수동 확정 안내), 꺼져 있으면 기존 {@code ORDER_053} 그대로다.
  * payment 가 봉인했는지({@code sealed})는 포트 결과에 없어 "미확인인데 봉인" 같은 구분은 하지 않는다 — 봉인은 확정({@code NO_REFUND_CONFIRMED})에서만 확인된다.
  */
 @Slf4j
@@ -29,12 +32,14 @@ import org.springframework.transaction.annotation.Transactional;
 public class ClaimCancellationVoidProcessor {
 
     private final PaymentCancelPort paymentCancelPort;
+    private final ClaimManualNoRefundProperties manualNoRefundProperties;
 
     /**
      * 무환불 확정을 받는다. 확정이면 그대로 돌아가고, 아니면 거절하지 않도록 예외를 던진다.
      *
      * @param claim 자격 확인(tx1)을 통과한 저장된 취소 클레임
-     * @throws OrderException {@code CANCELLATION_REJECTION_REFUND_FOUND} · {@code CANCELLATION_REJECTION_UNVERIFIED} · {@code CANCELLATION_REJECTION_CHECK_UNAVAILABLE}
+     * @throws OrderException {@code CANCELLATION_REJECTION_REFUND_FOUND} · {@code CANCELLATION_REJECTION_UNVERIFIED} · {@code CANCELLATION_REJECTION_UNVERIFIABLE} ·
+     *     {@code CANCELLATION_REJECTION_CHECK_UNAVAILABLE}
      */
     @Transactional(propagation = Propagation.NEVER)
     public void confirmNoRefund(Claim claim) {
@@ -66,6 +71,13 @@ public class ClaimCancellationVoidProcessor {
                 log.warn("cancellation rejection refused, payment could not confirm no refund. claimId={}, orderId={}, paymentId={}, reason={}",
                     claim.id(), claim.orderId(), paymentId, result.reasonCode());
                 yield OrderErrorCode.CANCELLATION_REJECTION_UNVERIFIED;
+            }
+            case UNVERIFIABLE -> {
+                // 다시 불러도 같은 결과다(결제 수단 · 통화 · 결제키로 정해진다). 수동 확정이 꺼져 있으면 기존 계약(053)을 바꾸지 않는다
+                boolean manualConfirmationOpen = manualNoRefundProperties.enabled();
+                log.warn("cancellation rejection refused, payment cannot verify no refund for this payment. claimId={}, orderId={}, paymentId={}, reason={}, "
+                    + "manualConfirmationOpen={}", claim.id(), claim.orderId(), paymentId, result.reasonCode(), manualConfirmationOpen);
+                yield manualConfirmationOpen ? OrderErrorCode.CANCELLATION_REJECTION_UNVERIFIABLE : OrderErrorCode.CANCELLATION_REJECTION_UNVERIFIED;
             }
             case UNAVAILABLE -> {
                 log.warn("cancellation rejection refused, no-refund check unavailable. claimId={}, orderId={}, paymentId={}, reason={}", claim.id(),

@@ -20,6 +20,7 @@ import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
+import com.commercefoundry.global.properties.ClaimManualNoRefundProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestServiceTokens;
@@ -74,6 +75,8 @@ class OrderCancellationWebIntegrationTest {
     @MockitoSpyBean OrderCancellationPipelineProcessor pipeline;
     /** 이 시험은 쓰지 않는다 — {@code ClaimAdminRetryWebIntegrationTest} 와 빈 구성을 같게 둬 Spring 컨텍스트를 공유한다(CI 메모리, #17). */
     @MockitoSpyBean ClaimRepositoryPort claimRepository;
+    /** 쓰지 않지만 {@code ClaimAdminDecisionWebIntegrationTest} 가 '환불 없음' 수동 확정 플래그를 켜고 끄는 spy 와 빈 구성을 같게 둬 컨텍스트를 공유한다(#795). */
+    @MockitoSpyBean ClaimManualNoRefundProperties manualNoRefundProperties;
 
     @BeforeEach
     void succeedByDefault() {

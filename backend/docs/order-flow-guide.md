@@ -1482,7 +1482,8 @@ B2 가 쓴 행을 B1 이 읽을 수 있어 B2 → B1 롤백 때 매퍼가 깨지
   - **A3 한계** — payment 기록과 order 확정 사이에 다른 대표가 같은 취소를 거절(A4)해 커밋했다면 다시 해도 order 는 041 이라 payment 원장(외부 확인 환불)과 order(`REJECTED`)가
     갈라진 채 남는다 — 대사 경로는 `payment-guide.md` §8 "order 의 수동 환불 확정과 결제 장부"다. 063(시간 초과 등) 뒤 운영자가 다시 누르지 않아 payment 에만 기록이 남은
     건은 주기 대사(#910)를 켜기 전 수동 대사로 찾는다. 가상계좌 · USD · 결제키 없는 결제는 payment 가 대조하지 못해
-    (`PG_CHECK_UNSUPPORTED`) 확정이 늘 `ORDER_062`(대조 불가)이다 — 출구는 후속 #879, 그 전에는 운영 개방 게이트에서 막는다(`deploy-guide.md` 게이트 ⑧). 기존 클레임 결정 칸은 마지막 결정을 표시한다. 감사 로그에는 행위 · 관리자 · 시각이 남고, 주문 상태를 바꾼 확정은 주문 이력에도 사유를 남긴다.
+    (`PG_CHECK_UNSUPPORTED`) 확정이 늘 `ORDER_062`(대조 불가)이다 — '환불 없음' 출구는 #795 수동 확정(§5 "'환불 없음' 수동 확정"), '환불함' 출구는 후속 #879 이고,
+    그 전에는 운영 개방 게이트에서 막는다(`deploy-guide.md` 게이트 ⑧). 기존 클레임 결정 칸은 마지막 결정을 표시한다. 감사 로그에는 행위 · 관리자 · 시각이 남고, 주문 상태를 바꾼 확정은 주문 이력에도 사유를 남긴다.
     #694부터 수동 환불 확정, 복원 생략 종결, 취소 거절, 반품 거절은 클레임 갱신과 같은 트랜잭션에서 `orders.claim_decision`에 한 행을 추가한다.
     반품 승인은 기존 승인 기록을 사용한다. 배포 전 마지막 결정은 종류와 과거의 덮인 결정을 복원할 수 없어 이관하지 않는다.
     정산 대사는 payment 원장의 `claimId`를 `orders.claim_decision.claim_id`와 직접 대조한다. `paymentId`만 있으면
@@ -1696,7 +1697,9 @@ B2c-2 라 그 전까지 호출부는 스케줄러뿐이고 실제로 도는 행�
    클레임만으로 후보가 아니면 주문을 읽지 않고, 주문이 취소 요청이 아니면 클레임 목록 · 결제 기록 · 이력을 읽지 않는다. R5 · R6 · R7 은 읽은 값을 정책에 한 번에 넘긴다.
    **이 단계를 통과한 뒤에만 void 를 부른다** — 결과 미확인 클레임에 void 를 부르면 payment 가 봉인해 다시 시도 경로(같은 claimId 의 결제 취소)가 막힌다.
 2. **void 1회**(`ClaimCancellationVoidProcessor`, `Propagation.NEVER`) — 본문은 클레임에 저장된 결제 · 주문 · 클레임 아이디 · 환불액이다. 분기는 `outcome` 만 보고 사유 코드는
-   로그 전용이다. `NO_REFUND_CONFIRMED` 가 아니면 tx2 를 부르지 않는다. 이 포트를 부르는 main 클래스는 이 Processor 하나다(`OrderServiceArchitectureTest` ArchUnit).
+   로그 전용이다 — **예외는 어댑터가 사유를 `outcome` 으로 옮기는 둘뿐이다**: `PG_UNAVAILABLE` → `UNAVAILABLE`, `PG_CHECK_UNSUPPORTED` → `UNVERIFIABLE`(#795, 결제사 조회로
+   무환불을 확인할 수 없는 결제라 '환불 없음' 수동 확정으로 안내한다). application 은 사유 문자열을 읽지 않는다. `NO_REFUND_CONFIRMED` 가 아니면 tx2 를 부르지 않는다.
+   이 포트를 부르는 main 클래스는 이 Processor 하나다(`OrderServiceArchitectureTest` ArchUnit).
    포트 결과에 `sealed` 가 없어 "미확인인데 봉인" 은 order 가 따로 로그로 가르지 않는다(#693 대상, `payment-guide.md` §8-1 "실패 · 수습").
 3. **tx2 거절 기록**(`ClaimCancellationRejectionProcessor#reject`, 5초) — 클레임을 다시 읽어 버전 · R1 · R2 를 다시 본다(tx1 결과에 기대지 않는다) → **주문 NOWAIT 잠금**
    (`findByIdForUpdate`, 지면 409 `ORDER_037`) → R4~R7 재판정(정본) → `Claim#rejectCancellation(Decision(사유, 관리자, now, 직전 실패 코드))` 저장(낙관락 037) →
@@ -1720,6 +1723,7 @@ B2c-2 라 그 전까지 호출부는 스케줄러뿐이고 실제로 도는 행�
 | R1 · R2 · R4~R7 미달(결과 미확인 · 자동 처리 중 · 주문 상태 · 다른 열린 취소 · 이력 · 결제 기록) | 409 `ORDER_041` — void 를 부르지 않는다 | 그대로 |
 | void `REFUNDED` — order 는 환불 실패, payment 는 환불 확정(이미 갈라진 상태, warn) | 409 `ORDER_052` — 결제 관리 화면에서 확인 뒤 환불 완료로 확정 | 그대로 |
 | void `UNCONFIRMED` | 409 `ORDER_053` — 잠시 뒤 다시, 계속되면 결제 관리 화면 확인 | 그대로 |
+| void `UNVERIFIABLE`(결제사 조회로 확인할 수 없는 결제 — 가상계좌 · USD · 결제키 없음, `PG_CHECK_UNSUPPORTED`) | '환불 없음' 수동 확정이 켜져 있으면 409 `ORDER_078` — 수동 확정 안내(아래), 꺼져 있으면 409 `ORDER_053` | 그대로 |
 | void `UNAVAILABLE` · 호출 예외(서비스 토큰 등) | 503 `ORDER_054` — 잠시 뒤 다시 | 그대로 |
 | 본문 검증 | 400 `ORDER_169` · `170` · `148` · `151`, claimId `ORDER_166` | 그대로 |
 
@@ -1738,14 +1742,16 @@ B2c-2 라 그 전까지 호출부는 스케줄러뿐이고 실제로 도는 행�
 (`OrderCancellationProcessor#applyRefunded`)가 고정 코드 `CANCELLATION_REFUND_AFTER_REJECTION` 으로 error 로그(클레임 · 주문 · 결제 아이디)를 남기고 기록하지 않는다
 (전이 예외 → 파이프라인 503 `ORDER_036`). 운영자는 그 코드로 찾아 결제 관리 화면과 대조한다.
 
-**한계** — 대조할 수 없는 결제(가상계좌 · USD · 결제키 없음)는 void 가 늘 `UNCONFIRMED`(`PG_CHECK_UNSUPPORTED`)라 거절할 수 없고, 수동 환불 확정도 같은 이유로 늘
-409 `ORDER_062`(대조 불가)이다(#693) — 두 출구가 모두 막혀 운영 개방 게이트에서 막고(`deploy-guide.md` 게이트 ⑧), 대표의 수동 "환불 없음" · "환불함" 확정 경로는 후속 #879 다.
+**한계** — 대조할 수 없는 결제(가상계좌 · USD · 결제키 없음)는 void 가 늘 `UNVERIFIABLE`(`PG_CHECK_UNSUPPORTED`)라 일반 거절로 닫을 수 없고, 수동 환불 확정도 같은 이유로 늘
+409 `ORDER_062`(대조 불가)이다(#693). 대표가 결제사 화면에서 확인한 "환불 없음" 출구는 #795 수동 확정(아래), "환불함" 출구는 후속 #879 다 — #879 가 열리기 전에는 운영 개방
+게이트에서 막는다(`deploy-guide.md` 게이트 ⑧).
 같은 클레임에 수동 환불 확정과 거절이 겹치면 대개 payment 에서 먼저 갈린다 — 확정이 먼저 기록되면 void 가 `REFUNDED`(052), 거절이 먼저 봉인되면 PG 밖 환불 기록은 봉인(062)이다.
 다만 봉인된 클레임도 PG 증거(결제사 관리자 화면 환불)로는 기록되므로, 두 요청이 모두 payment 를 지난 뒤 order 의 클레임 · 주문 잠금 · `@Version` 에서 거절이 이기면 payment 에는
 외부 확인 환불, order 는 `REJECTED` 로 갈라진다(확정 쪽은 041 · 037) — 대사 경로는 `payment-guide.md` §8 "order 의 수동 환불 확정과 결제 장부"다. 클레임의 마지막 결정 칸과 누적 결정 이력(`orders.claim_decision`, #694)을 함께 확인한다.
 
 시험 — `ClaimCancellationRejectionProcessorTest`(판정 순서 · 읽기 범위, 이력 불일치 · 다른 열린 취소 · 결제 기록 불일치 041, 잠금 · 낙관락 037, 정책 반환값 전달, 복원 · 결제 취소
-포트 미주입), `ClaimCancellationVoidProcessorTest`(outcome 네 가지 · 포트 예외 매핑, `NEVER`), `OrderServiceArchitectureTest`(무환불 판정 유일 호출), `ClaimAdminFacadeTest`(자격 실패면 void 무호출, 확정이 아니면
+포트 미주입), `ClaimCancellationVoidProcessorTest`(outcome 다섯 가지 · `UNVERIFIABLE` 은 플래그에 따라 078 · 053, 포트 예외 매핑, `NEVER`),
+`OrderServiceArchitectureTest`(무환불 판정 유일 호출), `ClaimAdminFacadeTest`(자격 실패면 void 무호출, 확정이 아니면
 tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `ClaimAdminControllerTest`(ADMIN · OWNER 200, MANAGER · STAFF · 고객 403, 무토큰 401, 본문 400),
 `OrderAdminAuthorizationMappingTest`, `ClaimAdminDecisionWebIntegrationTest`(PAID · PREPARING · MAKING 복귀 · ADMIN 이력, void 052 · 053 · 054 불변, 결과 미확인 041 + void 무호출,
 주문 저장 낙관락 → 클레임 롤백, 재전송 037, 거절 뒤 038 · 041, MANAGER 403), `OrderCancellationWebIntegrationTest`(어드민 거절 뒤 고객 재취소 055 · 사유 비노출 · 상세 · 내역 `cancelable=false`),
@@ -1753,6 +1759,62 @@ tx2 무호출, 감사 성공 · 실패, 복원 · 결제 취소 무호출), `Cla
 `ClaimCancellationPersistenceContract`(H2 · PostgreSQL: 거절된 전체 취소만 잡히고 고객 키 부분 취소 거절 · 열린 취소 · 반품 거절 · 남의 키는 빠짐),
 `OrderCancellationProcessorTest`(055 가 게이트 앞 · 상태 판정 뒤, 늦은 환불 성공 미기록), `ClaimCancellationRejectionContract`(H2 · PostgreSQL: 거절 행 check 제약 통과 ·
 취소 수량 제외 · 재전송 037 · 재거절 041 · 고객 재취소 055), `ClaimCancellationRejectionPostgresTest`(주문 잠금 경합 → 2초 안에 037 → 풀린 뒤 성공).
+
+#### '환불 없음' 수동 확정 (#795)
+
+결제사 조회로 무환불을 확인할 수 없는 결제(일반 거절이 `ORDER_078` · `053`)의 `REFUND_FAILED` 취소를, 대표가 결제사 관리자 화면에서 이 취소의 환불이 없었음을 확인하고
+거절로 닫는다. payment 가 그 확인을 근거로 되돌릴 수 없게 봉인한다(`manual-no-refund-seal.md`). 설계 정본은 #795 설계(권장안 A, 결정 D1~D15)다. DDL 은 없다 —
+결정 이력 종류는 일반 취소 거절과 같은 `CANCELLATION_REJECTION` 이라 기존 check 제약을 그대로 통과한다(D11, 수동과 자동은 payment 근거 행 · 감사 행위로 가른다).
+
+`POST /api/v1/admin/claims/{claimId}/no-refund-confirmation` `{expectedVersion, reason, evidenceSource: "PG_CONSOLE", irreversibleAcknowledged: true}` — 권한
+`SETTLEMENT_MANAGE`(대표만), 감사 `CLAIM_NO_REFUND_CONFIRM`, 응답은 다시 읽은 상세 200 이다. 기능 플래그 `order.claim.manual-no-refund.enabled`(기본 false,
+`ClaimManualNoRefundProperties`)가 꺼져 있으면 503 `ORDER_081` 이고 payment 를 부르지 않는다. 실행자는 JWT 의 관리자 아이디만 쓰고 본문 칸이 없다.
+
+- **메모는 한 칸이다** — `reason` 이 payment 근거 메모이자 클레임 결정 사유 · 주문 이력 사유다. **다듬지 않고(trim · 정규화 없이) 그대로 보낸다** — payment 가 같은
+  클레임의 재호출을 최초 근거(행위자 · 출처 · 메모)와 정확히 대조하기 때문이다. 검증은 payment `ManualNoRefundEvidence` 와 같은 패턴 문자열 · 같은 200자다(일치는
+  `ClaimAdminControllerTest` 가 payment 소스와 대조해 고정한다). 메모 원문은 로그 · 감사에 남기지 않는다(요청 DTO · 명령 `toString` 에서도 뺀다).
+- **순서** — 일반 거절(A4)과 같은 3단계이고 Facade(`ClaimAdminFacade#confirmNoRefund`)는 트랜잭션을 걸지 않는다.
+  1. 플래그 확인(꺼지면 081) → **tx1** `ClaimCancellationRejectionProcessor#prepare`(R1~R7, 재사용).
+  2. **수동 봉인 1회**(`ClaimManualNoRefundProcessor#confirm`, `Propagation.NEVER`) — `PaymentCancelPort#confirmNoRefundManually(결제, 주문, 클레임, 접수 금액, 실행자,
+     PG_CONSOLE, 메모)`. 이 포트를 부르는 main 클래스는 이 Processor 하나이고, 이 Processor 를 쓰는 클래스는 `ClaimAdminFacade` 하나다(`OrderServiceArchitectureTest`).
+     확정은 payment 가 `NO_REFUND_CONFIRMED` · `sealed=true` · 이유 `MANUAL_CONFIRMATION` 으로 답했을 때뿐이다(어댑터 분류, `manual-no-refund-seal.md` "order 연결 계약").
+  3. **tx2** — 일반 거절과 같은 `ClaimCancellationRejectionProcessor#reject`(R1~R7 재판정 · 주문 NOWAIT 잠금 · 결정 이력 · ADMIN 이력). 실패하면 Facade 가 같은 warn
+     ("무환불 봉인됨 · 거절 미기록", 아이디만)을 남기고 예외를 그대로 낸다.
+  4. 감사 한 줄 — SUCCESS 는 tx2 커밋 뒤에만, 플래그 꺼짐을 포함한 업무 실패는 FAILURE(본문 검증 400 은 감사 없음) → 상세 재조회 200.
+
+**실패 표**
+
+| 경우 | 응답 | 남는 상태 · 수습 |
+|------|------|------------------|
+| 플래그 꺼짐 | 503 `ORDER_081` | 변화 없음, payment 미호출 — 플래그를 켠다 |
+| 본문 검증 | 400 `ORDER_169` · `170` · `148` · `151` · `178`(출처) · `179`(되돌릴 수 없음 확인), claimId `ORDER_166` | 변화 없음 |
+| tx1 자격(없음 · 버전 · R1~R7) | 404 `ORDER_032` · 409 `ORDER_037` · `041` | 변화 없음, payment 미호출 — 상세 재조회 |
+| payment `REFUNDED` | 409 `ORDER_052` | 양쪽 그대로 — 결제 관리 화면 확인 뒤 환불 완료로 확정 |
+| payment 미확정 | 409 `ORDER_079` + 묶음별 안내(아래) | order 그대로 |
+| 결과 확인 불가(서킷 · 연결 실패 · 시간 초과 · 5xx · 계약 위반 · 포트 예외) | 503 `ORDER_080` — 결제 쪽에는 기록됐을 수 있으니 메모를 바꾸지 말고 같은 내용으로 다시 | order 그대로 — 같은 대표 · 같은 메모로 재요청 |
+| 봉인 뒤 tx2 실패(주문 잠금 · 낙관락 `ORDER_037`, 상태 변화 `ORDER_041`) | 그 코드 그대로 + Facade warn | payment 는 봉인, order 는 `REFUND_FAILED` — 상세 재조회 뒤 같은 메모로 재요청하면 payment 가 같은 확정을 주어 수렴한다 |
+| 다른 대표 · 다른 메모로 재요청 | 409 `ORDER_079`(`PAYMENT_019`) | 변화 없음 — 처음 확정한 대표가 같은 메모로. 메모를 잃었으면 개발자가 payment 근거 행을 읽기 전용으로 조회해 전달한다(`manual-no-refund-seal.md` 런북) |
+
+- **`ORDER_079` 안내 묶음** — 어댑터가 payment 이유 · 코드를 묶음으로 옮기고(`manual-no-refund-seal.md` 분류 표), Processor 가 묶음별 업무 문구를 `%s` 에 넣는다.
+  사유 코드는 응답에 싣지 않는다.
+  - 환불 진행 중(`REFUND_IN_PROGRESS`) — 잠시 뒤 같은 메모로 다시.
+  - 결제사 조회가 되는 결제(`PG_VERIFIABLE`) — 수동 확정 대신 일반 취소 거절을 쓴다.
+  - 결제 쪽 기록과 요청이 다름(`EVIDENCE_CONFLICT`, `PAYMENT_019`) — 처음 확정한 대표가 같은 메모로 다시 해도 풀리지 않으면 개발자 확인. `PAYMENT_019` 는 근거 충돌 말고도
+    주문 · 금액 불일치 등에서 나므로 문구가 "근거가 다르다"로 단정하지 않는다.
+  - 요청 거절(`REQUEST_REJECTED`, payment 400 검증) · 결제 기록 이상(`PAYMENT_RECORD_ANOMALY`) — 개발자 확인.
+  - payment 가 이미 봉인했다고 답하면(`sealed=true`) "결제 쪽은 이미 '환불 없음'으로 봉인되어 이 취소의 환불 경로가 닫혔다"를 덧붙인다.
+- **수습은 같은 대표 · 같은 메모 재요청 하나다**(D8) — 대표 계정이 바뀌었거나 비활성이면 제품 안에 출구가 없다("최초 근거 우선" 완화는 후속).
+- **송신 전후 외부 환불은 시스템이 막지 못한다**(D7) — 확정 뒤에는 그 결제를 결제사 화면에서 환불하지 않는다. 확정 뒤 발견된 환불은 수동 대사이고 제품 출구는 #879 다.
+- 발견 신호 — 응답 `ORDER_080`, Facade warn, 같은 `claim:{id}` 에 SUCCESS 없이 남은 `CLAIM_NO_REFUND_CONFIRM` FAILURE, 목록에 계속 남는 `REFUND_FAILED`.
+- 켜는 순서는 `deploy-guide.md` "'환불 없음' 수동 확정 켜기"(payment 근거 DDL 확인 → order 배포(꺼짐) → FE → 플래그).
+
+시험 — `ClaimManualNoRefundProcessorTest`(플래그 꺼짐 포트 0회 081, 인자 위치 · 메모 원문, 052 · 079 묶음별 문구(근거 충돌로 단정하지 않음) · 봉인 덧붙임 · 080(결과 없음 · 예외),
+`NEVER`, 로그에 메모 없음), `ClaimAdminFacadeTest`(순서 · 자격 실패면 봉인 무호출 · 미확정이면 tx2 무호출 · tx2 실패 warn · 감사), `ClaimAdminControllerTest`(ADMIN · OWNER 200 ·
+메모 원문 전달, MANAGER · STAFF · 고객 403, 무토큰 401, 본문 178 · 179 · 170 · 151 · 148, 메모 패턴 = payment 소스, `toString`), `OrderAdminAuthorizationMappingTest`,
+`OrderServiceArchitectureTest`(호출자 · 사용자 제한), `PaymentCancelClientAdapterTest`(`PG_CHECK_UNSUPPORTED` → `UNVERIFIABLE`), `ClaimAdminDecisionWebIntegrationTest`(대표 200 ·
+포트 인자 · 결정 행 · ADMIN 이력 · 감사 · 로그에 메모 없음, MANAGER · STAFF 403, 플래그 꺼짐 503, 052 · 079 · 080 불변, tx2 충돌 뒤 같은 메모 재요청 수렴, 일반 거절 078 · 053),
+`ClaimAdminDecisionPostgresTest`(실제 Feign: `PAYMENT_019` → 079, 응답 유실 → 080, 같은 메모 재요청 바이트 동일 → 200, 결정 행 check 통과). tx2 규칙은
+`ClaimCancellationRejectionContract` 가 그대로 고정한다.
 
 ### 결제 후 취소 정리 불가 — 출고 · 진행 차단 (#695 PR-1)
 

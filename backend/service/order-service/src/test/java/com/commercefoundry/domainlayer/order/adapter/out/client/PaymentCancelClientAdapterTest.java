@@ -383,9 +383,12 @@ class PaymentCancelClientAdapterTest {
         "UNCONFIRMED, PG_LEDGER_MISMATCH, true, UNCONFIRMED, PG_LEDGER_MISMATCH",
         "UNCONFIRMED, RETAINED_SHORT, false, UNCONFIRMED, RETAINED_SHORT",
         "UNCONFIRMED, PG_UNAVAILABLE, false, UNAVAILABLE, PG_UNAVAILABLE",
-        "UNCONFIRMED, PG_UNAVAILABLE, true, UNAVAILABLE, PG_UNAVAILABLE"
+        "UNCONFIRMED, PG_UNAVAILABLE, true, UNAVAILABLE, PG_UNAVAILABLE",
+        // #795 — 결제사 조회로 확인할 수 없는 결제는 '환불 없음' 수동 확정 안내(ORDER_078)를 고를 수 있게 따로 옮긴다
+        "UNCONFIRMED, PG_CHECK_UNSUPPORTED, false, UNVERIFIABLE, PG_CHECK_UNSUPPORTED",
+        "UNCONFIRMED, PG_CHECK_UNSUPPORTED, true, UNVERIFIABLE, PG_CHECK_UNSUPPORTED"
     })
-    @DisplayName("void 판정은 outcome 그대로 옮기되, PG 잔액 조회 장애(PG_UNAVAILABLE)만 UNAVAILABLE 이다 — 한 번만 보낸다")
+    @DisplayName("void 판정은 outcome 그대로 옮기되, PG 잔액 조회 장애(PG_UNAVAILABLE)만 UNAVAILABLE, 조회 불가 결제(PG_CHECK_UNSUPPORTED)만 UNVERIFIABLE 이다 — 한 번만 보낸다")
     void voidOutcomes(String outcome, String reason, String sealed, PaymentCancelVoidQueryResult.Outcome expected, String expectedReason) {
         RESPONSE_BODY.set(voidBody(outcome, reason, sealed));
 
@@ -396,17 +399,17 @@ class PaymentCancelClientAdapterTest {
         assertThat(REQUESTS).hasSize(1);
     }
 
-    @ParameterizedTest(name = "{0} · {1}")
-    @CsvSource({"NO_REFUND_CONFIRMED, MANUAL_CONFIRMATION", "UNCONFIRMED, PG_CHECK_UNSUPPORTED"})
+    @ParameterizedTest(name = "{0} · {1} → {2}")
+    @CsvSource({"NO_REFUND_CONFIRMED, MANUAL_CONFIRMATION, NO_REFUND_CONFIRMED", "UNCONFIRMED, PG_CHECK_UNSUPPORTED, UNVERIFIABLE"})
     @DisplayName("공통 판정 봉투 — sealed=true여도 outcome이 무환불 확정일 때만 취소 거절을 허용한다")
-    void sharedNoRefundEnvelopeRequiresConfirmedOutcome(PaymentCancelVoidQueryResult.Outcome outcome, String reason) {
+    void sharedNoRefundEnvelopeRequiresConfirmedOutcome(String outcome, String reason, PaymentCancelVoidQueryResult.Outcome expected) {
         // #1071의 별도 수동 봉인 명령도 이 판정 봉투를 사용한다. HTTP 대역으로 공통 파싱만 검증하며 일반 /void의 MANUAL_CONFIRMATION 반환을 전제하지 않는다.
-        RESPONSE_BODY.set(voidBody(outcome.name(), reason, "true"));
+        RESPONSE_BODY.set(voidBody(outcome, reason, "true"));
 
         PaymentCancelVoidQueryResult result = confirmNoRefund();
 
-        assertThat(result).isEqualTo(new PaymentCancelVoidQueryResult(outcome, reason));
-        assertThat(result.isNoRefundConfirmed()).isEqualTo(outcome == NO_REFUND_CONFIRMED);
+        assertThat(result).isEqualTo(new PaymentCancelVoidQueryResult(expected, reason));
+        assertThat(result.isNoRefundConfirmed()).isEqualTo(expected == NO_REFUND_CONFIRMED);
     }
 
     @ParameterizedTest(name = "{0} {1} → UNCONFIRMED")
