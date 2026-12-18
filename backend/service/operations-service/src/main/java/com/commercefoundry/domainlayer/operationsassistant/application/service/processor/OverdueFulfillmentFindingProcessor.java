@@ -40,10 +40,6 @@ public class OverdueFulfillmentFindingProcessor {
     private final AssistantFindingProperties properties;
     private final Clock clock;
 
-    public boolean enabled() {
-        return properties.overdueFulfillment().enabled();
-    }
-
     /** 지금(원천을 읽기 시작하는 로컬 시각) 시작하는 순회. 창은 {@code [지금 − 기준 − 조회 기간, 지금 − 기준)}. */
     public AssistantFindingSourceWalk startWalk() {
         var settings = properties.overdueFulfillment();

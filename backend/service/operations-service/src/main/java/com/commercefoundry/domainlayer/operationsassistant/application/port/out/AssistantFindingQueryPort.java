@@ -11,7 +11,7 @@ import org.springframework.data.domain.Page;
 public interface AssistantFindingQueryPort {
 
     /**
-     * 그 상태이면서 주어진 종류에 드는 결과 한 페이지, 아이디 내림차순(최신 탐지 행 먼저) 고정. 종류가 비면 DB 를 읽지 않고 빈 페이지다.
+     * 그 상태이면서 주어진 종류에 드는 결과 한 페이지, 아이디 내림차순(행 생성순, 최근 생성 먼저 — 다시 열린 행은 원래 자리) 고정. 종류가 비면 DB 를 읽지 않고 빈 페이지다.
      * 조건 밖 종류의 행(다른 버전이 남긴 모르는 종류 포함)은 읽지 않는다.
      */
     Page<AssistantFinding> findPage(AssistantFinding.Status status, Set<AssistantFindingType> types, int page, int size);

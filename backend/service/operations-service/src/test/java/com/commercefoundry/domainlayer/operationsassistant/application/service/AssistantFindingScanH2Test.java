@@ -30,6 +30,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.out.
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.UnresolvedReturnSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
@@ -396,10 +397,10 @@ class AssistantFindingScanH2Test {
 
     /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. 미처리 반품 탐지는 꺼 둔다. */
     private AssistantFindingScanSchedulerUseCase facade(AssistantFindingProperties.OverdueFulfillment settings) {
-        var properties = new AssistantFindingProperties(null, settings, null);
+        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), settings, null);
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
-            new UnresolvedReturnFindingProcessor(properties, clock), states, evidence, returnSource, recipientProcessor, summaries, pushProcessor,
-            transactionManager);
+            new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource, recipientProcessor,
+            summaries, pushProcessor, transactionManager);
     }
 
     private Map<String, Object> onlyFinding() {
@@ -430,7 +431,7 @@ class AssistantFindingScanH2Test {
     @EnableTransactionManagement(proxyTargetClass = true)
     @EntityScan(basePackageClasses = {AssistantFindingEntity.class, NotificationEntity.class})
     @Import({AssistantFindingRepositoryAdapter.class, AssistantFindingStateProcessor.class, AssistantFindingScanProcessor.class,
-        OverdueFulfillmentFindingProcessor.class, UnresolvedReturnFindingProcessor.class, AssistantFindingScanSchedulerFacade.class,
+        OverdueFulfillmentFindingProcessor.class, UnresolvedReturnFindingProcessor.class, AssistantFindingTypePolicy.class, AssistantFindingScanSchedulerFacade.class,
         FulfillmentEvidenceComparisonProcessor.class, UnresolvedReturnSourceProcessor.class,
         OperatorNotificationRecipientProcessor.class, OperatorSummaryNotificationProcessor.class, OperatorSummaryNotificationPushProcessor.class,
         NotificationBatchInsertAdapter.class, NotificationRepositoryAdapter.class})
@@ -461,10 +462,11 @@ class AssistantFindingScanH2Test {
             return new SampleClock();
         }
 
-        /** 컨텍스트의 Facade 는 미출고만 켠다 — 미처리 반품은 {@code UnresolvedReturnScanH2Test} 가 설정을 바꾼 Facade 로 켠다(꺼짐 확인은 이 빈). */
+        /** 컨텍스트의 Facade 는 (공통 스캔 플래그와 함께) 미출고만 켠다 — 미처리 반품은 {@code UnresolvedReturnScanH2Test} 가 설정을 바꾼 Facade 로 켠다(꺼짐 확인은 이 빈). */
         @Bean
         AssistantFindingProperties assistantFindingProperties() {
-            return new AssistantFindingProperties(null, new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null);
+            return new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
+                new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null);
         }
 
         @Bean
