@@ -7,6 +7,7 @@ const PREPARING = '/api/v1/admin/orders?status=PREPARING&page=0&size=1';
 const HANDOFF = '/api/v1/admin/support/conversations?status=WAITING_AGENT&page=0&size=1';
 const REORDER = '/api/v1/admin/stocks/reorder-suggestions?status=REORDER_NOW&page=0&size=1';
 const LOW_STOCK = '/api/v1/admin/stocks/low?page=0&size=1';
+const FINDINGS = '/api/v1/admin/assistant/findings?status=OPEN&page=0&size=1';
 const calculatedAt = '2026-11-29T10:00:00.123456Z';
 const page = (totalElements: number) => ({
   totalElements,
@@ -25,7 +26,8 @@ describe('loadHomeTasks', () => {
       .mockResolvedValueOnce(page(0))
       .mockResolvedValueOnce(page(21))
       .mockResolvedValueOnce({ calculatedAt, stale: false, suggestions: page(9) })
-      .mockResolvedValueOnce(page(4));
+      .mockResolvedValueOnce(page(4))
+      .mockResolvedValueOnce(page(6));
     const pending = loadHomeTasks('MANAGER', load);
 
     const options = expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) });
@@ -35,6 +37,7 @@ describe('loadHomeTasks', () => {
       [HANDOFF, options],
       [REORDER, options],
       [LOW_STOCK, options],
+      [FINDINGS, options],
     ]);
 
     resolveFirst(page(35));
@@ -53,6 +56,7 @@ describe('loadHomeTasks', () => {
         state: { kind: 'ready', count: 9 },
       },
       { id: 'lowStock', href: '/stocks/low', state: { kind: 'ready', count: 4 } },
+      { id: 'findings', href: '/assistant/findings', state: { kind: 'ready', count: 6 } },
     ]);
     expect(JSON.stringify(results)).not.toContain('목록 내용을 홈에 보내지 않는다');
   });
@@ -61,7 +65,8 @@ describe('loadHomeTasks', () => {
     const load = vi.fn().mockResolvedValue(page(5));
     const results = await loadHomeTasks('STAFF', load);
 
-    expect(load.mock.calls.map(([path]) => path)).toEqual([PAID, PREPARING, HANDOFF]);
+    // 탐지 결과는 출고 · 주문 조회만으로도 부른다(any-of)
+    expect(load.mock.calls.map(([path]) => path)).toEqual([PAID, PREPARING, HANDOFF, FINDINGS]);
     expect(results[3]).toMatchObject({ id: 'reorder', href: null, state: { kind: 'forbidden' } });
     expect(results[4]).toMatchObject({ id: 'lowStock', href: null, state: { kind: 'forbidden' } });
   });
@@ -107,15 +112,47 @@ describe('loadHomeTasks', () => {
       .mockRejectedValueOnce(new ApiError('forbidden', 403, null, null))
       .mockRejectedValueOnce(new Error('read failed'))
       .mockResolvedValueOnce({ calculatedAt, stale: false, suggestions: page(0) })
-      .mockResolvedValueOnce({ contents: [] });
+      .mockResolvedValueOnce({ contents: [] })
+      .mockRejectedValueOnce(new ApiError('forbidden', 403, null, null));
 
     const results = await loadHomeTasks(null, load);
-    expect(load).toHaveBeenCalledTimes(5);
+    expect(load).toHaveBeenCalledTimes(6);
     expect(results[0]).toMatchObject({ href: null, state: { kind: 'unauthorized' } });
     expect(results[1]).toMatchObject({ href: null, state: { kind: 'forbidden' } });
     expect(results[2]).toMatchObject({ state: { kind: 'error' } });
     expect(results[3]).toMatchObject({ state: { kind: 'ready', count: 0 } });
     expect(results[4]).toMatchObject({ state: { kind: 'error' } });
+    expect(results[5]).toMatchObject({ id: 'findings', href: null, state: { kind: 'forbidden' } });
+  });
+
+  it.each(['ADMIN', 'OWNER', 'MANAGER', 'STAFF'] as const)(
+    '열린 탐지 결과 수는 any-of 권한이 맞는 %s 에게 상태 OPEN 의 전체 건수로 읽고 목록으로 잇는다',
+    async (role) => {
+      const load = vi.fn(async (path: string) =>
+        path === REORDER ? { calculatedAt, stale: false, suggestions: page(2) } : page(3),
+      );
+      const results = await loadHomeTasks(role, load);
+
+      expect(load).toHaveBeenCalledWith(FINDINGS, expect.anything());
+      expect(results[5]).toEqual({
+        id: 'findings',
+        title: '확인할 탐지 결과',
+        description: expect.stringContaining('AI 운영 비서'),
+        unit: '건',
+        href: '/assistant/findings',
+        state: { kind: 'ready', count: 3 },
+      });
+    },
+  );
+
+  it('탐지 결과 조회 실패는 다른 카드와 따로 표시한다', async () => {
+    const load = vi.fn(async (path: string) => {
+      if (path === FINDINGS) throw new ApiError('unavailable', 503, 'ASSISTANT_FINDING_501', null);
+      return path === REORDER ? { calculatedAt, stale: false, suggestions: page(2) } : page(1);
+    });
+    const results = await loadHomeTasks('OWNER', load);
+    expect(results[5]).toMatchObject({ href: '/assistant/findings', state: { kind: 'error' } });
+    expect(results[0]?.state).toEqual({ kind: 'ready', count: 1 });
   });
 
   it.each([

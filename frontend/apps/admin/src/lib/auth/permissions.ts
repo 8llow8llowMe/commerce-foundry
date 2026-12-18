@@ -108,10 +108,16 @@ export function canManageCatalog(role: OperatorRole | null): boolean | null {
 }
 
 /**
+ * 화면에 필요한 조회 권한 — 권한 하나, 또는 그중 하나만 있으면 되는 목록(any-of).
+ * 목록은 BE 가 `<권한> or <권한>` 으로 막는 API 를 처음 부르는 화면에만 쓴다(운영 비서 탐지 결과).
+ */
+export type RoutePermission = AdminReadPermission | readonly AdminReadPermission[];
+
+/**
  * 화면 경로(앞부분) → 그 화면이 처음 부르는 조회 API 의 권한. 여기 없는 경로(홈 · 내 계정 · 연습)는 운영자 전체에게 열려 있다.
  * 결제 확인(`/payments`)은 정산 업무라 `SETTLEMENT_READ`, 관리자 계정(`/admins`)은 직원 관리라 `STAFF_READ` 다.
  */
-const ROUTE_PERMISSIONS: readonly (readonly [prefix: string, permission: AdminReadPermission])[] = [
+const ROUTE_PERMISSIONS: readonly (readonly [prefix: string, permission: RoutePermission])[] = [
   ['/products', 'CATALOG_READ'],
   ['/categories', 'CATALOG_READ'],
   ['/size-charts', 'CATALOG_READ'],
@@ -135,6 +141,9 @@ const ROUTE_PERMISSIONS: readonly (readonly [prefix: string, permission: AdminRe
   // 비용 권한 하나로 가른다. 서버가 403 이면 `AccessNotice` 가 안내한다.
   ['/reports/contribution-margins', 'COST_READ'],
   ['/assistant/questions', 'REPORT_READ'],
+  // 탐지 결과 목록(#224) — BE `AssistantFindingAdminController.READ_AUTHORITY` 가 종류별 조회 권한을 or 로 묶는다
+  // (출고 지연 FULFILLMENT_READ · 미처리 반품 · 반복 취소 ORDER_READ · 결제 결과 미확정 SETTLEMENT_READ). 볼 종류는 서버가 다시 거른다.
+  ['/assistant/findings', ['FULFILLMENT_READ', 'ORDER_READ', 'SETTLEMENT_READ']],
   ['/admins', 'STAFF_READ'],
   ['/audit-logs', 'SECURITY_READ'],
 ];
@@ -150,10 +159,22 @@ const ROUTE_ROLES: readonly (readonly [prefix: string, roles: readonly OperatorR
 const underPrefix = (pathname: string, prefix: string) =>
   pathname === prefix || pathname.startsWith(`${prefix}/`);
 
-/** 경로에 필요한 조회 권한. 경로가 같거나 그 아래면 맞는다(`/products/new` → `/products`). 없으면 null */
-export function requiredPermissionOf(pathname: string): AdminReadPermission | null {
+/**
+ * 경로에 필요한 조회 권한. 경로가 같거나 그 아래면 맞는다(`/products/new` → `/products`). 없으면 null.
+ * 목록이면 그중 하나만 있으면 된다(any-of).
+ */
+export function requiredPermissionOf(pathname: string): RoutePermission | null {
   const match = ROUTE_PERMISSIONS.find(([prefix]) => underPrefix(pathname, prefix));
   return match ? match[1] : null;
+}
+
+function hasAnyPermission(
+  permissions: readonly AdminReadPermission[],
+  required: RoutePermission,
+): boolean {
+  return typeof required === 'string'
+    ? permissions.includes(required)
+    : required.some((permission) => permissions.includes(permission));
 }
 
 /**
@@ -167,7 +188,7 @@ export function canAccessPath(
 ): boolean {
   if (permissions === null) return true;
   const required = requiredPermissionOf(pathname);
-  if (required !== null && !permissions.includes(required)) return false;
+  if (required !== null && !hasAnyPermission(permissions, required)) return false;
   const roles = ROUTE_ROLES.find(([prefix]) => underPrefix(pathname, prefix))?.[1];
   return role === null || roles === undefined || roles.includes(role);
 }

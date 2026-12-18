@@ -3,6 +3,7 @@
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { questionAnswerOf, type QuestionResult } from '@/lib/assistant/question-result';
 import { JOB_POLL_INTERVAL_MS } from '@/lib/job/detail';
 import { AssistantQuestionResult } from './AssistantQuestionResult';
 
@@ -128,9 +129,110 @@ describe('운영 비서 질문 결과', () => {
     expect(node.textContent).not.toContain('응답의 설명 원문');
   });
 
+  it('확정된 근거에서 서버 기간 합계로 답 문장을 만들고 근거(생성 시각 · 일별 표) 앞에 둔다', async () => {
+    fetchMock.mockResolvedValueOnce(ok(result(availableZero())));
+    await render();
+
+    const answer = [...node.querySelectorAll('section p')].find((p) =>
+      p.textContent?.includes('순매출은'),
+    );
+    expect(answer?.textContent).toContain('일간 2026-11-21 ~ 2026-11-21 USD 순매출은 $0.00입니다.');
+    expect(answer?.textContent).not.toContain('근거가 확인된 날짜만 합친 값');
+    const evidenceTime = node.querySelector('section time');
+    const table = node.querySelector('section table');
+    expect(evidenceTime && answer?.compareDocumentPosition(evidenceTime)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(table && answer?.compareDocumentPosition(table)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it('답 문장의 금액은 일별 값을 더하지 않고 서버 기간 합계를 그대로 쓴다', async () => {
+    const week = ['16', '17', '18', '19', '20', '21', '22'].map((day) => ({
+      date: `2026-11-${day}`,
+      netSales: dollars(100),
+    }));
+    fetchMock.mockResolvedValueOnce(
+      ok(
+        result(
+          source({ ...evidence('AVAILABLE'), dailyNetSales: week, periodNetSales: dollars(999) }),
+        ),
+      ),
+    );
+    await render();
+
+    expect(node.textContent).toContain('주간 2026-11-16 ~ 2026-11-22 USD 순매출은 $9.99입니다.');
+    expect(node.textContent).not.toContain('$7.00');
+  });
+
+  it('답 문장은 끝난 질문의 확정 · 부분 근거에 서버 합계가 있을 때만 만든다', () => {
+    const base = {
+      status: { code: 'SUCCEEDED' },
+      retryScheduledAt: null,
+      source: {
+        status: { code: 'SUCCEEDED' },
+        retryScheduledAt: null,
+        periodType: { code: 'MONTHLY' },
+        startDate: '2026-10-01',
+        endDate: '2026-10-31',
+        zone: 'Asia/Seoul',
+        currency: 'KRW',
+        evidence: {
+          status: { code: 'AVAILABLE' },
+          generatedAt: INSTANT,
+          dailyNetSales: [],
+          periodNetSales: { amount: 1_250_000, currency: 'KRW' },
+        },
+      },
+    } satisfies QuestionResult;
+    const partial = {
+      ...base,
+      source: {
+        ...base.source,
+        evidence: { ...base.source.evidence, status: { code: 'PARTIAL' } },
+      },
+    } satisfies QuestionResult;
+
+    expect(questionAnswerOf(base)).toBe(
+      '월간 2026-10-01 ~ 2026-10-31 KRW 순매출은 1,250,000원입니다.',
+    );
+    expect(questionAnswerOf(partial)).toBe(
+      '월간 2026-10-01 ~ 2026-10-31 KRW 순매출은 1,250,000원입니다. 근거가 확인된 날짜만 합친 값입니다.',
+    );
+    expect(
+      questionAnswerOf({
+        ...partial,
+        source: {
+          ...partial.source,
+          evidence: { ...partial.source.evidence, periodNetSales: null },
+        },
+      }),
+    ).toBeNull();
+    expect(
+      questionAnswerOf({
+        ...base,
+        source: {
+          ...base.source,
+          evidence: {
+            status: { code: 'UNVERIFIED' },
+            generatedAt: null,
+            dailyNetSales: [],
+            periodNetSales: null,
+          },
+        },
+      }),
+    ).toBeNull();
+    expect(questionAnswerOf({ ...base, status: { code: 'RUNNING' } })).toBeNull();
+    expect(questionAnswerOf({ ...base, source: null })).toBeNull();
+    expect(questionAnswerOf({ ...base, source: { ...base.source, evidence: null } })).toBeNull();
+    expect(questionAnswerOf(null)).toBeNull();
+  });
+
   it('부분 근거에서 확인된 날짜, 실제 0 및 센트를 유지하고 기간 합계를 확인 불가로 표시한다', async () => {
     fetchMock.mockResolvedValueOnce(ok(result(source(evidence()))));
     await render();
+
+    // 부분 근거는 서버 합계가 없어 답 문장을 만들지 않는다
+    expect(node.textContent).not.toContain('순매출은');
 
     expect(node.textContent).toContain('2026-11-16 ~ 2026-11-22 (Asia/Seoul)');
     expect(node.textContent).toContain('기간 순매출확인 불가');
@@ -166,6 +268,7 @@ describe('운영 비서 질문 결과', () => {
 
     expect(node.textContent).toContain(expected);
     expect(node.textContent).not.toContain('기간 순매출');
+    expect(node.textContent).not.toContain('순매출은');
     expect(node.querySelector('table')).toBeNull();
   });
 

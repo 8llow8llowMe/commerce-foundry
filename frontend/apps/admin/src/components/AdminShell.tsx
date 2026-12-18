@@ -79,6 +79,11 @@ const NAV: NavGroup[] = [
     ],
   },
   {
+    title: 'AI 운영 비서',
+    // 출고 · 주문 · 정산 조회 중 하나만 있어도 보인다(`ROUTE_PERMISSIONS` any-of)
+    items: [{ label: '탐지 결과', href: '/assistant/findings' }],
+  },
+  {
     title: '운영',
     items: [
       { label: '백그라운드 작업', href: '/jobs' },
