@@ -442,7 +442,8 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
 - **해소 의미 · 완전성** — 끝까지 읽은(마지막 쪽 `truncated=false`) 스캔만 해소를 판정한다. 그때 이번에 보이지 않은 OPEN 은 "기준 아래로 내려감"으로 `RESOLVED` 다
   (접수가 창 밖으로 빠졌거나 원천에서 사라짐) — 회원이 무엇을 고쳤다는 뜻이 아니다. 저장된 `occurred_at`(마지막 관측 때의 마지막 접수 시각)이 창 시작보다 이르면 `RESOLVED` 가 아니라 `EXPIRED` 다.
   10쪽에서 멈추면(`MAX_PAGES`) 회원 아이디 순서라 "어느 시각까지 읽었다"가 성립하지 않으므로 해소를 하나도 판정하지 않는다 — 관측은 `coveredUntil = 창 시작` 인 미완 관측이다
-  (`AssistantFindingObservation.incomplete`, 기존 API). 다만 창 시작보다 이른 OPEN 의 `EXPIRED` 는 미완 스캔에서도 기존 규칙대로 일어난다.
+  (`AssistantFindingObservation.incomplete`, 기존 API). 다만 창 시작보다 이른 OPEN 의 `EXPIRED` 는 미완 스캔에서도 기존 규칙대로 일어난다 —
+  커서 밖이라 `occurred_at` 이 갱신되지 않은 회원은 여전히 기준 이상이어도 `EXPIRED` 로 닫힐 수 있고(실제 이탈이 아닐 수 있음), 다음 완전 스캔에서 새 회차로 다시 열려 한 번 더 알린다.
 - **순회 한계 · 비용** — 쪽 상한 10(최대 500명)은 저장 트랜잭션 계산(쪽 크기 × 쪽 수 ≤ 1,000)과 P1-3 · P2 와 같은 쪽 수 상한이고, 기본 기준(30일에 주문 3건 이상)이면 보통 첫 쪽에서 끝난다.
   500명을 넘으면 매 스캔 `MAX_PAGES` 로 해소가 멈추고 회원 아이디가 큰 회원은 탐지되지 않는다 — 신호는 `assistant_finding_scan_incomplete type=REPEATED_CANCELLATION reason=MAX_PAGES` 와
   스캔 행 `incomplete_reason=MAX_PAGES` 이고, 그때는 `min-orders` 를 올리거나 `window` 를 줄인다.
