@@ -198,8 +198,6 @@ public class ConversationMessageProcessor {
                                Long authorGuestSessionId, Predicate<Conversation> writable, ConversationErrorCode unavailable) {
         contentPolicy.validateKey(key);
         String content = contentPolicy.canonicalize(raw);
-        // 민감 정보 판정은 마스킹 전 원문으로 한다(#471) — 결과(참 · 거짓)만 넘기고 원문은 저장 · 로그하지 않는다
-        boolean sensitive = authorType == MessageAuthorType.CUSTOMER && InquiryClassifier.containsSensitiveData(raw);
         var existing = messages.findByConversationIdAndClientMessageId(conversation.id(), key);
         if (existing.isPresent()) {
             Message found = existing.get();
@@ -208,11 +206,14 @@ public class ConversationMessageProcessor {
                 || !Objects.equals(found.authorGuestSessionId(), authorGuestSessionId)) {
                 throw new ConversationException(ConversationErrorCode.MESSAGE_CONFLICT);
             }
-            return new MessageAppendInfo(MessageInfo.from(found), false, conversation.version(), sensitive);
+            // 재생 판정은 마스킹된 본문을 비교하므로 원문이 처음과 다를 수 있다. 재생은 이관 · 자동 답변을 다시 열지 않으므로 원문 판정을 싣지 않는다(#471)
+            return new MessageAppendInfo(MessageInfo.from(found), false, conversation.version(), false);
         }
         if (!writable.test(conversation)) {
             throw new ConversationException(unavailable);
         }
+        // 민감 정보 판정은 새로 저장하는 고객 메시지의 마스킹 전 원문으로 한다(#471) — 결과(참 · 거짓)만 넘기고 원문은 저장 · 로그하지 않는다
+        boolean sensitive = authorType == MessageAuthorType.CUSTOMER && InquiryClassifier.containsSensitiveData(raw);
         Conversation advanced = advanceSequence(conversation);
         Message message = new Message(ids.generateId(), conversation.id(), advanced.lastSeq(), authorType, authorMemberId, authorGuestSessionId,
             MessageStatus.COMPLETED, key, content);
