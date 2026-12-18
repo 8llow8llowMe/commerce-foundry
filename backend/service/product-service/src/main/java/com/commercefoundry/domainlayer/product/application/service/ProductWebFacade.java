@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.category.domain.model.Category;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.response.ProductDetailResponse;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.response.ProductListItemResponse;
 import com.commercefoundry.domainlayer.product.adapter.in.web.presenter.ProductWebPresenter;
+import com.commercefoundry.domainlayer.product.application.info.ProductListItemInfo;
 import com.commercefoundry.domainlayer.product.application.model.ProductSearchCriteria;
 import com.commercefoundry.domainlayer.product.application.model.ProductSortType;
 import com.commercefoundry.domainlayer.product.application.port.in.ProductWebUseCase;
@@ -18,6 +19,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.data.domain.Slice;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -43,10 +45,23 @@ public class ProductWebFacade implements ProductWebUseCase {
      */
     @Override
     public SliceResponse<ProductListItemResponse> searchProducts(String keyword, Long categoryId, ProductSortType sortType, int page, int size) {
+        return searchProducts(keyword, categoryId, sortType, page, size, null);
+    }
+
+    /**
+     * 통화 판정이 카테고리 · 상품 조회보다 먼저다 — 고를 수 없는 통화는 400 {@code PRODUCT_009} 이고 아무것도 읽지 않는다(#20 C2).
+     * 미지정(null)은 기존 Processor 메서드 · 질의 그대로다. 격리 수준은 기본(read-only)을 유지한다 — 목록 4 질의 사이 경합은 상세와 달리 snapshot 으로 묶지 않는다.
+     */
+    @Override
+    public SliceResponse<ProductListItemResponse> searchProducts(String keyword, Long categoryId, ProductSortType sortType, int page, int size, String currency) {
+        CurrencyCode requestedCurrency = storeCurrencyProcessor.select(currency).orElse(null);
         Locale locale = LocaleContextHolder.getLocale();
         Set<Long> categoryIds = categoryId == null ? null : categoryProcessor.subtreeIdsOf(categoryId);
         ProductSearchCriteria criteria = new ProductSearchCriteria(keyword, categoryIds, sortType, page, size);
-        return productWebPresenter.toListResponse(productListProcessor.search(criteria, locale), locale);
+        Slice<ProductListItemInfo> items = requestedCurrency == null
+            ? productListProcessor.search(criteria, locale)
+            : productListProcessor.search(criteria, locale, requestedCurrency);
+        return productWebPresenter.toListResponse(items, locale);
     }
 
     /**

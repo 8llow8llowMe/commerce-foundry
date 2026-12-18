@@ -3,10 +3,13 @@ package com.commercefoundry.domainlayer.product.adapter.out.persistence.reposito
 import static com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QSkuEntity.skuEntity;
 import static com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QStockEntity.stockEntity;
 
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QProductEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QSkuEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QSkuPriceEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.QStockEntity;
 import com.commercefoundry.domainlayer.product.application.port.out.query.SkuAggregateQueryResult;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.querydsl.core.Tuple;
 import com.querydsl.core.types.dsl.BooleanExpression;
 import com.querydsl.core.types.dsl.CaseBuilder;
@@ -77,6 +80,67 @@ public class SkuCustomRepositoryImpl implements SkuCustomRepository {
                 row.get(5, Number.class).longValue()
             ))
             .toList();
+    }
+
+    /**
+     * 명시 통화(#20 C2)의 상품별 SKU 집계 — {@link #aggregateByProductIds} 와 같은 한 번의 group by 에 상품 · 그 통화 SKU 가격행을 붙인다.
+     *
+     * <pre>
+     * from sku s join product p on p.id = s.product_id
+     * left join sku_price sp on sp.sku_id = s.id and sp.additional_price_currency = :C
+     * left join stock st on st.sku_id = s.id
+     * where s.product_id in (:ids) group by s.product_id
+     * </pre>
+     *
+     * <ul>
+     *   <li>그 통화로 파는 SKU = 상품 기준통화가 C 이거나 C SKU 가격행이 있다. 판매중 · 구매 가능 플래그와 추가금 최소 · 최대는 그 SKU 만 센다</li>
+     *   <li>추가금 = 기준통화가 C 면 legacy 컬럼, 아니면 C SKU 가격행 — 통화는 목록 행의 그 통화 기본 판매가와 같다</li>
+     *   <li>은퇴 옵션 SKU 는 거르지 않는다 — 은퇴 SKU 는 판매 종료라 판매중 집계에 들지 않는다. 노출 판정(은퇴 제외)은 상품 행 질의가 한다</li>
+     * </ul>
+     *
+     * <p>product 는 PK, sku_price 는 {@code uk_sku_price_sku_id_additional_price_currency}, stock 은 PK 라 SKU 행마다 많아야 한 행씩 붙는다 — 조인이 SKU 행을 늘리지 않는다.
+     * 통화는 컬럼과 비교하는 바인드 파라미터라 PostgreSQL 이 타입을 정한다. 1 · 0 은 기존 집계처럼 리터럴이다.
+     */
+    @Override
+    public List<SkuAggregateQueryResult> aggregateByProductIdsSoldIn(Collection<Long> productIds, CurrencyCode currency) {
+        if (productIds.isEmpty()) {
+            return List.of();
+        }
+
+        QProductEntity product = new QProductEntity("aggregateProduct");
+        QSkuPriceEntity skuPrice = new QSkuPriceEntity("aggregateSkuPrice");
+        BooleanExpression baseCurrency = product.salePriceCurrency.eq(currency);
+        BooleanExpression soldOnSale = baseCurrency.or(skuPrice.id.isNotNull()).and(onSale(skuEntity));
+        NumberExpression<Long> additionalAmount = new CaseBuilder()
+            .when(baseCurrency).then(skuEntity.additionalPriceAmount)
+            .otherwise(skuPrice.additionalPriceAmount);
+        NumberExpression<Long> soldOnSaleAdditionalAmount = new CaseBuilder()
+            .when(soldOnSale).then(additionalAmount)
+            .otherwise(Expressions.nullExpression(Long.class));
+
+        List<Tuple> rows = queryFactory
+            .select(skuEntity.productId, flagMax(soldOnSale), flagMax(soldOnSale.and(inStock(stockEntity))),
+                soldOnSaleAdditionalAmount.min(), soldOnSaleAdditionalAmount.max(), skuEntity.id.count())
+            .from(skuEntity)
+            .innerJoin(product).on(product.id.eq(skuEntity.productId))
+            .leftJoin(skuPrice).on(skuPrice.skuId.eq(skuEntity.id), skuPrice.additionalPriceCurrency.eq(currency))
+            .leftJoin(stockEntity).on(stockEntity.skuId.eq(skuEntity.id))
+            .where(skuEntity.productId.in(productIds))
+            .groupBy(skuEntity.productId)
+            .fetch();
+
+        return rows.stream().map(SkuCustomRepositoryImpl::toAggregate).toList();
+    }
+
+    private static SkuAggregateQueryResult toAggregate(Tuple row) {
+        return new SkuAggregateQueryResult(
+            row.get(skuEntity.productId),
+            isOne(row.get(1, Number.class)),
+            isOne(row.get(2, Number.class)),
+            toLong(row.get(3, Number.class)),
+            toLong(row.get(4, Number.class)),
+            row.get(5, Number.class).longValue()
+        );
     }
 
     /**

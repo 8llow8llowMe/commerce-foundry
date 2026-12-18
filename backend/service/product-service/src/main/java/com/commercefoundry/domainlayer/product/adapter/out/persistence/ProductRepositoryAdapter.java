@@ -62,6 +62,23 @@ public class ProductRepositoryAdapter implements ProductRepositoryPort {
     }
 
     @Override
+    public Slice<ProductListQueryResult> searchVisibleSoldIn(ProductSearchCriteria criteria, CurrencyCode currency) {
+        Set<Long> categoryIds = criteria.categoryIds();
+        if (categoryIds != null && categoryIds.isEmpty()) {
+            return new SliceImpl<>(List.of(), PageRequest.of(criteria.page(), criteria.size()), false);
+        }
+        return productRepository.searchVisibleSoldIn(criteria, currency);
+    }
+
+    @Override
+    public List<ProductListQueryResult> findVisibleListRowsByIdsSoldIn(Collection<Long> productIds, CurrencyCode currency) {
+        if (productIds.isEmpty()) {
+            return List.of();
+        }
+        return productRepository.findVisibleListRowsByIdsSoldIn(productIds, currency);
+    }
+
+    @Override
     public Optional<Product> findVisibleById(long productId) {
         return productRepository.findVisibleById(productId).map(productMapper::toDomain);
     }

@@ -16,6 +16,7 @@ import com.commercefoundry.domainlayer.category.application.service.processor.Ca
 import com.commercefoundry.domainlayer.product.adapter.in.internal.dto.item.SkuInternalItem;
 import com.commercefoundry.domainlayer.product.adapter.in.internal.presenter.SkuInternalPresenter;
 import com.commercefoundry.domainlayer.product.adapter.in.web.dto.item.ProductSkuItem;
+import com.commercefoundry.domainlayer.product.adapter.in.web.dto.response.ProductListItemResponse;
 import com.commercefoundry.domainlayer.product.adapter.in.web.presenter.ProductWebPresenter;
 import com.commercefoundry.domainlayer.product.adapter.out.observation.PriceSourceMetricsAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.PriceSourceSnapshotRepositoryAdapter;
@@ -56,6 +57,7 @@ import com.commercefoundry.global.properties.StoreProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.config.SnowflakeConfigurer;
 import com.commercefoundry.persistence.config.SnowflakePropertiesConfig;
+import com.commercefoundry.persistence.dto.SliceResponse;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -163,6 +165,8 @@ class PriceSourceSnapshotIntegrationTest {
         SqlProbe.BEFORE_EXECUTION.remove();
         // 재고 행은 명시 통화 시험(#20 C1)만 넣는다 — 기본 키가 sku_id 라 storedRows 대조 표(TABLES)에는 넣지 않는다
         jdbc.update("delete from product.stock");
+        // 진열 카테고리는 명시 통화 목록 정렬 시험(#20 C2)만 넣는다
+        jdbc.update("delete from product.product_category");
         TABLES.forEach(table -> jdbc.update("delete from product." + table));
     }
 
@@ -509,6 +513,357 @@ class PriceSourceSnapshotIntegrationTest {
 
         var internal = inPriceBookOrLegacy(mode, () -> skuInternalUseCase.getSkus(List.of(40L)));
         assertThat(internal.skus()).extracting(SkuInternalItem::skuId, SkuInternalItem::salePrice).containsExactly(tuple("40", new MoneyItem(1_237, "USD")));
+    }
+
+    /**
+     * #20 C2a 대조 행렬 — 사례마다 "USD(또는 KRW) 명시 목록에 있다 ⇔ 같은 통화 상세가 404 가 아니다" 를 실제 상세 Facade 로 단언한다.
+     * 목록은 SQL 한 문장, 상세는 PriceBook 이라 두 구현이 갈라지면 여기서 깨진다. 두 모드 모두 같은 목록이고, 목록 카드와 상세 상단 값(판매가 · 정가 · 할인율 · 판매 상태)이 같다.
+     * PRICE_BOOK 에서 가격행이 어긋난 상품(12 의 KRW · 18 의 KRW)은 상세가 500 이다 — 404 가 아니므로 목록에 있는 것과 맞다(D9 한계).
+     */
+    @ParameterizedTest
+    @EnumSource(PriceSourceProperties.Mode.class)
+    void explicitCurrencyListMatchesTheSameCurrencyDetailNotFoundRule(PriceSourceProperties.Mode mode) {
+        seedCurrencyMatrix();
+        var storedBefore = storedRows();
+
+        for (CurrencyCode currency : List.of(USD, KRW)) {
+            var list = inMode(mode, () -> withSelectableCurrencies(() -> productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 100, currency.name())));
+            var listed = list.contents().stream().collect(java.util.stream.Collectors.toMap(item -> Long.parseLong(item.productId()), item -> item));
+            assertThat(list.hasNext()).isFalse();
+            assertThat(listed.keySet()).as("%s 목록", currency).containsExactlyInAnyOrderElementsOf(MatrixCase.listedIn(currency));
+            for (MatrixCase matrixCase : MatrixCase.values()) {
+                Throwable failure = catchThrowable(() -> inMode(mode, () -> withSelectableCurrencies(() -> productWebUseCase.getProduct(matrixCase.productId, currency.name()))));
+                boolean notFound = failure instanceof ProductException exception && exception.getErrorCode() == ProductErrorCode.NOT_FOUND_PRODUCT;
+                assertThat(listed.containsKey(matrixCase.productId)).as("%s %s — 목록에 있다 ⇔ 상세가 404 가 아니다(%s)", currency, matrixCase, failure)
+                    .isEqualTo(!notFound);
+                if (failure == null) {
+                    var detail = inMode(mode, () -> withSelectableCurrencies(() -> productWebUseCase.getProduct(matrixCase.productId, currency.name())));
+                    var card = listed.get(matrixCase.productId);
+                    assertThat(card.salePrice()).as("%s %s 판매가", currency, matrixCase).isEqualTo(detail.salePrice());
+                    assertThat(card.listPrice()).as("%s %s 정가", currency, matrixCase).isEqualTo(detail.listPrice());
+                    assertThat(card.discountRate()).as("%s %s 할인율", currency, matrixCase).isEqualTo(detail.discountRate());
+                    assertThat(card.saleStatus().code()).as("%s %s 판매 상태", currency, matrixCase).isEqualTo(detail.saleStatus().code());
+                }
+            }
+        }
+
+        var usd = withSelectableCurrencies(() -> productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 100, "USD")).contents().stream()
+            .collect(java.util.stream.Collectors.toMap(ProductListItemResponse::productId, item -> item));
+        assertThat(usd.get("2").salePrice()).isEqualTo(new MoneyItem(1_237, "USD"));
+        assertThat(usd.get("2").listPrice()).isEqualTo(new MoneyItem(1_500, "USD"));
+        assertThat(usd.get("2").discountRate()).isEqualTo(17);
+        assertThat(usd.get("2").hasOptionSurcharge()).as("USD 추가금 0 · 40").isTrue();
+        assertThat(usd.get("3").hasOptionSurcharge()).as("지원 SKU 둘 다 USD 0 — 미지원 SKU 의 KRW 5,000 · 지원 SKU 의 KRW 추가금은 섞이지 않는다").isFalse();
+        assertThat(usd.get("7").saleStatus().code()).isEqualTo("STOP_SELLING");
+        assertThat(usd.get("8").saleStatus().code()).isEqualTo("SOLD_OUT");
+        assertThat(usd.get("9").saleStatus().code()).isEqualTo("STOP_SELLING");
+        assertThat(usd.get("13").salePrice()).as("USD 기준 상품의 USD 는 legacy").isEqualTo(new MoneyItem(1_237, "USD"));
+        assertThat(withSelectableCurrencies(() -> productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 100, "KRW")).contents())
+            .filteredOn(item -> item.productId().equals("13")).singleElement()
+            .satisfies(item -> assertThat(item.salePrice()).isEqualTo(new MoneyItem(1_500, "KRW")));
+        assertThat(storedRows()).isEqualTo(storedBefore);
+    }
+
+    /** 대조 행렬 사례 — 상품 아이디와 USD · KRW 명시 목록에 있어야 하는가. 이름은 사례 설명이다. */
+    enum MatrixCase {
+        NO_CURRENCY_ROW(1, false, true),
+        ALL_SKUS_SUPPORTED(2, true, true),
+        SOME_SKUS_SUPPORTED(3, true, true),
+        PRODUCT_ROW_WITHOUT_SKU_ROWS(4, false, true),
+        ONLY_RETIRED_VALUE_SKU_SUPPORTED(5, false, true),
+        ONLY_RETIRED_GROUP_SKU_SUPPORTED(6, false, true),
+        RETIRED_AND_STOPPED_SKU_SUPPORTED(7, true, true),
+        SUPPORTED_SKUS_SOLD_OUT(8, true, true),
+        PRODUCT_STOPPED(9, true, true),
+        HIDDEN(10, false, false),
+        DELETED(11, false, false),
+        SKU_ROW_WITHOUT_PRODUCT_ROW(12, false, true),
+        USD_BASE_WITH_KRW_ROWS(13, true, true),
+        USD_BASE_WITHOUT_KRW_ROWS(14, true, false),
+        NO_OPTIONS(15, true, true),
+        RETIRED_VALUE_1_KEY_11(16, true, true),
+        RETIRED_VALUE_2_KEY_2_22(17, false, true),
+        BEFORE_BACKFILL(18, false, true);
+
+        final long productId;
+        final boolean usd;
+        final boolean krw;
+
+        MatrixCase(long productId, boolean usd, boolean krw) {
+            this.productId = productId;
+            this.usd = usd;
+            this.krw = krw;
+        }
+
+        static List<Long> listedIn(CurrencyCode currency) {
+            return java.util.Arrays.stream(values()).filter(value -> currency == USD ? value.usd : value.krw).map(value -> value.productId).toList();
+        }
+    }
+
+    /** {@link MatrixCase} 의 데이터. KRW 기준 상품은 기준통화 가격행이 완비라 PRICE_BOOK 상세도 정상이다(12 · 18 제외). 은퇴 SKU 는 판매 종료다. */
+    void seedCurrencyMatrix() {
+        krwProduct(1, 11);
+        krwProduct(2, 21, 22);
+        surcharge(22, 500);
+        usdProduct(2, 1_237);
+        jdbc.update("update product.product_price set list_price_amount=1500, list_price_currency='USD' where product_id=2 and sale_price_currency='USD'");
+        usdSku(21, 0);
+        usdSku(22, 40);
+        krwProduct(3, 31, 32, 33, 34);
+        surcharge(32, 500);
+        surcharge(33, 900);
+        surcharge(34, 5_000);
+        usdProduct(3, 1_237);
+        usdSku(32, 0);
+        usdSku(33, 0);
+        krwProduct(4, 41);
+        usdProduct(4, 1_237);
+        krwProduct(5, 51, 52);
+        option(5, 51, true, false);
+        option(5, 52, false, false);
+        stopSku(51);
+        usdProduct(5, 1_237);
+        usdSku(51, 0);
+        krwProduct(6, 61, 62);
+        option(6, 61, false, true);
+        option(6, 62, false, false);
+        stopSku(61);
+        usdProduct(6, 1_237);
+        usdSku(61, 0);
+        krwProduct(7, 71, 72, 73);
+        option(7, 71, true, false);
+        option(7, 72, false, false);
+        option(7, 73, false, false);
+        stopSku(71);
+        stopSku(72);
+        usdProduct(7, 1_237);
+        usdSku(71, 0);
+        usdSku(72, 0);
+        krwProduct(8, 81, 82);
+        jdbc.update("update product.stock set available_quantity=0 where sku_id=81");
+        usdProduct(8, 1_237);
+        usdSku(81, 0);
+        krwProduct(9, 91);
+        jdbc.update("update product.product set sale_status='STOP_SELLING' where id=9");
+        usdProduct(9, 1_237);
+        usdSku(91, 0);
+        krwProduct(10, 101);
+        jdbc.update("update product.product set visible=false where id=10");
+        usdProduct(10, 1_237);
+        usdSku(101, 0);
+        krwProduct(11, 111);
+        jdbc.update("update product.product set visible=false, sale_status='STOP_SELLING', deleted_at=current_timestamp where id=11");
+        usdProduct(11, 1_237);
+        usdSku(111, 0);
+        krwProduct(12, 121);
+        usdSku(121, 0);
+        usdBaseProduct(13, 1_237, 131);
+        productPrice(1_130, 13, "KRW", 1_500);
+        skuPrice(11_310, 131, "KRW", 0);
+        usdBaseProduct(14, 2_000, 141);
+        krwProduct(15, 151);
+        jdbc.update("update product.sku set option_value_key='' where id=151");
+        usdProduct(15, 1_237);
+        usdSku(151, 0);
+        krwProduct(16, 161);
+        option(16, 1, true, false);
+        option(16, 11, false, false);
+        jdbc.update("update product.sku set option_value_key='11' where id=161");
+        usdProduct(16, 1_237);
+        usdSku(161, 0);
+        krwProduct(17, 171, 172);
+        option(17, 2, true, false);
+        option(17, 22, false, false);
+        option(17, 172, false, false);
+        jdbc.update("update product.sku set option_value_key='2,22' where id=171");
+        stopSku(171);
+        usdProduct(17, 1_237);
+        usdSku(171, 0);
+        seedVisibleProduct(18);
+        sku(181, 18, "KRW", false);
+        stock(181, 5);
+    }
+
+    /** offset 전에 거른다 — 5개 중 USD 로 파는 1 · 3 · 5 만 세서 size=2 면 첫 페이지 2개 + hasNext, 다음 페이지 1개다. */
+    @Test
+    void explicitCurrencyListFiltersBeforeTheOffset() {
+        for (long id = 1; id <= 5; id++) {
+            krwProduct(id, id * 10);
+            if (id % 2 == 1) {
+                usdProduct(id, 1_000 + id);
+                usdSku(id * 10, 0);
+            }
+        }
+
+        var first = withSelectableCurrencies(() -> productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 2, "USD"));
+        var second = withSelectableCurrencies(() -> productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 1, 2, "USD"));
+
+        assertThat(first.contents()).extracting(ProductListItemResponse::productId).containsExactly("5", "3");
+        assertThat(first.hasNext()).isTrue();
+        assertThat(second.contents()).extracting(ProductListItemResponse::productId).containsExactly("1");
+        assertThat(second.hasNext()).isFalse();
+    }
+
+    /**
+     * 명시 통화 가격순은 그 통화 기본 판매가 · 동률은 최신순이다. KRW · USD 금액 순서가 다른 fixture 라 미지정(원시 금액) · KRW · USD 순서가 모두 다르다.
+     * 검색어 · 카테고리 조건과 함께 써도 같은 규칙이다.
+     */
+    @Test
+    void explicitCurrencyListSortsByThatCurrencyBasePrice() {
+        long[][] krwAndUsd = {{1, 1_000, 900}, {2, 2_000, 700}, {3, 3_000, 900}, {4, 500, 1_500}};
+        for (long[] row : krwAndUsd) {
+            krwProduct(row[0], row[0] * 10);
+            jdbc.update("update product.product set sale_price_amount=?, name=? where id=?", row[1], row[0] == 4 ? "silk" : "linen " + row[0], row[0]);
+            usdProduct(row[0], row[2]);
+            usdSku(row[0] * 10, 0);
+        }
+        usdBaseProduct(5, 800, 50);
+        jdbc.update("insert into product.category (id,parent_id,name,display_order,visible,created_at,updated_at)"
+            + " values (998,?,'child-category',0,true,current_timestamp,current_timestamp)", CATEGORY_ID);
+        jdbc.update("insert into product.product_category (id,product_id,category_id,display_order,created_at,updated_at) values"
+            + " (1,1,998,0,current_timestamp,current_timestamp),(3,3,998,0,current_timestamp,current_timestamp),(4,4,998,0,current_timestamp,current_timestamp)");
+
+        assertThat(ids(null, null, ProductSortType.PRICE_ASC, "USD")).containsExactly("2", "5", "3", "1", "4");
+        assertThat(ids(null, null, ProductSortType.PRICE_DESC, "USD")).containsExactly("4", "3", "1", "5", "2");
+        assertThat(ids(null, null, ProductSortType.PRICE_ASC, "KRW")).containsExactly("4", "1", "2", "3");
+        assertThat(ids(null, null, ProductSortType.PRICE_ASC, null)).as("미지정은 지금 그대로 원시 금액 순").containsExactly("4", "5", "1", "2", "3");
+        assertThat(ids("LINEN", CATEGORY_ID, ProductSortType.PRICE_ASC, "USD")).as("검색어 · 상위 카테고리(하위 포함) 조합, 동률 최신순").containsExactly("3", "1");
+        assertThat(ids("linen", CATEGORY_ID, ProductSortType.PRICE_DESC, "KRW")).containsExactly("3", "1");
+        assertThat(withSelectableCurrencies(() -> productWebUseCase.searchProducts(null, null, ProductSortType.PRICE_ASC, 0, 20, "USD")).contents())
+            .extracting(ProductListItemResponse::salePrice)
+            .containsExactly(new MoneyItem(700, "USD"), new MoneyItem(800, "USD"), new MoneyItem(900, "USD"), new MoneyItem(900, "USD"), new MoneyItem(1_500, "USD"));
+    }
+
+    /**
+     * 페이지당 쿼리 4(상품 행 · SKU 집계 · 대표 이미지 · 정지 이미지)는 상품 20개여도 같다. 두 모드 결과가 같고 가격 원천 snapshot 을 읽지 않는다.
+     * 미지정 요청의 SQL 은 product_price · sku_price 를 건드리지 않는다.
+     */
+    @Test
+    void explicitCurrencyListUsesFourQueriesInBothModesAndUnspecifiedNeverReadsPriceRows() {
+        for (long id = 1; id <= 20; id++) {
+            krwProduct(id, id * 10);
+            usdProduct(id, 1_000 + id);
+            usdSku(id * 10, 0);
+        }
+
+        measure();
+        // PRICE_BOOK 쪽(inPriceBookMode)과 같은 한국어로 읽는다 — 판매 상태 이름이 언어를 따른다
+        LocaleContextHolder.setLocale(Locale.KOREAN);
+        SliceResponse<ProductListItemResponse> legacy;
+        try {
+            legacy = withSelectableCurrencies(() -> productWebUseCase.searchProducts(null, null, ProductSortType.PRICE_DESC, 0, 20, "USD"));
+        } finally {
+            LocaleContextHolder.resetLocaleContext();
+        }
+        assertSelects(4);
+        assertThat(SqlProbe.SQL.get().get(0)).as("상품 행 — 가격행 left join 과 SKU 가격행 · 은퇴 옵션 EXISTS").contains("product_price", "sku_price", "product_option_value");
+        assertThat(SqlProbe.SQL.get().get(1)).contains("sku_price").doesNotContain("product_price");
+        assertThat(SqlProbe.SQL.get().subList(2, 4)).allMatch(sql -> sql.contains("product_image"));
+
+        measure();
+        var priceBook = inPriceBookMode(() -> withSelectableCurrencies(
+            () -> productWebUseCase.searchProducts(null, null, ProductSortType.PRICE_DESC, 0, 20, "USD")));
+        assertSelects(4);
+        assertThat(priceBook).isEqualTo(legacy);
+        assertThat(legacy.contents()).hasSize(20).first().satisfies(item -> assertThat(item.salePrice()).isEqualTo(new MoneyItem(1_020, "USD")));
+
+        measure();
+        var unspecified = productWebUseCase.searchProducts(null, null, ProductSortType.PRICE_DESC, 0, 20, null);
+        assertSelects(4);
+        assertThat(SqlProbe.SQL.get()).noneMatch(sql -> sql.contains("product_price") || sql.contains("sku_price"));
+        assertThat(unspecified.contents()).hasSize(20).allSatisfy(item -> assertThat(item.salePrice()).isEqualTo(new MoneyItem(1_000, "KRW")));
+    }
+
+    /**
+     * 추가 통화 가격행이 있는 상품(1)과 없는 쌍둥이(2)의 미지정 JSON 이 아이디만 빼고 같다. 단일 기준통화(KRW) fixture 에서 {@code ?currency=KRW} 는 미지정과 같고,
+     * 기준통화 가격행이 아직 없는 이행 전 상품(3)도 기준통화 명시에 나온다.
+     */
+    @Test
+    void unspecifiedListJsonIsIdenticalToTheTwinAndExplicitBaseCurrencyEqualsUnspecified() throws Exception {
+        krwProduct(1, 10, 11);
+        krwProduct(2, 20, 21);
+        surcharge(11, 500);
+        surcharge(21, 500);
+        usdProduct(1, 1_237);
+        usdSku(10, 0);
+        usdSku(11, 40);
+        seedVisibleProduct(3);
+        sku(30, 3, "KRW", false);
+        var json = tools.jackson.databind.json.JsonMapper.builder().build();
+
+        var unspecified = productWebUseCase.searchProducts(null, null, ProductSortType.NEWEST, 0, 20, null);
+        var withRows = unspecified.contents().stream().filter(item -> item.productId().equals("1")).findFirst().orElseThrow();
+        var twin = unspecified.contents().stream().filter(item -> item.productId().equals("2")).findFirst().orElseThrow();
+        assertThat(json.writeValueAsString(withRows).replace("\"productId\":\"1\"", "\"productId\":\"2\"")).isEqualTo(json.writeValueAsString(twin));
+        assertThat(json.writeValueAsString(withRows)).doesNotContain("USD");
+
+        for (ProductSortType sortType : ProductSortType.values()) {
+            var explicit = withSelectableCurrencies(() -> productWebUseCase.searchProducts(null, null, sortType, 0, 20, "KRW"));
+            assertThat(json.writeValueAsString(explicit)).as(sortType.name())
+                .isEqualTo(json.writeValueAsString(productWebUseCase.searchProducts(null, null, sortType, 0, 20)));
+        }
+    }
+
+    List<String> ids(String keyword, Long categoryId, ProductSortType sortType, String currency) {
+        return withSelectableCurrencies(() -> productWebUseCase.searchProducts(keyword, categoryId, sortType, 0, 20, currency)).contents().stream()
+            .map(ProductListItemResponse::productId).toList();
+    }
+
+    /** 보이는 KRW 기준 상품(1,000)과 판매중 SKU(추가금 0 · 재고 5), 기준통화 가격행 완비. */
+    void krwProduct(long id, long... skuIds) {
+        seedVisibleProduct(id);
+        productPrice(1_000 + id * 10, id, "KRW", 1_000);
+        for (long skuId : skuIds) {
+            sku(skuId, id, "KRW", false);
+            skuPrice(10_000 + skuId * 10, skuId, "KRW", 0);
+            stock(skuId, 5);
+        }
+    }
+
+    /** 보이는 USD 기준 상품과 판매중 SKU 하나(추가금 0 · 재고 5), 기준통화 가격행 완비. */
+    void usdBaseProduct(long id, long amount, long skuId) {
+        seedVisibleProduct(id);
+        jdbc.update("update product.product set sale_price_currency='USD', sale_price_amount=? where id=?", amount, id);
+        productPrice(1_000 + id * 10 + 1, id, "USD", amount);
+        sku(skuId, id, "USD", false);
+        skuPrice(10_000 + skuId * 10 + 1, skuId, "USD", 0);
+        stock(skuId, 5);
+    }
+
+    void usdProduct(long productId, long amount) {
+        productPrice(1_000 + productId * 10 + 1, productId, "USD", amount);
+    }
+
+    void usdSku(long skuId, long amount) {
+        skuPrice(10_000 + skuId * 10 + 1, skuId, "USD", amount);
+    }
+
+    /** legacy 추가금과 그 기준통화(KRW) 가격행을 함께 바꾼다 — drift 없는 원천을 유지한다. */
+    void surcharge(long skuId, long amount) {
+        jdbc.update("update product.sku set additional_price_amount=? where id=?", amount, skuId);
+        jdbc.update("update product.sku_price set additional_price_amount=? where sku_id=? and additional_price_currency='KRW'", amount, skuId);
+    }
+
+    void stopSku(long skuId) {
+        jdbc.update("update product.sku set sale_status='STOP_SELLING' where id=?", skuId);
+    }
+
+    void stock(long skuId, long quantity) {
+        jdbc.update("insert into product.stock (sku_id,available_quantity,stock_managed,created_at,updated_at) values (?,?,true,current_timestamp,current_timestamp)",
+            skuId, quantity);
+    }
+
+    /** 값 {@code valueId}(이름 v값) 를 상품의 그룹에 넣는다 — 은퇴 그룹이면 그룹 {@code 상품*10+1}, 아니면 {@code 상품*10}. 그룹은 없을 때만 만든다. */
+    void option(long productId, long valueId, boolean retiredValue, boolean retiredGroup) {
+        long groupId = productId * 10 + (retiredGroup ? 1 : 0);
+        if (jdbc.queryForObject("select count(*) from product.product_option_group where id=?", Long.class, groupId) == 0) {
+            jdbc.update("insert into product.product_option_group (id,product_id,name,display_order,retired_at,created_at,updated_at)"
+                + " values (?,?,?,0,?,current_timestamp,current_timestamp)",
+                groupId, productId, "g" + groupId, retiredGroup ? java.sql.Timestamp.from(java.time.Instant.now()) : null);
+        }
+        jdbc.update("insert into product.product_option_value (id,product_id,option_group_id,name,display_order,retired_at,created_at,updated_at)"
+            + " values (?,?,?,?,0,?,current_timestamp,current_timestamp)", valueId, productId, groupId, "v" + valueId,
+            retiredValue ? java.sql.Timestamp.from(java.time.Instant.now()) : null);
     }
 
     /** 상품 1 — KRW 1,000, SKU 10(추가금 0) · 11(500) 판매중 · 재고 있음, 기준통화 가격행 완비와 USD 상품 1,237 · SKU 10 USD 0. */

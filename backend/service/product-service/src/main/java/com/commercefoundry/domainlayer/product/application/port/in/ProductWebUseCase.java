@@ -15,6 +15,14 @@ public interface ProductWebUseCase {
      */
     SliceResponse<ProductListItemResponse> searchProducts(String keyword, Long categoryId, ProductSortType sortType, int page, int size);
 
+    /**
+     * 고객 상품 목록(#20 C2). {@code currency} 가 null 이면 {@link #searchProducts(String, Long, ProductSortType, int, int)} 와 같다 — 지금 응답 그대로다.
+     *
+     * @param currency 고객이 고른 통화 원문. 보내면 {@code store.selectable-currencies} 에 있는 {@code CurrencyCode} 이름과 정확히 같아야 하고 아니면
+     *                 {@code PRODUCT_009}(400) 이다. 그 통화로 파는 상품만(같은 통화 상세가 404 가 아닌 상품) 그 통화 가격으로 담고, 가격 정렬은 그 통화 기본 판매가다
+     */
+    SliceResponse<ProductListItemResponse> searchProducts(String keyword, Long categoryId, ProductSortType sortType, int page, int size, String currency);
+
     /** 고객 상품 상세(통화 미지정). 없거나 숨긴 상품은 {@code PRODUCT_001}(404) 이다. {@code getProduct(productId, null)} 과 같다. */
     ProductDetailResponse getProduct(long productId);
 
