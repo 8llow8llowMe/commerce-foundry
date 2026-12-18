@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service;
 
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -41,17 +42,24 @@ import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
 /**
  * 스캔 Facade 의 조율 · 실패 분기 (#224 P1-3). 저장 · 알림의 실제 행 결과는 {@code AssistantFindingScanH2Test} 가 본다.
- * 여기서는 트랜잭션 경계(롤백 뒤 밖에서 건너뜀 · 커밋 뒤에만 전달)와 수신자 목록의 출처를 본다.
+ * 여기서는 트랜잭션 경계(롤백 뒤 밖에서 건너뜀 · 커밋 뒤에만 전달)와 수신자 목록의 출처, 실패 로그의 고정 사유를 본다.
+ * 실패 경로는 로그에 예외 원문(시험의 {@code synthetic …} 메시지)과 주문 아이디가 없는지 함께 확인한다.
  */
+@ExtendWith(OutputCaptureExtension.class)
 class AssistantFindingScanSchedulerFacadeTest {
 
     private static final Instant NOW = Instant.parse("2026-12-17T03:00:00Z");
+    /** 주문 아이디는 로그에서 찾을 수 있게 다른 숫자와 겹치지 않는 값으로 둔다. */
+    private static final long ORDER = 9_007_199_254_740_993L;
     private static final List<Long> OPERATORS = List.of(41L, 42L);
 
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
@@ -69,20 +77,29 @@ class AssistantFindingScanSchedulerFacadeTest {
     }
 
     private AssistantFindingScanSchedulerFacade facade(boolean enabled) {
+        return facade(enabled, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(Runnable::run));
+    }
+
+    private AssistantFindingScanSchedulerFacade facade(boolean enabled, Clock clock, AssistantFindingScanProcessor scans) {
         var properties = new AssistantFindingProperties(null, new AssistantFindingProperties.OverdueFulfillment(enabled, null, null, null, null, null));
-        var overdue = new OverdueFulfillmentFindingProcessor(properties, Clock.fixed(NOW, ZoneOffset.UTC));
-        return new AssistantFindingScanSchedulerFacade(new AssistantFindingScanProcessor(Runnable::run), overdue, states, evidence, recipients, summaries, push,
-            transactions);
+        var overdue = new OverdueFulfillmentFindingProcessor(properties, clock);
+        return new AssistantFindingScanSchedulerFacade(scans, overdue, states, evidence, recipients, summaries, push, transactions);
+    }
+
+    /** 실패 로그가 고정 사유만 담는다 — 예외 원문 · 주문 아이디 · 스택 트레이스가 없다. */
+    private static void assertSafeLog(CapturedOutput output, String expected, String rawMessage) {
+        assertThat(output.getAll()).contains(expected).doesNotContain(rawMessage).doesNotContain(Long.toString(ORDER))
+            .doesNotContain("Exception").doesNotContain("\tat ");
     }
 
     private void sourceReturnsOneOrder() {
         var approvedAt = NOW.minus(Duration.ofHours(49));
         when(evidence.readOverdueCandidates(any(), any(), anyInt())).thenReturn(
-            new OverdueFulfillmentCandidatePage(List.of(new OverdueFulfillmentCandidate(7L, approvedAt)), approvedAt, false, false));
+            new OverdueFulfillmentCandidatePage(List.of(new OverdueFulfillmentCandidate(ORDER, approvedAt)), approvedAt, false, false));
     }
 
     private static AssistantFindingRecordResult pendingResult() {
-        var item = new AssistantFindingObservation.Item(7L, NOW.minus(Duration.ofHours(49)), 1, AssistantFinding.Severity.WARNING);
+        var item = new AssistantFindingObservation.Item(ORDER, NOW.minus(Duration.ofHours(49)), 1, AssistantFinding.Severity.WARNING);
         var opened = AssistantFinding.open(10L, OVERDUE_FULFILLMENT, item, NOW);
         var saved = new AssistantFinding(opened.id(), opened.type(), opened.sourceId(), opened.status(), opened.stage(), opened.severity(), null, 1,
             opened.occurredAt(), opened.firstDetectedAt(), opened.lastSeenAt(), null, 0L);
@@ -139,23 +156,65 @@ class AssistantFindingScanSchedulerFacadeTest {
     }
 
     @Test
-    void aStorageFailureSendsNothing() {
+    void aStorageFailureSendsNothing(CapturedOutput output) {
         sourceReturnsOneOrder();
         when(states.record(any())).thenReturn(pendingResult());
         when(summaries.fanOut(anyList(), any(), any(), anyString(), anyString(), anyString())).thenReturn(notifications());
-        when(states.markAlerted(any(), anyList())).thenThrow(new IllegalStateException("synthetic storage"));
+        when(states.markAlerted(any(), anyList())).thenThrow(new IllegalStateException("synthetic storage " + ORDER));
 
         assertThatCode(() -> facade(true).scan()).doesNotThrowAnyException();
 
         verify(transactions).rollback(status);
         verifyNoInteractions(push);
+        assertSafeLog(output, "assistant_finding_scan_failed type=OVERDUE_FULFILLMENT reason=storage", "synthetic storage");
     }
 
     @Test
-    void aSourceFailureOnlyRecordsTheScanReason() {
-        when(evidence.readOverdueCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic source"));
+    void aStaleRecordIsLoggedAsSkippedNotRecorded(CapturedOutput output) {
+        sourceReturnsOneOrder();
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION,
+            new AssistantFindingScan(OVERDUE_FULFILLMENT, NOW, NOW, null, null, 3L)));
 
         facade(true).scan();
+
+        verify(transactions).commit(status);
+        verify(states, never()).markAlerted(any(), anyList());
+        verifyNoInteractions(summaries, push);
+        assertThat(output.getAll()).contains("assistant_finding_scan_skipped type=OVERDUE_FULFILLMENT reason=stale")
+            .doesNotContain("assistant_finding_scan_recorded");
+    }
+
+    @Test
+    void aFailureWhileTakingTheLockIsTheOnlyLockReason(CapturedOutput output) {
+        var failingLock = new AssistantFindingScanProcessor(action -> {
+            throw new IllegalStateException("synthetic lock " + ORDER);
+        });
+
+        assertThatCode(() -> facade(true, Clock.fixed(NOW, ZoneOffset.UTC), failingLock).scan()).doesNotThrowAnyException();
+
+        verifyNoInteractions(recipients, evidence, states, summaries, push, transactions);
+        assertSafeLog(output, "assistant_finding_scan_failed reason=lock", "synthetic lock");
+    }
+
+    @Test
+    void anUnexpectedFailureInsideTheLockIsNotReportedAsALockFailure(CapturedOutput output) {
+        var brokenClock = mock(Clock.class);
+        when(brokenClock.instant()).thenThrow(new IllegalStateException("synthetic clock " + ORDER));
+
+        assertThatCode(() -> facade(true, brokenClock, new AssistantFindingScanProcessor(Runnable::run)).scan()).doesNotThrowAnyException();
+
+        verifyNoInteractions(evidence, states, summaries, push, transactions);
+        assertSafeLog(output, "assistant_finding_scan_failed type=OVERDUE_FULFILLMENT reason=unexpected", "synthetic clock");
+        assertThat(output.getAll()).doesNotContain("reason=lock");
+    }
+
+    @Test
+    void aSourceFailureOnlyRecordsTheScanReason(CapturedOutput output) {
+        when(evidence.readOverdueCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic source " + ORDER));
+
+        facade(true).scan();
+
+        assertSafeLog(output, "assistant_finding_scan_failed type=OVERDUE_FULFILLMENT reason=source", "synthetic source");
 
         verify(states).recordSourceFailure(OVERDUE_FULFILLMENT, NOW, "SOURCE_UNAVAILABLE");
         verify(states, never()).record(any());
@@ -164,12 +223,15 @@ class AssistantFindingScanSchedulerFacadeTest {
     }
 
     @Test
-    void aRecipientFailureStillRecordsButDefersTheAlert() {
+    void aRecipientFailureStillRecordsButDefersTheAlert(CapturedOutput output) {
         sourceReturnsOneOrder();
-        when(recipients.findRecipients(AdminPermission.FULFILLMENT_READ)).thenThrow(new IllegalStateException("synthetic auth"));
+        when(recipients.findRecipients(AdminPermission.FULFILLMENT_READ)).thenThrow(new IllegalStateException("synthetic auth " + ORDER));
         when(states.record(any())).thenReturn(pendingResult());
 
         facade(true).scan();
+
+        assertSafeLog(output, "assistant_finding_recipient_failed type=OVERDUE_FULFILLMENT reason=recipient", "synthetic auth");
+        assertThat(output.getAll()).contains("assistant_finding_alert_deferred type=OVERDUE_FULFILLMENT reason=recipient pending=1");
 
         verify(states).record(any());
         verify(states, never()).markAlerted(any(), anyList());
@@ -178,14 +240,16 @@ class AssistantFindingScanSchedulerFacadeTest {
     }
 
     @Test
-    void aDeliveryFailureAfterTheCommitIsSwallowed() {
+    void aDeliveryFailureAfterTheCommitIsSwallowed(CapturedOutput output) {
         sourceReturnsOneOrder();
         when(states.record(any())).thenReturn(pendingResult());
         when(summaries.fanOut(anyList(), any(), any(), anyString(), anyString(), anyString())).thenReturn(notifications());
-        doThrow(new IllegalStateException("synthetic push")).when(push).push(anyList());
+        doThrow(new IllegalStateException("synthetic push " + ORDER)).when(push).push(anyList());
 
         assertThatCode(() -> facade(true).scan()).doesNotThrowAnyException();
 
         verify(transactions).commit(status);
+        assertSafeLog(output, "assistant_finding_push_failed type=OVERDUE_FULFILLMENT reason=postcommit", "synthetic push");
+        assertThat(output.getAll()).contains("assistant_finding_scan_recorded type=OVERDUE_FULFILLMENT complete=true seen=1 alerts=2");
     }
 }

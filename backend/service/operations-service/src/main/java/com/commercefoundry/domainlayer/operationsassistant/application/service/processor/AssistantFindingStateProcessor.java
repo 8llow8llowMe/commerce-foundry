@@ -43,7 +43,8 @@ public class AssistantFindingStateProcessor {
 
     /**
      * 한 종류의 스캔 결과를 반영한다. 본 원천은 OPEN 으로 upsert(닫혀 있던 것은 새 회차)하고, 원천 기준 시각이 조회 창보다 이른 OPEN 은
-     * EXPIRED, 완전 스캔이면 창 안에서 보이지 않은 OPEN 은 RESOLVED 로 닫는다. 잘린 스캔은 보이지 않은 결과를 그대로 둔다.
+     * EXPIRED, 해소 판정 구간 {@code [창 시작, coveredUntil)}(완전 스캔이면 창 전체)에서 보이지 않은 OPEN 은 RESOLVED 로 닫는다.
+     * 잘린 스캔의 구간 뒤에서 보이지 않은 결과는 그대로 둔다.
      */
     @Transactional(propagation = Propagation.MANDATORY)
     public AssistantFindingRecordResult record(AssistantFindingObservation observation) {
@@ -101,7 +102,9 @@ public class AssistantFindingStateProcessor {
             if (finding.occurredAt().isBefore(observation.windowStart())) {
                 changes.add(finding.expire(now));
                 expired++;
-            } else if (observation.complete() && finding.occurredAt().isBefore(observation.windowEnd())) {
+            } else if (finding.occurredAt().isBefore(observation.coveredUntil())) {
+                // [창 시작, coveredUntil) 은 이번 스캔이 빠짐없이 읽은 구간이다(완전 스캔이면 창 끝). 잘린 스캔도 이 앞 구간은 해소를 판정한다 —
+                // 판정하지 않으면 적체가 길 때 이미 출고된 결과가 OPEN 으로 쌓이고, 적체가 풀린 첫 완전 스캔이 그만큼의 UPDATE 를 한 번에 떠안는다.
                 changes.add(finding.resolve(now));
                 resolved++;
             }

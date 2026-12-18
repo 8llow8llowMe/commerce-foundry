@@ -23,6 +23,12 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.springframework.beans.factory.ListableBeanFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.dao.support.ChainedPersistenceExceptionTranslator;
+import org.springframework.dao.support.PersistenceExceptionTranslator;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -44,6 +50,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Execution(ExecutionMode.SAME_THREAD)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class AssistantFindingPersistencePostgresTest extends AssistantFindingPersistenceContract {
+    @Autowired ListableBeanFactory beans;
+
     @Container
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/operations-schema.sql");
 
@@ -72,7 +80,10 @@ class AssistantFindingPersistencePostgresTest extends AssistantFindingPersistenc
             clock.now = NOW.plus(Duration.ofMinutes(10));
             long wallStarted = System.nanoTime();
             assertThatThrownBy(() -> record(scan(true, item(7L, 49, 2), item(8L, 60, 1))))
-                .satisfies(error -> assertThat(sqlState(error)).isEqualTo("55P03"));
+                .satisfies(error -> assertThat(sqlState(error)).isEqualTo("55P03"))
+                // 운영은 Spring Data 리포지토리 프록시가 이 컨텍스트의 번역기(EntityManagerFactory)로 바꾼 예외를 Facade 가 받아 scan_busy 로 건너뛴다.
+                // 이 조각은 리포지토리를 번역 없이 만들므로 같은 번역기를 직접 거쳐 PessimisticLockingFailureException 계열이 되는지 본다.
+                .satisfies(error -> assertThat(translated(error)).isInstanceOf(PessimisticLockingFailureException.class));
             assertThat(TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - wallStarted)).isLessThan(5);
             release.countDown();
             holder.get(10, TimeUnit.SECONDS);
@@ -191,6 +202,16 @@ class AssistantFindingPersistencePostgresTest extends AssistantFindingPersistenc
                 + " select id + 1, type, source_id, status, stage, severity, observed_count, occurred_at, first_detected_at, last_seen_at, 0,"
                 + " created_at, updated_at from operations.assistant_finding")))
             .satisfies(error -> assertThat(sqlState(error)).isEqualTo("23505"));
+    }
+
+    /** 운영 리포지토리 프록시(PersistenceExceptionTranslationInterceptor)와 같은 번역기 — 컨텍스트의 PersistenceExceptionTranslator 빈 — 로 바꾼다. */
+    private DataAccessException translated(Throwable error) {
+        if (error instanceof DataAccessException translated) {
+            return translated;
+        }
+        var translator = new ChainedPersistenceExceptionTranslator();
+        beans.getBeansOfType(PersistenceExceptionTranslator.class, false, false).values().forEach(translator::addDelegate);
+        return translator.translateExceptionIfPossible((RuntimeException) error);
     }
 
     private static String sqlState(Throwable error) {

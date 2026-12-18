@@ -13,7 +13,8 @@ import java.util.Objects;
  * <p>원천 계약에는 포함 시작 시각 커서만 있다. 그래서 잘린 쪽의 다음 쪽은 그 쪽 마지막 기준 시각부터 다시 읽고(앞 쪽과 겹친다) 원천 아이디로 겹침을 걸러 낸다.
  * 잘린 쪽 전체가 한 기준 시각이면 같은 쪽이 다시 오므로, 그 시각만 덮는 {@code [t, t + 1µs)} 확인 조회로 묶음을 다 읽었는지 본다 — 다 읽었으면
  * {@code t + 1µs} 부터 잇고, 묶음이 한 쪽보다 크면 더 나아갈 수 없어 {@link #NO_PROGRESS} 로 멈춘다. 쪽 수 상한에 닿으면 {@link #MAX_PAGES} 로 멈춘다.
- * 멈춘 스캔은 잘린 관측이 된다 — 보이지 않은 결과를 해소로 보지 않는다.
+ * 멈춘 스캔은 잘린 관측이 된다 — 다만 오름차순 순회라 잘려도 {@code [창 시작, 멈춘 때의 nextFrom)} 은 끝까지 읽은 구간이므로 그 구간만 해소를 판정한다
+ * ({@link #observation()} 의 {@code coveredUntil}). 그보다 뒤에서 보이지 않은 결과는 해소로 보지 않는다.
  *
  * <p>한 스캔 안에서만 쓰는 가변 객체다. 스레드 사이에 공유하지 않는다.
  */
@@ -150,7 +151,19 @@ public final class AssistantFindingSourceWalk {
         return true;
     }
 
-    /** 끝난 순회의 관측. 본 원천 전부(원천 아이디마다 처음 본 행)를 담는다. */
+    /**
+     * 끝난 순회의 관측. 본 원천 전부(원천 아이디마다 처음 본 행)를 담는다.
+     *
+     * <p>잘린 순회의 해소 판정 구간 끝({@code coveredUntil}, 제외)은 멈춘 때의 {@link #nextFrom()} 이다. 근거 — 원천은 기준 시각 · 아이디 오름차순이라
+     * 한 쪽 {@code [from, cutoff)} 이 마지막 시각 {@code L} 에서 잘려도 {@code L} 보다 이른 행은 모두 그 쪽에 들어 있다. 그래서 각 쪽을 반영한 뒤의 nextFrom 은
+     * "그보다 이른 시각은 창 시작부터 빠짐없이 읽었고, 그 시각 자체의 행은 아직 다 읽지 않았을 수 있는" 경계다:
+     * <ul>
+     *   <li>잘린 쪽 → nextFrom = L. L 의 묶음은 쪽 경계에서 잘렸을 수 있어 L 은 구간에 넣지 않는다.</li>
+     *   <li>한 시각 쪽 → 확인 조회를 열며 nextFrom = L(아직 L 을 다 읽지 않음). 확인 조회가 잘리지 않으면 L 을 다 읽은 것이라 nextFrom = L + 1µs.</li>
+     *   <li>확인 조회도 잘림 · 잘린 빈 쪽 · 새 행 없음({@link #NO_PROGRESS}) → nextFrom 을 옮기지 않으므로 앞 쪽까지의 경계가 그대로 남는다.</li>
+     * </ul>
+     * 완전 순회는 창 끝까지 읽었으므로 창 끝이다. 쪽 사이에 원천이 바뀌는 것은 완전 스캔과 같은 정도의 한계다(쪽마다 그 시점의 원천을 읽는다).
+     */
     public AssistantFindingObservation observation() {
         if (!finished) {
             throw new IllegalStateException("Assistant finding source walk is not finished");
@@ -159,7 +172,7 @@ public final class AssistantFindingSourceWalk {
         var reason = stopReason;
         return reason == null
             ? AssistantFindingObservation.complete(type, observedAt, windowStart, windowEnd, items)
-            : AssistantFindingObservation.incomplete(type, observedAt, windowStart, windowEnd, items, reason);
+            : AssistantFindingObservation.incomplete(type, observedAt, windowStart, windowEnd, nextFrom, items, reason);
     }
 
     private boolean finish(String reason) {

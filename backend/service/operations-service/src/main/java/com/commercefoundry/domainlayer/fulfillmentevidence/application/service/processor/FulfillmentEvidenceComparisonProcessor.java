@@ -5,7 +5,6 @@ import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.Fulf
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.FulfillmentEvidenceInfo.Candidate;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.FulfillmentEvidenceInfo.ShipmentStatus;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.OverdueFulfillmentReviewInfo;
-import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.in.FulfillmentEvidenceComparisonUseCase;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.FulfillmentOrderSourcePort;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.FulfillmentOrderSourcePort.OrderCandidate;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.FulfillmentShipmentSourcePort;
@@ -20,16 +19,20 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+/**
+ * 출고 근거 원천(order 후보 · delivery 출고 관측) 조회 (#224). 다른 컨텍스트가 부르는 공개 진입은 {@link #readOverdueCandidates} 하나다.
+ * 두 원천 비교({@link #compare} · {@link #readReviewCandidates})는 아직 부르는 기능이 없어 이 패키지 안(시험)에만 연다 — 쓰는 기능이 생기면 그때 진입을 정한다.
+ */
 @Component
 @RequiredArgsConstructor
-public class FulfillmentEvidenceComparisonProcessor implements FulfillmentEvidenceComparisonUseCase {
+public class FulfillmentEvidenceComparisonProcessor {
 
     private final FulfillmentOrderSourcePort orders;
     private final FulfillmentShipmentSourcePort shipments;
     private final Clock clock;
 
-    @Override
-    public FulfillmentEvidenceInfo compare(FulfillmentEvidenceQuery query) {
+    /** @throws com.commercefoundry.domainlayer.fulfillmentevidence.application.exception.FulfillmentEvidenceSourceException 두 원천 중 필요한 조회가 실패하거나 계약을 위반한 경우 */
+    FulfillmentEvidenceInfo compare(FulfillmentEvidenceQuery query) {
         if (query.cutoffExclusive().isAfter(clock.instant())) {
             throw new IllegalArgumentException("승인 시각의 상한은 현재 시각을 넘을 수 없습니다.");
         }
@@ -66,8 +69,8 @@ public class FulfillmentEvidenceComparisonProcessor implements FulfillmentEviden
         return new OverdueFulfillmentCandidatePage(candidates, last, page.truncated(), page.missingApprovalEvidence());
     }
 
-    @Override
-    public OverdueFulfillmentReviewInfo readReviewCandidates(FulfillmentEvidenceQuery query) {
+    /** 지정한 승인 범위 한 쪽의 검토 후보. 검토 후보는 실제 미출고 확정을 뜻하지 않는다. */
+    OverdueFulfillmentReviewInfo readReviewCandidates(FulfillmentEvidenceQuery query) {
         var evidence = compare(query);
         var reviewCandidates = evidence.candidates().stream()
             .filter(row -> row.shipmentStatus() == ShipmentStatus.NO_STORED_SHIPMENT).toList();

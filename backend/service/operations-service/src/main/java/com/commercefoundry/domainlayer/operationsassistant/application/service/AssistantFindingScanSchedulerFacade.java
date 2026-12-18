@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.in.A
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.time.Instant;
@@ -39,7 +40,8 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
 
     /**
      * 저장 트랜잭션 시간 상한(초). 한 스캔은 원천 최대 1,000건(기본 500건) · 수신자 최대 1,000명이라 JDBC 배치 없이 한 건씩 보내도
-     * 결과 INSERT · 알림 INSERT · 알림 표시 UPDATE 합쳐 약 3,000문장 이내다(operations-assistant.md "저장 트랜잭션 시간 상한").
+     * 결과 INSERT · UPDATE, 안 보인 OPEN 의 해소 · 만료 UPDATE, 알림 INSERT, 알림 표시 UPDATE 합쳐 약 4,000문장 이내다
+     * (operations-assistant.md "저장 트랜잭션 시간 상한" — 잘린 순회도 앞 구간을 해소해 OPEN 이 한 스캔 용량 안팎에 머문다).
      */
     static final int WRITE_TIMEOUT_SECONDS = 15;
 
@@ -79,9 +81,19 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
             return;
         }
         try {
-            scans.runLocked(this::scanOverdueFulfillment);
+            scans.runLocked(this::runGuarded);
         } catch (RuntimeException ignored) {
+            // 실행 중 예외는 runGuarded 가 먼저 받으므로 여기 오는 것은 락 획득 단계의 실패다(ShedLock 저장소 등).
             log.warn("assistant_finding_scan_failed reason=lock");
+        }
+    }
+
+    /** 락 안의 실행. 단계별로 잡지 못한 예외(예상 밖)를 락 실패와 나눠 남긴다 — 예외 원문은 남기지 않는다. */
+    private void runGuarded() {
+        try {
+            scanOverdueFulfillment();
+        } catch (RuntimeException ignored) {
+            log.warn("assistant_finding_scan_failed type={} reason=unexpected", AssistantFindingType.OVERDUE_FULFILLMENT);
         }
     }
 
@@ -113,24 +125,28 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         var observation = walk.observation();
 
         // 3) 상태 반영 → (대기 알림이 있고 수신자 ≥ 1 일 때만) 수신자별 알림 저장 → 알림 표시. 한 트랜잭션, 15초 상한.
-        List<Notification> saved;
+        Stored stored;
         try {
-            saved = write.execute(status -> {
+            stored = write.execute(status -> {
                 var result = states.record(observation);
+                if (!result.accepted()) {
+                    // 겹친 스캔이 먼저 반영했거나(STALE) 시계가 어긋났다(FUTURE). 아무것도 쓰지 않았다.
+                    return new Stored(result.rejection(), List.of());
+                }
                 var alert = overdue.alert(result).orElse(null);
                 if (alert == null) {
-                    return List.<Notification>of();
+                    return Stored.accepted(List.of());
                 }
                 if (fulfillmentOperators == null || fulfillmentOperators.isEmpty()) {
                     // 표시하지 않는다 — alerted_stage 가 null 로 남아 수신자를 읽은 다음 주기에 알린다.
                     log.warn("assistant_finding_alert_deferred type={} reason={} pending={}", type,
                         fulfillmentOperators == null ? "recipient" : "no_recipient", alert.alerted().size());
-                    return List.<Notification>of();
+                    return Stored.accepted(List.of());
                 }
                 var notifications = summaries.fanOut(fulfillmentOperators, alert.kind(), alert.severity(), alert.title(), alert.linkPath(),
                     alert.sourceType());
                 states.markAlerted(type, alert.alerted());
-                return notifications;
+                return Stored.accepted(notifications);
             });
         } catch (PessimisticLockingFailureException busy) {
             log.info("assistant_finding_scan_skipped type={} reason=scan_busy", type);
@@ -139,17 +155,35 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
             log.warn("assistant_finding_scan_failed type={} reason=storage", type);
             return;
         }
+        if (stored == null) {
+            log.warn("assistant_finding_scan_failed type={} reason=storage", type);
+            return;
+        }
+        if (stored.rejection() != null) {
+            log.info("assistant_finding_scan_skipped type={} reason={}", type,
+                stored.rejection() == AssistantFindingRecordResult.Rejection.STALE_OBSERVATION ? "stale" : "future");
+            return;
+        }
+        var saved = stored.notifications();
         log.info("assistant_finding_scan_recorded type={} complete={} seen={} alerts={}", type, observation.complete(), observation.items().size(),
-            saved == null ? 0 : saved.size());
+            saved.size());
 
         // 4) 커밋 뒤 전달. 최선 전달이며 실패해도 저장을 되돌리지 않는다 — 운영자는 알림 목록 조회로 따라잡는다.
-        if (saved == null || saved.isEmpty()) {
+        if (saved.isEmpty()) {
             return;
         }
         try {
             push.push(saved);
         } catch (RuntimeException ignored) {
             log.warn("assistant_finding_push_failed type={} reason=postcommit", type);
+        }
+    }
+
+    /** 저장 트랜잭션의 결과 — 거부 사유(반영했으면 null)와 커밋 뒤 전달할 알림. */
+    private record Stored(AssistantFindingRecordResult.Rejection rejection, List<Notification> notifications) {
+
+        static Stored accepted(List<Notification> notifications) {
+            return new Stored(null, notifications);
         }
     }
 

@@ -11,7 +11,10 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.in.A
 import com.commercefoundry.global.config.AssistantFindingScanConfig;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.EnableScheduling;
@@ -44,7 +47,8 @@ class AssistantFindingScanSchedulerTest {
     }
 
     @Test
-    void enabledScanRunsOnItsOwnThreadEveryTenMinutesAfterTwo() {
+    @ExtendWith(OutputCaptureExtension.class)
+    void enabledScanRunsOnItsOwnThreadEveryTenMinutesAfterTwo(CapturedOutput output) {
         runner.withPropertyValues("operations.assistant.findings.scan.enabled=true").run(context -> {
             assertThat(context).hasNotFailed().hasSingleBean(AssistantFindingScanScheduler.class).hasBean("assistantFindingScanTaskScheduler");
             var executor = context.getBean("assistantFindingScanTaskScheduler", ThreadPoolTaskScheduler.class);
@@ -57,11 +61,14 @@ class AssistantFindingScanSchedulerTest {
             assertThat(task.getIntervalDuration()).isEqualTo(Duration.ofMinutes(10));
             verifyNoInteractions(useCase, sharedScheduler);
 
-            doThrow(new IllegalStateException("synthetic")).when(useCase).scan();
+            doThrow(new IllegalStateException("synthetic tick 9007199254740993")).when(useCase).scan();
             task.getRunnable().run();
             verify(useCase).scan();
             verifyNoMoreInteractions(useCase);
             verifyNoInteractions(sharedScheduler);
+            // 한 주기의 실패는 고정 문구 한 줄만 남긴다 — 예외 원문 · 주문 아이디 · 스택 트레이스가 없다.
+            assertThat(output.getAll()).contains("assistant_finding_scan_tick_failed").doesNotContain("synthetic tick").doesNotContain("9007199254740993")
+                .doesNotContain("IllegalStateException");
         });
     }
 

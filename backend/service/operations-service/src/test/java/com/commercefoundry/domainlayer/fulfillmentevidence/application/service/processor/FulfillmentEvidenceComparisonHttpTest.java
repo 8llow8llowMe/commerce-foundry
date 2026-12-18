@@ -1,4 +1,4 @@
-package com.commercefoundry.domainlayer.fulfillmentevidence.adapter.out.client;
+package com.commercefoundry.domainlayer.fulfillmentevidence.application.service.processor;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
@@ -17,8 +17,6 @@ import com.commercefoundry.domainlayer.fulfillmentevidence.application.exception
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.FulfillmentEvidenceInfo.Candidate;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.FulfillmentEvidenceInfo.ShipmentStatus;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.OverdueFulfillmentReviewInfo;
-import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.in.FulfillmentEvidenceComparisonUseCase;
-import com.commercefoundry.domainlayer.fulfillmentevidence.application.service.processor.FulfillmentEvidenceComparisonProcessor;
 import com.commercefoundry.domainlayer.fulfillmentevidence.domain.model.OverdueFulfillmentCandidate;
 import com.commercefoundry.domainlayer.fulfillmentevidence.domain.model.OverdueFulfillmentCandidatePage;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
@@ -51,7 +49,10 @@ import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** 두 원천을 합성 HTTP로 대체하고 실제 Feign, 비교 유스케이스와 서비스 토큰을 사용한다. */
+/**
+ * 두 원천을 합성 HTTP로 대체하고 실제 Feign, 원천 조회 Processor 와 서비스 토큰을 사용한다.
+ * 두 원천 비교({@code compare} · {@code readReviewCandidates})는 이 패키지에만 열려 있어 시험도 Processor 패키지에 둔다.
+ */
 @SpringBootTest(properties = {"operations.jobs.worker.enabled=false", "operations.jobs.planner.enabled=false",
     "spring.datasource.url=jdbc:h2:mem:fulfillment-evidence;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;INIT=CREATE SCHEMA IF NOT EXISTS operations",
     "spring.cloud.openfeign.client.config.fulfillmentShipmentSourceClient.read-timeout=1000"})
@@ -73,7 +74,6 @@ class FulfillmentEvidenceComparisonHttpTest {
 
     private static final WireMockServer SERVER = startServer();
 
-    @Autowired private FulfillmentEvidenceComparisonUseCase useCase;
     @Autowired private CircuitBreakerRegistry registry;
     @Autowired private FulfillmentEvidenceComparisonProcessor processor;
     @Autowired private PlatformTransactionManager transactions;
@@ -107,7 +107,7 @@ class FulfillmentEvidenceComparisonHttpTest {
         reply(ORDER_PATH, 200, orderPage(orderRow(FIRST) + "," + orderRow(SECOND) + "," + orderRow(THIRD), true, true));
         reply(SHIPMENT_PATH, 200, shipmentPage(shipmentRow(SECOND, false) + "," + shipmentRow(THIRD, true)));
 
-        var result = useCase.compare(new FulfillmentEvidenceQuery(FROM, CUTOFF, 3));
+        var result = processor.compare(new FulfillmentEvidenceQuery(FROM, CUTOFF, 3));
 
         assertThat(result.truncated()).isTrue();
         assertThat(result.missingApprovalEvidence()).isTrue();
@@ -134,7 +134,7 @@ class FulfillmentEvidenceComparisonHttpTest {
         reply(ORDER_PATH, 200, orderPage(ids.stream().map(FulfillmentEvidenceComparisonHttpTest::orderRow).collect(Collectors.joining(",")), false, false));
         reply(SHIPMENT_PATH, 200, shipmentPage(""));
 
-        var result = useCase.compare(new FulfillmentEvidenceQuery(FROM, CUTOFF, 50));
+        var result = processor.compare(new FulfillmentEvidenceQuery(FROM, CUTOFF, 50));
 
         assertThat(result.truncated()).isFalse();
         assertThat(result.candidates()).extracting(Candidate::orderId).containsExactlyElementsOf(ids);
@@ -146,7 +146,7 @@ class FulfillmentEvidenceComparisonHttpTest {
     void doesNotQueryDeliveryForAnEmptyOrderPageEvenWhenApprovalEvidenceIsMissing() {
         reply(ORDER_PATH, 200, orderPage("", false, true));
 
-        var result = useCase.compare(query());
+        var result = processor.compare(query());
 
         assertThat(result.candidates()).isEmpty();
         assertThat(result.truncated()).isFalse();
@@ -161,7 +161,7 @@ class FulfillmentEvidenceComparisonHttpTest {
         assertThatIllegalArgumentException().isThrownBy(() -> new FulfillmentEvidenceQuery(FROM.plusNanos(1), CUTOFF, 1));
         assertThatIllegalArgumentException().isThrownBy(() -> new FulfillmentEvidenceQuery(FROM, FROM, 1));
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
-        assertThatIllegalArgumentException().isThrownBy(() -> useCase.compare(new FulfillmentEvidenceQuery(now, now.plusSeconds(3600), 1)));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.compare(new FulfillmentEvidenceQuery(now, now.plusSeconds(3600), 1)));
         assertThat(SERVER.getAllServeEvents()).isEmpty();
     }
 
@@ -256,9 +256,9 @@ class FulfillmentEvidenceComparisonHttpTest {
         var pending = new Candidate(FIRST, FROM, ShipmentStatus.ORDER_SYNC_UNCONFIRMED, STORED_AT);
         var review = new Candidate(THIRD, FROM, ShipmentStatus.NO_STORED_SHIPMENT, null);
 
-        assertThat(useCase.readReviewCandidates(firstQuery))
+        assertThat(processor.readReviewCandidates(firstQuery))
             .isEqualTo(new OverdueFulfillmentReviewInfo(List.of(review), List.of(pending), false, false));
-        assertThat(useCase.readReviewCandidates(secondQuery)).isEqualTo(new OverdueFulfillmentReviewInfo(
+        assertThat(processor.readReviewCandidates(secondQuery)).isEqualTo(new OverdueFulfillmentReviewInfo(
             List.of(review, new Candidate(boundary, cutoff, ShipmentStatus.NO_STORED_SHIPMENT, null)), List.of(pending), false, false));
 
         SERVER.verify(1, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)).withQueryParam("ids", equalTo(String.join(",", FIRST, SECOND, THIRD))));
@@ -273,7 +273,7 @@ class FulfillmentEvidenceComparisonHttpTest {
         reply(ORDER_PATH, 200, orderPage(orderRow(FIRST), truncated, missingApproval));
         reply(SHIPMENT_PATH, 200, shipmentPage(shipmentRow(FIRST, true)));
 
-        var review = useCase.readReviewCandidates(new FulfillmentEvidenceQuery(FROM, CUTOFF, 1));
+        var review = processor.readReviewCandidates(new FulfillmentEvidenceQuery(FROM, CUTOFF, 1));
 
         assertThat(review).isEqualTo(new OverdueFulfillmentReviewInfo(List.of(), List.of(), truncated, missingApproval));
         assertThat(review.canReportEmptyReview()).isEqualTo(!truncated && !missingApproval);
@@ -284,7 +284,7 @@ class FulfillmentEvidenceComparisonHttpTest {
         reply(ORDER_PATH, 200, orderPage(orderRow(FIRST), false, false));
         reply(SHIPMENT_PATH, 200, shipmentPage(shipmentRow(FIRST, false)));
 
-        var review = useCase.readReviewCandidates(query());
+        var review = processor.readReviewCandidates(query());
 
         assertThat(review.reviewCandidates()).isEmpty();
         assertThat(review.awaitingOrderSync()).containsExactly(new Candidate(FIRST, FROM, ShipmentStatus.ORDER_SYNC_UNCONFIRMED, STORED_AT));
@@ -296,7 +296,7 @@ class FulfillmentEvidenceComparisonHttpTest {
     void reviewSkipsDeliveryWhenTheOrderSourceHasNoApprovedCandidates(boolean missingApproval) {
         reply(ORDER_PATH, 200, orderPage("", false, missingApproval));
 
-        var review = useCase.readReviewCandidates(query());
+        var review = processor.readReviewCandidates(query());
 
         assertThat(review).isEqualTo(new OverdueFulfillmentReviewInfo(List.of(), List.of(), false, missingApproval));
         assertThat(review.canReportEmptyReview()).isEqualTo(!missingApproval);
@@ -309,7 +309,7 @@ class FulfillmentEvidenceComparisonHttpTest {
         reply(ORDER_PATH, 200, orderPage(orderRow(FIRST), true, true));
         reply(SHIPMENT_PATH, 200, shipmentPage(""));
 
-        assertThat(useCase.readReviewCandidates(new FulfillmentEvidenceQuery(FROM, CUTOFF, 1))).isEqualTo(new OverdueFulfillmentReviewInfo(
+        assertThat(processor.readReviewCandidates(new FulfillmentEvidenceQuery(FROM, CUTOFF, 1))).isEqualTo(new OverdueFulfillmentReviewInfo(
             List.of(new Candidate(FIRST, FROM, ShipmentStatus.NO_STORED_SHIPMENT, null)), List.of(), true, true));
         onlyRequest(ORDER_PATH);
         onlyRequest(SHIPMENT_PATH);
@@ -322,17 +322,17 @@ class FulfillmentEvidenceComparisonHttpTest {
         var query = new FulfillmentEvidenceQuery(FROM, CUTOFF, 1);
         var review = new Candidate(FIRST, FROM, ShipmentStatus.NO_STORED_SHIPMENT, null);
 
-        assertThat(useCase.readReviewCandidates(query)).isEqualTo(new OverdueFulfillmentReviewInfo(List.of(review), List.of(), false, false));
+        assertThat(processor.readReviewCandidates(query)).isEqualTo(new OverdueFulfillmentReviewInfo(List.of(review), List.of(), false, false));
 
         reply(SHIPMENT_PATH, 503, "{\"dataHeader\":{\"success\":false,\"resultCode\":\"DELIVERY_040\"},\"dataBody\":null}");
-        assertThatThrownBy(() -> useCase.readReviewCandidates(query)).isInstanceOfSatisfying(FulfillmentEvidenceSourceException.class, failure -> {
+        assertThatThrownBy(() -> processor.readReviewCandidates(query)).isInstanceOfSatisfying(FulfillmentEvidenceSourceException.class, failure -> {
             assertThat(failure.source()).isEqualTo(Source.DELIVERY);
             assertThat(failure.reason()).isEqualTo(Reason.UNAVAILABLE);
         });
         SERVER.verify(2, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)));
 
         reply(SHIPMENT_PATH, 200, shipmentPage(shipmentRow(FIRST, true)));
-        assertThat(useCase.readReviewCandidates(query)).isEqualTo(new OverdueFulfillmentReviewInfo(List.of(), List.of(), false, false));
+        assertThat(processor.readReviewCandidates(query)).isEqualTo(new OverdueFulfillmentReviewInfo(List.of(), List.of(), false, false));
         SERVER.verify(3, getRequestedFor(urlPathEqualTo(ORDER_PATH)));
         SERVER.verify(3, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)));
     }
@@ -345,7 +345,7 @@ class FulfillmentEvidenceComparisonHttpTest {
         }
         reply(path(source), status, success("{\"items\":null}"));
 
-        assertThatThrownBy(() -> useCase.readReviewCandidates(query())).isInstanceOfSatisfying(FulfillmentEvidenceSourceException.class, failure -> {
+        assertThatThrownBy(() -> processor.readReviewCandidates(query())).isInstanceOfSatisfying(FulfillmentEvidenceSourceException.class, failure -> {
             assertThat(failure.source()).isEqualTo(source);
             assertThat(failure.reason()).isEqualTo(reason);
         });
@@ -410,7 +410,7 @@ class FulfillmentEvidenceComparisonHttpTest {
     }
 
     private void assertFailure(Source source, Reason reason) {
-        assertThatThrownBy(() -> useCase.compare(query())).isInstanceOfSatisfying(FulfillmentEvidenceSourceException.class, failure -> {
+        assertThatThrownBy(() -> processor.compare(query())).isInstanceOfSatisfying(FulfillmentEvidenceSourceException.class, failure -> {
             assertThat(failure.source()).isEqualTo(source);
             assertThat(failure.reason()).isEqualTo(reason);
             assertThat(failure.getMessage()).doesNotContain(MARKER, FIRST);
