@@ -3007,8 +3007,8 @@ commit;
 
 - `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 은 종류 코드 문자열이고 생략할 수 있다 — `type=`(빈 값) · 공백뿐인 값은 생략과 같이 필터 없음이다.
   모르는 종류 · 권한 밖 종류 · (OPEN 에서) 꺼진 종류를 고르면 403 이 아니라 빈 페이지다(작업 목록 §7-1 과 같다).
-- 보이는 종류 = 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ`, `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ` —
-  ADMIN · OWNER 만, `REPEATED_CANCELLATION` → `ORDER_READ`). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
+- 보이는 종류 = 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ`, `REPEATED_CANCELLATION` → `ORDER_READ`,
+  `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ`(ADMIN · OWNER 만)). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
   종류 플래그 모두 켜짐)만 남긴다 — 꺼진 종류의 OPEN 은 닫히지 않고 남기 때문이다. `RESOLVED` · `EXPIRED` 이력은 꺼져도 권한만 맞으면 보인다. 보이는 종류가 없으면 DB 를 읽지 않는다.
 - 정렬은 탐지 결과 행 생성순(최근 생성 먼저)이지 최신 탐지순이 아니다 — 닫혔다가 다시 열린 결과는 원래 자리에 남으므로 화면은 `firstDetectedAt`(이번 회차 첫 탐지 시각)을
   함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다(`resolvedAt` 을 함께 보여 준다). 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
