@@ -14,22 +14,26 @@ import com.commercefoundry.domainlayer.aiusage.domain.model.AiTokenUsage;
 import com.commercefoundry.domainlayer.aiusage.domain.model.AiUsageStatus;
 import com.commercefoundry.domainlayer.job.adapter.in.event.JobRunEventListener;
 import com.commercefoundry.domainlayer.job.adapter.in.scheduler.JobLeaseExpiryScheduler;
-import com.commercefoundry.domainlayer.job.application.exception.JobErrorCode;
-import com.commercefoundry.domainlayer.job.application.exception.JobException;
-import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
+import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxObservationPort;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.scheduler.AssistantFindingScanScheduler;
+import com.commercefoundry.domainlayer.operationsassistant.application.command.AssistantSalesQuestionSubmitCommand;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionErrorCode;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesQuestionJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.global.properties.OnboardingProperties;
+import com.commercefoundry.global.properties.OperationsAssistantProperties;
 import com.commercefoundry.messaging.outbox.OutboxStore;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import com.commercefoundry.security.principal.AdminPermission;
 import com.commercefoundry.security.principal.MemberPrincipal;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.shared.commerce.CurrencyCode;
@@ -42,6 +46,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.junit.jupiter.api.DisplayName;
@@ -129,22 +134,40 @@ class OperationsServiceApplicationTests {
             .containsExactlyInAnyOrder("customer", "admin");
     }
 
+    /**
+     * 처리기는 플래그와 무관하게 배포 구성에 등록된다 — 공개 접수를 켜기 전에 같은 Kafka 그룹의 모든 워커가 이 종류를 처리할 수 있어야 한다.
+     * 플래그가 꺼진 기본 구성에서는 접수가 등록 전에 거절돼 처리할 질문 행이 생기지 않는다.
+     */
     @Test
-    void defaultWorkerRejectsAnUnregisteredAssistantQuestion() {
+    @DisplayName("운영 비서 질문 처리기(#224)는 REPORT_READ · 시도 2회로 항상 등록되고, 접수 플래그 기본 OFF 에서는 작업 행 없이 503(OPERATIONS_ASSISTANT_502)이다")
+    void assistantQuestionHandlerIsRegisteredWhileSubmissionStaysOff() {
         var assistant = applicationContext.getBean(AssistantSalesQuestionFacade.class);
-        var requester = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-requester", Instant.parse("2026-12-01T01:00:00Z"));
-        var prepared = assistant.prepare(requester, new Question(SalesReportPeriod.Type.DAILY, LocalDate.of(2020, 1, 12),
-            CurrencyCode.KRW, 502L, new UUID(0L, 501L)));
-        var request = assistant.toJobRequest(requester, prepared);
+        var handlers = applicationContext.getBean(JobHandlerProcessor.class);
+        var jobProperties = applicationContext.getBean(JobProperties.class);
         var registration = applicationContext.getBean(JobRegistrationProcessor.class);
-        var worker = applicationContext.getBean(JobWorkerUseCase.class);
+        var requester = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-requester", Instant.parse("2026-12-01T01:00:00Z"));
 
-        assertThat(applicationContext.getBean(JobProperties.class).worker().enabled()).isTrue();
-        assertThat(applicationContext.getBean(JobHandlerProcessor.class).find(request.type())).isEmpty();
-        assertThatThrownBy(() -> assistant.submitPrepared(requester, prepared)).isInstanceOfSatisfying(JobException.class,
-            error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
-        assertThatThrownBy(() -> worker.dispatch(501L, 0, request.type())).isInstanceOfSatisfying(JobException.class,
-            error -> assertThat(error.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
+        assertThat(applicationContext.getEnvironment().getProperty("operations.assistant.question-submission-enabled", Boolean.class)).isFalse();
+        assertThat(applicationContext.getBean(OperationsAssistantProperties.class).questionSubmissionEnabled()).isFalse();
+        assertThat(jobProperties.worker().enabled()).isTrue();
+        assertThat(applicationContext.getBeansOfType(AssistantSalesQuestionJobProcessor.class)).hasSize(1);
+        assertThat(handlers.find(AssistantSalesQuestionFacade.JOB_TYPE)).hasValueSatisfying(registered -> {
+            assertThat(registered.handler()).isInstanceOf(AssistantSalesQuestionJobProcessor.class);
+            assertThat(registered.permission()).isEqualTo(AdminPermission.REPORT_READ);
+            assertThat(registered.handler().displayName()).isEqualTo("매출 질문 확인");
+            assertThat(registered.options()).isEqualTo(new JobHandlerOptions(null, 2, null, null).orDefaults(jobProperties.defaultHandlerOptions()));
+            assertThat(registered.options().maxAttempts()).isNotEqualTo(jobProperties.retry().maxAttempts());
+        });
+        // 작업 목록 · 상세는 REPORT_READ 보유자에게 이 종류를 연다(요청자 범위는 저장소가 거른다)
+        assertThat(handlers.readableTypes(Set.of(AdminPermission.REPORT_READ))).contains(AssistantSalesQuestionFacade.JOB_TYPE);
+        assertThat(handlers.readableTypes(Set.of(AdminPermission.INVENTORY_READ))).doesNotContain(AssistantSalesQuestionFacade.JOB_TYPE);
+
+        var key = new UUID(0L, 501L);
+        var command = new AssistantSalesQuestionSubmitCommand(key.toString(), "DAILY", "2020-01-12", "KRW", "502");
+        assertThatThrownBy(() -> assistant.submit(requester, command)).isInstanceOfSatisfying(AssistantSalesQuestionException.class,
+            error -> assertThat(error.getErrorCode()).isEqualTo(AssistantSalesQuestionErrorCode.SUBMISSION_UNAVAILABLE));
+        var request = assistant.toJobRequest(requester, assistant.prepare(requester,
+            new Question(SalesReportPeriod.Type.DAILY, LocalDate.of(2020, 1, 12), CurrencyCode.KRW, 502L, key)));
         assertThat(registration.findActiveByDedupKey(request.type(), request.dedupKey())).isEmpty();
     }
 

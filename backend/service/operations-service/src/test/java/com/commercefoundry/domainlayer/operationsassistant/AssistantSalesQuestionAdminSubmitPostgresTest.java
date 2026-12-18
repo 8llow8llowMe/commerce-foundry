@@ -3,9 +3,7 @@ package com.commercefoundry.domainlayer.operationsassistant;
 import static com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.JOB_TYPE;
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
-import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantSalesQuestionExecutionAccessPort;
-import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionSourceFacade;
+import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesQuestionJobProcessor;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
@@ -20,11 +18,8 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.junit.jupiter.Container;
@@ -34,7 +29,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 합성 처리기 등록 구성에서 공개 질문 접수 POST 가 실제 Job · outbox 를 쓰고, 같은 키 재요청 · 다른 입력 충돌 · 권한 거부가 행을 더 만들지 않으며,
+ * 배포 구성(처리기 빈 등록)에서 공개 질문 접수 POST 가 실제 Job · outbox 를 쓰고, 같은 키 재요청 · 다른 입력 충돌 · 권한 거부가 행을 더 만들지 않으며,
  * Location 으로 같은 질문을 읽는지 본다 (#224). 워커는 꺼 두어 질문은 실행되지 않는다. 테스트 값은 모두 가짜다.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
@@ -47,7 +42,6 @@ import tools.jackson.databind.ObjectMapper;
 @ActiveProfiles("test")
 @Testcontainers
 @EnabledWithDockerOrOnCi
-@Import(AssistantSalesQuestionAdminSubmitPostgresTest.SyntheticHandler.class)
 class AssistantSalesQuestionAdminSubmitPostgresTest {
 
     private static final String COLLECTION_PATH = "/api/v1/admin/assistant/questions";
@@ -66,20 +60,13 @@ class AssistantSalesQuestionAdminSubmitPostgresTest {
     @LocalServerPort private int port;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private ObjectMapper mapper;
-
-    @TestConfiguration(proxyBeanMethods = false)
-    static class SyntheticHandler {
-
-        @Bean
-        AssistantSalesQuestionJobProcessor assistantHandlerForSyntheticSubmission(
-            AssistantSalesQuestionSourceFacade sources, AssistantSalesQuestionExecutionAccessPort access
-        ) {
-            return new AssistantSalesQuestionJobProcessor(sources, access, new JobHandlerOptions(null, 2, null, null));
-        }
-    }
+    @Autowired private JobHandlerProcessor handlers;
 
     @Test
     void acceptsReplaysAndReadsBackTheQuestionWithoutExtraRows() throws Exception {
+        // 합성 구성 없이 배포 구성의 처리기 빈이 이 종류를 맡는다
+        assertThat(handlers.find(JOB_TYPE)).hasValueSatisfying(registered ->
+            assertThat(registered.handler()).isInstanceOf(AssistantSalesQuestionJobProcessor.class));
         long jobCount = count("operations.job");
         long outboxCount = count("operations.outbox");
 
@@ -97,6 +84,7 @@ class AssistantSalesQuestionAdminSubmitPostgresTest {
         assertThat(count("operations.outbox")).isEqualTo(outboxCount + 1);
         Map<String, Object> row = jdbc.queryForMap("select type, status, requested_by_member_id from operations.job where id = ?", Long.parseLong(questionId));
         assertThat(row).containsEntry("type", JOB_TYPE).containsEntry("status", "QUEUED").containsEntry("requested_by_member_id", MEMBER);
+        assertThat(jdbc.queryForObject("select max_attempts from operations.job where id = ?", Integer.class, Long.parseLong(questionId))).isEqualTo(2);
 
         var replayed = post(MemberRole.MANAGER, MEMBER, KEY.toUpperCase(), BODY);
         assertThat(replayed.statusCode()).isEqualTo(202);
