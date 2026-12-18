@@ -249,6 +249,17 @@ describe('decisionFailure', () => {
     },
   );
 
+  it("취소 거절의 078 은 서버 안내를 두고 '환불 없음' 수동 확정 폼을 연다(다시 읽지 않는다)", () => {
+    const cause = apiError('conflict', 409, 'ORDER_078', '서버 안내');
+    expect(decisionFailure(cause, 'cancellationRejection')).toEqual({
+      kind: 'inline',
+      message: '서버 안내',
+      reload: false,
+      openNoRefund: true,
+    });
+    expect(decisionFailure(cause, 'refundConfirmation')).not.toHaveProperty('openNoRefund');
+  });
+
   it('이미 환불됐거나 확인할 수 없으면 결제 내역을 확인하도록 안내한다', () => {
     expect(CANCELLATION_REJECT_ALREADY_REFUNDED).toContain('환불 완료로 확정');
     expect(CANCELLATION_REJECT_ALREADY_REFUNDED).toContain('결제사 관리 화면');

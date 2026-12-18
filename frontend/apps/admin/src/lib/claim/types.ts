@@ -20,6 +20,12 @@ export const adminClaimCompletionPath = (claimId: string) =>
 /** 결제 후 취소 거절(#17 A4 · #816, SETTLEMENT_MANAGE) — 결제사에 환불이 없음을 서버가 확인한 뒤 취소 요청 전 상태로 되돌린다. 환불 · 재고 복원은 하지 않는다 */
 export const adminClaimCancellationRejectionPath = (claimId: string) =>
   `${adminClaimPath(claimId)}/cancellation-rejection`;
+/**
+ * '환불 없음' 수동 확정(#795, SETTLEMENT_MANAGE) — 결제사 조회로 무환불을 확인할 수 없는 결제(취소 거절 409 `ORDER_078`)의 취소를
+ * 대표가 결제사 관리자 화면에서 확인한 근거로 거절한다. 결제 쪽 '환불 없음' 봉인은 되돌릴 수 없다
+ */
+export const adminClaimNoRefundConfirmationPath = (claimId: string) =>
+  `${adminClaimPath(claimId)}/no-refund-confirmation`;
 /** 반품 승인(#17 B2c-2, ORDER_MANAGE) — 같은 요청에서 결제사 환불 · 재고 복원까지 이어 간다 */
 export const adminClaimReturnApprovalPath = (claimId: string) =>
   `${adminClaimPath(claimId)}/return-approval`;

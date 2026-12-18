@@ -24,8 +24,10 @@ import {
   normalizeDecisionReason,
   type DecisionKind,
 } from '@/lib/claim/decision';
+import { showsNoRefundConfirmation } from '@/lib/claim/no-refund';
 import type { ClaimDetail, ManualRefundChannel } from '@/lib/claim/types';
 import { useClaimMutation } from './claim-mutation';
+import { ClaimNoRefundConfirmation } from './ClaimNoRefundConfirmation';
 
 const REFUND_CHANNEL_OPTIONS = [
   { value: 'PG', label: '결제사 관리 화면에서 환불' },
@@ -77,6 +79,7 @@ const REASON_EXAMPLE: Record<DecisionKind, string> = {
  * 결제 후 취소 · 승인된 반품의 운영자 결정 — 수동 환불 확정 · 재고 복원 없이 종결 · 결제 후 취소 거절(#30 · BE #17 A3 · A4 · B2b · #816). 처리 상황 칸(`ClaimRecovery`) 안에 그린다.
  * 버튼은 서버 플래그(`refundConfirmable` · `completable` · `cancellationRejectable`)가 true 이고 대표 관리자(`canSettle`)일 때만 둔다. 역할을 모르면(null) 두고 서버 403 에 맡긴다.
  * 확인 단계에서 사유(필수)를 받고, 보내는 중에는 다시 보낼 수 없다(ref 로 연타도 막는다). 409 · 결과 모름은 상세를 다시 읽는다.
+ * 취소 거절이 409 `ORDER_078`(결제사 조회로 확인할 수 없는 결제)이면 '환불 없음' 수동 확정 폼(`ClaimNoRefundConfirmation`, #795)을 연다.
  */
 export function ClaimDecisions({
   claim,
@@ -105,6 +108,8 @@ export function ClaimDecisions({
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [denied, setDenied] = useState<'forbidden' | null>(null);
+  /** 이 화면에서 취소 거절이 `ORDER_078` 을 받았다 — '환불 없음' 수동 확정 폼을 연다 */
+  const [noRefundUnlocked, setNoRefundUnlocked] = useState(false);
   const mutation = useClaimMutation();
   /** 전환 뒤 포커스를 둘 `data-focus` 키(ClaimRecovery 와 같은 방식) */
   const pendingFocus = useRef<string | null>(null);
@@ -124,6 +129,7 @@ export function ClaimDecisions({
 
   const actions = decisionActions(claim, canSettle);
   const needsOwner = decisionNeedsOwner(claim, canSettle);
+  const showsNoRefund = showsNoRefundConfirmation(claim, canSettle, noRefundUnlocked);
   const open =
     confirmation &&
     confirmation.version === claim.recovery.version &&
@@ -217,6 +223,13 @@ export function ClaimDecisions({
           if (failure.kind === 'access') {
             setDenied(failure.denied);
             pendingFocus.current = `decision-${kind}`;
+            return;
+          }
+          if (failure.openNoRefund) {
+            // 서버 문구가 '환불 없음' 수동 확정을 안내한다 — 폼을 열고 메모 칸으로 옮긴다
+            setNotice({ tone: 'info', message: failure.message });
+            setNoRefundUnlocked(true);
+            pendingFocus.current = 'no-refund-memo';
             return;
           }
           setNotice({ tone: 'error', message: failure.message });
@@ -404,6 +417,26 @@ export function ClaimDecisions({
         </p>
       )}
       {denied && <AccessNotice denied={denied} />}
+
+      {showsNoRefund && (
+        <ClaimNoRefundConfirmation
+          claim={claim}
+          mutation={mutation}
+          onUpdated={onUpdated}
+          onReload={onReload}
+          onNotice={(next) => {
+            setNotice(next);
+            setDenied(null);
+            pendingFocus.current = 'decision-notice';
+          }}
+          onDenied={() => {
+            setNotice(null);
+            setDenied('forbidden');
+            pendingFocus.current = 'no-refund-open';
+          }}
+          onClose={() => setNoRefundUnlocked(false)}
+        />
+      )}
     </div>
   );
 }
