@@ -102,6 +102,8 @@ x-operations-service-environment: &operations_service_environment
   REFUND_RECORDING_ALERT_ENABLED: ${REFUND_RECORDING_ALERT_ENABLED:-false}
   DLT_ALERT_ENABLED: ${DLT_ALERT_ENABLED:-false}
   OPERATIONS_CS_HANDOFF_ALERT_ENABLED: ${OPERATIONS_CS_HANDOFF_ALERT_ENABLED:-false}
+  # 상담 장기 미수락 재알림(#471 PR-2b). 위 이관 알림과 둘 다 켜야 돈다 — support 관측 API 배포 뒤 켠다
+  OPERATIONS_CS_HANDOFF_REMINDER_ENABLED: ${OPERATIONS_CS_HANDOFF_REMINDER_ENABLED:-false}
   LOW_STOCK_ALERT_ENABLED: ${LOW_STOCK_ALERT_ENABLED:-false}
   # 스토어 내비게이션 · 푸터 외부 링크 허용 호스트(쉼표 구분, 비밀 아님). 비면 외부 링크를 받지 않는다
   STORE_NAVIGATION_ALLOWED_EXTERNAL_HOSTS: ${STORE_NAVIGATION_ALLOWED_EXTERNAL_HOSTS:-}

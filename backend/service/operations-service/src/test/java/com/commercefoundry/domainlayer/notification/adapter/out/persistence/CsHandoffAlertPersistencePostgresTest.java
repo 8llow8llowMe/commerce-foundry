@@ -6,9 +6,11 @@ import com.commercefoundry.domainlayer.notification.adapter.out.persistence.enti
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.CsHandoffAlertRepository;
 import com.commercefoundry.domainlayer.notification.application.command.ConversationHandoffAlertCommand;
 import com.commercefoundry.domainlayer.notification.application.service.processor.ConversationHandoffAlertProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.CsHandoffReminderProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.global.config.OperationsServiceFeaturesConfig;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -43,7 +45,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @TestPropertySource(properties = {"spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=operations",
     "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false"})
 @Import({OperationsServiceFeaturesConfig.class, CsHandoffAlertAdapter.class, NotificationBatchInsertAdapter.class, ConversationHandoffAlertProcessor.class,
-    CsHandoffAlertPersistenceContract.Config.class})
+    CsHandoffReminderProcessor.class, CsHandoffAlertPersistenceContract.Config.class})
 class CsHandoffAlertPersistencePostgresTest extends CsHandoffAlertPersistenceContract {
     @Container
     @ServiceConnection
@@ -101,6 +103,47 @@ class CsHandoffAlertPersistencePostgresTest extends CsHandoffAlertPersistenceCon
         assertThat(results).filteredOn(saved -> !saved.isEmpty()).hasSize(1);
         assertThat(notifications.count()).isEqualTo(RECIPIENTS.size());
         assertThat(alerts.count()).isEqualTo(1);
+    }
+
+    /** 두 인스턴스의 재알림 주기가 겹쳐(lease 만료) 같은 대화를 동시에 판정해도 — 조건부 UPDATE 가 줄을 세워 한쪽만 알린다. */
+    @RepeatedTest(3)
+    void concurrentRemindersOfOneConversationNotifyOnce() throws Exception {
+        record(CONVERSATION, 1, NOW);
+        Instant due = NOW.plus(INTERVAL);
+        var results = race(() -> remind(CONVERSATION, due), () -> remind(CONVERSATION, due));
+        assertThat(results).filteredOn(saved -> !saved.isEmpty()).singleElement().satisfies(saved -> assertThat(saved).hasSize(RECIPIENTS.size()));
+        assertThat(notifications.count()).isEqualTo(2L * RECIPIENTS.size());
+        assertLastNotifiedAt(due);
+        // 다음 주기는 간격 안이라 알림이 없다
+        assertThat(remind(CONVERSATION, due.plus(Duration.ofMinutes(5)))).isEmpty();
+    }
+
+    /** 재알림과 억제 창이 지난 새 이관이 동시에 오면 둘 중 하나만 알린다 — 같은 억제 행을 다툰다. */
+    @RepeatedTest(3)
+    void reminderRacingANewHandoffNotifiesOnce() throws Exception {
+        record(CONVERSATION, 1, NOW);
+        Instant due = NOW.plus(INTERVAL);
+        var results = race(() -> remind(CONVERSATION, due), () -> record(CONVERSATION, 2, due));
+        assertThat(results).filteredOn(saved -> !saved.isEmpty()).singleElement().satisfies(saved -> assertThat(saved).hasSize(RECIPIENTS.size()));
+        assertThat(notifications.count()).isEqualTo(2L * RECIPIENTS.size());
+    }
+
+    /** 처음 보는 대화를 동시에 재알림하면 억제 행 INSERT 가 기본키에서 부딪혀 한쪽이 실패한다(Facade 는 그 대화만 건너뛴다). 알림은 한 번이다. */
+    @RepeatedTest(3)
+    void concurrentRemindersOfAnUnseenConversationNotifyOnce() throws Exception {
+        long conversation = CONVERSATION + 70;
+        var results = race(() -> remindOrEmpty(conversation, NOW), () -> remindOrEmpty(conversation, NOW));
+        assertThat(results).filteredOn(saved -> !saved.isEmpty()).singleElement().satisfies(saved -> assertThat(saved).hasSize(RECIPIENTS.size()));
+        assertThat(notifications.count()).isEqualTo(RECIPIENTS.size());
+        assertThat(remind(conversation, NOW.plus(Duration.ofMinutes(5)))).isEmpty();
+    }
+
+    private List<Notification> remindOrEmpty(long conversationId, Instant now) {
+        try {
+            return remind(conversationId, now);
+        } catch (DataIntegrityViolationException conflict) {
+            return List.of();
+        }
     }
 
     private List<Notification> recordWithOneRetry(long conversationId, long handoffId) {

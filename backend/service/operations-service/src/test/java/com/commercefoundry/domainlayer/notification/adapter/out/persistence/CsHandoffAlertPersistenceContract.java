@@ -17,6 +17,7 @@ import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.notification.application.command.ConversationHandoffAlertCommand;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
 import com.commercefoundry.domainlayer.notification.application.service.processor.ConversationHandoffAlertProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.CsHandoffReminderProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationKind;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
@@ -36,15 +37,18 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 상담원 이관 알림(#471-B2)의 중복 방지 · 재이관 억제 · 원자성을 H2 · PostgreSQL 에서 같이 본다. 수신자 자격 조회는 포트 대역으로 검증한다.
+ * 상담원 이관 알림(#471-B2)의 중복 방지 · 재이관 억제 · 원자성과 장기 미수락 재알림(#471 PR-2b)의 간격 판정을 H2 · PostgreSQL 에서 같이 본다.
+ * 수신자 자격 조회는 포트 대역으로 검증한다.
  */
 abstract class CsHandoffAlertPersistenceContract {
     static final Instant NOW = Instant.parse("2026-11-29T01:00:00Z");
     static final Duration WINDOW = Duration.ofMinutes(10);
     static final List<Long> RECIPIENTS = List.of(7L, 8L);
     static final long CONVERSATION = 1001L;
+    static final Duration INTERVAL = Duration.ofMinutes(30);
 
     @Autowired ConversationHandoffAlertProcessor processor;
+    @Autowired CsHandoffReminderProcessor reminders;
     @Autowired NotificationRecipientPort recipients;
     @Autowired CsHandoffAlertRepository alerts;
     @Autowired CsHandoffAlertWindowRepository windows;
@@ -74,6 +78,10 @@ abstract class CsHandoffAlertPersistenceContract {
 
     List<Notification> record(ConversationHandoffAlertCommand command, Instant now) {
         return processor.record(command, RECIPIENTS, now, WINDOW);
+    }
+
+    List<Notification> remind(long conversationId, Instant now) {
+        return reminders.remind(conversationId, RECIPIENTS, now, INTERVAL);
     }
 
     static Tuple handoffDecision(ConversationHandoffAlertCommand command, boolean notified) {
@@ -194,5 +202,64 @@ abstract class CsHandoffAlertPersistenceContract {
             .isInstanceOf(IllegalArgumentException.class);
         assertThat(alerts.count()).isZero();
         assertThat(windows.count()).isZero();
+    }
+
+    /** 재알림은 이관 알림과 같은 억제 기록을 쓴다 — 마지막 알림 뒤 간격이 지나야 알리고, 다음 주기가 간격 안이면 알리지 않는다. */
+    @Test
+    void reminderWaitsAnIntervalAfterTheLastAlertAndNotifiesOncePerInterval() {
+        record(CONVERSATION, 1, NOW);
+        assertThat(remind(CONVERSATION, NOW.plus(INTERVAL).minusSeconds(1))).isEmpty();
+        assertLastNotifiedAt(NOW);
+
+        Instant due = NOW.plus(INTERVAL);
+        var reminded = remind(CONVERSATION, due);
+        assertThat(reminded).hasSize(RECIPIENTS.size()).allSatisfy(notification -> {
+            assertThat(notification.kind()).isEqualTo(NotificationKind.CS_HANDOFF);
+            assertThat(notification.severity()).isEqualTo(NotificationSeverity.WARNING);
+            assertThat(notification.title()).isEqualTo("상담원 연결을 오래 기다리는 문의가 있습니다");
+            assertThat(notification.linkPath()).isEqualTo("/admin/support/conversations/" + CONVERSATION);
+            assertThat(notification.sourceType()).isEqualTo("CS_HANDOFF_REMINDER");
+        });
+        assertThat(reminded).extracting(Notification::recipientMemberId).containsExactlyInAnyOrderElementsOf(RECIPIENTS);
+        assertLastNotifiedAt(due);
+
+        // 다음 주기(5분 뒤)는 간격 안이라 알리지 않는다
+        assertThat(remind(CONVERSATION, due.plus(Duration.ofMinutes(5)))).isEmpty();
+        assertThat(notifications.count()).isEqualTo(2L * RECIPIENTS.size());
+        assertThat(remind(CONVERSATION, due.plus(INTERVAL))).hasSize(RECIPIENTS.size());
+    }
+
+    /** 처음 보는 대화(이관 알림이 꺼져 있었거나 유실)는 바로 알리고 억제 행을 만든다 — 그 뒤의 새 이관은 억제 창 안이면 기록만 한다. */
+    @Test
+    void reminderOfAnUnseenConversationStartsTheWindowForLaterHandoffs() {
+        assertThat(remind(CONVERSATION, NOW)).hasSize(RECIPIENTS.size());
+        assertLastNotifiedAt(NOW);
+
+        var handoff = new ConversationHandoffAlertCommand(CONVERSATION, 1, NOW.plusSeconds(30));
+        assertThat(record(handoff, NOW.plus(WINDOW).minusSeconds(1))).isEmpty();
+        assertStoredHandoffs(handoffDecision(handoff, false));
+    }
+
+    @Test
+    void reminderDeduplicatesRecipientsAndRejectsInvalidOnesBeforeAnyWrite() {
+        assertThat(reminders.remind(CONVERSATION, List.of(7L, 8L, 7L), NOW, INTERVAL)).extracting(Notification::recipientMemberId).containsExactly(7L, 8L);
+
+        assertThatThrownBy(() -> reminders.remind(CONVERSATION + 1, List.of(), NOW, INTERVAL)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> reminders.remind(CONVERSATION + 1, List.of(7L, 0L), NOW, INTERVAL)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(windows.findById(CONVERSATION + 1)).isEmpty();
+        assertThat(notifications.count()).isEqualTo(2);
+    }
+
+    @Test
+    void reminderFailureAfterClaimRollsBackTheWindowAndNotifications() {
+        record(CONVERSATION, 1, NOW);
+        Instant due = NOW.plus(INTERVAL);
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
+            remind(CONVERSATION, due);
+            throw new IllegalStateException("rollback");
+        })).isInstanceOf(IllegalStateException.class);
+        assertLastNotifiedAt(NOW);
+        assertThat(notifications.count()).isEqualTo(RECIPIENTS.size());
+        assertThat(remind(CONVERSATION, due)).hasSize(RECIPIENTS.size());
     }
 }

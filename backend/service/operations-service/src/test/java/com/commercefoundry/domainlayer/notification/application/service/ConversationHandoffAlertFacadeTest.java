@@ -31,7 +31,7 @@ class ConversationHandoffAlertFacadeTest {
     private final ConversationHandoffAlertProcessor processor = mock(ConversationHandoffAlertProcessor.class);
     private final PaymentAnomalyAlertPushProcessor push = mock(PaymentAnomalyAlertPushProcessor.class);
     private final ConversationHandoffAlertFacade facade = new ConversationHandoffAlertFacade(processor, push,
-        new CsHandoffAlertProperties(true, Duration.ofMinutes(10)), Clock.fixed(NOW, ZoneOffset.UTC));
+        new CsHandoffAlertProperties(true, Duration.ofMinutes(10), null), Clock.fixed(NOW, ZoneOffset.UTC));
 
     @Test
     void recipientsAreReadBeforeRecordingAndSavedAlertsArePushed() {
