@@ -18,10 +18,9 @@ import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.Fulf
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.FulfillmentEvidenceInfo.ShipmentStatus;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.info.OverdueFulfillmentReviewInfo;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.in.FulfillmentEvidenceComparisonUseCase;
-import com.commercefoundry.domainlayer.fulfillmentevidence.application.service.OverdueFulfillmentAlertPlanningFacade;
-import com.commercefoundry.domainlayer.notification.domain.model.NotificationKind;
-import com.commercefoundry.domainlayer.notification.domain.model.NotificationRequest;
-import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
+import com.commercefoundry.domainlayer.fulfillmentevidence.application.service.processor.FulfillmentEvidenceComparisonProcessor;
+import com.commercefoundry.domainlayer.fulfillmentevidence.domain.model.OverdueFulfillmentCandidate;
+import com.commercefoundry.domainlayer.fulfillmentevidence.domain.model.OverdueFulfillmentCandidatePage;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.github.tomakehurst.wiremock.WireMockServer;
@@ -44,11 +43,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** 두 원천을 합성 HTTP로 대체하고 실제 Feign, 비교 유스케이스와 서비스 토큰을 사용한다. */
 @SpringBootTest(properties = {"operations.jobs.worker.enabled=false", "operations.jobs.planner.enabled=false",
@@ -69,14 +70,13 @@ class FulfillmentEvidenceComparisonHttpTest {
     private static final Instant CUTOFF = FROM.plus(Duration.ofDays(31));
     private static final Instant STORED_AT = CUTOFF.plusSeconds(1);
     private static final String MARKER = "synthetic-source-error";
-    private static final long RECIPIENT = 101L;
 
     private static final WireMockServer SERVER = startServer();
 
     @Autowired private FulfillmentEvidenceComparisonUseCase useCase;
-    @Autowired private OverdueFulfillmentAlertPlanningFacade alertPlanning;
     @Autowired private CircuitBreakerRegistry registry;
-    @Autowired private JdbcTemplate jdbcTemplate;
+    @Autowired private FulfillmentEvidenceComparisonProcessor processor;
+    @Autowired private PlatformTransactionManager transactions;
 
     private static WireMockServer startServer() {
         var server = new WireMockServer(wireMockConfig().bindAddress("127.0.0.1").dynamicPort());
@@ -355,78 +355,51 @@ class FulfillmentEvidenceComparisonHttpTest {
     }
 
     @Test
-    void alertPlanningKeepsTheSameOrderRequestAcrossReplaysAndOverlappingWindows() {
-        reply(ORDER_PATH, 200, orderPage(orderRow(FIRST) + "," + orderRow(SECOND) + "," + orderRow(THIRD), false, false));
-        reply(SHIPMENT_PATH, 200, shipmentPage(shipmentRow(SECOND, false) + "," + shipmentRow(THIRD, true)));
-        var window = new FulfillmentEvidenceQuery(FROM, CUTOFF, 3);
-        var overlapping = new FulfillmentEvidenceQuery(FROM, CUTOFF.minusSeconds(1), 3);
+    void overduePageReadsOnlyTheOrderSourceAndCarriesTheRawLastApprovalAsTheNextCursor() {
+        Instant later = FROM.plusSeconds(1);
+        reply(ORDER_PATH, 200, orderPage(orderRow(FIRST) + "," + orderRow(SECOND).replace(FROM.toString(), later.toString()), true, false));
 
-        var plan = alertPlanning.plan(window, RECIPIENT);
-        assertThat(plan.requests()).containsExactly(new NotificationRequest(NotificationKind.ANOMALY, NotificationSeverity.INFO,
-            "저장 송장이 확인되지 않아 출고 근거 검토가 필요합니다.", null, RECIPIENT, "FULFILLMENT_REVIEW", Long.parseLong(FIRST)));
-        assertThat(plan.awaitingOrderSync()).extracting(Candidate::orderId).containsExactly(SECOND);
-        assertThat(plan.withheldReviewCandidates()).isEmpty();
+        var page = processor.readOverdueCandidates(FROM, CUTOFF, 2);
 
-        assertThat(alertPlanning.plan(window, RECIPIENT)).isEqualTo(plan);
-        assertThat(alertPlanning.plan(overlapping, RECIPIENT)).isEqualTo(plan);
-        SERVER.verify(2, getRequestedFor(urlPathEqualTo(ORDER_PATH)).withQueryParam("cutoffExclusive", equalTo(CUTOFF.toString())));
-        SERVER.verify(1, getRequestedFor(urlPathEqualTo(ORDER_PATH)).withQueryParam("cutoffExclusive", equalTo(overlapping.cutoffExclusive().toString())));
-        SERVER.verify(3, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)));
-        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM operations.notification", Long.class)).isZero();
-    }
-
-    @ParameterizedTest
-    @CsvSource({"true,false", "false,true", "true,true"})
-    void alertPlanningWithholdsObservedCandidatesOnAnIncompletePage(boolean truncated, boolean missingApproval) {
-        reply(ORDER_PATH, 200, orderPage(orderRow(FIRST) + "," + orderRow(SECOND), truncated, missingApproval));
-        reply(SHIPMENT_PATH, 200, shipmentPage(shipmentRow(SECOND, false)));
-
-        var plan = alertPlanning.plan(query(), RECIPIENT);
-
-        assertThat(plan.requests()).isEmpty();
-        assertThat(plan.withheldReviewCandidates()).extracting(Candidate::orderId).containsExactly(FIRST);
-        assertThat(plan.awaitingOrderSync()).extracting(Candidate::orderId).containsExactly(SECOND);
-        assertThat(plan.truncated()).isEqualTo(truncated);
-        assertThat(plan.missingApprovalEvidence()).isEqualTo(missingApproval);
-        onlyRequest(ORDER_PATH);
-        onlyRequest(SHIPMENT_PATH);
+        assertThat(page).isEqualTo(new OverdueFulfillmentCandidatePage(List.of(new OverdueFulfillmentCandidate(Long.parseLong(FIRST), FROM),
+            new OverdueFulfillmentCandidate(Long.parseLong(SECOND), later)), later, true, false));
+        LoggedRequest request = onlyRequest(ORDER_PATH);
+        assertThat(request.queryParameter("fromInclusive").values()).containsExactly(FROM.toString());
+        assertThat(request.queryParameter("cutoffExclusive").values()).containsExactly(CUTOFF.toString());
+        assertThat(request.queryParameter("limit").values()).containsExactly("2");
+        assertServiceToken(request, "order-service");
+        SERVER.verify(0, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)));
     }
 
     @Test
-    void alertPlanningReturnsAnEmptyPlanForACompleteEmptyOrderPage() {
-        reply(ORDER_PATH, 200, orderPage("", false, false));
+    void anEmptyOverduePageHasNoCursorAndKeepsTheMissingApprovalSignal() {
+        reply(ORDER_PATH, 200, orderPage("", false, true));
 
-        var plan = alertPlanning.plan(query(), RECIPIENT);
-
-        assertThat(plan.requests()).isEmpty();
-        assertThat(plan.withheldReviewCandidates()).isEmpty();
-        assertThat(plan.awaitingOrderSync()).isEmpty();
-        assertThat(plan.truncated()).isFalse();
-        assertThat(plan.missingApprovalEvidence()).isFalse();
-        onlyRequest(ORDER_PATH);
+        assertThat(processor.readOverdueCandidates(FROM, CUTOFF, 50)).isEqualTo(new OverdueFulfillmentCandidatePage(List.of(), null, false, true));
         SERVER.verify(0, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)));
     }
 
     @ParameterizedTest
-    @CsvSource({"ORDER,503,UNAVAILABLE", "DELIVERY,503,UNAVAILABLE", "DELIVERY,200,INVALID_RESPONSE"})
-    void alertPlanningPropagatesSourceFailureInsteadOfReturningAnEmptyPlan(Source source, int status, Reason reason) {
-        if (source == Source.DELIVERY) {
-            reply(ORDER_PATH, 200, orderPage(orderRow(FIRST), false, false));
-        }
-        reply(path(source), status, success("{\"items\":null}"));
+    @CsvSource({"401,UNAUTHENTICATED", "503,UNAVAILABLE", "200,INVALID_RESPONSE"})
+    void overduePagePropagatesTheTypedOrderFailureWithoutTheRemoteBody(int status, Reason reason) {
+        reply(ORDER_PATH, status, status == 200 ? orderPage("", true, false)
+            : "{\"dataHeader\":{\"success\":false,\"resultMessage\":\"" + MARKER + "\"},\"dataBody\":null}");
 
-        assertThatThrownBy(() -> alertPlanning.plan(query(), RECIPIENT)).isInstanceOfSatisfying(FulfillmentEvidenceSourceException.class, failure -> {
-            assertThat(failure.source()).isEqualTo(source);
+        assertThatThrownBy(() -> processor.readOverdueCandidates(FROM, CUTOFF, 2)).isInstanceOfSatisfying(FulfillmentEvidenceSourceException.class, failure -> {
+            assertThat(failure.source()).isEqualTo(Source.ORDER);
             assertThat(failure.reason()).isEqualTo(reason);
+            assertThat(failure.getMessage()).doesNotContain(MARKER);
         });
-        onlyRequest(ORDER_PATH);
-        SERVER.verify(source == Source.ORDER ? 0 : 1, getRequestedFor(urlPathEqualTo(SHIPMENT_PATH)));
-        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM operations.notification", Long.class)).isZero();
     }
 
     @Test
-    void alertPlanningRejectsAnInvalidRecipientBeforeReadingSources() {
-        assertThatIllegalArgumentException().isThrownBy(() -> alertPlanning.plan(query(), 0));
+    void overduePageRejectsInvalidBoundsAndTransactionsBeforeAnyRequest() {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readOverdueCandidates(now, now.plusSeconds(3600), 1));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readOverdueCandidates(FROM, CUTOFF, 51));
+        // 원격 조회라 DB 트랜잭션 안에서 부르면 실패한다(NEVER) — 커넥션을 쥔 채 order 응답을 기다리지 않는다.
+        assertThatThrownBy(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> processor.readOverdueCandidates(FROM, CUTOFF, 1)))
+            .isInstanceOf(IllegalTransactionStateException.class);
         assertThat(SERVER.getAllServeEvents()).isEmpty();
     }
 

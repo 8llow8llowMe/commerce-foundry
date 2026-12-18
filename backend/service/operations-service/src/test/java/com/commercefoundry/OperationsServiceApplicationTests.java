@@ -20,9 +20,12 @@ import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobRegistrationProcessor;
 import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxObservationPort;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.in.scheduler.AssistantFindingScanScheduler;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
+import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.global.properties.OnboardingProperties;
 import com.commercefoundry.messaging.outbox.OutboxStore;
@@ -80,6 +83,22 @@ class OperationsServiceApplicationTests {
     void orderOutboxObservationIsOffByDefault() {
         assertThat(applicationContext.getEnvironment().getProperty("operations.notifications.order-outbox-alert.enabled", Boolean.class)).isFalse();
         assertThat(applicationContext.getBeansOfType(OrderOutboxObservationPort.class)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("운영 비서 미출고 탐지(#224 P1-3)는 기본 OFF — 스케줄러 · 전용 스레드 빈이 없고, 실행 경로(UseCase)와 기본 설정은 조립된다")
+    void assistantFindingScanIsOffByDefault() {
+        Environment environment = applicationContext.getEnvironment();
+
+        assertThat(environment.getProperty("operations.assistant.findings.scan.enabled", Boolean.class)).isFalse();
+        assertThat(environment.getProperty("operations.assistant.findings.overdue-fulfillment.enabled", Boolean.class)).isFalse();
+        assertThat(applicationContext.getBeanNamesForType(AssistantFindingScanScheduler.class)).isEmpty();
+        assertThat(applicationContext.containsBean("assistantFindingScanTaskScheduler")).isFalse();
+        assertThat(applicationContext.getBeanNamesForType(AssistantFindingScanSchedulerUseCase.class)).hasSize(1);
+        var properties = applicationContext.getBean(AssistantFindingProperties.class);
+        assertThat(properties.scan()).isEqualTo(new AssistantFindingProperties.Scan(false, Duration.ofMinutes(2), Duration.ofMinutes(10), Duration.ofMinutes(5)));
+        assertThat(properties.overdueFulfillment()).isEqualTo(new AssistantFindingProperties.OverdueFulfillment(
+            false, Duration.ofHours(48), Duration.ofDays(31), 50, 10, Duration.ZERO));
     }
 
 

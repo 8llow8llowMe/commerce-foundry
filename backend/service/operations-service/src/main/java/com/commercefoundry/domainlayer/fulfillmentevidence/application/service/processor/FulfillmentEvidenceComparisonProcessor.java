@@ -10,10 +10,15 @@ import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.FulfillmentOrderSourcePort.OrderCandidate;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.FulfillmentShipmentSourcePort;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.port.out.FulfillmentShipmentSourcePort.ShipmentQueryResult;
+import com.commercefoundry.domainlayer.fulfillmentevidence.domain.model.OverdueFulfillmentCandidate;
+import com.commercefoundry.domainlayer.fulfillmentevidence.domain.model.OverdueFulfillmentCandidatePage;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Component
 @RequiredArgsConstructor
@@ -38,6 +43,27 @@ public class FulfillmentEvidenceComparisonProcessor implements FulfillmentEviden
         var observations = shipments.readShipments(ids);
         var compared = page.candidates().stream().map(order -> compare(order, observations.get(order.orderId()))).toList();
         return new FulfillmentEvidenceInfo(compared, page.truncated(), page.missingApprovalEvidence());
+    }
+
+    /**
+     * 주문 원천 한 쪽만 읽는다 (#224 P1-3 운영 비서 미출고 스캔). 다른 컨텍스트 Facade 가 부르는 공개 진입이라 인자 · 반환이 JDK 타입 · domain 이다(H8).
+     * 배송 원천은 부르지 않는다 — 원천 조건(PREPARING · 출고 시각 없음)만으로 판정하고, 쪽을 잇는 순회 · 중복 제거는 부른 쪽이 한다.
+     * 원격 호출이라 DB 트랜잭션 안에서 부르면 실패한다(NEVER).
+     *
+     * @throws IllegalArgumentException 범위 · 상한이 원천 계약 밖이거나 컷오프가 지금보다 뒤인 경우(원천을 부르지 않는다)
+     * @throws com.commercefoundry.domainlayer.fulfillmentevidence.application.exception.FulfillmentEvidenceSourceException 원천 실패 · 계약 위반
+     */
+    @Transactional(propagation = Propagation.NEVER)
+    public OverdueFulfillmentCandidatePage readOverdueCandidates(Instant fromInclusive, Instant cutoffExclusive, int limit) {
+        var query = new FulfillmentEvidenceQuery(fromInclusive, cutoffExclusive, limit);
+        if (query.cutoffExclusive().isAfter(clock.instant())) {
+            throw new IllegalArgumentException("승인 시각의 상한은 현재 시각을 넘을 수 없습니다.");
+        }
+        var page = orders.readCandidates(query);
+        var candidates = page.candidates().stream()
+            .map(row -> new OverdueFulfillmentCandidate(Long.parseLong(row.orderId()), row.approvedAt())).toList();
+        var last = candidates.isEmpty() ? null : candidates.getLast().approvedAt();
+        return new OverdueFulfillmentCandidatePage(candidates, last, page.truncated(), page.missingApprovalEvidence());
     }
 
     @Override
