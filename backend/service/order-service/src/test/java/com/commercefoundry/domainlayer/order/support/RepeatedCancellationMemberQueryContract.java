@@ -86,6 +86,16 @@ public abstract class RepeatedCancellationMemberQueryContract {
     }
 
     @Test
+    void aRejectedRequestAloneMakesAnOrderCountAndCanBeTheLatestRequest() {
+        cancellation(order(401), COMPLETED, FROM.plusSeconds(60));
+        cancellation(order(401), REJECTED, FROM.plusSeconds(120));
+        cancellation(order(402), COMPLETED, FROM.plusSeconds(60));
+
+        // 상태를 거르지 않는다 — 거절된 요청만 있는 주문도 한 주문으로 세고, 가장 늦은 접수 시각이 될 수 있다.
+        assertThat(read(2, 0, 50).members()).containsExactly(new Member(401, 2, FROM.plusSeconds(120)));
+    }
+
+    @Test
     void countsOnlyClaimsRequestedFromInclusiveToCutoffExclusive() {
         cancellation(order(201), COMPLETED, FROM);
         cancellation(order(201), COMPLETED, LAST_MICROSECOND);
@@ -107,7 +117,10 @@ public abstract class RepeatedCancellationMemberQueryContract {
             cancellation(order(member), COMPLETED, FROM.plusSeconds(member + 1));
         }
         cancellation(order(300), COMPLETED, FROM);
+        cancellation(order(306), COMPLETED, FROM);
 
+        // 기준 미달 회원(300 · 306)은 HAVING 이 LIMIT 앞에서 걸러 쪽 크기 · 잘림 판정에 끼지 않는다.
+        assertPage(read(2, 304, 1), false, 305);
         assertPage(read(2, 0, 2), true, 301, 302);
         assertPage(read(2, 302, 2), true, 303, 304);
         assertPage(read(2, 304, 2), false, 305);

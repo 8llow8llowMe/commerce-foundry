@@ -1533,7 +1533,7 @@ operations-service 는 internal `GET /internal/v1/claims/unresolved-return-revie
 주문의 회원(`orders.member_id`)으로 묶어, 서로 다른 주문 수가 하한(2~100) 이상인 회원을 회원 아이디 오름차순 keyset 으로 최대 50명 읽는다. 범위 규칙은 위 반품 원천과 같다.
 결제 전 취소는 클레임 없이 주문 상태만 바꾸므로 세지 않는다 — 이 수는 결제 후 취소 접수만의 수다. 상태는 거르지 않아 거절(`REJECTED`)된 취소 요청도 접수로 센다.
 부분 취소로 한 주문에 클레임이 여럿이어도 주문 하나다(`count(distinct order_id)`). 반환은 회원 아이디 · 취소 주문 수 · 마지막 접수 시각뿐이고 판정 · 알림은 호출자가 한다.
-`claim.created_at` 인덱스가 없어 조회 비용은 전체 취소 클레임 수에 비례한다 — 운영 규모 실행 계획 확인은 호출 연결 전 범위다.
+`claim.created_at` 인덱스가 없어 조회 비용은 전체 취소 클레임 수에 비례하고 keyset 쪽마다 반복된다 — 운영 규모 실행 계획 확인과 필요 시 인덱스 DDL 은 호출 연결 전 범위다(`api-design-guide.md` §1-5g 한계).
 operations-service 는 internal `GET /internal/v1/claims/repeated-cancellation-members`(`api-design-guide.md` §1-5g)로 읽는다. 입력 오류 400 `ORDER_082`, 조회 불가 503 `ORDER_083`.
 
 ### 반품 환불 · 복원 엔진 (#17 B2a)

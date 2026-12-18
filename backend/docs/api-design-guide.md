@@ -382,9 +382,12 @@ DB 조회·트랜잭션 실패는 503 `ORDER_073`이며 정상 빈 결과는 200
 바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_082`를 구분한다.
 DB 조회·트랜잭션 실패는 503 `ORDER_083`이며(읽기 트랜잭션 5초) 정상 빈 결과는 200의 `members: []`다. 오류 응답 · 로그에는 입력값 · 원인 메시지 · 회원 아이디를 싣지 않는다.
 
-한계: `claim.created_at` 인덱스가 없어 접수 시각 조건은 `type` 선두 인덱스(`idx_claim_type_next_attempt_at_id`) 또는 순차 읽기 뒤에 걸러지고,
-비용은 창 크기가 아니라 전체 취소 클레임 수에 비례한다. 회원 조인은 `orders` 기본 키로 한다. 호출을 연결하기 전에 대표 규모 PostgreSQL 실행 계획으로 확인하고,
-필요하면 인덱스는 운영 DDL(`coding-conventions.md` §9-8)로 따로 더한다. operations 쪽 Feign · 기준 · 알림 연결은 후속이다.
+한계: `claim.created_at` 인덱스가 없다. 플래너는 `type` 선두 인덱스(`idx_claim_type_next_attempt_at_id`) · 순차 읽기 뒤 접수 시각을 거르거나,
+`orders` 회원 인덱스(`idx_orders_member_id_id`) → 클레임 주문 키(`uk_claim_order_id_request_key`) 중첩 반복을 고른다(로컬 PostgreSQL 16 · 소규모에서 앞 계획 확인).
+어느 쪽이든 비용은 창 크기가 아니라 전체 취소 클레임 수(또는 커서 뒤 회원의 주문 수)에 비례하고, keyset **쪽마다 같은 집계를 처음부터 반복한다** —
+P쪽을 읽으면 대략 P × 전체 취소 클레임 수다. 호출을 연결하기 전에 대표 규모 `EXPLAIN (ANALYZE, BUFFERS)` 로 확인하고, 5초 읽기 제한에 다가가면
+`idx_claim_type_created_at_order_id (type, created_at, order_id)` 를 운영 DDL(`coding-conventions.md` §9-8)로 따로 더한다(창 범위만 읽게 된다).
+operations 쪽 Feign · 기준 · 알림 연결은 후속이다.
 
 ## 2. 응답 구조
 
