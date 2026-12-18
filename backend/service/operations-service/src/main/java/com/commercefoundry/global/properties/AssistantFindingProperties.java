@@ -4,26 +4,28 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * 운영 비서 업무 할 일 탐지 설정 (#224 P1-3, {@code operations-assistant.md} "업무 할 일 탐지 실행"). <b>기본 OFF</b> — 두 플래그가 모두 켜져야 미출고 탐지가 돈다.
- * 값이 빠지면 아래 기본값을 쓰고, 범위를 벗어나면 기동하지 않는다.
+ * 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2, {@code operations-assistant.md} "업무 할 일 탐지 실행"). <b>기본 OFF</b> — 스캔 플래그와 그 종류의 플래그가
+ * 모두 켜져야 그 종류의 탐지가 돈다. 값이 빠지면 아래 기본값을 쓰고, 범위를 벗어나면 기동하지 않는다.
  *
  * @param scan 정기 스캔(스케줄러 · ShedLock)
  * @param overdueFulfillment 결제 승인 뒤 기준 시간이 지나도록 출고되지 않은 주문 탐지
+ * @param unresolvedReturn 접수 · 승인 뒤 기준 시간이 지나도록 끝나지 않았거나 환불 · 재고 복원에 실패한 반품 탐지 (#224 P2)
  */
 @ConfigurationProperties("operations.assistant.findings")
-public record AssistantFindingProperties(Scan scan, OverdueFulfillment overdueFulfillment) {
+public record AssistantFindingProperties(Scan scan, OverdueFulfillment overdueFulfillment, UnresolvedReturn unresolvedReturn) {
 
     /**
      * 한 스캔 원천 상한(쪽 크기 × 쪽 수). 저장 트랜잭션(15초)이 결과 행 INSERT · 알림 표시 UPDATE 와 수신자(최대 1,000명) 알림 INSERT 를
      * 한 건씩 보내도(JDBC 배치 없음) 시간 안에 들게 묶는다 — 근거는 {@code operations-assistant.md} "저장 트랜잭션 시간 상한".
      */
     public static final int MAX_ITEMS_PER_SCAN = 1_000;
-    /** 원천(order overdue-fulfillment-candidates) 한 쪽 상한. */
+    /** 원천(order overdue-fulfillment-candidates · unresolved-return-review-candidates) 한 쪽 상한. */
     public static final int MAX_PAGE_SIZE = 50;
 
     public AssistantFindingProperties {
         scan = scan == null ? new Scan(false, null, null, null) : scan;
         overdueFulfillment = overdueFulfillment == null ? new OverdueFulfillment(false, null, null, null, null, null) : overdueFulfillment;
+        unresolvedReturn = unresolvedReturn == null ? new UnresolvedReturn(false, null, null, null, null, null, null) : unresolvedReturn;
     }
 
     /**
@@ -74,6 +76,58 @@ public record AssistantFindingProperties(Scan scan, OverdueFulfillment overdueFu
         public boolean remindersEnabled() {
             return !reminderInterval.isZero();
         }
+    }
+
+    /**
+     * 미처리 반품 탐지 (#224 P2). 원천(order {@code unresolved-return-review-candidates})의 범위는 반품 접수 시각이라, 창은 접수 시각으로
+     * {@code [관측 − 1분 − 조회 기간, 관측 − 1분)} 이고 상태별 기준은 행마다 본다 — 접수는 접수 시각, 환불 · 복원 대기는 승인 시각, 종결 실패는 기준 없이 바로.
+     *
+     * @param enabled 미처리 반품 탐지 여부
+     * @param requestedThreshold 접수(REQUESTED) 뒤 기준 시간(1분~30일, 분 단위, 기본 48시간)
+     * @param pendingThreshold 승인 뒤 환불 · 재고 복원 대기(APPROVED · REFUNDED) 기준 시간(1분~30일, 분 단위, 기본 24시간)
+     * @param lookback 접수 시각 조회 기간(1시간~31일, 기본 31일 — 원천 계약의 창 상한). 이보다 먼저 접수된 미처리 반품 결과는 EXPIRED 로 닫힌다
+     * @param pageSize 원천 한 쪽(1~50, 기본 50)
+     * @param maxPages 쪽 수 상한(1 이상, 기본 10). 쪽 크기 × 쪽 수는 {@link #MAX_ITEMS_PER_SCAN} 이하 — 기준 전인 반품도 순회에 들어 상한을 쓴다
+     * @param reminderInterval 남은 미처리 반품 재알림 간격(0 이면 재알림 없음 — 기본, 아니면 1분~30일)
+     */
+    public record UnresolvedReturn(
+        boolean enabled, Duration requestedThreshold, Duration pendingThreshold, Duration lookback, Integer pageSize, Integer maxPages,
+        Duration reminderInterval
+    ) {
+
+        public UnresolvedReturn {
+            requestedThreshold = minutes(bounded(requestedThreshold, Duration.ofHours(48), Duration.ofMinutes(1), Duration.ofDays(30), "requested-threshold"),
+                "requested-threshold");
+            pendingThreshold = minutes(bounded(pendingThreshold, Duration.ofHours(24), Duration.ofMinutes(1), Duration.ofDays(30), "pending-threshold"),
+                "pending-threshold");
+            lookback = bounded(lookback, Duration.ofDays(31), Duration.ofHours(1), Duration.ofDays(31), "lookback");
+            // 창은 접수 시각 축이라 기준 시간보다 짧으면 그 상태는 영영 기준에 닿지 않는다 — 조용히 탐지가 줄지 않게 기동을 막는다.
+            if (lookback.compareTo(requestedThreshold) <= 0 || lookback.compareTo(pendingThreshold) <= 0) {
+                throw new IllegalArgumentException("운영 비서 미처리 반품 탐지 lookback 은 requested-threshold · pending-threshold 보다 길어야 합니다.");
+            }
+            pageSize = pageSize == null ? MAX_PAGE_SIZE : pageSize;
+            maxPages = maxPages == null ? 10 : maxPages;
+            if (pageSize < 1 || pageSize > MAX_PAGE_SIZE || maxPages < 1 || (long) pageSize * maxPages > MAX_ITEMS_PER_SCAN) {
+                throw new IllegalArgumentException("운영 비서 미처리 반품 탐지 쪽 크기 · 쪽 수가 허용 범위를 벗어났습니다.");
+            }
+            reminderInterval = reminderInterval == null ? Duration.ZERO : reminderInterval;
+            if (!reminderInterval.isZero()) {
+                bounded(reminderInterval, null, Duration.ofMinutes(1), Duration.ofDays(30), "reminder-interval");
+            }
+        }
+
+        /** 재알림을 켰는가(간격 0 이면 꺼짐). */
+        public boolean remindersEnabled() {
+            return !reminderInterval.isZero();
+        }
+    }
+
+    /** 알림 제목에 "48시간" · "90분" 으로 보이므로 분 단위만 받는다. */
+    private static Duration minutes(Duration value, String name) {
+        if (value.toSecondsPart() != 0 || value.toNanosPart() != 0) {
+            throw new IllegalArgumentException("운영 비서 탐지 설정 " + name + " 은(는) 분 단위여야 합니다.");
+        }
+        return value;
     }
 
     private static Duration bounded(Duration value, Duration defaultValue, Duration minimum, Duration maximum, String name) {

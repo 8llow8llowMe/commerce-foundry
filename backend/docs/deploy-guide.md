@@ -1038,6 +1038,24 @@ order 원천(`GET /internal/v1/orders/overdue-fulfillment-candidates`)은 이미
 스캔 간 커서 이어 읽기는 후속 과제다(스캔 행 DDL 변경 필요).
 새 Vault 비밀 · FE 계약 변경은 없다(알림은 기존 `ANOMALY` 종류 · 기존 알림 API 로 보인다).
 
+### 운영 비서 미처리 반품 탐지 활성화 (#224 P2)
+
+새 DDL 은 없다 — 위 P1-2 두 테이블(`type` 열에 CHECK 없음)과 기존 `operations.notification` · `operations.shedlock` 을 쓴다. 게이트는 공통
+`OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED`(스케줄러) 와 종류 게이트 `OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED`(기본 `false`, 비밀 아님) 둘 다 켜야 돈다.
+미출고 게이트와 독립이라 반품만 켜도 되고, 한 종류의 원천 장애는 다른 종류를 막지 않는다.
+
+순서: ① order 미처리 반품 검토 후보 API(`GET /internal/v1/claims/unresolved-return-review-candidates`, #1681, operations 서비스 토큰 허용)를 모든 order 인스턴스에 배포 →
+② auth 운영자 권한별 수신자 API · P1-2 운영 DDL 이 끝나 있는지 확인(위 두 절) → ③ 새 operations 를 모든 인스턴스에 배포(게이트 OFF 그대로) →
+④ **운영자가** operations 프로세스에 `OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동 →
+⑤ 첫 주기 로그 `assistant_finding_scan_recorded type=UNRESOLVED_RETURN` 과 스캔 행(`type = 'UNRESOLVED_RETURN'`)의 `last_scan_at` · `incomplete_reason` 을 확인한다.
+켜는 것은 운영자가 한다 — 이 PR 은 값을 바꾸지 않는다.
+
+①이 빠지면 주기마다 404 로 `assistant_finding_scan_failed type=UNRESOLVED_RETURN reason=source` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고 반품 탐지 결과는 바뀌지 않는다.
+락은 기존 `operations.shedlock` 의 이름 `operations-assistant-finding-scan-unresolved-return` 이다(미출고는 `operations-assistant-finding-scan` 그대로). 서킷은 `order-unresolved-returns`,
+타임아웃은 Feign default(연결 2초 · 읽기 3초)다. 나머지 키(`operations.assistant.findings.unresolved-return.*` — 48h · 24h · 31d · 50 × 10 · 재알림 0s)는 application.yml 기본값을 쓰고
+범위는 [operations-assistant.md](operations-assistant.md) "미처리 반품 탐지" 표를 따른다. 롤백은 `OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED=false` 재기동이며 탐지 결과 · 알림 행은 남겨도 무해하다.
+새 Vault 비밀 · FE 계약 변경은 없다(알림은 기존 `ANOMALY` 종류 · 기존 알림 API, 링크는 기존 콘솔 경로 `/claims?type=RETURN`).
+
 ### SKU 재주문 설정 테이블 (#229 ② R1)
 
 product 스키마 스냅숏(`ddl/product-schema.sql`)에서 신규 `product.sku_reorder_setting`(PK `sku_id`, CHECK 4개, 보조 인덱스 없음)의 `create table` · 제약 · 주석만

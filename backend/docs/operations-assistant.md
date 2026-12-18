@@ -154,7 +154,7 @@ OPEN 조회(종류 · 상태, 아이디 순)는 `idx_assistant_finding_status_ty
 ```text
 AssistantFindingScanScheduler(@Scheduled, 전용 1스레드) → AssistantFindingScanSchedulerUseCase
   → AssistantFindingScanSchedulerFacade (NOT_SUPPORTED)
-      ShedLock operations-assistant-finding-scan
+      ShedLock operations-assistant-finding-scan (종류별 이름 — 미처리 반품은 아래 P2)
       ① 수신자   OperatorNotificationRecipientProcessor.findRecipients(FULFILLMENT_READ)        — auth, 트랜잭션 밖
       ② 원천     FulfillmentEvidenceComparisonProcessor.readOverdueCandidates(from, cutoff, size) — order, 트랜잭션 밖, 쪽마다
       ③ 저장     TransactionTemplate(15초) { record → (대기 알림 · 수신자 ≥ 1) fanOut → markAlerted }
@@ -236,3 +236,66 @@ AssistantFindingScanScheduler(@Scheduled, 전용 1스레드) → AssistantFindin
   `AssistantFindingScanSchedulerTest` · `OperationsServiceApplicationTests`(게이트 OFF 면 스케줄러 빈 없음),
   `fulfillmentevidence…processor.FulfillmentEvidenceComparisonHttpTest`(원천 한 쪽 · NEVER). 다른 컨텍스트가 부르는 원천 진입은 `readOverdueCandidates` 하나다 —
   두 원천 비교(`compare` · `readReviewCandidates`)는 부르는 기능이 없어 패키지 안에만 둔다.
+
+## 미처리 반품 탐지 (P2)
+
+반품 클레임이 접수 · 환불 · 재고 복원 단계에서 오래 멈췄거나 종결 실패한 것을 찾아 `ORDER_READ` 운영자에게 건수만 알린다. 종류는 `UNRESOLVED_RETURN`,
+원천 아이디는 **클레임 아이디**다(`type` 열에 CHECK 가 없어 DDL 없음). **AI 를 부르지 않고**, 금액을 계산하지 않으며, 클레임 상태를 바꾸지 않는다 —
+order 의 읽기 전용 검토 후보 조회([api-design-guide.md](api-design-guide.md) §1-5f)만 읽는다. 배포 · 활성화 순서는 [deploy-guide.md](deploy-guide.md) "운영 비서 미처리 반품 탐지 활성화".
+
+```text
+AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 종류마다 따로, 미출고 다음 미처리 반품
+  ShedLock operations-assistant-finding-scan-unresolved-return
+    ① 수신자   findRecipients(ORDER_READ)                                              — auth, 트랜잭션 밖
+    ② 원천     UnresolvedReturnSourceProcessor.readCandidates(from, cutoff, limit)       — order, 트랜잭션 밖(NEVER), 쪽마다
+               → UnresolvedReturnFindingProcessor.accept(순회, 쪽)                        — 상태별 기준 판정
+    ③ 저장     TransactionTemplate(15초) { record → (대기 · 수신자 ≥ 1) fanOut → markAlerted }  — P1-3 과 같은 코드
+    ④ 전달     커밋 뒤 push
+```
+
+- **종류별 독립** — 스캔 Facade 는 종류마다 락 · 스캔 행 · 저장 트랜잭션을 따로 쓴다. 한 종류의 원천 실패 · 락 실패 · 저장 실패는 그 종류만 건너뛰고 다음 종류는 그대로 돈다
+  (실패 로그 `assistant_finding_scan_failed type=… reason=…`). 미출고 락 이름은 P1-3 그대로다.
+- **원천** — `GET /internal/v1/claims/unresolved-return-review-candidates?fromInclusive=&cutoffExclusive=&limit=`(operations 전용 서비스 토큰, Feign `unresolvedReturnSourceClient`,
+  서킷 `order-unresolved-returns`). 범위 축은 반품 접수 시각 `requestedAt` 이고 행은 `requestedAt` · `claimId` 오름차순, 잘림 = 더 있음이다 — P1-3 과 같은 시각 커서 순회로 읽는다.
+  응답은 정규형 양의 long 문자열 아이디, 다섯 상태, 범위 안 마이크로초 시각, 엄격한 오름차순만 받고 그 밖은 계약 위반(`SOURCE_UNAVAILABLE`)이다.
+- **조회 창** — 접수 시각 `[관측 − 1분 − 조회 기간, 관측 − 1분)`. 원천은 컷오프가 원천 서버의 현재 시각보다 뒤면 400 으로 거절하므로 인스턴스 간 시계 차를 1분 흡수한다.
+  상태마다 기준 시간이 달라 창 끝을 기준 시간으로 당기지 않는다 — 기준 전 행도 원천에서 받아 커서 · 겹침 판정에만 쓰고(`AssistantFindingFilteredWalk`), 기준이 지난 행만 탐지 항목이 된다.
+  그래서 완전 스캔에서 기준 전으로 돌아간 반품(예: 48시간 넘게 접수 대기였다가 방금 승인되어 승인 뒤 24시간이 아직 안 된 반품)의 OPEN 결과는 `RESOLVED` 로 닫힌다.
+- **상태별 기준 · 단계** (기준은 관측 시작 시각과 비교, 경계 포함)
+
+  | 원천 상태 | 재는 시각 | 기준 | 단계 · 심각도 |
+  |-----------|-----------|------|---------------|
+  | `REQUESTED` | `requestedAt` | `requested-threshold`(48시간) | 1 · `WARNING` |
+  | `APPROVED`(환불 대기) · `REFUNDED`(재고 복원 대기) | `approvedAt`(null 이면 `requestedAt`) | `pending-threshold`(24시간) | 2 · `WARNING` |
+  | `REFUND_FAILED` · `RESTORATION_FAILED` | — | 즉시 | 3 · `CRITICAL` |
+
+  탐지 결과의 `occurred_at` 은 단계와 무관하게 `requestedAt` 이다(창 · 만료가 접수 시각 축). 같은 클레임이 더 높은 단계로 바뀌면 `alerted_stage < stage` 라 같은 회차에서 다시 알린다
+  (예: 환불 대기 알림 뒤 환불 실패 → `CRITICAL` 로 다시). 원천에 환불 완료 시각이 없어 `REFUNDED` 도 승인 시각으로 잰다.
+  운영자 재시도로 실패가 대기로 돌아가면(`REFUND_FAILED → APPROVED`, order 는 승인 시각을 그대로 둔다) 단계가 내려가고 알린 단계도 함께 내려간다 — 내려간 것은 알리지 않고,
+  같은 회차에서 다시 실패하면(2 → 3) `CRITICAL` 로 다시 알린다(`AssistantFinding.observe`).
+- **알림** — 종류 `ANOMALY`, 심각도는 대기 중 가장 높은 것(실패가 섞이면 `CRITICAL`), 출처 `ASSISTANT_UNRESOLVED_RETURN`(수신자마다 새 아이디), 링크 `/admin/claims?type=RETURN`
+  고정(콘솔 반품 클레임 목록, 화면 권한 `ORDER_READ`). 제목은 건수 · 기준 시간만 — 실패 없음 "접수 후 48시간 · 승인 후 24시간이 지나도록 끝나지 않은 반품 N건을 새로 확인했습니다. 반품 클레임을 확인해 주세요.",
+  실패 있음 "끝나지 않았거나 환불 · 재고 복원에 실패한 반품 N건(실패 M건)을 새로 확인했습니다. 반품 클레임을 확인해 주세요.", 재알림 "끝나지 않은 반품 N건이 아직 남아 있습니다. …"(`WARNING`).
+  클레임 아이디 · 주문번호 · 고객 정보 · 금액을 넣지 않는다. 수신자는 같은 스캔에서 `findRecipients(ORDER_READ)` 로 받은 목록뿐이다.
+- **실패 처리 · 완전성 · 트랜잭션 상한** — P1-3 과 같다. order 실패 · 서킷 열림 · 계약 위반은 `SOURCE_UNAVAILABLE` 로 스캔 행만 남기고 반품 결과를 바꾸지 않는다(미출고 스캔은 영향 없음).
+  쪽 크기 × 쪽 수 상한 1,000 · 수신자 1,000명이라 저장 트랜잭션 계산도 같다. 기준 전 행도 쪽을 차지하므로 미처리 반품이 많으면 `MAX_PAGES` 로 잘릴 수 있다
+  (잘린 관측도 P1-3 과 같이 읽은 앞 구간 `coveredUntil` 전의 안 보인 OPEN 은 닫고, 그 뒤는 그대로 둔다 — `AssistantFindingFilteredWalk` 가 원래 순회의 경계를 그대로 넘긴다).
+  **남은 한계**: 순회는 늘 창 시작(가장 오래된 접수)부터 읽으므로 31일 안의 끝나지 않은 반품(기준 전 포함)이 용량(기본 약 491건)을 넘으면
+  그보다 최근 접수 반품 — 막 종결 실패한 것 포함 — 은 앞의 반품이 끝나거나 창을 벗어날 때까지 **탐지되지 않는다**. 신호는 매 스캔
+  `assistant_finding_scan_incomplete type=UNRESOLVED_RETURN reason=MAX_PAGES` 와 스캔 행 `incomplete_reason=MAX_PAGES` 다. 완화와 근본 해결(스캔 간 커서)은 미출고와 같다.
+  원천 실패 로그는 `reason=source source_reason=<고정 코드>`(예: `UNAUTHENTICATED` · `FORBIDDEN` · `INVALID_RESPONSE`)로 인증 설정 사고와 장애를 나눈다.
+
+| 설정 (`operations.assistant.findings.unresolved-return.*`) | 기본 | 범위 | 뜻 |
+|-----------------------------------------------------------|------|------|----|
+| `enabled` | `false` (`OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED`) | | 꺼져 있으면 반품 스캔이 락도 잡지 않는다. 공통 `scan.enabled` 도 켜야 돈다 |
+| `requested-threshold` | 48시간 | 1분~30일, 분 단위 | 접수 뒤 승인 · 거절 대기 기준 |
+| `pending-threshold` | 24시간 | 1분~30일, 분 단위 | 승인 뒤 환불 · 재고 복원 대기 기준 |
+| `lookback` | 31일 | 1시간~31일, 두 기준보다 길게 | 접수 시각 조회 창(원천 계약 상한). 31일보다 오래 접수된 반품은 보지 않는다(OPEN 은 `EXPIRED`). 기준 시간 이하이면 그 상태가 영영 기준에 닿지 않으므로 기동하지 않는다 |
+| `page-size` · `max-pages` | 50 · 10 | 1~50 · 1 이상, 곱 ≤ 1,000 | 쪽 크기 · 쪽 수 상한(확인 조회 포함) |
+| `reminder-interval` | `0s` | 0 또는 1분~30일 | P1-3 과 같은 재알림 규칙 |
+
+- 시험: `UnresolvedReturnFindingProcessorTest`(상태별 경계 · 승인 시각 없음 · 실패 즉시 · 제목 · 재알림), `AssistantFindingFilteredWalkTest`(기준 전 행의 커서 · 처음 본 판정 · 잘림 사유 유지),
+  `UnresolvedReturnSourceClientAdapterTest`(경로 · 질의, 계약 위반 · 상태 코드 사유 · 서킷, 원격 본문 미노출), `UnresolvedReturnSourceProcessorTest`(계약 밖 요청 차단),
+  `AssistantFindingScanLockAdapterTest`(종류별 락 이름), `AssistantFindingScanSchedulerFacadeTest`(종류별 락 · 한 종류 실패가 다른 종류를 막지 않음),
+  `UnresolvedReturnScanH2Test`(49시간 접수 → OPEN · `ORDER_READ` 수신자 수만큼 알림, 상태별 기준, 재실행 무알림, 대기 → 실패 악화 `CRITICAL` 재알림, 해소, 쪽 크기 1,
+  order 실패 시 반품 무변경 · 미출고 정상, 플래그 OFF, NEVER), `AssistantFindingPropertiesTest` · `OperationsServiceApplicationTests`(기본 OFF · 기본값).

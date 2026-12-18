@@ -1,8 +1,6 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service.processor;
 
 import com.commercefoundry.domainlayer.fulfillmentevidence.domain.model.OverdueFulfillmentCandidatePage;
-import com.commercefoundry.domainlayer.notification.domain.model.NotificationKind;
-import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
@@ -10,10 +8,6 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.Assistan
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import java.time.Clock;
-import java.time.Duration;
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
-import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -79,68 +73,16 @@ public class OverdueFulfillmentFindingProcessor {
     }
 
     /**
-     * 반영 결과로 보낼 알림을 정한다. 거부된 스캔은 보내지 않는다.
+     * 반영 결과로 보낼 알림을 정한다({@link AssistantFindingAlert#plan} — 종류 공통 규칙). 거부된 스캔은 보내지 않는다.
      * 알림 대기(새로 열렸거나 다시 열린 결과)가 있으면 그 건수로 알리고, 없으면 재알림 간격(기본 0 = 끔)이 지났고 OPEN 이 남았을 때만 남은 건수로 다시 알린다.
      */
-    public Optional<Alert> alert(AssistantFindingRecordResult result) {
+    public Optional<AssistantFindingAlert> alert(AssistantFindingRecordResult result) {
         Objects.requireNonNull(result, "result");
-        if (!result.accepted()) {
-            return Optional.empty();
-        }
-        var threshold = thresholdText(properties.overdueFulfillment().threshold());
-        var pending = result.pendingAlerts();
-        if (!pending.isEmpty()) {
-            var severity = notificationSeverity(result.highestPendingSeverity().orElse(SEVERITY));
-            var title = "결제 후 %s이 지나도록 출고되지 않은 주문 %d건을 새로 확인했습니다. 상품 준비중 주문을 확인해 주세요.".formatted(threshold, pending.size());
-            return Optional.of(new Alert(NotificationKind.ANOMALY, severity, title, LINK_PATH, SOURCE_TYPE, pending));
-        }
-        if (!reminderDue(result)) {
-            return Optional.empty();
-        }
-        var title = "결제 후 %s이 지나도록 출고되지 않은 주문 %d건이 아직 남아 있습니다. 상품 준비중 주문을 확인해 주세요.".formatted(threshold, result.openCount());
-        return Optional.of(new Alert(NotificationKind.ANOMALY, notificationSeverity(SEVERITY), title, LINK_PATH, SOURCE_TYPE, List.of()));
-    }
-
-    private boolean reminderDue(AssistantFindingRecordResult result) {
         var settings = properties.overdueFulfillment();
-        if (!settings.remindersEnabled() || result.openCount() == 0 || result.scan() == null) {
-            return false;
-        }
-        Instant lastAlertAt = result.scan().lastAlertAt();
-        return lastAlertAt == null || !lastAlertAt.plus(settings.reminderInterval()).isAfter(clock.instant().truncatedTo(ChronoUnit.MICROS));
-    }
-
-    /** 탐지 심각도 → 알림 심각도. 같은 세 단계다. */
-    static NotificationSeverity notificationSeverity(AssistantFinding.Severity severity) {
-        return switch (severity) {
-            case INFO -> NotificationSeverity.INFO;
-            case WARNING -> NotificationSeverity.WARNING;
-            case CRITICAL -> NotificationSeverity.CRITICAL;
-        };
-    }
-
-    /** 분 단위 기준 시간을 제목용으로 쓴다 — 시간으로 나누어떨어지면 "48시간", 아니면 "90분". */
-    static String thresholdText(Duration threshold) {
-        long minutes = threshold.toMinutes();
-        return minutes % 60 == 0 ? (minutes / 60) + "시간" : minutes + "분";
-    }
-
-    /**
-     * 보낼 알림 한 건(수신자마다 같은 요약).
-     *
-     * @param alerted 같은 트랜잭션에서 {@code markAlerted} 에 넘길 결과(저장 뒤 버전). 재알림이면 비어 있다
-     */
-    public record Alert(
-        NotificationKind kind, NotificationSeverity severity, String title, String linkPath, String sourceType, List<AssistantFinding> alerted
-    ) {
-
-        public Alert {
-            Objects.requireNonNull(kind, "kind");
-            Objects.requireNonNull(severity, "severity");
-            Objects.requireNonNull(title, "title");
-            Objects.requireNonNull(linkPath, "linkPath");
-            Objects.requireNonNull(sourceType, "sourceType");
-            alerted = List.copyOf(Objects.requireNonNull(alerted, "alerted"));
-        }
+        var threshold = AssistantFindingAlert.thresholdText(settings.threshold());
+        return AssistantFindingAlert.plan(result, settings.reminderInterval(), clock.instant(), SEVERITY,
+            pending -> "결제 후 %s이 지나도록 출고되지 않은 주문 %d건을 새로 확인했습니다. 상품 준비중 주문을 확인해 주세요.".formatted(threshold, pending.size()),
+            open -> "결제 후 %s이 지나도록 출고되지 않은 주문 %d건이 아직 남아 있습니다. 상품 준비중 주문을 확인해 주세요.".formatted(threshold, open),
+            LINK_PATH, SOURCE_TYPE);
     }
 }
