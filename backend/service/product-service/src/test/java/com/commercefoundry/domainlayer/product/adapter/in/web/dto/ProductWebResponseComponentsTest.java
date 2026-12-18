@@ -57,7 +57,7 @@ class ProductWebResponseComponentsTest {
             "productId", "name", "thumbnail", "hoverImage", "salePrice", "listPrice", "discountRate", "hasOptionSurcharge", "saleStatus",
             "customOrder", "preorder"
         )),
-        Map.entry(ProductSkuItem.class, List.of("skuId", "optionValueIds", "additionalPrice", "salePrice", "saleStatus")),
+        Map.entry(ProductSkuItem.class, List.of("skuId", "optionValueIds", "additionalPrice", "salePrice", "saleStatus", "soldInCurrency")),
         Map.entry(ProductOptionGroupItem.class, List.of("optionGroupId", "name", "displayOrder", "values")),
         Map.entry(ProductOptionValueItem.class, List.of("optionValueId", "name", "displayOrder")),
         Map.entry(ProductImageItem.class, List.of("imageId", "mediaType", "url", "posterUrl", "width", "height", "altText", "displayOrder")),

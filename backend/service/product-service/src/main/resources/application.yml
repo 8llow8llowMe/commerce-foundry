@@ -113,6 +113,10 @@ store:
     product-video: ${STORE_FEATURES_PRODUCT_VIDEO:false}
     # 룩(Shop the Look) 고객 노출. 어드민 룩 관리는 플래그와 무관하다
     looks: ${STORE_FEATURES_LOOKS:false}
+  # 고객이 ?currency= 로 고를 수 있는 통화 (#20 C1, usd-pricing-guide.md C1 절). 쉼표 구분 CurrencyCode 이름(예: KRW,USD), 비밀 아님.
+  # 기본 빈 목록 = 기능 꺼짐 — ?currency= 가 오면 값과 무관하게 400 PRODUCT_009 다. 통화를 안 보낸 요청은 이 값과 무관하게 지금 응답 그대로다.
+  # local · dev 는 프로파일 yml 이 정한다. 운영은 compose 가 이 키를 넘기지 않아 꺼짐이다(켜려면 INFRA 승인으로 compose 보간을 더한다 — deploy-guide.md)
+  selectable-currencies: ${STORE_SELECTABLE_CURRENCIES:}
   # 어드민이 저장하는 미디어(전시 섹션 이미지 · 영상) 주소는 이 공개 주소 아래만 받는다 (MediaUrlPolicy).
   # 오브젝트 스토리지 공개 읽기 주소와 같은 환경변수다. 비면 미디어가 있는 쓰기를 모두 거절한다(닫힌 기본값) — local 은 backend/.env 값을 쓴다
   media:

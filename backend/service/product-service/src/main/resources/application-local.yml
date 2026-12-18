@@ -20,6 +20,8 @@ store:
     preorder: true
     product-video: true
     looks: true
+  # 고객 선택 통화 (#20 C1). 이 환경은 compose 보간 없이 프로파일 yml 로 켠다 — 명시 통화 조회만 열고 구매 통화는 바뀌지 않는다(usd-pricing-guide.md C1 절)
+  selectable-currencies: KRW,USD
 
 # 추가 통화 가격 어드민 편집 (#20 B2). 로컬만 켠다 — dev · 운영은 기본 false 다
 additional-currency-pricing:

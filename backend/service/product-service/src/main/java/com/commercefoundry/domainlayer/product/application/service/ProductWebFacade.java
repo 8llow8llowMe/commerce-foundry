@@ -12,6 +12,7 @@ import com.commercefoundry.domainlayer.product.application.service.processor.Pro
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductListProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.Product;
 import com.commercefoundry.persistence.dto.SliceResponse;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -55,9 +56,20 @@ public class ProductWebFacade implements ProductWebUseCase {
     @Override
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public ProductDetailResponse getProduct(long productId) {
+        return getProduct(productId, null);
+    }
+
+    /**
+     * 통화 검증이 상품 조회보다 먼저다 — 고를 수 없는 통화는 상품 존재와 무관하게 400 {@code PRODUCT_009} 다.
+     * 기준통화와 다른 명시 통화(#20 C1)의 가격 snapshot 도 이 TX(read-only · REPEATABLE_READ)에 참여해 앞의 읽기와 한 시점이다.
+     */
+    @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public ProductDetailResponse getProduct(long productId, String currency) {
+        CurrencyCode requestedCurrency = productDetailProcessor.selectCurrency(currency).orElse(null);
         Locale locale = LocaleContextHolder.getLocale();
         Product product = productDetailProcessor.getVisibleProduct(productId);
         List<Category> categoryPath = categoryProcessor.visiblePathOf(product.categoryId());
-        return productWebPresenter.toDetailResponse(productDetailProcessor.getDetail(product, categoryPath, locale), locale);
+        return productWebPresenter.toDetailResponse(productDetailProcessor.getDetail(product, categoryPath, locale, requestedCurrency), locale);
     }
 }

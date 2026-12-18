@@ -50,6 +50,7 @@ import com.commercefoundry.domainlayer.product.domain.model.Stock;
 import com.commercefoundry.domainlayer.product.support.ProductFixtures;
 import com.commercefoundry.global.properties.PriceSourceProperties;
 import com.commercefoundry.global.properties.StoreProperties;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -688,6 +689,190 @@ class ProductDetailProcessorTest {
 
         private ProductDetailProcessor priceBookProcessor() {
             return processor(features(true, false, false), PriceSourceProperties.Mode.PRICE_BOOK);
+        }
+    }
+
+    /**
+     * 명시 통화(#20 C1). 상품 7 은 KRW 기준(39,000 · 정가 45,000)이고, SKU 1(추가금 0) · 2(5,000) 는 판매중, SKU 3 은 은퇴 값을 써서 상세에서 빠진다.
+     * USD 가격행은 상품 3,000(정가 3,500)과 SKU 1(0)만 있어 SKU 2 는 USD 로 팔지 않는다.
+     */
+    @Nested
+    @DisplayName("getDetail — 명시 통화 (#20 C1)")
+    class ExplicitCurrency {
+
+        private static final CurrencyCode USD = CurrencyCode.USD;
+
+        @Test
+        @DisplayName("selectCurrency — null 은 미지정, 목록에 있는 이름과 정확히 같으면 그 통화, 그 밖에는 PRODUCT_009")
+        void selectCurrency() {
+            ProductDetailProcessor processor = currencyProcessor(PriceSourceProperties.Mode.LEGACY);
+
+            assertThat(processor.selectCurrency(null)).isEmpty();
+            assertThat(processor.selectCurrency("USD")).contains(USD);
+            assertThat(processor.selectCurrency("KRW")).contains(KRW);
+            for (String rejected : List.of("", " ", "usd", " USD", "EUR")) {
+                assertThatThrownBy(() -> processor.selectCurrency(rejected)).as(rejected).isInstanceOf(ProductException.class)
+                    .extracting(error -> ((ProductException) error).getErrorCode()).isEqualTo(ProductErrorCode.CURRENCY_UNSUPPORTED);
+            }
+            assertThatThrownBy(() -> processor(features(false, false, false)).selectCurrency("KRW")).as("목록이 비면 꺼짐")
+                .extracting(error -> ((ProductException) error).getErrorCode()).isEqualTo(ProductErrorCode.CURRENCY_UNSUPPORTED);
+        }
+
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.EnumSource(PriceSourceProperties.Mode.class)
+        @DisplayName("기준통화와 다른 통화 — 모드와 상관없이 snapshot 한 번으로 그 통화 상단 가격 · SKU 가격을 내고, 팔지 않는 SKU 만 가격 null · soldInCurrency=false 다")
+        void usesCurrencyRows(PriceSourceProperties.Mode mode) {
+            givenSkus();
+            given(priceSourceSnapshotRepositoryPort.readByProductIdsInCurrentTransaction(List.of(PRODUCT_ID)))
+                .willReturn(snapshot(List.of(usdProductPrice()), List.of(skuPrice(211, 1, USD, 0))));
+            given(stockRepositoryPort.findAllBySkuIds(List.of(1L, 2L))).willReturn(ProductFixtures.stocks(1, 2));
+            given(productImageRepositoryPort.findAllByProductId(PRODUCT_ID)).willReturn(List.of());
+
+            ProductDetailInfo detail = currencyProcessor(mode).getDetail(ProductFixtures.product(PRODUCT_ID), PATH, Locale.KOREAN, USD);
+
+            assertThat(detail.salePrice()).isEqualTo(Money.of(3_000, USD));
+            assertThat(detail.listPrice()).isEqualTo(Money.of(3_500, USD));
+            assertThat(detail.discountRate()).isEqualTo(14);
+            assertThat(detail.saleStatus()).isEqualTo(SaleAvailability.ON_SALE);
+            assertThat(detail.skus()).extracting(ProductSkuInfo::skuId, ProductSkuInfo::additionalPrice, ProductSkuInfo::salePrice,
+                    ProductSkuInfo::saleStatus, ProductSkuInfo::soldInCurrency)
+                .containsExactly(
+                    org.assertj.core.groups.Tuple.tuple(1L, Money.zero(USD), Money.of(3_000, USD), SaleAvailability.ON_SALE, true),
+                    org.assertj.core.groups.Tuple.tuple(2L, null, null, SaleAvailability.ON_SALE, false));
+            verify(priceSourceSnapshotRepositoryPort, times(1)).readByProductIdsInCurrentTransaction(List.of(PRODUCT_ID));
+        }
+
+        @Test
+        @DisplayName("그 통화 지원 SKU 가 은퇴 SKU 뿐이면 보이는 SKU 는 모두 미지원이고 상단은 그 통화 기본가 · 판매 종료다 — SKU 판매 상태는 실제 값이다")
+        void onlyRetiredSkuSupported() {
+            givenSkus();
+            given(priceSourceSnapshotRepositoryPort.readByProductIdsInCurrentTransaction(List.of(PRODUCT_ID)))
+                .willReturn(snapshot(List.of(usdProductPrice()), List.of(skuPrice(213, 3, USD, 0))));
+            given(stockRepositoryPort.findAllBySkuIds(List.of(1L, 2L))).willReturn(ProductFixtures.stocks(1, 2));
+            given(productImageRepositoryPort.findAllByProductId(PRODUCT_ID)).willReturn(List.of());
+
+            ProductDetailInfo detail = currencyProcessor(PriceSourceProperties.Mode.LEGACY)
+                .getDetail(ProductFixtures.product(PRODUCT_ID), PATH, Locale.KOREAN, USD);
+
+            assertThat(detail.salePrice()).isEqualTo(Money.of(3_000, USD));
+            assertThat(detail.saleStatus()).isEqualTo(SaleAvailability.STOP_SELLING);
+            assertThat(detail.skus()).extracting(ProductSkuInfo::saleStatus).containsOnly(SaleAvailability.ON_SALE);
+            assertThat(detail.skus()).extracting(ProductSkuInfo::soldInCurrency).containsOnly(false);
+            assertThat(detail.skus()).extracting(ProductSkuInfo::salePrice).containsOnlyNulls();
+        }
+
+        @org.junit.jupiter.params.ParameterizedTest
+        @org.junit.jupiter.params.provider.EnumSource(PriceSourceProperties.Mode.class)
+        @DisplayName("그 통화 상품 가격행이 없으면 해석 전에 404 PRODUCT_001 이다 — 기준통화 행이 없는 이행 전 상품도 500 이 아니다. 재고 · 이미지는 읽지 않는다")
+        void noCurrencyRowIsNotFound(PriceSourceProperties.Mode mode) {
+            givenSkus();
+            given(priceSourceSnapshotRepositoryPort.readByProductIdsInCurrentTransaction(List.of(PRODUCT_ID)))
+                .willReturn(rawSnapshot(List.of(), List.of()));
+
+            assertThatThrownBy(() -> currencyProcessor(mode).getDetail(ProductFixtures.product(PRODUCT_ID), PATH, Locale.KOREAN, USD))
+                .isInstanceOf(ProductException.class)
+                .extracting(error -> ((ProductException) error).getErrorCode()).isEqualTo(ProductErrorCode.NOT_FOUND_PRODUCT);
+            verifyNoInteractions(stockRepositoryPort, productImageRepositoryPort);
+        }
+
+        @Test
+        @DisplayName("그 통화 행은 있지만 해석이 실패하면(LEGACY 의 drift) 기준통화 PRICE_BOOK 과 같은 고정 내부 오류 · 사유 warn 한 줄이다")
+        void resolutionFailureIsSanitized() {
+            givenSkus();
+            given(priceSourceSnapshotRepositoryPort.readByProductIdsInCurrentTransaction(List.of(PRODUCT_ID))).willReturn(rawSnapshot(
+                List.of(new ProductCurrencyPrice(101, PRODUCT_ID, Money.of(39_001, KRW), Money.of(ProductFixtures.LIST_PRICE, KRW)), usdProductPrice()),
+                List.of(skuPrice(201, 1, KRW, 0), skuPrice(202, 2, KRW, 5_000), skuPrice(203, 3, KRW, 3_000), skuPrice(211, 1, USD, 0))));
+            Logger logger = (Logger) LoggerFactory.getLogger(ProductDetailProcessor.class);
+            ListAppender<ILoggingEvent> events = new ListAppender<>();
+            events.start();
+            logger.addAppender(events);
+            try {
+                Throwable error = catchThrowable(() -> currencyProcessor(PriceSourceProperties.Mode.LEGACY)
+                    .getDetail(ProductFixtures.product(PRODUCT_ID), PATH, Locale.KOREAN, USD));
+
+                assertThat(error).isExactlyInstanceOf(IllegalStateException.class).hasMessage("상품 상세 가격 원천을 사용할 수 없습니다").hasNoCause();
+                assertThat(events.list).singleElement().satisfies(event -> {
+                    assertThat(event.getLevel()).isEqualTo(Level.WARN);
+                    assertThat(event.getFormattedMessage()).isEqualTo("price source unavailable for product detail. reason=LEGACY_DRIFT");
+                });
+                verifyNoInteractions(stockRepositoryPort, productImageRepositoryPort);
+            } finally {
+                logger.detachAppender(events);
+                events.stop();
+            }
+        }
+
+        @Test
+        @DisplayName("기준통화를 명시하면 미지정과 같은 경로 · 같은 값이고 모든 SKU 가 soldInCurrency=true 다 — LEGACY 는 snapshot 을 읽지 않는다")
+        void baseCurrencyReusesUnspecifiedPath() {
+            givenSkus();
+            given(stockRepositoryPort.findAllBySkuIds(List.of(1L, 2L))).willReturn(ProductFixtures.stocks(1, 2));
+            given(productImageRepositoryPort.findAllByProductId(PRODUCT_ID)).willReturn(List.of());
+            ProductDetailProcessor processor = currencyProcessor(PriceSourceProperties.Mode.LEGACY);
+
+            ProductDetailInfo unspecified = processor.getDetail(ProductFixtures.product(PRODUCT_ID), PATH, Locale.KOREAN, null);
+            ProductDetailInfo explicit = processor.getDetail(ProductFixtures.product(PRODUCT_ID), PATH, Locale.KOREAN, KRW);
+
+            assertThat(unspecified.skus()).extracting(ProductSkuInfo::soldInCurrency).containsOnlyNulls();
+            assertThat(explicit.skus()).extracting(ProductSkuInfo::soldInCurrency).containsOnly(true);
+            assertThat(explicit.skus()).extracting(ProductSkuInfo::skuId, ProductSkuInfo::additionalPrice, ProductSkuInfo::salePrice, ProductSkuInfo::saleStatus)
+                .containsExactlyElementsOf(unspecified.skus().stream()
+                    .map(sku -> org.assertj.core.groups.Tuple.tuple(sku.skuId(), sku.additionalPrice(), sku.salePrice(), sku.saleStatus())).toList());
+            assertThat(explicit).usingRecursiveComparison().ignoringFields("skus").isEqualTo(unspecified);
+            verifyNoInteractions(priceSourceSnapshotRepositoryPort);
+        }
+
+        private void givenSkus() {
+            given(productOptionRepositoryPort.findGroupsByProductId(PRODUCT_ID)).willReturn(List.of(
+                ProductFixtures.group(SIZE, PRODUCT_ID, "사이즈", 1),
+                ProductFixtures.group(COLOR, PRODUCT_ID, "색상", 2)
+            ));
+            given(productOptionRepositoryPort.findValuesByProductId(PRODUCT_ID)).willReturn(List.of(
+                ProductFixtures.value(5011, COLOR, PRODUCT_ID, "쪽빛", 1),
+                ProductFixtures.value(9001, SIZE, PRODUCT_ID, "M", 1),
+                ProductFixtures.retiredValue(5012, COLOR, PRODUCT_ID, "아이보리", 2),
+                ProductFixtures.value(9002, SIZE, PRODUCT_ID, "L", 2)
+            ));
+            given(skuRepositoryPort.findAllByProductId(PRODUCT_ID)).willReturn(legacySkus());
+        }
+
+        private List<com.commercefoundry.domainlayer.product.domain.model.Sku> legacySkus() {
+            return List.of(
+                ProductFixtures.sku(1, PRODUCT_ID, "5011,9001", 0, SaleStatus.ON_SALE),
+                ProductFixtures.sku(2, PRODUCT_ID, "5011,9002", 5_000, SaleStatus.ON_SALE),
+                ProductFixtures.sku(3, PRODUCT_ID, "5012,9001", 3_000, SaleStatus.STOP_SELLING)
+            );
+        }
+
+        /** 원천 — legacy 와 같은 값의 기준통화(KRW) 행 전부와 주어진 추가 통화 행. */
+        private PriceSourceSnapshotQueryResult snapshot(List<ProductCurrencyPrice> additionalProductPrices, List<SkuCurrencyPrice> additionalSkuPrices) {
+            List<ProductCurrencyPrice> productPrices = new java.util.ArrayList<>(List.of(
+                new ProductCurrencyPrice(101, PRODUCT_ID, Money.of(ProductFixtures.BASE_PRICE, KRW), Money.of(ProductFixtures.LIST_PRICE, KRW))));
+            productPrices.addAll(additionalProductPrices);
+            List<SkuCurrencyPrice> skuPrices = new java.util.ArrayList<>(List.of(skuPrice(201, 1, KRW, 0), skuPrice(202, 2, KRW, 5_000), skuPrice(203, 3, KRW, 3_000)));
+            skuPrices.addAll(additionalSkuPrices);
+            return rawSnapshot(productPrices, skuPrices);
+        }
+
+        /** 원천 — 주어진 가격행만. */
+        private PriceSourceSnapshotQueryResult rawSnapshot(List<ProductCurrencyPrice> productPrices, List<SkuCurrencyPrice> skuPrices) {
+            return new PriceSourceSnapshotQueryResult(List.of(PRODUCT_ID), List.of(ProductFixtures.product(PRODUCT_ID)), legacySkus(), productPrices, skuPrices);
+        }
+
+        private ProductCurrencyPrice usdProductPrice() {
+            return new ProductCurrencyPrice(102, PRODUCT_ID, Money.of(3_000, USD), Money.of(3_500, USD));
+        }
+
+        private SkuCurrencyPrice skuPrice(long id, long skuId, CurrencyCode currency, long amount) {
+            return new SkuCurrencyPrice(id, skuId, Money.of(amount, currency));
+        }
+
+        private ProductDetailProcessor currencyProcessor(PriceSourceProperties.Mode mode) {
+            return new ProductDetailProcessor(
+                productRepositoryPort, productOptionRepositoryPort, skuRepositoryPort, stockRepositoryPort, productImageRepositoryPort, productCustomOrderFieldRepositoryPort,
+                new StoreProperties(features(false, false, false), List.of(KRW, USD)), priceSourceSnapshotRepositoryPort, new PriceSourceProperties(mode),
+                productContentBlockRepositoryPort
+            );
         }
     }
 

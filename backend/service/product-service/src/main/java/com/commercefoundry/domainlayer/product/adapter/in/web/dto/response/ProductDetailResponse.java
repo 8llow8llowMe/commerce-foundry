@@ -43,7 +43,7 @@ public record ProductDetailResponse(
     )
     String descriptionHtml,
 
-    @Schema(description = "판매가 — 판매중 옵션 중 최저가")
+    @Schema(description = "판매가 — 판매중 옵션 중 최저가. currency 를 보낸 요청은 그 통화로 파는 SKU 만으로 계산한다(listPrice · discountRate · saleStatus 도 같다)")
     MoneyItem salePrice,
 
     @Schema(description = "정가 (할인 전). 할인이 없으면(정가 ≤ 표시 판매가 또는 1% 미만 할인) null — listPrice 와 discountRate 는 함께 null 이다", nullable = true)

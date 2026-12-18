@@ -125,6 +125,10 @@ product-service 의 `ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED`(#20 B2 어�
 `${…:false}` 로 읽지만 **compose 가 아직 넘기지 않는다** — dev · prod 는 항상 꺼짐(GET · PATCH `/currency-prices` 409 `PRODUCT_PRICE_001`)이다.
 켤 때는 FE 화면 준비를 확인하고 INFRA 승인으로 §4-2 규칙(`:-false`)에 맞춰 product 의 compose environment 에 더한 뒤 이 표에 행을 올린다(`usd-pricing-guide.md` §4-1 · §7-2).
 
+product-service 의 `STORE_SELECTABLE_CURRENCIES`(#20 C1 고객 상세 `?currency=` 허용 통화, 쉼표 구분 · 비밀 아님)는 `application.yml` 이 `${…:}`(빈 목록 = 꺼짐)로 읽고
+**compose 가 넘기지 않는다**. dev 는 `application-dev.yml` 이 `KRW,USD` 로 켜 두므로 compose 변경 없이 열린다. prod 는 항상 꺼짐(`?currency=` → 400 `PRODUCT_009`)이다.
+prod 에서 켤 때는 C3 FE(구매 버튼 차단) 배포를 확인하고 INFRA 승인으로 §4-2 규칙(`:-` 빈 값)에 맞춰 product compose environment 에 더한 뒤 이 표에 행을 올린다(`usd-pricing-guide.md` §7 "C1 구현 범위").
+
 compose 가 env 파일과 무관하게 고정하는 값:
 
 | 키 | 값 | 이유 |
@@ -408,6 +412,9 @@ PYTHON
   다음 중 하나로 막는다 — 클라우드 보안그룹 · 네트워크 ACL, iptables `DOCKER-USER` 체인, 바인드 주소 env(`API_GATEWAY_BIND_*`, Eureka · 서비스는 루프백 고정).
 - **dev 게이트웨이는 IP 제한 뒤에 둔다.** dev 프로파일은 dev 라우트(`/health/**` · `/docs/**`)와 Swagger UI 가 인증 없이 열려 있다.
   dev 게이트웨이 앞단의 IP 제한은 #197 의 완료 기준이다.
+- **CDN · 리버스 프록시 캐시 키 (#20 C1)** — 지금은 서버 캐시도 CDN 도 없다. 고객 상품 API 앞에 캐시를 붙이면 **쿼리 문자열 전체를 캐시 키에 넣고** `Vary: Accept-Language` 를 따른다.
+  상품 상세는 `?currency=` 로 가격 통화가 갈리고(목록 · 전시 · 룩은 C2 에서 같은 쿼리를 받는다) 응답에 통화 쿼리용 `Vary` 는 없다 — 쿼리를 키에서 빼면 USD 가격이 통화 미지정 요청에 섞인다.
+  `currency` 생략과 `currency=KRW` 는 다른 키로 둔다(값이 같아도 `soldInCurrency` 유무가 다르다).
 
 ### 6-1. Compose 이름의 합성 검증 (#197)
 

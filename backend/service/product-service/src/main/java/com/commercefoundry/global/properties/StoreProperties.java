@@ -1,6 +1,10 @@
 package com.commercefoundry.global.properties;
 
+import com.commercefoundry.shared.commerce.CurrencyCode;
+import java.util.List;
+import java.util.Objects;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 /**
  * 스토어(고객사)별 설정 — 브랜드 차이는 코드 분기가 아니라 이 프로퍼티와 기능 플래그로 표현한다 ({@code architecture-guide.md} §9).
@@ -8,12 +12,24 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * <p>지금은 product-service 만 쓰므로 서비스 {@code global/properties} 에 둔다. 두 번째 서비스가 쓰게 되면 common-core 로 올린다.
  *
  * @param features 기능 플래그. yml 에 없으면 모두 꺼진 기본값이다
+ * @param selectableCurrencies 고객이 {@code ?currency=} 로 고를 수 있는 통화 (#20 C1, {@code usd-pricing-guide.md} C1 절). 비거나 없으면 빈 목록이고
+ *                             기능이 꺼진 것이다 — 그때 {@code ?currency=} 는 값과 상관없이 400 {@code PRODUCT_009} 다. 통화를 안 보낸 요청은 이 값과 무관하다.
+ *                             모르는 통화 이름은 바인딩에서 거절돼 기동하지 않는다. 중복은 한 번으로 줄이고 순서는 유지한다
  */
 @ConfigurationProperties(prefix = "store")
-public record StoreProperties(Features features) {
+public record StoreProperties(Features features, List<CurrencyCode> selectableCurrencies) {
 
+    @ConstructorBinding
     public StoreProperties {
         features = features == null ? Features.DISABLED : features;
+        selectableCurrencies = selectableCurrencies == null
+            ? List.of()
+            : selectableCurrencies.stream().filter(Objects::nonNull).distinct().toList();
+    }
+
+    /** 고객 선택 통화 없음(기능 꺼짐) — 시험 · 수동 구성용. */
+    public StoreProperties(Features features) {
+        this(features, List.of());
     }
 
     /**

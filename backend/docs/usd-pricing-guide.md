@@ -8,7 +8,9 @@
 (갱신: 가격행 저장·호환 writer·backfill 과 `PRICE_BOOK` reader 분기는 B1a~B7 에서 구현됐다. 기본 모드가 `LEGACY` 라 운영 응답은 바뀌지 않았고,
 명시 통화 조회와 통화 미지원 SKU 의 nullable 가격은 여전히 목표 계약이다. 각 단계 범위는 아래 절이 정본이다.
 B2 관리자 추가 통화 편집 API 는 기본 꺼짐 플래그 뒤에 구현됐다(§7-2 "B2 구현 범위"). 켜도 고객·internal 응답과 구매는 바뀌지 않는다.
-예외: 추가 통화 행이 저장된 상품은 플래그와 무관하게 그 통화의 판매중 추가금 0 조건이 기존 SKU 판매 중지·옵션 은퇴를 400 `SKU_ADMIN_004` 로 막을 수 있다(§4-1).)
+예외: 추가 통화 행이 저장된 상품은 플래그와 무관하게 그 통화의 판매중 추가금 0 조건이 기존 SKU 판매 중지·옵션 은퇴를 400 `SKU_ADMIN_004` 로 막을 수 있다(§4-1).
+C1 고객 상품 **상세**의 명시 통화 조회(`?currency=`)는 기본 꺼짐 설정 `store.selectable-currencies` 뒤에 구현됐다(§7 "C1 구현 범위"). local · dev 만 켠다.
+통화를 안 보낸 요청의 응답은 바이트까지 같고, 목록 · 전시 · 룩(C2) · FE(C3) · internal 명시 통화(D) · 구매 통화는 바뀌지 않았다.)
 이 문서가 작성됐다고 신규 명시 통화 USD 표시·주문·결제가 활성화되거나 기존 API가 바뀌지 않는다.
 
 | 구분 | 현재 구현 | 확정된 목표 정책 |
@@ -17,7 +19,7 @@ B2 관리자 추가 통화 편집 API 는 기본 꺼짐 플래그 뒤에 구현�
 | internal SKU 조회 | 통화 없는 조회, 금액 필수인 기존 모델 | 별도 명시 통화 계약과 호환 adapter |
 | 주문 통화 | 조회한 SKU에서 추론 | 명시 통화 선택과 기존 미지정 동작 병행 |
 | 결제 | KRW만 허용 | E 검증·개방 승인 후 USD 지원 |
-| 고객 통화 선택 | 새 선택 계약 미구현 | 언어와 독립적인 명시 통화 선택 |
+| 고객 통화 선택 | 상품 상세만 `?currency=`(C1, 기본 꺼짐 · 조회 전용). 목록 · 전시 · 룩은 C2 | 언어와 독립적인 명시 통화 선택 |
 
 기존 단일 통화 금액을 KRW라고 가정하지 않는다. 실제 DB의 통화 분포·가격값은 확인하지 않았다.
 기존 기준통화, 통화 미지정 요청의 선택 의미·응답, v1 주문 지문은 영구 호환 대상이다.
@@ -262,7 +264,8 @@ ADMIN 인가와 감사 원칙을 유지하고 가격 원문을 감사 로그에 
 가격 정렬과 표시 기본가·할인율도 선택 통화의 가격을 사용한다.
 상품 목록, 상세, 전시 카드, Look 카드가 같은 통화 지원 판정을 사용해야 한다.
 가격 미등록 SKU의 옵션 조합을 삭제하거나 KRW 가격·0으로 대체하지 않는다.
-`NOT_SOLD_IN_CURRENCY`는 후속 구현에서 표현할 예정인 의미이며 현재 오류 코드나 응답 필드가 아니다.
+`NOT_SOLD_IN_CURRENCY`는 오류 코드가 아니다. C1 상세는 이 의미를 SKU 의 `soldInCurrency=false` 와 null 가격으로 표현한다(명시 통화 요청에만 있는 필드).
+C1 확정 — 지원하지 않는 통화 값은 400 `PRODUCT_009`, 그 통화 상품 가격행이 없는 상품의 상세는 404 `PRODUCT_001` 이다(§7 "C1 구현 범위").
 
 장바구니는 미지원 줄을 보존하고 합계에서 제외하며, 통화 변경 후 선택 불가 사유를 보여준다.
 줄을 자동 삭제하거나 통화마다 장바구니를 따로 만들지 않는다.
@@ -279,6 +282,9 @@ ADMIN 인가와 감사 원칙을 유지하고 가격 원문을 감사 로그에 
 새 계약의 bulk 조회도 루프 안 단건 호출 없이 처리하며 기존 인증·허용 호출자를 유지한다.
 기존 `CatalogSku` 금액 필수 경로에 통화 미지원 null 응답을 밀어 넣지 않는다.
 새 필드와 오류 코드는 구현 명세에서 확정하고 구·신 호출자의 혼합 배포를 검증한다.
+
+C1 결정: internal 의 명시 통화 계약 · 호환 adapter · 혼합 배포 검증은 C 가 아니라 **D**(order cart · 주문서와 함께)로 옮긴다.
+C 는 internal SKU 조회를 바꾸지 않는다 — 추가 통화 행이 있어도 통화 없는 기존 응답(기준통화 금액 필수)이 그대로임을 통합 시험으로 고정했다.
 
 ## 4. 저장 이행과 정본 전환
 
@@ -377,6 +383,7 @@ drift가 있어도 투영 자체는 실제 가격행을 선택하며, 별도 대
   전시 섹션(`DisplaySectionProcessor`)·룩(`LookWebProcessor`) — 셋 다 `ProductListProcessor.summarize`/`summarizeVisible` 을 공유한다 — 와 어드민 상품 목록(`ProductAdminQueryProcessor`).
   writer 는 legacy 컬럼과 기준통화 가격행을 같은 TX·부모 CAS 로 동기화하므로(§4 1단계, B3) legacy 컬럼은 가격행의 호환 투영이다(§4 "전환 완료 후 기존 필드는 호환 투영").
 - **D1** — 목록 정렬 `PRICE_ASC`/`PRICE_DESC` 는 legacy `salePriceAmount` 를 유지한다. 인덱스·DDL 변경 없음. 비기준통화(USD 등) 정렬은 범위 밖이다.
+  통화를 안 보낸 목록은 앞으로도 이 정렬 그대로다. 명시 통화 목록의 선택 통화 정렬은 C2 가 명시 요청에만 새 질의로 더한다(C1 은 상세만이라 정렬을 바꾸지 않는다).
 - **D10** — 어드민 상품 상세(`ProductAdminDetailProcessor`)는 legacy 원값을 유지한다. 데이터가 어긋나도 운영자가 상품을 열어 고칠 수 있어야 하고, 불일치는 전환 전 점검이 드러낸다.
 - 금액이 **확정되는** 곳만 정본(가격행)을 직접 읽는다: 고객 상세(B4)·internal 주문 금액(B4b, 불일치면 주문 거절).
 - 전체 snapshot 을 목록에 붙이지 않은 이유: 고객 목록 페이지 상한이 100 이라 20개 묶음 × 5 = 페이지당 SELECT 최대 20개가 늘고 SKU 전체 행을 최대 1만 행까지 읽는다(지금은 상품 투영 1 + SKU 집계 1).
@@ -498,8 +505,8 @@ USD 가격 정책만으로 회신·취소·복구 gate를 변경하거나 켜지
 | A 정책·명세 | 이 문서와 기존 문서 링크, 현재/목표 구분, 단계별 계획 | 문서만 승인, 구현 없음 |
 | B1 저장·이행 | 가격행, 모든 구 writer 호환, 정본 전환·복구 검증 | 신규 명시 통화 USD 미개방 |
 | B2 관리자 편집 | 통화별 원자 편집·삭제, 부분 SKU·zero·인가·감사 | 신규 명시 통화 USD 미개방 |
-| C 고객·internal | 명시 통화, 목록·상세·카드·정렬·캐시, 호환 모델 | gate 실증 전 신규 명시 USD 기능 노출 불가 |
-| D cart·order | 합계·지문·스냅숏·신규 gate·완료 재생 | E 개방 승인 전 USD 구매 OFF |
+| C 고객 | 명시 통화, 목록·상세·카드·정렬·캐시 (C1 상세 완료 — 기본 꺼짐, local · dev 만 켬, 조회 전용) | gate 실증 전 신규 명시 USD 구매 노출 불가(C3 FE 가 담기 · 구매 차단) |
+| D cart·order·internal | 합계·지문·스냅숏·신규 gate·완료 재생, internal 명시 통화 계약·호환 adapter | E 개방 승인 전 USD 구매 OFF |
 | E 결제·배송·FE | USD PG 전 경로·배송·#308 C3·FE 계약과 운영 준비 검증 | 별도 개방 승인 필요 |
 
 B1/B2만 끝나도 통화 판매 지원이나 #20 전체 완료가 아니다.
@@ -616,13 +623,45 @@ B2 에서 확정한 결정은 다음과 같다. 위 시험의 SKU 추가금 0은
   진 쪽 409 와 USD 행 수·아이디·금액이 이긴 쪽 결과인지 확인한다. `PRICE_BOOK` 모드 편집·고객 목록 대조·`deleteAll` 계약(PostgreSQL 포함)도 있다.
 - **남은 것**: 사전 점검의 "추가 통화 상품행 + 지원 SKU 0개" 코드는 후속이다. 운영에서 켜려면 compose 보간(INFRA 승인)이 필요하다.
 
+### C1 구현 범위 (고객 상품 상세 명시 통화)
+
+C 는 세 PR 이다 — C1 [BE] 설정 · 오류 코드 · 상세 `?currency=`, C2 [BE] 목록 필터 · 정렬 · 카드와 전시 · 룩, C3 [FE] 통화 선택 UI · 조회 전달 · 구매 버튼 차단.
+
+- **설정**: `store.selectable-currencies`(환경 변수 `STORE_SELECTABLE_CURRENCIES`, 쉼표 구분 `CurrencyCode` 이름, 비밀 아님). 기본은 빈 목록 = 꺼짐이다.
+  `local` · `dev` 프로파일 yml 이 `KRW,USD` 로 켠다 — 프로파일 yml 값이라 compose 보간(INFRA 승인)이 필요 없다. 운영(프로파일 yml 없음)은 compose 가 키를 넘기지 않아 꺼짐이고,
+  켜려면 INFRA 승인으로 product compose environment 에 `${STORE_SELECTABLE_CURRENCIES:-}` 를 더한다(deploy-guide.md §4). 모르는 통화 이름은 바인딩에서 거절돼 기동하지 않는다.
+- **요청**: `GET /api/v1/products/{productId}?currency=` 선택 파라미터. 문자열로 받아 목록에 있는 `CurrencyCode` 이름과 **정확히** 같아야 한다.
+  빈 값 · 공백 · 소문자 · 모르는 통화 · 목록 밖 · 목록이 빈(꺼진) 경우는 모두 400 `PRODUCT_009` 이고, 상품을 읽기 전에 판정한다(없는 상품이어도 400).
+  같은 통화를 여러 철자로 받지 않는 이유는 캐시 키를 하나로 두기 위해서다.
+- **통화 미지정**: 지금 경로 그대로이고 응답 바이트도 같다. 새 필드 `skus[].soldInCurrency` 는 `NON_NULL` 이라 미지정 응답에는 키가 없다(슬라이스 시험이 SKU 키 집합을 고정).
+- **기준통화와 같은 통화**: 미지정과 같은 가격 경로다(LEGACY 는 legacy 컬럼, PRICE_BOOK 은 B4 투영). 값이 같고 모든 SKU 가 `soldInCurrency=true` 다. LEGACY 는 가격행을 읽지 않는다.
+- **기준통화와 다른 통화**: 모드(`LEGACY` · `PRICE_BOOK`)와 상관없이 `ProductWebFacade.getProduct` 의 read-only · REPEATABLE_READ TX 에 참여해
+  `readByProductIdsInCurrentTransaction([상품])` 을 한 번 읽는다(최대 4 SELECT). 그 통화 상품 가격행이 없으면 **해석 전에** 404 `PRODUCT_001` 이다 —
+  LEGACY 에서 기준통화 행이 아직 없는 이행 전(backfill 전) 상품도 추가 통화 행이 없으니 여기서 404 로 끝나 500 이 되지 않는다.
+  행이 있으면 `PriceSourceSnapshotResolver.resolve`(전체 통화 불변식 · legacy drift)를 거쳐 `PriceBook.skuSalePrice(skuId, 통화)` 로 SKU 판매가를 얻는다(빈 값 = 그 통화로 팔지 않음).
+  추가 통화 행은 B2 가 LEGACY 에서도 기준통화 행을 같은 TX 로 보완한 뒤 저장하므로, 이 경로가 LEGACY 에서 해석에 실패하는 것은 drift · 손상 데이터뿐이다.
+  읽기 · 해석 실패와 상세 SKU 가 가격 원천에 없음은 B4 와 같은 고정 내부 오류(500 `COMMON_000`) + 사유 이름 warn 한 줄이다.
+- **응답**: `skus[].salePrice` · `additionalPrice` 는 그 통화로 팔지 않는 SKU 만 null 이다(실제 0 과 구분). `skus[].saleStatus` 는 실제 상태(품절 · 판매 종료)이고 미지원을 섞지 않는다.
+  상단 `salePrice` · `listPrice` · `discountRate` · `saleStatus` 는 그 통화로 파는 SKU 만 `ProductSaleSummary.ofSkus` 에 넣어 같은 규칙으로 계산한다 —
+  지원 SKU 가 전부 판매 중지 · 은퇴면 상단은 그 통화 기본가 · 판매 종료다(§2-1). 비가격 필드 · SKU 아이디 · 옵션 조합은 미지정과 같다.
+- **구매는 닫혀 있다**: C1 은 조회 전용이다. order · cart 는 바뀌지 않았고 ORDER_065 는 기준통화가 USD 인 상품만 막는다 —
+  KRW 기준 상품을 `?currency=USD` 로 본 뒤 담으면 **KRW 로 주문된다**. 그래서 C3 FE 는 명시 통화일 때 담기 · 구매 · Shop the Look 담기를 비활성화한다. 명시 통화 주문은 D 다.
+- **캐시**: 서버 캐시 없음. 상세 응답은 `Cache-Control` 을 싣지 않고 `Vary: Accept-Language` 만 있다. `currency` 는 쿼리라 URL 이 캐시 키를 가른다 —
+  CDN 을 붙일 때 쿼리 문자열을 키에 넣는다(deploy-guide.md). 미지정 URL 문자열은 바뀌지 않는다.
+- **internal**: 무변경(§3-1 C1 결정). 명시 통화 internal 은 D 다.
+- **시험**: 컨트롤러 슬라이스(PRODUCT_009 열 가지 — 빈 값 · 공백 · 소문자 · 모르는 통화 · 쉼표 두 값 · 목록 밖 · 빈 목록, 원문 전달, 미지정 SKU 키 집합),
+  Facade 단위(통화 판정이 상품 조회보다 먼저), Processor 단위(두 모드의 USD 가격 · null · `soldInCurrency`, 은퇴 SKU 만 지원 → 판매 종료, 행 없음 404 · 재고 미조회,
+  LEGACY drift 500 정제 로그, 기준통화 명시 = 미지정), 설정 바인딩(빈 값 · 중복 · 모르는 통화 기동 거절),
+  H2 와 PostgreSQL 하위 클래스 통합(`PriceSourceSnapshotIntegrationTest` — 실제 Facade 프록시 TX 로 두 모드의 USD 상세 · KRW 명시 = 미지정 · 404 · backfill 전 LEGACY 404 ·
+  꺼진 목록 400, 같은 상품의 internal SKU 응답이 KRW 그대로).
+
 ### 7-3. C·D·E 후속 완료 기준
 
-C는 product 고객·internal 및 FE/BFF 계약에 영향을 준다. 언어×통화 조합, 누락 요청,
+C는 product 고객 및 FE/BFF 계약에 영향을 준다. 언어×통화 조합, 누락 요청,
 미등록/null/실제 0/품절, 필터 후 페이지·선택 통화 정렬, 전시·Look·캐시와 bulk N+1을 검증한다.
-기존 금액 필수 internal 호출자와 새 모델의 혼합 배포·호환 adapter 테스트가 완료돼야 한다.
+internal 의 명시 통화 계약과 기존 금액 필수 internal 호출자의 혼합 배포·호환 adapter 테스트는 C1 결정(§3-1)으로 D 의 완료 기준이다.
 
-D는 order의 cart·preview/create·요청 기록·선점 연동에 영향을 준다.
+D는 order의 cart·preview/create·요청 기록·선점 연동과 product internal 명시 통화 계약에 영향을 준다.
 v1 바이트·재생, 새 canonical 64hex, 같은 키의 통화 충돌, 과거 스냅숏을 검증한다.
 명시/미지정 USD 신규 요청의 기록·lease 인수 갱신·주문·선점 전 차단과
 완료 재생의 원격 조회·gate 우선 반환을 장애 주입으로 입증한다. 기존 기록·선점은 보존한다.
