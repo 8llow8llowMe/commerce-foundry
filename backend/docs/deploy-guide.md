@@ -1047,6 +1047,7 @@ order 원천(`GET /internal/v1/orders/overdue-fulfillment-candidates`)은 이미
 ②가 빠지면 저장 트랜잭션이 실패해(`assistant_finding_scan_failed reason=storage`) 아무것도 남지 않는다. 락은 기존 `operations.shedlock` 의 이름 `operations-assistant-finding-scan` 이다.
 나머지 키(`operations.assistant.findings.*` — 2m · 10m · 5m · 48h · 31d · 50 × 10 · 재알림 0s)는 application.yml 기본값을 쓰고 범위는
 [operations-assistant.md](operations-assistant.md) "업무 할 일 탐지 실행" 표를 따른다. 롤백은 게이트 OFF(스케줄러 빈이 사라진다)이며 탐지 결과 · 알림 행은 남겨도 무해하다.
+게이트를 끄면 어드민 탐지 결과 목록(#224 P3-1)에서 그 종류의 OPEN 목록이 비어 보인다(닫히지 않고 남은 OPEN 을 숨긴다 — 해소 · 만료 이력은 그대로 보인다).
 **용량 한계** — 창 안 미출고가 한 스캔 용량(쪽 크기 × 쪽 수에서 쪽 경계 겹침을 뺀 수, 기본 약 491건)을 넘으면 그보다 최근 주문은 오래된 주문이 출고 · 만료될 때까지
 탐지되지 않는다. 신호는 매 스캔 경고 로그 `assistant_finding_scan_incomplete type=OVERDUE_FULFILLMENT reason=MAX_PAGES` 와 스캔 행 `incomplete_reason=MAX_PAGES` 다.
 완화는 `operations.assistant.findings.overdue-fulfillment.page-size` · `max-pages` 상향이다(전용 환경변수는 없다 — 다른 Spring 설정처럼 주입한다. 곱 ≤ 1,000,
@@ -1069,7 +1070,7 @@ order 원천(`GET /internal/v1/orders/overdue-fulfillment-candidates`)은 이미
 ①이 빠지면 주기마다 404 로 `assistant_finding_scan_failed type=UNRESOLVED_RETURN reason=source` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고 반품 탐지 결과는 바뀌지 않는다.
 락은 기존 `operations.shedlock` 의 이름 `operations-assistant-finding-scan-unresolved-return` 이다(미출고는 `operations-assistant-finding-scan` 그대로). 서킷은 `order-unresolved-returns`,
 타임아웃은 Feign default(연결 2초 · 읽기 3초)다. 나머지 키(`operations.assistant.findings.unresolved-return.*` — 48h · 24h · 31d · 50 × 10 · 재알림 0s)는 application.yml 기본값을 쓰고
-범위는 [operations-assistant.md](operations-assistant.md) "미처리 반품 탐지" 표를 따른다. 롤백은 `OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED=false` 재기동이며 탐지 결과 · 알림 행은 남겨도 무해하다.
+범위는 [operations-assistant.md](operations-assistant.md) "미처리 반품 탐지" 표를 따른다. 롤백은 `OPERATIONS_ASSISTANT_UNRESOLVED_RETURN_ENABLED=false` 재기동(어드민 탐지 결과 목록에서 반품의 OPEN 목록이 비어 보인다)이며 탐지 결과 · 알림 행은 남겨도 무해하다.
 새 Vault 비밀 · FE 계약 변경은 없다(알림은 기존 `ANOMALY` 종류 · 기존 알림 API, 링크는 기존 콘솔 경로 `/claims?type=RETURN`).
 
 ### SKU 재주문 설정 테이블 (#229 ② R1)

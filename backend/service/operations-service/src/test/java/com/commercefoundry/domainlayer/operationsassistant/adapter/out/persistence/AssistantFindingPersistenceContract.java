@@ -391,6 +391,28 @@ abstract class AssistantFindingPersistenceContract {
         assertThat(none.getTotalElements()).isZero();
     }
 
+    /**
+     * 목록 정렬은 탐지 결과 행 생성순(아이디 내림차순)이다 — 닫혔다가 다시 열린 결과는 회차 첫 탐지 시각이 새로 찍혀도 원래 자리에 남는다.
+     * 화면은 firstDetectedAt 을 함께 보여 준다(api-design-guide §7-6). 이 순서를 바꾸려면 정렬 키 · 인덱스 DDL 을 함께 정한다.
+     */
+    @Test
+    void adminPageKeepsAReopenedFindingAtItsOriginalRowPosition() {
+        record(scan(true, item(7L, 49, 1)));
+        next(Duration.ofMinutes(10), true, item(7L, 49, 1), item(8L, 49, 1));
+        long older = jdbc.queryForObject("select id from operations.assistant_finding where source_id = 7", Long.class);
+        long newer = jdbc.queryForObject("select id from operations.assistant_finding where source_id = 8", Long.class);
+        assertThat(newer).isGreaterThan(older);
+        next(Duration.ofMinutes(10), true, item(8L, 49, 1));
+        assertThat(statusBySource()).containsEntry(7L, "RESOLVED").containsEntry(8L, "OPEN");
+
+        var reopened = next(Duration.ofMinutes(10), true, item(7L, 49, 1), item(8L, 49, 1));
+        assertThat(reopened.reopened()).isOne();
+
+        var open = page(AssistantFinding.Status.OPEN, EnumSet.of(OVERDUE_FULFILLMENT), 0, 20).getContent();
+        assertThat(open).extracting(AssistantFinding::id).containsExactly(newer, older);
+        assertThat(open.get(1).firstDetectedAt()).as("다시 열린 회차의 첫 탐지 시각이 더 늦어도 뒤에 남는다").isAfter(open.get(0).firstDetectedAt());
+    }
+
     private Page<AssistantFinding> page(AssistantFinding.Status status, EnumSet<AssistantFindingType> types, int page, int size) {
         return inTransaction(() -> queries.findPage(status, types, page, size));
     }

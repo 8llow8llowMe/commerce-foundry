@@ -10,13 +10,13 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.in.A
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingAlert;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
-import com.commercefoundry.security.principal.AdminPermission;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -34,6 +34,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>종류(미출고 {@code FULFILLMENT_READ} · 미처리 반품 {@code ORDER_READ})는 서로 독립이다 — 락 · 스캔 행 · 저장 트랜잭션이 종류별이고
  * 한 종류의 원천 · 저장 · 락 실패는 그 종류에서 끝나 다음 종류를 막지 않는다. 종류를 더할 때는 {@link #scan()} 에 한 줄과 그 종류의 순회 메서드를 더한다.
+ * 켜짐(공통 스캔 플래그 ∧ 종류 플래그) · 수신자 권한은 어드민 목록과 같은 {@link AssistantFindingTypePolicy} 판정을 쓴다.
  *
  * <p>원격 호출(auth 수신자 · order 원천)은 모두 DB 트랜잭션 밖이다. 저장 트랜잭션 하나에서 탐지 결과 반영 · 수신자별 알림 저장 · 알림 표시를 함께 커밋하거나
  * 함께 롤백하고, 커밋된 뒤에만 전달한다. 실패 처리:
@@ -59,6 +60,7 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
     private final OverdueFulfillmentFindingProcessor overdue;
     private final UnresolvedReturnFindingProcessor unresolvedReturns;
     private final AssistantFindingStateProcessor states;
+    private final AssistantFindingTypePolicy policy;
     private final FulfillmentEvidenceComparisonProcessor fulfillmentEvidence;
     private final UnresolvedReturnSourceProcessor returnSource;
     private final OperatorNotificationRecipientProcessor recipients;
@@ -68,14 +70,15 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
 
     public AssistantFindingScanSchedulerFacade(
         AssistantFindingScanProcessor scans, OverdueFulfillmentFindingProcessor overdue, UnresolvedReturnFindingProcessor unresolvedReturns,
-        AssistantFindingStateProcessor states, FulfillmentEvidenceComparisonProcessor fulfillmentEvidence, UnresolvedReturnSourceProcessor returnSource,
-        OperatorNotificationRecipientProcessor recipients, OperatorSummaryNotificationProcessor summaries, OperatorSummaryNotificationPushProcessor push,
-        PlatformTransactionManager transactions
+        AssistantFindingStateProcessor states, AssistantFindingTypePolicy policy, FulfillmentEvidenceComparisonProcessor fulfillmentEvidence,
+        UnresolvedReturnSourceProcessor returnSource, OperatorNotificationRecipientProcessor recipients, OperatorSummaryNotificationProcessor summaries,
+        OperatorSummaryNotificationPushProcessor push, PlatformTransactionManager transactions
     ) {
         this.scans = scans;
         this.overdue = overdue;
         this.unresolvedReturns = unresolvedReturns;
         this.states = states;
+        this.policy = policy;
         this.fulfillmentEvidence = fulfillmentEvidence;
         this.returnSource = returnSource;
         this.recipients = recipients;
@@ -92,13 +95,13 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
     @Override
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public void scan() {
-        scanLocked(AssistantFindingType.OVERDUE_FULFILLMENT, overdue.enabled(), this::scanOverdueFulfillment);
-        scanLocked(AssistantFindingType.UNRESOLVED_RETURN, unresolvedReturns.enabled(), this::scanUnresolvedReturn);
+        scanLocked(AssistantFindingType.OVERDUE_FULFILLMENT, this::scanOverdueFulfillment);
+        scanLocked(AssistantFindingType.UNRESOLVED_RETURN, this::scanUnresolvedReturn);
     }
 
-    /** 꺼진 종류는 락도 잡지 않는다. 한 종류의 실패는 여기서 끝나 다음 종류로 넘어간다. */
-    private void scanLocked(AssistantFindingType type, boolean enabled, Runnable scan) {
-        if (!enabled) {
+    /** 꺼진 종류({@link AssistantFindingTypePolicy#enabled})는 락도 잡지 않는다. 한 종류의 실패는 여기서 끝나 다음 종류로 넘어간다. */
+    private void scanLocked(AssistantFindingType type, Runnable scan) {
+        if (!policy.enabled(type)) {
             return;
         }
         try {
@@ -120,8 +123,8 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
 
     private void scanOverdueFulfillment() {
         var type = AssistantFindingType.OVERDUE_FULFILLMENT;
-        // 1) 수신자 — auth 원격 조회. 실패해도 탐지 결과는 저장하고 알림만 다음 주기로 미룬다. fanOut 에는 이 목록만 넘긴다.
-        var fulfillmentOperators = findRecipients(type, AdminPermission.FULFILLMENT_READ);
+        // 1) 수신자 — 종류 조회 권한(FULFILLMENT_READ) 운영자, auth 원격 조회. 실패해도 탐지 결과는 저장하고 알림만 다음 주기로 미룬다. fanOut 에는 이 목록만 넘긴다.
+        var fulfillmentOperators = findRecipients(type);
 
         // 2) 원천 순회 — order 원격 조회. 실패하면 탐지 결과를 그대로 두고 스캔 행에 사유만 남긴다.
         var walk = overdue.startWalk();
@@ -141,8 +144,8 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
 
     private void scanUnresolvedReturn() {
         var type = AssistantFindingType.UNRESOLVED_RETURN;
-        // 1) 수신자 — 클레임 화면(/claims)을 볼 수 있는 ORDER_READ 운영자. 실패하면 알림만 다음 주기로 미룬다.
-        var orderOperators = findRecipients(type, AdminPermission.ORDER_READ);
+        // 1) 수신자 — 종류 조회 권한(클레임 화면 /claims 을 여는 ORDER_READ) 운영자. 실패하면 알림만 다음 주기로 미룬다.
+        var orderOperators = findRecipients(type);
 
         // 2) 원천 순회 — order 원격 조회(접수 시각 창). 실패하면 반품 탐지 결과를 그대로 두고 스캔 행에 사유만 남긴다.
         var walk = unresolvedReturns.startWalk();
@@ -162,10 +165,10 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         record(type, walk.observation(), orderOperators, unresolvedReturns::alert);
     }
 
-    /** 수신자 원격 조회(auth). 실패하면 null — 탐지 결과는 저장하고 알림만 미룬다. */
-    private List<Long> findRecipients(AssistantFindingType type, AdminPermission authority) {
+    /** 수신자 원격 조회(auth) — 그 종류의 조회 권한을 가진 운영자. 실패하면 null — 탐지 결과는 저장하고 알림만 미룬다. */
+    private List<Long> findRecipients(AssistantFindingType type) {
         try {
-            return recipients.findRecipients(authority);
+            return recipients.findRecipients(AssistantFindingTypePolicy.readPermission(type));
         } catch (RuntimeException ignored) {
             log.warn("assistant_finding_recipient_failed type={} reason=recipient", type);
             return null;

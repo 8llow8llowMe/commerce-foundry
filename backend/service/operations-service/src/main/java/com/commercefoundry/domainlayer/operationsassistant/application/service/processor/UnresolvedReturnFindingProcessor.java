@@ -55,10 +55,6 @@ public class UnresolvedReturnFindingProcessor {
     private final AssistantFindingProperties properties;
     private final Clock clock;
 
-    public boolean enabled() {
-        return properties.unresolvedReturn().enabled();
-    }
-
     /** 지금(원천을 읽기 시작하는 로컬 시각) 시작하는 순회. 창은 접수 시각 {@code [지금 − 1분 − 조회 기간, 지금 − 1분)}. */
     public AssistantFindingFilteredWalk startWalk() {
         var settings = properties.unresolvedReturn();

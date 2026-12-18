@@ -191,12 +191,4 @@ class UnresolvedReturnFindingProcessorTest {
         assertThat(reminder.alerted()).isEmpty();
         assertThat(reminder.linkPath()).isEqualTo("/admin/claims?type=RETURN");
     }
-
-    @Test
-    void theDetectorFollowsItsOwnFlag() {
-        var off = new UnresolvedReturnFindingProcessor(new AssistantFindingProperties(null, null, null), Clock.fixed(NOW, ZoneOffset.UTC));
-
-        assertThat(off.enabled()).isFalse();
-        assertThat(defaults().enabled()).isTrue();
-    }
 }
