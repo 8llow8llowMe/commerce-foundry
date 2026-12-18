@@ -76,6 +76,7 @@ export function SectionForm({
   unchanged,
   blocked = false,
   locked = false,
+  readOnly = false,
   saveLabel = '저장',
   cancelHref,
   onSave,
@@ -91,6 +92,8 @@ export function SectionForm({
   blocked?: boolean;
   /** 칸과 저장을 모두 잠근다(한 화면의 다른 폼을 고치는 중) */
   locked?: boolean;
+  /** 쓰기 권한이 없다 — 칸을 잠그고 저장 줄을 그리지 않는다(볼 수만 있다) */
+  readOnly?: boolean;
   saveLabel?: string;
   cancelHref?: string;
   children: ReactNode;
@@ -121,16 +124,18 @@ export function SectionForm({
         </div>
       )}
       <SectionErrors section={section} />
-      <fieldset disabled={busy || locked} className="flex min-w-0 flex-col gap-6">
+      <fieldset disabled={busy || locked || readOnly} className="flex min-w-0 flex-col gap-6">
         {children}
       </fieldset>
-      <SectionSaveRow
-        section={section}
-        unchanged={unchanged}
-        blocked={blocked || locked}
-        label={saveLabel}
-        cancelHref={cancelHref}
-      />
+      {!readOnly && (
+        <SectionSaveRow
+          section={section}
+          unchanged={unchanged}
+          blocked={blocked || locked}
+          label={saveLabel}
+          cancelHref={cancelHref}
+        />
+      )}
     </form>
   );
 }

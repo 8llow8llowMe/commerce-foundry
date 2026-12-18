@@ -37,6 +37,9 @@ export const productCustomOrderPath = (productId: string) =>
   `${adminProductPath(productId)}/custom-order`;
 export const productContentBlocksPath = (productId: string) =>
   `${adminProductPath(productId)}/content-blocks`;
+/** 추가 통화 가격(#20 B2) — `GET` 조회 · `PATCH` 병합 편집. 응답은 편집용 상세가 아니라 통화 가격과 `version` 이다 */
+export const productCurrencyPricesPath = (productId: string) =>
+  `${adminProductPath(productId)}/currency-prices`;
 
 /**
  * 버전이 어긋났다 — 상품 섹션은 `PRODUCT_010`, SKU · 옵션 은퇴는 `SKU_ADMIN_002`.
@@ -69,6 +72,10 @@ export type SectionFailureOptions = {
   isField: (key: string) => boolean;
   /** 검증 코드 → 화면 문구. 없으면 서버 문구, 그것도 없으면 `CHECK_FIELDS` */
   validation?: Readonly<Record<string, string>>;
+  /** `validation` 문구를 보일 때 "최신 내용 불러오기" 도 함께 낼 코드(그사이 SKU 가 바뀐 경우 등) */
+  reloadCodes?: ReadonlySet<string>;
+  /** 서버 문구 뒤에 덧붙일 안내(코드별) — 서버 사유는 살리고 고칠 곳만 더 알린다 */
+  hints?: Readonly<Record<string, string>>;
 };
 
 /**
@@ -101,7 +108,8 @@ export function sectionFailure(cause: unknown, options: SectionFailureOptions): 
     return errorsOnly({ form: [UPDATE_CONFLICT] }, true);
   }
   const known = cause.code ? options.validation?.[cause.code] : undefined;
-  if (known) return errorsOnly({ form: [known] });
+  if (known)
+    return errorsOnly({ form: [known] }, options.reloadCodes?.has(cause.code ?? '') ?? false);
   if (
     cause.kind === 'network' ||
     cause.kind === 'invalidResponse' ||
@@ -112,7 +120,8 @@ export function sectionFailure(cause: unknown, options: SectionFailureOptions): 
     return errorsOnly({ form: [UPDATE_UNKNOWN] }, true);
   }
   if (cause.status !== null && cause.status < 500 && cause.code) {
-    return errorsOnly({ form: [cause.message] });
+    const hint = options.hints?.[cause.code];
+    return errorsOnly({ form: hint ? [cause.message, hint] : [cause.message] });
   }
   return errorsOnly({ form: [SAVE_FAILED] });
 }

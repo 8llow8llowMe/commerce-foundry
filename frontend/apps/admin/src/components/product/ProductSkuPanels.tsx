@@ -15,6 +15,7 @@ import {
   skuAddRequest,
   skuCandidates,
   skuEditRowsOf,
+  SKU_PRICE_HINTS,
   SKUS_VALIDATION,
   skusRequest,
   type NewSkuForm,
@@ -106,6 +107,7 @@ export function SkuEditPanel({ product, locked, onDirty, onSaved, onReloaded }: 
     onReloaded,
     isField: underAny('skus'),
     validation: SKUS_VALIDATION,
+    hints: SKU_PRICE_HINTS,
   });
 
   if (section.forbidden) return <AccessNotice denied="forbidden" />;

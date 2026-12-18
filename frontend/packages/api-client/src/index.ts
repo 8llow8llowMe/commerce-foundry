@@ -17,6 +17,7 @@ export {
 } from './event-stream';
 export { createIdempotencyKey } from './idempotency';
 export {
+  currencyFractionDigits,
   formatMoney,
   moneyToDecimalString,
   parseMoneyInput,

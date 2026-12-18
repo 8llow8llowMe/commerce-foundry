@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import type { AdminProductDetail } from '@/lib/product/detail';
 
 /** 옵션 · SKU 화면(`ProductOptionsEditor`)의 폼 이름 */
-export type PanelName = 'names' | 'skus' | 'add' | 'retire';
+export type PanelName = 'names' | 'skus' | 'currency' | 'add' | 'retire';
 
 /** 한 화면의 폼들이 나눠 쓰는 것. 저장 · 다시 읽기가 끝나면 모든 폼이 새 상품으로 다시 그려진다 */
 export type PanelProps = {

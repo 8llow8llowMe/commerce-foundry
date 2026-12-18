@@ -1,3 +1,4 @@
+import type { CurrencyPrices } from './currency-prices';
 import type { AdminProductDetail } from './detail';
 
 /** 테스트용 어드민 상품 상세. 옵션 2그룹(사이즈의 L 은 은퇴) · SKU 3개(하나는 판매 종료) · 이미지 · 영상 */
@@ -99,6 +100,28 @@ export function adminProduct(overrides: Partial<AdminProductDetail> = {}): Admin
     ],
     customOrderFields: [],
     contentBlocks: [],
+    ...overrides,
+  };
+}
+
+/** 테스트 상품(SKU 401 판매중 · 402 판매 종료)의 USD 가격 — 401 은 0, 402 는 USD 로 팔지 않는다 */
+export function currencyPrices(overrides: Partial<CurrencyPrices> = {}): CurrencyPrices {
+  return {
+    productId: '4611686018427387904',
+    version: 3,
+    baseCurrency: 'KRW',
+    editableCurrencies: ['USD'],
+    currencyPrices: [
+      {
+        currency: 'USD',
+        salePrice: { amount: 8950, currency: 'USD' },
+        listPrice: { amount: 9900, currency: 'USD' },
+        skus: [
+          { skuId: '401', registered: true, additionalPrice: { amount: 0, currency: 'USD' } },
+          { skuId: '402', registered: false, additionalPrice: null },
+        ],
+      },
+    ],
     ...overrides,
   };
 }

@@ -2,9 +2,10 @@
 
 import { apiFetch } from '@cf/api-client';
 import { Checkbox, TextField } from '@cf/ui';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { GROUP_NAME_MAX, VALUE_NAME_MAX } from '@/lib/product/create';
+import type { CurrencyPrices } from '@/lib/product/currency-prices';
 import type { AdminProductDetail } from '@/lib/product/detail';
 import {
   GROUP_NAME_EN_MAX,
@@ -15,6 +16,7 @@ import {
   retireRequest,
   retiringOnSaleSkus,
   sameOptionNames,
+  SKU_PRICE_HINTS,
   type OptionGroupNameForm,
   type RetireForm,
   VALUE_NAME_EN_MAX,
@@ -26,6 +28,7 @@ import {
   underAny,
 } from '@/lib/product/section';
 import { useSectionSave } from '@/lib/product/use-section-save';
+import { CurrencyPricesPanel } from './CurrencyPricesPanel';
 import { LOCKED_NOTICE, useReportDirty, type PanelName, type PanelProps } from './option-panel';
 import { SkuAddPanel, SkuEditPanel } from './ProductSkuPanels';
 import { SectionEditHeader, SectionForm } from './SectionEditFrame';
@@ -33,14 +36,24 @@ import { SectionEditHeader, SectionForm } from './SectionEditFrame';
 const linkButton = 'w-fit text-sm text-muted-fg underline underline-offset-4 disabled:opacity-50';
 
 /**
- * 어드민 상품 옵션 · SKU 수정(#29 · BE #9 후속) — 옵션 이름 · 순서, 기존 SKU, 옵션 값 · 새 조합 추가, 옵션 은퇴를 따로 저장한다.
+ * 어드민 상품 옵션 · SKU 수정(#29 · BE #9 후속) — 옵션 이름 · 순서, 기존 SKU, 추가 통화 가격(#20 B2), 옵션 값 · 새 조합 추가, 옵션 은퇴를 따로 저장한다.
  * 저장마다 상품 버전이 바뀌므로 한 번에 한 폼만 고칠 수 있다(고치는 중인 폼 밖은 잠근다). 저장하면 화면에 남아 새 상세로 다시 그린다.
+ * 추가 통화 가격 저장은 편집용 상세 대신 통화 가격과 `version` 을 돌려준다 — 상세의 `version` 만 바꿔 다른 폼이 새 버전으로 저장하게 한다.
+ * `canManageCatalog` 는 추가 통화 가격만 거른다(false 면 읽기 전용). 다른 폼은 지금처럼 서버 403 에 맡긴다.
  */
-export function ProductOptionsEditor({ product: initial }: { product: AdminProductDetail }) {
+export function ProductOptionsEditor({
+  product: initial,
+  canManageCatalog = null,
+}: {
+  product: AdminProductDetail;
+  canManageCatalog?: boolean | null;
+}) {
   const [product, setProduct] = useState(initial);
   const [generation, setGeneration] = useState(0);
   const [dirty, setDirty] = useState<PanelName | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [currencySeed, setCurrencySeed] = useState<CurrencyPrices | null>(null);
+  const rememberCurrency = useCallback((prices: CurrencyPrices) => setCurrencySeed(prices), []);
 
   const replace = (next: AdminProductDetail, message: string | null) => {
     setProduct(next);
@@ -76,6 +89,16 @@ export function ProductOptionsEditor({ product: initial }: { product: AdminProdu
       )}
       <OptionNamesPanel {...panel('names')} />
       <SkuEditPanel {...panel('skus')} />
+      <CurrencyPricesPanel
+        {...panel('currency')}
+        canManage={canManageCatalog}
+        seed={currencySeed}
+        onLoaded={rememberCurrency}
+        onSaved={(saved, message) => {
+          setCurrencySeed(saved);
+          replace({ ...product, version: saved.version }, message);
+        }}
+      />
       <SkuAddPanel {...panel('add')} />
       <RetirePanel {...panel('retire')} />
     </div>
@@ -228,6 +251,7 @@ function RetirePanel({ product, locked, onDirty, onSaved, onReloaded }: PanelPro
       onSaved(saved, '옵션을 은퇴했습니다. 그 옵션을 쓰는 SKU 는 판매 종료됐습니다.'),
     onReloaded,
     isField: () => false,
+    hints: SKU_PRICE_HINTS,
   });
 
   if (section.forbidden) return <AccessNotice denied="forbidden" />;

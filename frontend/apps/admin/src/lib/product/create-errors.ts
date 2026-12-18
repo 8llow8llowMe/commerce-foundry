@@ -327,6 +327,7 @@ const FIELD_LABELS: Record<string, string> = {
   skus: 'SKU',
   customOrder: '맞춤 제작',
   blocks: '상세 콘텐츠',
+  currencyPrices: '추가 통화 가격',
 };
 
 /**
