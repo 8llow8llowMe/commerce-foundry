@@ -38,10 +38,25 @@ export function formatMoney({ amount, currency }: Money, locale: string = 'ko'):
   return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(major);
 }
 
-/** 기계가 읽는 소수 표기(구조화 데이터 · 결제 SDK 등). KRW 129000 → '129000', USD 8950 → '89.50' */
-export function moneyToDecimalString({ amount, currency }: Money): string {
+/**
+ * 기계가 읽는 소수 표기(구조화 데이터 · 결제 SDK · 어드민 입력 칸). KRW 129000 → '129000', USD 8950 → '89.50'.
+ * 최소 단위 정수는 글자로만 자릿수를 나눈다(부동소수 계산 없음) — `parseMoneyInput` 과 왕복해도 같다.
+ * 통화는 ISO 4217 코드 아무것이나 된다(`currencyFractionDigits`).
+ */
+export function moneyToDecimalString({
+  amount,
+  currency,
+}: {
+  amount: number;
+  currency: string;
+}): string {
   const digits = currencyFractionDigits(currency);
-  return (amount / 10 ** digits).toFixed(digits);
+  // 계약 밖(정수가 아님)은 예전처럼 반올림 표기로 둔다
+  if (!Number.isSafeInteger(amount)) return (amount / 10 ** digits).toFixed(digits);
+  const sign = amount < 0 ? '-' : '';
+  const text = String(Math.abs(amount)).padStart(digits + 1, '0');
+  if (digits === 0) return `${sign}${text}`;
+  return `${sign}${text.slice(0, -digits)}.${text.slice(-digits)}`;
 }
 
 /**

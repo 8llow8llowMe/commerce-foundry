@@ -15,7 +15,7 @@ import {
   skuAddRequest,
   skuCandidates,
   skuEditRowsOf,
-  SKU_PRICE_HINTS,
+  skuPriceHintsOf,
   SKUS_VALIDATION,
   skusRequest,
   type NewSkuForm,
@@ -97,7 +97,14 @@ function StatusSelect({
  * 기존 SKU 전체의 추가금 · 판매 상태 · 무게 · HS 코드(BE #573 `PUT .../skus`). 판매 종료는 판매 상태로 한다.
  * 무게 · HS 코드를 비우면 지운다(전체 교체). 은퇴 옵션을 쓰는 SKU 는 판매중으로 돌릴 수 없다.
  */
-export function SkuEditPanel({ product, locked, onDirty, onSaved, onReloaded }: PanelProps) {
+export function SkuEditPanel({
+  product,
+  locked,
+  onDirty,
+  onSaved,
+  onReloaded,
+  currencyPrices = null,
+}: PanelProps) {
   const [rows, setRows] = useState<SkuEditRow[]>(() => skuEditRowsOf(product));
   const unchanged = sameSkus(rows, skuEditRowsOf(product));
   useReportDirty(!unchanged, onDirty);
@@ -107,7 +114,7 @@ export function SkuEditPanel({ product, locked, onDirty, onSaved, onReloaded }: 
     onReloaded,
     isField: underAny('skus'),
     validation: SKUS_VALIDATION,
-    hints: SKU_PRICE_HINTS,
+    hints: skuPriceHintsOf(currencyPrices),
   });
 
   if (section.forbidden) return <AccessNotice denied="forbidden" />;

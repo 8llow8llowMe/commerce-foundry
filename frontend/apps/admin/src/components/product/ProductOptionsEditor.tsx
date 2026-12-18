@@ -16,7 +16,7 @@ import {
   retireRequest,
   retiringOnSaleSkus,
   sameOptionNames,
-  SKU_PRICE_HINTS,
+  skuPriceHintsOf,
   type OptionGroupNameForm,
   type RetireForm,
   VALUE_NAME_EN_MAX,
@@ -53,7 +53,10 @@ export function ProductOptionsEditor({
   const [dirty, setDirty] = useState<PanelName | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [currencySeed, setCurrencySeed] = useState<CurrencyPrices | null>(null);
-  const rememberCurrency = useCallback((prices: CurrencyPrices) => setCurrencySeed(prices), []);
+  const rememberCurrency = useCallback(
+    (prices: CurrencyPrices | null) => setCurrencySeed(prices),
+    [],
+  );
 
   const replace = (next: AdminProductDetail, message: string | null) => {
     setProduct(next);
@@ -70,6 +73,7 @@ export function ProductOptionsEditor({
       setDirty((current) => (value ? (current ?? name) : current === name ? null : current)),
     onSaved: (saved, message) => replace(saved, message),
     onReloaded: (latest) => replace(latest, null),
+    currencyPrices: currencySeed,
   });
 
   return (
@@ -240,18 +244,27 @@ function OptionNamesPanel({ product, locked, onDirty, onSaved, onReloaded }: Pan
   );
 }
 
-function RetirePanel({ product, locked, onDirty, onSaved, onReloaded }: PanelProps) {
+function RetirePanel({
+  product,
+  locked,
+  onDirty,
+  onSaved,
+  onReloaded,
+  currencyPrices = null,
+}: PanelProps) {
   const [form, setForm] = useState<RetireForm>({ optionGroupIds: [], optionValueIds: [] });
   const [confirmed, setConfirmed] = useState(false);
   const picked = form.optionGroupIds.length + form.optionValueIds.length;
   useReportDirty(picked > 0, onDirty);
+  const breaksPrice = retireBreaksZeroRule(product, form);
   const section = useSectionSave({
     product,
     onSaved: (saved) =>
       onSaved(saved, '옵션을 은퇴했습니다. 그 옵션을 쓰는 SKU 는 판매 종료됐습니다.'),
     onReloaded,
     isField: () => false,
-    hints: SKU_PRICE_HINTS,
+    // 기준통화로 이미 깨지면 원인은 추가 통화가 아니다
+    hints: skuPriceHintsOf(currencyPrices, breaksPrice),
   });
 
   if (section.forbidden) return <AccessNotice denied="forbidden" />;
@@ -266,7 +279,6 @@ function RetirePanel({ product, locked, onDirty, onSaved, onReloaded }: PanelPro
     }));
   };
   const stopping = retiringOnSaleSkus(product, form);
-  const breaksPrice = retireBreaksZeroRule(product, form);
 
   return (
     <SectionForm

@@ -1,4 +1,10 @@
-import { ApiError, apiFetch, currencyFractionDigits, parseMoneyInput } from '@cf/api-client';
+import {
+  ApiError,
+  apiFetch,
+  currencyFractionDigits,
+  moneyToDecimalString,
+  parseMoneyInput,
+} from '@cf/api-client';
 import { accessDeniedOf, type AccessDenied, type FormErrors } from '@/lib/api-errors';
 import { AMOUNT_MAX, CHECK_FIELDS, LIST_PRICE_NOT_HIGHER, PRICE_REQUIRED } from './create';
 import { skuOptionLabels, STOP_SELLING, type AdminProductDetail } from './detail';
@@ -121,14 +127,8 @@ export async function loadCurrencyPrices(
 
 // ---------- 금액 글자 ↔ 최소 단위 ----------
 
-/** 최소 단위 정수 → 입력 칸 글자(USD 1237 → '12.37', KRW 3000 → '3000'). 글자로만 자릿수를 나눈다 */
-export function minorToDecimal(amount: number, currency: string): string {
-  const digits = currencyFractionDigits(currency);
-  const sign = amount < 0 ? '-' : '';
-  const text = String(Math.abs(amount)).padStart(digits + 1, '0');
-  if (digits === 0) return `${sign}${text}`;
-  return `${sign}${text.slice(0, -digits)}.${text.slice(-digits)}`;
-}
+/** 최소 단위 정수 → 입력 칸 글자(USD 1237 → '12.37', KRW 3000 → '3000'). `moneyToDecimalString` 이 글자로만 자릿수를 나눈다 */
+const decimalOf = (amount: number, currency: string) => moneyToDecimalString({ amount, currency });
 
 /** 칸 단위 안내 — 'USD, 소수 2자리까지' · 'KRW, 정수' */
 export function currencyUnitLabel(currency: string): string {
@@ -145,10 +145,10 @@ const groupWhole = (decimal: string) => {
 export const currencyAmountFormat = (currency: string) =>
   currencyFractionDigits(currency) === 0
     ? `${currency} 금액은 0 이상의 정수로 입력해 주세요.`
-    : `${currency} 금액은 0 이상, 소수 ${currencyFractionDigits(currency)}자리까지 입력해 주세요. 예를 들어 ${minorToDecimal(1250, currency)} 을 입력합니다.`;
+    : `${currency} 금액은 0 이상, 소수 ${currencyFractionDigits(currency)}자리까지 입력해 주세요. 예를 들어 ${decimalOf(1250, currency)} 을 입력합니다.`;
 
 export const currencyAmountTooLarge = (currency: string) =>
-  `${currency} 금액은 ${groupWhole(minorToDecimal(AMOUNT_MAX, currency))} 이하로 입력해 주세요.`;
+  `${currency} 금액은 ${groupWhole(decimalOf(AMOUNT_MAX, currency))} 이하로 입력해 주세요.`;
 
 export type ParsedAmount =
   { ok: true; amount: number } | { ok: false; message: string } | { ok: null };
@@ -216,14 +216,14 @@ export function currencyFormsOf(prices: CurrencyPrices, rows: CurrencySkuRow[]):
     const skus: Record<string, string> = {};
     for (const row of rows) {
       const amount = savedSkuAmount(saved, row.skuId);
-      skus[row.skuId] = amount === null ? '' : minorToDecimal(amount, currency);
+      skus[row.skuId] = amount === null ? '' : decimalOf(amount, currency);
     }
     return {
       currency,
       saved: saved !== null,
       open: saved !== null,
-      salePrice: saved ? minorToDecimal(saved.salePrice.amount, currency) : '',
-      listPrice: saved?.listPrice ? minorToDecimal(saved.listPrice.amount, currency) : '',
+      salePrice: saved ? decimalOf(saved.salePrice.amount, currency) : '',
+      listPrice: saved?.listPrice ? decimalOf(saved.listPrice.amount, currency) : '',
       skus,
     };
   });
@@ -358,6 +358,66 @@ export function removeCurrencyPatch(currency: string, version: number): Currency
   return { version, currencyPrices: { [currency]: null } };
 }
 
+// ---------- 저장 · 판매 안 함을 막는 이유 ----------
+
+/**
+ * 폼 전체를 막는 이유. 상세의 `version` 이 비었으면(이관 · 시드) 서버가 받지 않으니 `versionMissing` 이 먼저다 —
+ * 이때 "최신 내용 불러오기" 를 내면 다시 읽어도 계속 비어 끝없이 읽게 된다. 그다음 상세와 통화 가격을 다른 버전에서 읽었으면 `stale`.
+ */
+export type CurrencyPanelBlock = 'versionMissing' | 'stale' | null;
+
+export function currencyPanelBlock(
+  productVersion: number | null,
+  pricesVersion: number,
+): CurrencyPanelBlock {
+  if (productVersion === null) return 'versionMissing';
+  return productVersion === pricesVersion ? null : 'stale';
+}
+
+/** 저장 줄 상태 — `SectionForm` 의 `unchanged` · `blocked`. 고친 것이 있어도 막는 이유가 있으면 누를 수 없다 */
+export function currencySaveState({
+  dirty,
+  preview,
+  block,
+}: {
+  dirty: boolean;
+  preview: BuildCurrencyPrices;
+  block: CurrencyPanelBlock;
+}): { unchanged: boolean; blocked: boolean } {
+  return { unchanged: !dirty || (preview.ok && preview.request === null), blocked: block !== null };
+}
+
+export const currencySaveAllowed = (state: { unchanged: boolean; blocked: boolean }) =>
+  !state.unchanged && !state.blocked;
+
+/** "판매 안 함" 을 누를 수 없는 이유 — 버튼 아래에 이유별 안내를 둔다 */
+export type CurrencyRemoveBlock = 'dirty' | 'saving' | 'stale' | 'versionMissing' | null;
+
+export function currencyRemoveBlock({
+  dirty,
+  busy,
+  block,
+}: {
+  dirty: boolean;
+  busy: boolean;
+  block: CurrencyPanelBlock;
+}): CurrencyRemoveBlock {
+  if (busy) return 'saving';
+  if (block !== null) return block;
+  return dirty ? 'dirty' : null;
+}
+
+export const CURRENCY_REMOVE_BLOCK_TEXT: Record<Exclude<CurrencyRemoveBlock, null>, string> = {
+  dirty: '고친 내용을 저장하거나 되돌린 뒤 끌 수 있습니다.',
+  saving: '저장하는 중입니다. 끝난 뒤 끌 수 있습니다.',
+  stale: '최신 내용을 불러온 뒤 끌 수 있습니다.',
+  versionMissing: '수정 기준 버전이 없어 이 화면에서 끌 수 없습니다.',
+};
+
+/** 버전 어긋남 안내 — 쓰기 권한이 없으면 저장 이야기를 빼고 다시 읽기만 권한다 */
+export const CURRENCY_STALE_READ_ONLY =
+  '그사이 다른 곳에서 이 상품이 바뀌었습니다. 최신 내용을 불러와 확인해 주세요.';
+
 /**
  * 저장 실패 코드 → 문구. 칸 검증(`PRODUCT_PRICE_101~105`)은 미리 막으므로 서버 경로를 칸에 붙이지 않고 폼 전체에 둔다.
  * `PRODUCT_PRICE_002`(기준통화) · `005`(가격 규칙)는 서버 문구가 운영자 문구라 그대로 둔다.
@@ -368,9 +428,9 @@ export const CURRENCY_PRICES_VALIDATION: Record<string, string> = {
   PRODUCT_PRICE_003: 'SKU 목록이 바뀌었습니다. 최신 내용을 불러온 뒤 다시 고쳐 주세요.',
   PRODUCT_PRICE_004: NO_SUPPORTED_SKU,
   PRODUCT_PRICE_101: CURRENCY_NOTHING_CHANGED,
-  PRODUCT_PRICE_102: PRICE_REQUIRED,
+  PRODUCT_PRICE_102: '판매가를 확인해 주세요. 0 이상, 최소 단위 1억 이하입니다.',
   PRODUCT_PRICE_103: '정가를 확인해 주세요. 0 이상, 최소 단위 1억 이하입니다.',
-  PRODUCT_PRICE_104: 'SKU 추가금은 SKU 100개까지 한 번에 저장할 수 있습니다.',
+  PRODUCT_PRICE_104: 'SKU 목록을 확인해 주세요(한 번에 최대 100개).',
   PRODUCT_PRICE_105: 'SKU 추가금을 확인해 주세요. 0 이상, 최소 단위 1억 이하입니다.',
   PRODUCT_100: CHECK_FIELDS,
 };

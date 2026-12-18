@@ -10,10 +10,15 @@ import {
   CURRENCY_NOTHING_CHANGED,
   CURRENCY_PRICES_RELOAD_CODES,
   CURRENCY_PRICES_VALIDATION,
+  CURRENCY_REMOVE_BLOCK_TEXT,
+  CURRENCY_STALE_READ_ONLY,
   currencyFieldKey,
   currencyFormsDirty,
   currencyFormsOf,
+  currencyPanelBlock,
   currencyPricesPatch,
+  currencyRemoveBlock,
+  currencySaveState,
   currencySkuRowsOf,
   currencyUnitLabel,
   isCurrencyPrices,
@@ -23,11 +28,12 @@ import {
   type CurrencyPrices,
   type CurrencyPricesLoad,
   type CurrencyPricesPatch,
+  type CurrencyRemoveBlock,
   type CurrencySkuRow,
 } from '@/lib/product/currency-prices';
 import { productDeletedHref } from '@/lib/product/delete';
 import { productCurrencyPricesPath } from '@/lib/product/section';
-import { UPDATE_CONFLICT } from '@/lib/product/update';
+import { UPDATE_CONFLICT, VERSION_MISSING } from '@/lib/product/update';
 import { useSectionSave } from '@/lib/product/use-section-save';
 import { LOCKED_NOTICE, useReportDirty, type PanelProps } from './option-panel';
 import { SectionForm } from './SectionEditFrame';
@@ -47,7 +53,8 @@ export type CurrencyPanelProps = Omit<PanelProps, 'onSaved'> & {
   canManage: boolean | null;
   /** 마지막으로 읽거나 저장한 응답 — 버전이 지금 상품과 같으면 다시 읽지 않는다 */
   seed: CurrencyPrices | null;
-  onLoaded: (prices: CurrencyPrices) => void;
+  /** 읽은 응답. 기능이 꺼져 있으면(409 `PRODUCT_PRICE_001`) null — 부모가 SKU_ADMIN_004 안내를 거둔다 */
+  onLoaded: (prices: CurrencyPrices | null) => void;
   onSaved: (prices: CurrencyPrices, message: string) => void;
 };
 
@@ -78,6 +85,7 @@ export function CurrencyPricesPanel(props: CurrencyPanelProps) {
           return;
         }
         if (result.kind === 'ok') onLoaded(result.prices);
+        if (result.kind === 'disabled') onLoaded(null);
         setLoad(result);
       },
       () => {
@@ -166,11 +174,12 @@ function CurrencyPricesForm({
 
   if (section.forbidden) return <AccessNotice denied="forbidden" />;
 
-  // 상세와 통화 가격을 다른 버전에서 읽었다 — 그사이 다른 저장이 있었으니 둘 다 다시 읽는다
-  const stale = product.version !== prices.version;
+  // 상세 버전이 비었거나(이관 · 시드), 상세와 통화 가격을 다른 버전에서 읽었다(그사이 다른 저장 — 둘 다 다시 읽는다)
+  const block = currencyPanelBlock(product.version, prices.version);
   const preview = currencyPricesPatch(forms, prices, rows, prices.version);
-  const unchanged = !dirty || (preview.ok && preview.request === null);
+  const { unchanged, blocked } = currencySaveState({ dirty, preview, block });
   const busy = section.busy !== null;
+  const removeBlock = currencyRemoveBlock({ dirty, busy, block });
 
   const send = async (request: CurrencyPricesPatch) => {
     const saved = await apiFetch<unknown>(productCurrencyPricesPath(product.productId), {
@@ -212,23 +221,20 @@ function CurrencyPricesForm({
       unchanged={unchanged}
       locked={locked}
       readOnly={readOnly}
-      blocked={stale}
+      blocked={blocked}
       onSave={save}
+      // 칸 묶음 밖 — 읽기 전용 · 잠금이어도 다시 불러오기는 누를 수 있다
+      notice={
+        <BlockNotice
+          block={block}
+          readOnly={readOnly}
+          reloading={section.busy === 'reloading'}
+          onReload={() => void section.reloadLatest()}
+        />
+      }
     >
       {readOnly && <p className="text-sm text-muted-fg">{CURRENCY_READ_ONLY}</p>}
       {locked && <p className="text-sm text-muted-fg">{LOCKED_NOTICE}</p>}
-      {stale && (
-        <div role="alert" className="rounded-md bg-muted px-4 py-3 text-sm text-danger">
-          <p>{UPDATE_CONFLICT}</p>
-          <button
-            type="button"
-            onClick={() => void section.reloadLatest()}
-            className="mt-2 text-fg underline underline-offset-4"
-          >
-            최신 내용 불러오기
-          </button>
-        </div>
-      )}
       {forms.map((form) => (
         <CurrencyBlock
           key={form.currency}
@@ -236,7 +242,7 @@ function CurrencyPricesForm({
           rows={rows}
           errorsOf={section.errorsOf}
           readOnly={readOnly}
-          removable={!dirty && !busy && !stale}
+          removeBlock={removeBlock}
           onChange={(value) => patch(form.currency, value)}
           onOpen={() => patch(form.currency, { open: true })}
           onCancelNew={() =>
@@ -261,12 +267,47 @@ function CurrencyPricesForm({
   );
 }
 
+/** 저장을 막는 이유 안내. 버전이 없으면 다시 불러와도 같으므로 버튼이 없다 */
+function BlockNotice({
+  block,
+  readOnly,
+  reloading,
+  onReload,
+}: {
+  block: ReturnType<typeof currencyPanelBlock>;
+  readOnly: boolean;
+  reloading: boolean;
+  onReload: () => void;
+}) {
+  if (block === null) return null;
+  if (block === 'versionMissing') {
+    return (
+      <p role="alert" className="rounded-md bg-muted px-4 py-3 text-sm text-danger">
+        {VERSION_MISSING}
+      </p>
+    );
+  }
+  return (
+    <div role="alert" className="rounded-md bg-muted px-4 py-3 text-sm text-danger">
+      <p>{readOnly ? CURRENCY_STALE_READ_ONLY : UPDATE_CONFLICT}</p>
+      <button
+        type="button"
+        disabled={reloading}
+        onClick={onReload}
+        className="mt-2 text-fg underline underline-offset-4 disabled:opacity-50"
+      >
+        {reloading ? '불러오는 중…' : '최신 내용 불러오기'}
+      </button>
+    </div>
+  );
+}
+
 function CurrencyBlock({
   form,
   rows,
   errorsOf,
   readOnly,
-  removable,
+  removeBlock,
   onChange,
   onOpen,
   onCancelNew,
@@ -276,13 +317,14 @@ function CurrencyBlock({
   rows: CurrencySkuRow[];
   errorsOf: (key: string) => string[];
   readOnly: boolean;
-  removable: boolean;
+  removeBlock: CurrencyRemoveBlock;
   onChange: (value: Partial<CurrencyForm>) => void;
   onOpen: () => void;
   onCancelNew: () => void;
   onRemove: () => void;
 }) {
   const { currency } = form;
+  const removeHintId = useId();
   const unit = currencyUnitLabel(currency);
   const at = (field: string) => errorsOf(currencyFieldKey(currency, field));
 
@@ -379,15 +421,16 @@ function CurrencyBlock({
               <div className="flex flex-col gap-1">
                 <button
                   type="button"
-                  disabled={!removable}
+                  disabled={removeBlock !== null}
+                  aria-describedby={removeBlock !== null ? removeHintId : undefined}
                   onClick={onRemove}
                   className={linkButton}
                 >
                   {currency} 판매 안 함
                 </button>
-                {!removable && (
-                  <p className="text-xs text-muted-fg">
-                    고친 내용을 저장하거나 되돌린 뒤 끌 수 있습니다.
+                {removeBlock !== null && (
+                  <p id={removeHintId} className="text-xs text-muted-fg">
+                    {CURRENCY_REMOVE_BLOCK_TEXT[removeBlock]}
                   </p>
                 )}
               </div>

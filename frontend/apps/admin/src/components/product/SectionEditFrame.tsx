@@ -77,6 +77,7 @@ export function SectionForm({
   blocked = false,
   locked = false,
   readOnly = false,
+  notice,
   saveLabel = '저장',
   cancelHref,
   onSave,
@@ -94,6 +95,8 @@ export function SectionForm({
   locked?: boolean;
   /** 쓰기 권한이 없다 — 칸을 잠그고 저장 줄을 그리지 않는다(볼 수만 있다) */
   readOnly?: boolean;
+  /** 칸 묶음 밖(잠금 · 읽기 전용과 상관없이 누를 수 있는 자리)에 둘 안내 — 다시 불러오기 버튼 등 */
+  notice?: ReactNode;
   saveLabel?: string;
   cancelHref?: string;
   children: ReactNode;
@@ -124,6 +127,7 @@ export function SectionForm({
         </div>
       )}
       <SectionErrors section={section} />
+      {notice}
       <fieldset disabled={busy || locked || readOnly} className="flex min-w-0 flex-col gap-6">
         {children}
       </fieldset>
