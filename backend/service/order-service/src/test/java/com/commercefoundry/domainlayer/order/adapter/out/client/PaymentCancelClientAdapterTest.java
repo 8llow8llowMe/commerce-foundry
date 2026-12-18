@@ -12,6 +12,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.order.adapter.out.client.feign.PaymentCancelClient;
+import com.commercefoundry.domainlayer.order.adapter.out.client.feign.dto.PaymentManualNoRefundInternalRequest;
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentCancelInternalResponseSupport;
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentCancelVoidInternalResponseSupport;
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentExternalRefundInternalResponseSupport;
@@ -21,6 +22,8 @@ import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentC
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentExternalRefundQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentExternalRefundQueryResult.UnconfirmedReason;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentManualNoRefundQueryResult;
+import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
 import com.commercefoundry.security.support.TestServiceTokens;
@@ -896,6 +899,302 @@ class PaymentCancelClientAdapterTest {
             .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, null, pg)).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, null)).isInstanceOf(NullPointerException.class);
+        assertThat(REQUESTS).isEmpty();
+    }
+
+    // ---- 수동 무환불 봉인(manual-no-refund, #795 · manual-no-refund-seal.md "order 연결 계약") ----
+
+    private static final long ACTOR_ID = 4611686018427388001L;
+    /** 로그 · 예외에 남으면 안 되는 메모 표식. */
+    private static final String MEMO = "MEMO_MARKER_7f3a 결제사 화면에서 환불 없음 확인";
+
+    private PaymentManualNoRefundQueryResult sealManually(String memo) {
+        return paymentCancelPort.confirmNoRefundManually(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ACTOR_ID, ManualNoRefundSource.PG_CONSOLE, memo);
+    }
+
+    private PaymentManualNoRefundQueryResult sealManually() {
+        return sealManually(MEMO);
+    }
+
+    private static String manualConfirmedBody() {
+        return voidBody("NO_REFUND_CONFIRMED", "MANUAL_CONFIRMATION", "true");
+    }
+
+    @Test
+    @DisplayName("manual-no-refund — POST .../cancellations/{claimId}/manual-no-refund 에 서비스 토큰 · {orderId, amount, currency, actorId, source, memo} 를 싣고 "
+        + "멱등 키 헤더는 싣지 않는다. 봉인된 MANUAL_CONFIRMATION 확정은 CONFIRMED 다")
+    void manualRequestContract() {
+        RESPONSE_BODY.set(manualConfirmedBody());
+
+        assertThat(sealManually()).isEqualTo(PaymentManualNoRefundQueryResult.confirmed("MANUAL_CONFIRMATION"));
+
+        assertThat(REQUESTS).containsExactly("POST /internal/v1/payments/" + PAYMENT_ID + "/cancellations/" + CLAIM_ID + "/manual-no-refund");
+        assertThat(KEYS).as("멱등 키 헤더가 없다 — 경로의 claimId 가 키다").containsExactly(List.of());
+        JsonNode body = JsonMapper.builder().build().readTree(BODIES.getFirst());
+        assertThat(body.path("orderId").asLong()).isEqualTo(ORDER_ID);
+        assertThat(body.path("amount").asLong()).isEqualTo(28_000);
+        assertThat(body.path("currency").asString()).isEqualTo("KRW");
+        assertThat(body.path("actorId").asLong()).isEqualTo(ACTOR_ID);
+        assertThat(body.path("source").asString()).isEqualTo("PG_CONSOLE");
+        assertThat(body.path("memo").asString()).isEqualTo(MEMO);
+        assertThat(body.properties()).extracting(java.util.Map.Entry::getKey)
+            .as("payment PaymentManualNoRefundRequest 와 같은 칸만 싣는다 — 아이디는 경로에만").containsExactlyInAnyOrder(
+                "orderId", "amount", "currency", "actorId", "source", "memo");
+        assertThat(AUTHORIZATIONS).singleElement().satisfies(values -> {
+            Jwt token = InternalTokenDecoderFactory.create(TestServiceTokens.properties("payment-service"), Clock.systemUTC())
+                .decode(values.getFirst().substring("Bearer ".length()));
+            assertThat(token.getAudience()).containsExactly("payment-service");
+            assertThat(token.getClaimAsString("iss")).isEqualTo("order-service");
+        });
+    }
+
+    @Test
+    @DisplayName("manual-no-refund 의 200자 경계 메모는 다듬지 않고 그대로 나간다 — 앞뒤 공백 · 연속 공백 · 따옴표 · 역슬래시 · 한글을 바꾸지 않는다")
+    void manualMemoIsSentVerbatim() {
+        String head = "  확인 \"PG\" \\ 콘솔  ";
+        String memo = head + "가".repeat(200 - head.length() - 1) + " ";
+        assertThat(memo).hasSize(200);
+        RESPONSE_BODY.set(manualConfirmedBody());
+
+        assertThat(sealManually(memo).isConfirmed()).isTrue();
+
+        JsonNode body = JsonMapper.builder().build().readTree(BODIES.getFirst());
+        assertThat(body.path("memo").asString()).isEqualTo(memo);
+        assertThat(body.path("memo").asString().getBytes(StandardCharsets.UTF_8)).isEqualTo(memo.getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @DisplayName("manual-no-refund 요청 DTO 의 toString 에는 메모 · 행위자가 없다")
+    void manualRequestToStringHidesMemoAndActor() {
+        PaymentManualNoRefundInternalRequest request = new PaymentManualNoRefundInternalRequest(ORDER_ID, 28_000, CurrencyCode.KRW, ACTOR_ID, "PG_CONSOLE", MEMO);
+
+        assertThat(request.toString()).contains(Long.toString(ORDER_ID), "28000", "KRW", "PG_CONSOLE")
+            .doesNotContain("MEMO_MARKER_7f3a", MEMO, Long.toString(ACTOR_ID), "memo", "actorId");
+    }
+
+    @ParameterizedTest(name = "{0} · {1} · sealed={2} → {3} {4} ({5})")
+    @CsvSource({
+        "NO_REFUND_CONFIRMED, MANUAL_CONFIRMATION, true, CONFIRMED, , MANUAL_CONFIRMATION",
+        "REFUNDED, CLAIM_REFUND_SUCCEEDED, false, REFUNDED, , CLAIM_REFUND_SUCCEEDED",
+        "REFUNDED, CLAIM_REFUNDED_EXTERNALLY, false, REFUNDED, , CLAIM_REFUNDED_EXTERNALLY",
+        "UNCONFIRMED, CLAIM_REFUND_PENDING, false, UNCONFIRMED, REFUND_IN_PROGRESS, CLAIM_REFUND_PENDING",
+        "UNCONFIRMED, REJECTION_SETTLING, true, UNCONFIRMED, REFUND_IN_PROGRESS, REJECTION_SETTLING",
+        "UNCONFIRMED, OTHER_CANCEL_PENDING, false, UNCONFIRMED, REFUND_IN_PROGRESS, OTHER_CANCEL_PENDING",
+        "UNCONFIRMED, OTHER_CANCEL_SETTLING, false, UNCONFIRMED, REFUND_IN_PROGRESS, OTHER_CANCEL_SETTLING",
+        "UNCONFIRMED, PG_CHECK_SUPPORTED, false, UNCONFIRMED, PG_VERIFIABLE, PG_CHECK_SUPPORTED",
+        "UNCONFIRMED, LOCAL_LEDGER_MISMATCH, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, LOCAL_LEDGER_MISMATCH",
+        "UNCONFIRMED, RETAINED_SHORT, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, RETAINED_SHORT",
+        "UNCONFIRMED, AUTO_CANCEL_UNRESOLVED, true, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, AUTO_CANCEL_UNRESOLVED",
+        "UNCONFIRMED, PAYMENT_STATE_UNSUPPORTED, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, PAYMENT_STATE_UNSUPPORTED",
+        "UNCONFIRMED, CLAIM_STATE_UNSUPPORTED, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, CLAIM_STATE_UNSUPPORTED",
+        "UNCONFIRMED, PG_CHECK_UNSUPPORTED, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, PG_CHECK_UNSUPPORTED",
+        "UNCONFIRMED, PG_UNAVAILABLE, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, PG_UNAVAILABLE",
+        "UNCONFIRMED, MANUAL_CONFIRMATION, true, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, MANUAL_CONFIRMATION",
+        "UNCONFIRMED, FUTURE_REASON, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, FUTURE_REASON",
+        "UNCONFIRMED, , false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, UNSPECIFIED"
+    })
+    @DisplayName("manual-no-refund 판정은 outcome 을 옮기고 미확정 이유는 안내 묶음으로 묶는다 — 표 밖 이유(PG 전용 이유 · 모르는 · 없는 이유)는 결제 기록 이상이다. 한 번만 보낸다")
+    void manualOutcomes(
+        String outcome, String reason, String sealed,
+        PaymentManualNoRefundQueryResult.Outcome expected, PaymentManualNoRefundQueryResult.UnconfirmedReason expectedGroup, String expectedReason
+    ) {
+        RESPONSE_BODY.set(voidBody(outcome, reason == null ? "" : reason, sealed));
+
+        PaymentManualNoRefundQueryResult result = sealManually();
+
+        assertThat(result).isEqualTo(new PaymentManualNoRefundQueryResult(expected, expectedGroup, expectedReason));
+        assertThat(result.isConfirmed()).isEqualTo(expected == PaymentManualNoRefundQueryResult.Outcome.CONFIRMED);
+        assertThat(REQUESTS).hasSize(1);
+    }
+
+    @ParameterizedTest(name = "{0} {1} → UNCONFIRMED · {2}")
+    @CsvSource({
+        "409, PAYMENT_012, REFUND_IN_PROGRESS",
+        "409, PAYMENT_019, EVIDENCE_CONFLICT",
+        "404, PAYMENT_001, PAYMENT_RECORD_ANOMALY",
+        "409, PAYMENT_017, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_101, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_128, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_129, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_130, PAYMENT_RECORD_ANOMALY",
+        "409, PAYMENT_099, PAYMENT_RECORD_ANOMALY"
+    })
+    @DisplayName("manual-no-refund 의 PAYMENT_* 4xx 는 UNCONFIRMED 이고 사유는 그 코드다 — 012 는 환불 진행 중, 019 는 근거 충돌, 나머지는 결제 기록 이상. 서킷 실패로 세지 않는다")
+    void manualPaymentClientErrorsAreUnconfirmed(int status, String code, PaymentManualNoRefundQueryResult.UnconfirmedReason expectedGroup) {
+        RESPONSE_STATUS.set(status);
+        RESPONSE_BODY.set(failure(code));
+
+        assertThat(sealManually()).isEqualTo(PaymentManualNoRefundQueryResult.unconfirmed(expectedGroup, code));
+        assertThat(REQUESTS).hasSize(1);
+        assertThat(circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isZero();
+    }
+
+    @ParameterizedTest(name = "{0} {1} → UNAVAILABLE")
+    @MethodSource("voidUnclassifiedClientErrors")
+    @DisplayName("manual-no-refund 의 PAYMENT_ 코드 없는 4xx(401 · 403 · 봉투 없는 404 · 다른 도메인 코드 · 408 · 429)는 결과를 받지 못한 UNAVAILABLE 이다 — void 와 같은 표")
+    void manualUnclassifiedClientErrorsAreUnavailable(int status, String body) {
+        RESPONSE_STATUS.set(status);
+        RESPONSE_BODY.set(body);
+
+        assertThat(sealManually()).isEqualTo(PaymentManualNoRefundQueryResult.unavailable("CLIENT_ERROR"));
+        assertThat(REQUESTS).hasSize(1);
+    }
+
+    @ParameterizedTest(name = "{0} {1} → UNAVAILABLE")
+    @CsvSource({"500, X", "502, X", "503, PAYMENT_018"})
+    @DisplayName("manual-no-refund 의 5xx 는 UNAVAILABLE 이고 void 와 같은 서킷(payment-cancellation-void) 실패로 센다 — 환불 실행 · external-refund 서킷과 나뉜다")
+    void manualServerErrorsAreUnavailable(int status, String code) {
+        RESPONSE_STATUS.set(status);
+        RESPONSE_BODY.set(failure(code));
+
+        assertThat(sealManually()).isEqualTo(PaymentManualNoRefundQueryResult.unavailable("SERVER_ERROR"));
+        assertThat(circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
+        assertThat(circuitBreakerRegistry.circuitBreaker(CIRCUIT).getMetrics().getNumberOfFailedCalls()).isZero();
+        assertThat(circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isZero();
+    }
+
+    @Test
+    @DisplayName("manual-no-refund 의 read timeout 은 UNAVAILABLE 이다 — payment 에는 봉인됐을 수 있다(같은 근거로 다시 부른다)")
+    void manualTimeoutIsUnavailable() {
+        DELAY_MS.set(1_200);
+
+        assertThat(sealManually()).isEqualTo(PaymentManualNoRefundQueryResult.unavailable("TRANSPORT_FAILURE"));
+        assertThat(REQUESTS).hasSize(1);
+        assertThat(circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("void 서킷이 열려 있으면 manual-no-refund 도 부르지 않고 UNAVAILABLE 이다 — 서킷 인스턴스를 공유한다")
+    void manualSharesVoidCircuit() {
+        circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).transitionToOpenState();
+
+        assertThat(sealManually()).isEqualTo(PaymentManualNoRefundQueryResult.unavailable("CIRCUIT_OPEN"));
+        assertThat(REQUESTS).isEmpty();
+
+        circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).reset();
+        circuitBreakerRegistry.circuitBreaker(CIRCUIT).transitionToOpenState();
+        circuitBreakerRegistry.circuitBreaker(EXTERNAL_REFUND_CIRCUIT).transitionToOpenState();
+        RESPONSE_BODY.set(manualConfirmedBody());
+        assertThat(sealManually().isConfirmed()).as("환불 실행 · external-refund 서킷과는 나뉜다").isTrue();
+        assertThat(REQUESTS).hasSize(1);
+    }
+
+    @ParameterizedTest
+    @MethodSource("manualContractViolations")
+    @DisplayName("manual-no-refund 200 인데 확정 모양이 계약과 다르면(MANUAL_CONFIRMATION 아닌 이유 · 봉인 아님 · 다른 결제 · 다른 클레임 · 모르는 outcome · 실패 봉투 · 본문 없음) "
+        + "확정하지 않고 UNAVAILABLE 이다")
+    void manualContractViolationIsUnavailable(String body) {
+        RESPONSE_BODY.set(body);
+
+        PaymentManualNoRefundQueryResult result = sealManually();
+
+        assertThat(result).isEqualTo(PaymentManualNoRefundQueryResult.unavailable("CONTRACT_VIOLATION"));
+        assertThat(result.isConfirmed()).isFalse();
+    }
+
+    static Stream<String> manualContractViolations() {
+        String valid = manualConfirmedBody();
+        return Stream.of(
+            // 확정 이유는 MANUAL_CONFIRMATION 뿐이다 — 자동 판정 이유의 확정은 수동 근거 행을 보증하지 않는다
+            voidBody("NO_REFUND_CONFIRMED", "CLAIM_NEVER_REQUESTED", "true"),
+            voidBody("NO_REFUND_CONFIRMED", "PG_REJECTED", "true"),
+            voidBody("NO_REFUND_CONFIRMED", "manual_confirmation", "true"),
+            voidBody("NO_REFUND_CONFIRMED", "MANUAL_CONFIRMATION ", "true"),
+            voidBody("NO_REFUND_CONFIRMED", "", "true"),
+            valid.replace("\"reason\":\"MANUAL_CONFIRMATION\",", ""),
+            valid.replace("\"reason\":\"MANUAL_CONFIRMATION\"", "\"reason\":null"),
+            valid.replace("\"sealed\":true", "\"sealed\":false"),
+            valid.replace("\"sealed\":true", "\"sealed\":null"),
+            valid.replace("\"sealed\":true,", ""),
+            valid.replace("\"paymentId\":\"4611686018427387906\"", "\"paymentId\":\"4611686018427387907\""),
+            valid.replace("\"claimId\":\"4611686018427387999\"", "\"claimId\":\"4611686018427387998\""),
+            valid.replace("\"claimId\":\"4611686018427387999\",", ""),
+            valid.replace("\"outcome\":\"NO_REFUND_CONFIRMED\"", "\"outcome\":\"no_refund_confirmed\""),
+            valid.replace("\"outcome\":\"NO_REFUND_CONFIRMED\"", "\"outcome\":\"CONFIRMED\""),
+            valid.replace("\"outcome\":\"NO_REFUND_CONFIRMED\",", ""),
+            voidBody("UNCONFIRMED", "OTHER_CANCEL_PENDING", "false").replace("\"paymentId\":\"4611686018427387906\"", "\"paymentId\":\"1\""),
+            valid.replace("\"success\":true", "\"success\":false"),
+            "{\"dataHeader\":{\"success\":true},\"dataBody\":null}",
+            "null");
+    }
+
+    @Test
+    @DisplayName("manual-no-refund 200 의 본문이 JSON 이 아니면 확정하지 않는다(UNAVAILABLE · CONTRACT_VIOLATION)")
+    void manualUndecodableBodyIsUnavailable() {
+        RESPONSE_BODY.set("not-json");
+
+        assertThat(sealManually()).isEqualTo(PaymentManualNoRefundQueryResult.unavailable("CONTRACT_VIOLATION"));
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("manual-no-refund 로그에는 메모 · 행위자 · 원격 메시지 · 위조 줄바꿈이 남지 않는다 — 확정 · 미확정 · 근거 충돌 · 계약 위반 · 장애 모두")
+    void manualLogsNeverContainMemoOrActor(CapturedOutput output) {
+        RESPONSE_BODY.set(manualConfirmedBody());
+        sealManually();
+        RESPONSE_BODY.set(voidBody("UNCONFIRMED", "attacker\\r\\nFORGED_LINE", "false"));
+        assertThat(sealManually())
+            .isEqualTo(PaymentManualNoRefundQueryResult.unconfirmed(PaymentManualNoRefundQueryResult.UnconfirmedReason.PAYMENT_RECORD_ANOMALY, "UNRECOGNIZED"));
+        RESPONSE_BODY.set(voidBody("UNCONFIRMED", "OTHER_CANCEL_PENDING", "false"));
+        sealManually();
+        RESPONSE_BODY.set(voidBody("NO_REFUND_CONFIRMED", "PG_REJECTED", "true"));
+        sealManually();
+        RESPONSE_STATUS.set(409);
+        RESPONSE_BODY.set(failure("PAYMENT_019"));
+        sealManually();
+        RESPONSE_STATUS.set(400);
+        RESPONSE_BODY.set(failure("PAYMENT_130"));
+        sealManually();
+        RESPONSE_STATUS.set(503);
+        RESPONSE_BODY.set(failure("X"));
+        sealManually();
+
+        String logs = output.getAll();
+        assertThat(logs).contains("sealed manual no-refund", "group=REFUND_IN_PROGRESS", "resultCode=PAYMENT_019", "group=EVIDENCE_CONFLICT",
+            "resultCode=PAYMENT_130", "manual no-refund response violates contract", "manual no-refund unavailable", "reason=UNRECOGNIZED");
+        assertThat(logs).doesNotContain("MEMO_MARKER_7f3a", Long.toString(ACTOR_ID), Long.toString(ORDER_ID), "FORGED_LINE", "RAW_REMOTE_MESSAGE");
+        assertThat(logs.lines().filter(line -> line.contains("rejected manual no-refund") && line.contains("PAYMENT_019")).toList())
+            .singleElement().asString().contains("WARN").doesNotContain("ERROR");
+        assertThat(logs.lines().filter(line -> line.contains("rejected manual no-refund") && line.contains("PAYMENT_130")).toList())
+            .singleElement().asString().contains("ERROR");
+    }
+
+    @Test
+    @DisplayName("manual-no-refund 원격 호출이 Feign 이 아닌 RuntimeException(서비스 토큰 발급 실패 등)을 던지면 분류하지 않고 그대로 던진다 — 호출자는 거절하지 않는다")
+    void manualNonFeignExceptionPropagates() {
+        PaymentCancelClient client = mock(PaymentCancelClient.class);
+        IllegalStateException tokenFailure = new IllegalStateException("service token issue failed");
+        when(client.sealManualNoRefund(anyLong(), anyLong(), any())).thenThrow(tokenFailure);
+        JsonMapper json = JsonMapper.builder().build();
+        PaymentCancelPort adapter = new PaymentCancelClientAdapter(client,
+            new PaymentCancelInternalResponseSupport(CircuitBreakerRegistry.ofDefaults(), json),
+            new PaymentCancelVoidInternalResponseSupport(CircuitBreakerRegistry.ofDefaults(), json),
+            new PaymentExternalRefundInternalResponseSupport(CircuitBreakerRegistry.ofDefaults(), json));
+
+        assertThatThrownBy(() -> adapter.confirmNoRefundManually(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ACTOR_ID, ManualNoRefundSource.PG_CONSOLE, MEMO))
+            .isSameAs(tokenFailure);
+    }
+
+    @Test
+    @DisplayName("manual-no-refund 는 양수가 아닌 결제 · 주문 · 클레임 · 행위자 아이디 · 0원 · 금액 · 출처 · 메모 없음이면 부르지 않는다")
+    void manualRejectsInvalidArguments() {
+        ManualNoRefundSource pg = ManualNoRefundSource.PG_CONSOLE;
+        assertThatThrownBy(() -> paymentCancelPort.confirmNoRefundManually(0, ORDER_ID, CLAIM_ID, AMOUNT, ACTOR_ID, pg, MEMO))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.confirmNoRefundManually(PAYMENT_ID, 0, CLAIM_ID, AMOUNT, ACTOR_ID, pg, MEMO))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.confirmNoRefundManually(PAYMENT_ID, ORDER_ID, 0, AMOUNT, ACTOR_ID, pg, MEMO))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.confirmNoRefundManually(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, 0, pg, MEMO))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.confirmNoRefundManually(PAYMENT_ID, ORDER_ID, CLAIM_ID, Money.zero(CurrencyCode.KRW), ACTOR_ID, pg, MEMO))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.confirmNoRefundManually(PAYMENT_ID, ORDER_ID, CLAIM_ID, null, ACTOR_ID, pg, MEMO))
+            .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> paymentCancelPort.confirmNoRefundManually(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ACTOR_ID, null, MEMO))
+            .isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> paymentCancelPort.confirmNoRefundManually(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ACTOR_ID, pg, null))
+            .isInstanceOf(NullPointerException.class);
         assertThat(REQUESTS).isEmpty();
     }
 }

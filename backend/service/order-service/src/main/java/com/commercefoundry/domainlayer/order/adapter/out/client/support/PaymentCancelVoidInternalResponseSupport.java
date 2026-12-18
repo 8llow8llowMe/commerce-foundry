@@ -4,6 +4,8 @@ import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.order.adapter.out.client.feign.dto.PaymentCancelVoidInternalResponse;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult;
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentCancelVoidQueryResult.Outcome;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentManualNoRefundQueryResult;
+import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentManualNoRefundQueryResult.UnconfirmedReason;
 import com.commercefoundry.global.support.RemoteResultCodes;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import feign.FeignException;
@@ -11,6 +13,7 @@ import feign.codec.DecodeException;
 import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import java.util.Map;
 import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -34,6 +37,15 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>그 밖의 4xx(코드 없음 · 다른 도메인 코드 · 401 · 403 · 408 · 429) · 5xx · 타임아웃 · 전송 실패 · 서킷 오픈 — {@code UNAVAILABLE}.</li>
  *   <li>로그에는 status · resultCode · 판정 이유(코드 모양일 때만) · 예외 타입 · 결제 · 클레임 아이디만 남긴다.</li>
  * </ul>
+ *
+ * <p><b>수동 무환불 봉인({@link #sealManualNoRefund}, #795)도 이 support 가 분류한다</b> — 응답 봉투 · 서킷 인스턴스가 void 와 같다. 차이는 셋이다.
+ * <ul>
+ *   <li>확정({@code CONFIRMED})은 위 조건에 더해 판정 이유가 정확히 {@value #MANUAL_CONFIRMATION} 일 때만이다 — 그 밖의 확정 모양은 계약 위반({@code UNAVAILABLE})이다.
+ *       그래서 "order 의 수동 거절이 있으면 payment 에 수동 근거 행이 있다"가 성립한다.</li>
+ *   <li>미확정 이유와 {@code PAYMENT_*} 4xx 는 운영자 안내 묶음({@link #MANUAL_UNCONFIRMED_REASONS} · {@code 012} · {@code 019})으로 옮긴다. 표에 없는 이유 · 코드는
+ *       {@link UnconfirmedReason#PAYMENT_RECORD_ANOMALY}(error 로그)다. 수동 봉인은 PG 를 부르지 않으므로 {@code PG_UNAVAILABLE} 도 표 밖이다.</li>
+ *   <li>메모 · 행위자는 이 support 에 넘어오지 않는다 — 로그에 남을 수 없다.</li>
+ * </ul>
  */
 @Slf4j
 @Component
@@ -52,6 +64,28 @@ public class PaymentCancelVoidInternalResponseSupport {
     /** 판정 이유가 코드 모양이 아닐 때의 사유 코드 — 원격 임의 문자열을 싣지 않는다. */
     static final String UNRECOGNIZED_REASON = "UNRECOGNIZED";
     private static final String PAYMENT_CODE_PREFIX = "PAYMENT_";
+    /** 수동 봉인 확정이 받는 판정 이유 — payment {@code PaymentManualNoRefundProcessor} 가 확정에 쓰는 한 값이다. */
+    static final String MANUAL_CONFIRMATION = "MANUAL_CONFIRMATION";
+    /** payment 의 요청 겹침(결제 행 낙관 락 · 같은 claimId 의 다른 결제 행) — 다시 부르면 새로 판정한다. */
+    static final String PAYMENT_REQUEST_CONFLICT = "PAYMENT_012";
+    /** 근거 충돌 · 주문 · 금액 불일치 · 자동 취소 클레임 — 같은 클레임의 다른 근거 재호출이 여기다. */
+    static final String PAYMENT_KEY_REUSED = "PAYMENT_019";
+
+    /**
+     * payment 수동 봉인 미확정 판정 이유({@code PaymentCancelVoidInfo.Reason}) → 운영자 안내 묶음. 수동 봉인이 실제로 내는 이유만 둔다 —
+     * 표에 없는 이유(없음 · 자동 판정 전용 이유 포함)는 {@link UnconfirmedReason#PAYMENT_RECORD_ANOMALY} 다. payment 에 이유가 늘면 이 표와 시험을 함께 고친다.
+     */
+    static final Map<String, UnconfirmedReason> MANUAL_UNCONFIRMED_REASONS = Map.ofEntries(
+        Map.entry("CLAIM_REFUND_PENDING", UnconfirmedReason.REFUND_IN_PROGRESS),
+        Map.entry("REJECTION_SETTLING", UnconfirmedReason.REFUND_IN_PROGRESS),
+        Map.entry("OTHER_CANCEL_PENDING", UnconfirmedReason.REFUND_IN_PROGRESS),
+        Map.entry("OTHER_CANCEL_SETTLING", UnconfirmedReason.REFUND_IN_PROGRESS),
+        Map.entry("PG_CHECK_SUPPORTED", UnconfirmedReason.PG_VERIFIABLE),
+        Map.entry("LOCAL_LEDGER_MISMATCH", UnconfirmedReason.PAYMENT_RECORD_ANOMALY),
+        Map.entry("RETAINED_SHORT", UnconfirmedReason.PAYMENT_RECORD_ANOMALY),
+        Map.entry("AUTO_CANCEL_UNRESOLVED", UnconfirmedReason.PAYMENT_RECORD_ANOMALY),
+        Map.entry("PAYMENT_STATE_UNSUPPORTED", UnconfirmedReason.PAYMENT_RECORD_ANOMALY),
+        Map.entry("CLAIM_STATE_UNSUPPORTED", UnconfirmedReason.PAYMENT_RECORD_ANOMALY));
 
     private final CircuitBreaker circuitBreaker;
     private final JsonMapper jsonMapper;
@@ -116,6 +150,96 @@ public class PaymentCancelVoidInternalResponseSupport {
         log.error("payment-service void returned unclassified client error. status={}, resultCode={}, paymentId={}, claimId={}", status, resultCode,
             paymentId, claimId);
         return unavailable(CLIENT_ERROR);
+    }
+
+    /** 수동 봉인 원격 호출을 void 서킷으로 감싸고 결과로 분류한다. Feign · 서킷 예외는 던지지 않는다. */
+    public PaymentManualNoRefundQueryResult sealManualNoRefund(
+        long paymentId, long claimId, Supplier<Response<PaymentCancelVoidInternalResponse>> remoteCall
+    ) {
+        Response<PaymentCancelVoidInternalResponse> response;
+        try {
+            response = circuitBreaker.executeSupplier(remoteCall);
+        } catch (CallNotPermittedException exception) {
+            log.warn("payment-service manual no-refund circuit open. circuitBreaker={}, paymentId={}, claimId={}", CIRCUIT_BREAKER, paymentId, claimId);
+            return PaymentManualNoRefundQueryResult.unavailable(CIRCUIT_OPEN);
+        } catch (FeignException.FeignClientException exception) {
+            // 서킷은 4xx 를 세지 않고(ignore-exceptions) 지나보냈다. resultCode 해석은 서킷 밖에서 한다
+            return classifyManualClientError(exception, paymentId, claimId);
+        } catch (FeignException exception) {
+            log.warn("payment-service manual no-refund unavailable. status={}, type={}, paymentId={}, claimId={}", exception.status(),
+                exception.getClass().getSimpleName(), paymentId, claimId);
+            return PaymentManualNoRefundQueryResult.unavailable(remoteFailureReason(exception));
+        }
+        return classifyManualResponse(response, paymentId, claimId);
+    }
+
+    private static PaymentManualNoRefundQueryResult classifyManualResponse(
+        Response<PaymentCancelVoidInternalResponse> response, long paymentId, long claimId
+    ) {
+        if (response == null || response.dataHeader() == null || !response.dataHeader().success() || response.dataBody() == null) {
+            return manualContractViolation(paymentId, claimId);
+        }
+        PaymentCancelVoidInternalResponse body = response.dataBody();
+        if (!Long.toString(paymentId).equals(body.paymentId()) || !Long.toString(claimId).equals(body.claimId()) || body.outcome() == null) {
+            return manualContractViolation(paymentId, claimId);
+        }
+        String reason = loggableReason(body.reason());
+        return switch (body.outcome()) {
+            case "NO_REFUND_CONFIRMED" -> manualConfirmed(body, reason, paymentId, claimId);
+            case "REFUNDED" -> {
+                log.warn("payment-service reported refund instead of manual no-refund. reason={}, paymentId={}, claimId={}", reason, paymentId, claimId);
+                yield PaymentManualNoRefundQueryResult.refunded(reason);
+            }
+            case "UNCONFIRMED" -> manualUnconfirmed(body.reason(), reason, paymentId, claimId);
+            default -> manualContractViolation(paymentId, claimId);
+        };
+    }
+
+    /** {@code sealed=true} 이고 이유가 정확히 {@value #MANUAL_CONFIRMATION} 일 때만 확정이다. */
+    private static PaymentManualNoRefundQueryResult manualConfirmed(PaymentCancelVoidInternalResponse body, String reason, long paymentId, long claimId) {
+        if (!Boolean.TRUE.equals(body.sealed()) || !MANUAL_CONFIRMATION.equals(body.reason())) {
+            return manualContractViolation(paymentId, claimId);
+        }
+        log.info("payment-service sealed manual no-refund. reason={}, paymentId={}, claimId={}", reason, paymentId, claimId);
+        return PaymentManualNoRefundQueryResult.confirmed(reason);
+    }
+
+    private static PaymentManualNoRefundQueryResult manualUnconfirmed(String rawReason, String reason, long paymentId, long claimId) {
+        UnconfirmedReason group = rawReason == null ? null : MANUAL_UNCONFIRMED_REASONS.get(rawReason);
+        if (group == null) {
+            log.error("payment-service manual no-refund returned unclassified unconfirmed reason. reason={}, paymentId={}, claimId={}", reason, paymentId,
+                claimId);
+            return PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.PAYMENT_RECORD_ANOMALY, reason);
+        }
+        log.warn("payment-service did not seal manual no-refund. group={}, reason={}, paymentId={}, claimId={}", group, reason, paymentId, claimId);
+        return PaymentManualNoRefundQueryResult.unconfirmed(group, reason);
+    }
+
+    private PaymentManualNoRefundQueryResult classifyManualClientError(FeignException exception, long paymentId, long claimId) {
+        String resultCode = RemoteResultCodes.loggable(resultCodeOf(exception));
+        int status = exception.status();
+        if (resultCode != null && resultCode.startsWith(PAYMENT_CODE_PREFIX)) {
+            UnconfirmedReason group = switch (resultCode) {
+                case PAYMENT_REQUEST_CONFLICT -> UnconfirmedReason.REFUND_IN_PROGRESS;
+                case PAYMENT_KEY_REUSED -> UnconfirmedReason.EVIDENCE_CONFLICT;
+                default -> UnconfirmedReason.PAYMENT_RECORD_ANOMALY;
+            };
+            if (group == UnconfirmedReason.PAYMENT_RECORD_ANOMALY) {
+                log.error("payment-service rejected manual no-refund. status={}, resultCode={}, paymentId={}, claimId={}", status, resultCode, paymentId, claimId);
+            } else {
+                log.warn("payment-service rejected manual no-refund. status={}, resultCode={}, group={}, paymentId={}, claimId={}", status, resultCode, group,
+                    paymentId, claimId);
+            }
+            return PaymentManualNoRefundQueryResult.unconfirmed(group, resultCode);
+        }
+        log.error("payment-service manual no-refund returned unclassified client error. status={}, resultCode={}, paymentId={}, claimId={}", status,
+            resultCode, paymentId, claimId);
+        return PaymentManualNoRefundQueryResult.unavailable(CLIENT_ERROR);
+    }
+
+    private static PaymentManualNoRefundQueryResult manualContractViolation(long paymentId, long claimId) {
+        log.error("payment-service manual no-refund response violates contract. paymentId={}, claimId={}", paymentId, claimId);
+        return PaymentManualNoRefundQueryResult.unavailable(CONTRACT_VIOLATION);
     }
 
     private static String remoteFailureReason(FeignException exception) {
