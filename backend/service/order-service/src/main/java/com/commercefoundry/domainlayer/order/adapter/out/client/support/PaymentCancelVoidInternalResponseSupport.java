@@ -14,7 +14,9 @@ import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.util.Map;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -42,8 +44,10 @@ import tools.jackson.databind.json.JsonMapper;
  * <ul>
  *   <li>확정({@code CONFIRMED})은 위 조건에 더해 판정 이유가 정확히 {@value #MANUAL_CONFIRMATION} 일 때만이다 — 그 밖의 확정 모양은 계약 위반({@code UNAVAILABLE})이다.
  *       그래서 "order 의 수동 거절이 있으면 payment 에 수동 근거 행이 있다"가 성립한다.</li>
- *   <li>미확정 이유와 {@code PAYMENT_*} 4xx 는 운영자 안내 묶음({@link #MANUAL_UNCONFIRMED_REASONS} · {@code 012} · {@code 019})으로 옮긴다. 표에 없는 이유 · 코드는
- *       {@link UnconfirmedReason#PAYMENT_RECORD_ANOMALY}(error 로그)다. 수동 봉인은 PG 를 부르지 않으므로 {@code PG_UNAVAILABLE} 도 표 밖이다.</li>
+ *   <li>미확정 이유와 {@code PAYMENT_*} 4xx 는 운영자 안내 묶음({@link #MANUAL_UNCONFIRMED_REASONS} · {@code 012} · {@code 019} · 400 검증 코드)으로 옮긴다. 표에 없는 이유 ·
+ *       코드는 {@link UnconfirmedReason#PAYMENT_RECORD_ANOMALY}(error 로그)다. 수동 봉인은 PG 를 부르지 않으므로 {@code PG_UNAVAILABLE} 도 표 밖이다.
+ *       200 미확정은 응답의 {@code sealed} 를 {@code paymentSealed} 로 그대로 옮긴다(결제 쪽이 이미 봉인됐는지 운영자 안내용).</li>
+ *   <li>판정 이유를 결과에 실을지는 {@link PaymentManualNoRefundQueryResult#isReasonCode} 로 본다 — 결과 생성자와 같은 식이라 원격 이유 문자열로 생성자 예외가 나지 않는다.</li>
  *   <li>메모 · 행위자는 이 support 에 넘어오지 않는다 — 로그에 남을 수 없다.</li>
  * </ul>
  */
@@ -70,6 +74,8 @@ public class PaymentCancelVoidInternalResponseSupport {
     static final String PAYMENT_REQUEST_CONFLICT = "PAYMENT_012";
     /** 근거 충돌 · 주문 · 금액 불일치 · 자동 취소 클레임 — 같은 클레임의 다른 근거 재호출이 여기다. */
     static final String PAYMENT_KEY_REUSED = "PAYMENT_019";
+    /** payment 400 검증 코드 — 폴백 {@code PAYMENT_100} · 필드별 {@code PAYMENT_101~199}(수동 근거 칸 {@code 128}~{@code 130} 포함, payment {@code PaymentErrorCode}). */
+    private static final Pattern PAYMENT_VALIDATION_CODE = Pattern.compile("PAYMENT_1[0-9]{2}");
 
     /**
      * payment 수동 봉인 미확정 판정 이유({@code PaymentCancelVoidInfo.Reason}) → 운영자 안내 묶음. 수동 봉인이 실제로 내는 이유만 둔다 —
@@ -122,7 +128,7 @@ public class PaymentCancelVoidInternalResponseSupport {
         if (!Long.toString(paymentId).equals(body.paymentId()) || !Long.toString(claimId).equals(body.claimId()) || body.outcome() == null) {
             return contractViolation(paymentId, claimId);
         }
-        String reason = loggableReason(body.reason());
+        String reason = loggableReason(body.reason(), PaymentCancelVoidQueryResult::isReasonCode);
         PaymentCancelVoidQueryResult result = switch (body.outcome()) {
             case "NO_REFUND_CONFIRMED" -> Boolean.TRUE.equals(body.sealed()) ? new PaymentCancelVoidQueryResult(Outcome.NO_REFUND_CONFIRMED, reason) : null;
             case "REFUNDED" -> new PaymentCancelVoidQueryResult(Outcome.REFUNDED, reason);
@@ -183,14 +189,14 @@ public class PaymentCancelVoidInternalResponseSupport {
         if (!Long.toString(paymentId).equals(body.paymentId()) || !Long.toString(claimId).equals(body.claimId()) || body.outcome() == null) {
             return manualContractViolation(paymentId, claimId);
         }
-        String reason = loggableReason(body.reason());
+        String reason = loggableReason(body.reason(), PaymentManualNoRefundQueryResult::isReasonCode);
         return switch (body.outcome()) {
             case "NO_REFUND_CONFIRMED" -> manualConfirmed(body, reason, paymentId, claimId);
             case "REFUNDED" -> {
                 log.warn("payment-service reported refund instead of manual no-refund. reason={}, paymentId={}, claimId={}", reason, paymentId, claimId);
                 yield PaymentManualNoRefundQueryResult.refunded(reason);
             }
-            case "UNCONFIRMED" -> manualUnconfirmed(body.reason(), reason, paymentId, claimId);
+            case "UNCONFIRMED" -> manualUnconfirmed(body, reason, paymentId, claimId);
             default -> manualContractViolation(paymentId, claimId);
         };
     }
@@ -204,28 +210,29 @@ public class PaymentCancelVoidInternalResponseSupport {
         return PaymentManualNoRefundQueryResult.confirmed(reason);
     }
 
-    private static PaymentManualNoRefundQueryResult manualUnconfirmed(String rawReason, String reason, long paymentId, long claimId) {
-        UnconfirmedReason group = rawReason == null ? null : MANUAL_UNCONFIRMED_REASONS.get(rawReason);
+    /** 이유를 안내 묶음으로 옮기고 응답의 {@code sealed} 를 그대로 싣는다 — 이유가 없거나(null · 키 없음) 표 밖이면 결제 기록 이상이다. */
+    private static PaymentManualNoRefundQueryResult manualUnconfirmed(PaymentCancelVoidInternalResponse body, String reason, long paymentId, long claimId) {
+        Boolean sealed = body.sealed();
+        UnconfirmedReason group = body.reason() == null ? null : MANUAL_UNCONFIRMED_REASONS.get(body.reason());
         if (group == null) {
-            log.error("payment-service manual no-refund returned unclassified unconfirmed reason. reason={}, paymentId={}, claimId={}", reason, paymentId,
-                claimId);
-            return PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.PAYMENT_RECORD_ANOMALY, reason);
+            log.error("payment-service manual no-refund returned unclassified unconfirmed reason. reason={}, sealed={}, paymentId={}, claimId={}", reason, sealed,
+                paymentId, claimId);
+            return PaymentManualNoRefundQueryResult.unconfirmed(UnconfirmedReason.PAYMENT_RECORD_ANOMALY, reason, sealed);
         }
-        log.warn("payment-service did not seal manual no-refund. group={}, reason={}, paymentId={}, claimId={}", group, reason, paymentId, claimId);
-        return PaymentManualNoRefundQueryResult.unconfirmed(group, reason);
+        log.warn("payment-service did not seal manual no-refund. group={}, reason={}, sealed={}, paymentId={}, claimId={}", group, reason, sealed, paymentId,
+            claimId);
+        return PaymentManualNoRefundQueryResult.unconfirmed(group, reason, sealed);
     }
 
     private PaymentManualNoRefundQueryResult classifyManualClientError(FeignException exception, long paymentId, long claimId) {
         String resultCode = RemoteResultCodes.loggable(resultCodeOf(exception));
         int status = exception.status();
         if (resultCode != null && resultCode.startsWith(PAYMENT_CODE_PREFIX)) {
-            UnconfirmedReason group = switch (resultCode) {
-                case PAYMENT_REQUEST_CONFLICT -> UnconfirmedReason.REFUND_IN_PROGRESS;
-                case PAYMENT_KEY_REUSED -> UnconfirmedReason.EVIDENCE_CONFLICT;
-                default -> UnconfirmedReason.PAYMENT_RECORD_ANOMALY;
-            };
-            if (group == UnconfirmedReason.PAYMENT_RECORD_ANOMALY) {
-                log.error("payment-service rejected manual no-refund. status={}, resultCode={}, paymentId={}, claimId={}", status, resultCode, paymentId, claimId);
+            UnconfirmedReason group = manualClientErrorGroup(status, resultCode);
+            if (group == UnconfirmedReason.PAYMENT_RECORD_ANOMALY || group == UnconfirmedReason.REQUEST_REJECTED) {
+                // 검증 거절도 error 다 — order 가 같은 규칙으로 먼저 검증하므로 payment 400 은 두 검증이 어긋났다는 신호다
+                log.error("payment-service rejected manual no-refund. status={}, resultCode={}, group={}, paymentId={}, claimId={}", status, resultCode, group,
+                    paymentId, claimId);
             } else {
                 log.warn("payment-service rejected manual no-refund. status={}, resultCode={}, group={}, paymentId={}, claimId={}", status, resultCode, group,
                     paymentId, claimId);
@@ -235,6 +242,20 @@ public class PaymentCancelVoidInternalResponseSupport {
         log.error("payment-service manual no-refund returned unclassified client error. status={}, resultCode={}, paymentId={}, claimId={}", status,
             resultCode, paymentId, claimId);
         return PaymentManualNoRefundQueryResult.unavailable(CLIENT_ERROR);
+    }
+
+    /** {@code PAYMENT_*} 4xx → 안내 묶음. 400 검증 코드만 요청 거절이고, 같은 코드라도 400 이 아니면 결제 기록 이상이다. */
+    private static UnconfirmedReason manualClientErrorGroup(int status, String resultCode) {
+        if (PAYMENT_REQUEST_CONFLICT.equals(resultCode)) {
+            return UnconfirmedReason.REFUND_IN_PROGRESS;
+        }
+        if (PAYMENT_KEY_REUSED.equals(resultCode)) {
+            return UnconfirmedReason.EVIDENCE_CONFLICT;
+        }
+        if (status == 400 && PAYMENT_VALIDATION_CODE.matcher(resultCode).matches()) {
+            return UnconfirmedReason.REQUEST_REJECTED;
+        }
+        return UnconfirmedReason.PAYMENT_RECORD_ANOMALY;
     }
 
     private static PaymentManualNoRefundQueryResult manualContractViolation(long paymentId, long claimId) {
@@ -258,12 +279,15 @@ public class PaymentCancelVoidInternalResponseSupport {
         return new PaymentCancelVoidQueryResult(Outcome.UNAVAILABLE, reasonCode);
     }
 
-    /** 판정 이유를 사유 코드로 — 코드 모양일 때만 그대로이고, 비었으면 {@value #UNSPECIFIED_REASON}, 그 밖은 {@value #UNRECOGNIZED_REASON} 다. */
-    private static String loggableReason(String reason) {
+    /**
+     * 판정 이유를 사유 코드로 — 실을 결과 타입의 판정({@code isReasonCode})을 통과할 때만 그대로이고, 비었으면 {@value #UNSPECIFIED_REASON}, 그 밖은
+     * {@value #UNRECOGNIZED_REASON} 다. 결과 타입마다 자기 판정을 넘겨 생성자 검증과 어긋나지 않게 한다.
+     */
+    private static String loggableReason(String reason, Predicate<String> isReasonCode) {
         if (reason == null || reason.isBlank()) {
             return UNSPECIFIED_REASON;
         }
-        return PaymentCancelVoidQueryResult.isReasonCode(reason) ? reason : UNRECOGNIZED_REASON;
+        return isReasonCode.test(reason) ? reason : UNRECOGNIZED_REASON;
     }
 
     /** 오류 봉투의 {@code dataHeader.resultCode}. 본문이 없거나 JSON 이 아니거나 코드가 없으면 null 이다. */

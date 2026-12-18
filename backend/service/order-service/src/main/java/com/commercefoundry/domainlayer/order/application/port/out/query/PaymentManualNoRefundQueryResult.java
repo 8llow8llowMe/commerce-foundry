@@ -18,8 +18,11 @@ import java.util.regex.Pattern;
  * @param unconfirmedReason 운영자 안내 묶음 — {@link Outcome#UNCONFIRMED} 에만 있고 그 밖은 null 이다
  * @param reasonCode 로그용 사유 코드 — payment 판정 이유({@code MANUAL_CONFIRMATION} 등) · 오류 봉투의 resultCode · 어댑터의 분류 코드({@code CIRCUIT_OPEN} 등).
  *     영문 대문자로 시작하는 대문자 · 숫자 · 밑줄 40자 이하만 받는다 — 원격 임의 문자열을 그대로 싣지 않는다
+ * @param paymentSealed payment 판정 봉투의 {@code sealed} — 이 클레임의 결제 쪽 봉인이 이미 있는가. {@link Outcome#CONFIRMED} 는 항상 true,
+ *     200 {@link Outcome#UNCONFIRMED} 는 응답 값 그대로(없으면 null), 4xx 미확정 · {@link Outcome#REFUNDED} · {@link Outcome#UNAVAILABLE} 는 null 이다.
+ *     미확정이어도 true 면 결제 쪽은 이미 봉인돼 되돌릴 수 없다 — 운영자 안내용이고 거절 허락 판단에는 쓰지 않는다
  */
-public record PaymentManualNoRefundQueryResult(Outcome outcome, UnconfirmedReason unconfirmedReason, String reasonCode) {
+public record PaymentManualNoRefundQueryResult(Outcome outcome, UnconfirmedReason unconfirmedReason, String reasonCode, Boolean paymentSealed) {
 
     private static final Pattern REASON_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,39}");
 
@@ -32,25 +35,39 @@ public record PaymentManualNoRefundQueryResult(Outcome outcome, UnconfirmedReaso
         if ((outcome == Outcome.UNCONFIRMED) != (unconfirmedReason != null)) {
             throw new IllegalArgumentException("unconfirmedReason is present only for UNCONFIRMED: " + outcome);
         }
+        boolean sealedAllowed = switch (outcome) {
+            case CONFIRMED -> Boolean.TRUE.equals(paymentSealed);
+            case UNCONFIRMED -> true;
+            case REFUNDED, UNAVAILABLE -> paymentSealed == null;
+        };
+        if (!sealedAllowed) {
+            throw new IllegalArgumentException("paymentSealed must be true for CONFIRMED and null for REFUNDED or UNAVAILABLE: " + outcome);
+        }
     }
 
     public static PaymentManualNoRefundQueryResult confirmed(String reasonCode) {
-        return new PaymentManualNoRefundQueryResult(Outcome.CONFIRMED, null, reasonCode);
+        return new PaymentManualNoRefundQueryResult(Outcome.CONFIRMED, null, reasonCode, Boolean.TRUE);
     }
 
     public static PaymentManualNoRefundQueryResult refunded(String reasonCode) {
-        return new PaymentManualNoRefundQueryResult(Outcome.REFUNDED, null, reasonCode);
+        return new PaymentManualNoRefundQueryResult(Outcome.REFUNDED, null, reasonCode, null);
     }
 
+    /** payment 가 봉인 여부를 답하지 않은 미확정 — {@code PAYMENT_*} 4xx 다. {@code paymentSealed} 는 null 이다. */
     public static PaymentManualNoRefundQueryResult unconfirmed(UnconfirmedReason unconfirmedReason, String reasonCode) {
-        return new PaymentManualNoRefundQueryResult(Outcome.UNCONFIRMED, unconfirmedReason, reasonCode);
+        return unconfirmed(unconfirmedReason, reasonCode, null);
+    }
+
+    /** 200 {@code UNCONFIRMED} 판정 — {@code paymentSealed} 는 응답의 {@code sealed} 그대로다(없으면 null). */
+    public static PaymentManualNoRefundQueryResult unconfirmed(UnconfirmedReason unconfirmedReason, String reasonCode, Boolean paymentSealed) {
+        return new PaymentManualNoRefundQueryResult(Outcome.UNCONFIRMED, unconfirmedReason, reasonCode, paymentSealed);
     }
 
     public static PaymentManualNoRefundQueryResult unavailable(String reasonCode) {
-        return new PaymentManualNoRefundQueryResult(Outcome.UNAVAILABLE, null, reasonCode);
+        return new PaymentManualNoRefundQueryResult(Outcome.UNAVAILABLE, null, reasonCode, null);
     }
 
-    /** 사유 코드 모양인가 — 원격 판정 이유를 이 값에 실을지 어댑터가 먼저 본다. */
+    /** 사유 코드 모양인가 — 원격 판정 이유를 이 값에 실을지 어댑터가 먼저 본다. 생성자와 같은 식이라 true 인 값은 생성자에서 예외가 나지 않는다. */
     public static boolean isReasonCode(String value) {
         return value != null && REASON_CODE.matcher(value).matches();
     }
@@ -85,7 +102,15 @@ public record PaymentManualNoRefundQueryResult(Outcome outcome, UnconfirmedReaso
          * 다를 때도 같은 코드다). 처음 확정한 대표가 같은 메모로 다시 요청한다.
          */
         EVIDENCE_CONFLICT,
-        /** 결제 기록 이상 — 원장 불일치 · 남은 금액 부족 · 자동 취소 미해결 · 상태 미지원이거나 payment 가 요청을 거절했다(그 밖 {@code PAYMENT_*} 4xx · 모르는 사유). 개발자가 확인한다. */
+        /**
+         * 요청 거절 — payment 가 400 검증 코드({@code PAYMENT_100} · 필드별 {@code PAYMENT_1xx}, 근거 칸 {@code 128}~{@code 130} 포함)로 요청 값을 거절했다.
+         * 아무것도 기록되지 않았다. 같은 값으로 다시 보내면 같은 결과다 — 입력(메모 등)을 고치거나, order 검증과 어긋난 것이면 개발자가 확인한다.
+         */
+        REQUEST_REJECTED,
+        /**
+         * 결제 기록 이상 — 원장 불일치 · 남은 금액 부족 · 자동 취소 미해결 · 상태 미지원이거나 payment 가 검증 밖의 {@code PAYMENT_*} 4xx({@code 001} · {@code 017} 등)로
+         * 거절했거나 모르는 · 없는 사유다. 개발자가 확인한다.
+         */
         PAYMENT_RECORD_ANOMALY
     }
 }

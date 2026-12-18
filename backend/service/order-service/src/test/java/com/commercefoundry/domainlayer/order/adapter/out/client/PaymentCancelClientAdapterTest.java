@@ -30,16 +30,20 @@ import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.sun.net.httpserver.HttpServer;
+import feign.Request;
+import feign.RetryableException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -53,6 +57,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -972,59 +977,118 @@ class PaymentCancelClientAdapterTest {
             .doesNotContain("MEMO_MARKER_7f3a", MEMO, Long.toString(ACTOR_ID), "memo", "actorId");
     }
 
-    @ParameterizedTest(name = "{0} · {1} · sealed={2} → {3} {4} ({5})")
+    @ParameterizedTest(name = "{0} · {1} · sealed={2} → {3} {4} ({5}) paymentSealed={6}")
     @CsvSource({
-        "NO_REFUND_CONFIRMED, MANUAL_CONFIRMATION, true, CONFIRMED, , MANUAL_CONFIRMATION",
-        "REFUNDED, CLAIM_REFUND_SUCCEEDED, false, REFUNDED, , CLAIM_REFUND_SUCCEEDED",
-        "REFUNDED, CLAIM_REFUNDED_EXTERNALLY, false, REFUNDED, , CLAIM_REFUNDED_EXTERNALLY",
-        "UNCONFIRMED, CLAIM_REFUND_PENDING, false, UNCONFIRMED, REFUND_IN_PROGRESS, CLAIM_REFUND_PENDING",
-        "UNCONFIRMED, REJECTION_SETTLING, true, UNCONFIRMED, REFUND_IN_PROGRESS, REJECTION_SETTLING",
-        "UNCONFIRMED, OTHER_CANCEL_PENDING, false, UNCONFIRMED, REFUND_IN_PROGRESS, OTHER_CANCEL_PENDING",
-        "UNCONFIRMED, OTHER_CANCEL_SETTLING, false, UNCONFIRMED, REFUND_IN_PROGRESS, OTHER_CANCEL_SETTLING",
-        "UNCONFIRMED, PG_CHECK_SUPPORTED, false, UNCONFIRMED, PG_VERIFIABLE, PG_CHECK_SUPPORTED",
-        "UNCONFIRMED, LOCAL_LEDGER_MISMATCH, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, LOCAL_LEDGER_MISMATCH",
-        "UNCONFIRMED, RETAINED_SHORT, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, RETAINED_SHORT",
-        "UNCONFIRMED, AUTO_CANCEL_UNRESOLVED, true, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, AUTO_CANCEL_UNRESOLVED",
-        "UNCONFIRMED, PAYMENT_STATE_UNSUPPORTED, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, PAYMENT_STATE_UNSUPPORTED",
-        "UNCONFIRMED, CLAIM_STATE_UNSUPPORTED, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, CLAIM_STATE_UNSUPPORTED",
-        "UNCONFIRMED, PG_CHECK_UNSUPPORTED, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, PG_CHECK_UNSUPPORTED",
-        "UNCONFIRMED, PG_UNAVAILABLE, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, PG_UNAVAILABLE",
-        "UNCONFIRMED, MANUAL_CONFIRMATION, true, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, MANUAL_CONFIRMATION",
-        "UNCONFIRMED, FUTURE_REASON, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, FUTURE_REASON",
-        "UNCONFIRMED, , false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, UNSPECIFIED"
+        "NO_REFUND_CONFIRMED, MANUAL_CONFIRMATION, true, CONFIRMED, , MANUAL_CONFIRMATION, true",
+        "REFUNDED, CLAIM_REFUND_SUCCEEDED, false, REFUNDED, , CLAIM_REFUND_SUCCEEDED, ",
+        "REFUNDED, CLAIM_REFUNDED_EXTERNALLY, true, REFUNDED, , CLAIM_REFUNDED_EXTERNALLY, ",
+        "UNCONFIRMED, CLAIM_REFUND_PENDING, false, UNCONFIRMED, REFUND_IN_PROGRESS, CLAIM_REFUND_PENDING, false",
+        "UNCONFIRMED, REJECTION_SETTLING, true, UNCONFIRMED, REFUND_IN_PROGRESS, REJECTION_SETTLING, true",
+        "UNCONFIRMED, OTHER_CANCEL_PENDING, false, UNCONFIRMED, REFUND_IN_PROGRESS, OTHER_CANCEL_PENDING, false",
+        "UNCONFIRMED, OTHER_CANCEL_PENDING, true, UNCONFIRMED, REFUND_IN_PROGRESS, OTHER_CANCEL_PENDING, true",
+        "UNCONFIRMED, OTHER_CANCEL_SETTLING, false, UNCONFIRMED, REFUND_IN_PROGRESS, OTHER_CANCEL_SETTLING, false",
+        "UNCONFIRMED, PG_CHECK_SUPPORTED, false, UNCONFIRMED, PG_VERIFIABLE, PG_CHECK_SUPPORTED, false",
+        "UNCONFIRMED, LOCAL_LEDGER_MISMATCH, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, LOCAL_LEDGER_MISMATCH, false",
+        "UNCONFIRMED, RETAINED_SHORT, true, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, RETAINED_SHORT, true",
+        "UNCONFIRMED, AUTO_CANCEL_UNRESOLVED, true, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, AUTO_CANCEL_UNRESOLVED, true",
+        "UNCONFIRMED, PAYMENT_STATE_UNSUPPORTED, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, PAYMENT_STATE_UNSUPPORTED, false",
+        "UNCONFIRMED, CLAIM_STATE_UNSUPPORTED, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, CLAIM_STATE_UNSUPPORTED, false",
+        "UNCONFIRMED, PG_CHECK_UNSUPPORTED, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, PG_CHECK_UNSUPPORTED, false",
+        "UNCONFIRMED, PG_UNAVAILABLE, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, PG_UNAVAILABLE, false",
+        "UNCONFIRMED, MANUAL_CONFIRMATION, true, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, MANUAL_CONFIRMATION, true",
+        "UNCONFIRMED, FUTURE_REASON, false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, FUTURE_REASON, false",
+        "UNCONFIRMED, , false, UNCONFIRMED, PAYMENT_RECORD_ANOMALY, UNSPECIFIED, false",
+        "UNCONFIRMED, OTHER_CANCEL_PENDING, null, UNCONFIRMED, REFUND_IN_PROGRESS, OTHER_CANCEL_PENDING, "
     })
-    @DisplayName("manual-no-refund 판정은 outcome 을 옮기고 미확정 이유는 안내 묶음으로 묶는다 — 표 밖 이유(PG 전용 이유 · 모르는 · 없는 이유)는 결제 기록 이상이다. 한 번만 보낸다")
+    @DisplayName("manual-no-refund 판정은 outcome 을 옮기고 미확정 이유는 안내 묶음으로 묶는다 — 표 밖 이유(PG 전용 이유 · 모르는 · 빈 이유)는 결제 기록 이상이다. "
+        + "미확정은 응답의 sealed 를 paymentSealed 로 그대로 옮기고(확정은 true, 환불됨은 null) 한 번만 보낸다")
     void manualOutcomes(
         String outcome, String reason, String sealed,
-        PaymentManualNoRefundQueryResult.Outcome expected, PaymentManualNoRefundQueryResult.UnconfirmedReason expectedGroup, String expectedReason
+        PaymentManualNoRefundQueryResult.Outcome expected, PaymentManualNoRefundQueryResult.UnconfirmedReason expectedGroup, String expectedReason,
+        Boolean expectedSealed
     ) {
         RESPONSE_BODY.set(voidBody(outcome, reason == null ? "" : reason, sealed));
 
         PaymentManualNoRefundQueryResult result = sealManually();
 
-        assertThat(result).isEqualTo(new PaymentManualNoRefundQueryResult(expected, expectedGroup, expectedReason));
+        assertThat(result).isEqualTo(new PaymentManualNoRefundQueryResult(expected, expectedGroup, expectedReason, expectedSealed));
         assertThat(result.isConfirmed()).isEqualTo(expected == PaymentManualNoRefundQueryResult.Outcome.CONFIRMED);
         assertThat(REQUESTS).hasSize(1);
+    }
+
+    @ParameterizedTest(name = "sealed={1}")
+    @MethodSource("manualReasonlessUnconfirmedBodies")
+    @DisplayName("manual-no-refund 200 UNCONFIRMED 의 이유가 null 이거나 reason 키가 없으면 결제 기록 이상(UNSPECIFIED)이다 — sealed 는 그대로 옮기고 error 로그다")
+    @ExtendWith(OutputCaptureExtension.class)
+    void manualReasonlessUnconfirmedIsRecordAnomaly(String body, Boolean sealed, CapturedOutput output) {
+        RESPONSE_BODY.set(body);
+
+        assertThat(sealManually()).isEqualTo(
+            PaymentManualNoRefundQueryResult.unconfirmed(PaymentManualNoRefundQueryResult.UnconfirmedReason.PAYMENT_RECORD_ANOMALY, "UNSPECIFIED", sealed));
+        assertThat(output.getAll().lines().filter(line -> line.contains("unclassified unconfirmed reason")).toList())
+            .singleElement().asString().contains("ERROR", "reason=UNSPECIFIED");
+    }
+
+    static Stream<org.junit.jupiter.params.provider.Arguments> manualReasonlessUnconfirmedBodies() {
+        String sealedBody = voidBody("UNCONFIRMED", "OTHER_CANCEL_PENDING", "true");
+        String unsealedBody = voidBody("UNCONFIRMED", "OTHER_CANCEL_PENDING", "false");
+        return Stream.of(
+            org.junit.jupiter.params.provider.Arguments.of(sealedBody.replace("\"reason\":\"OTHER_CANCEL_PENDING\"", "\"reason\":null"), true),
+            org.junit.jupiter.params.provider.Arguments.of(sealedBody.replace("\"reason\":\"OTHER_CANCEL_PENDING\",", ""), true),
+            org.junit.jupiter.params.provider.Arguments.of(unsealedBody.replace("\"reason\":\"OTHER_CANCEL_PENDING\"", "\"reason\":null"), false),
+            org.junit.jupiter.params.provider.Arguments.of(unsealedBody.replace("\"reason\":\"OTHER_CANCEL_PENDING\",", ""), false),
+            org.junit.jupiter.params.provider.Arguments.of(
+                unsealedBody.replace("\"reason\":\"OTHER_CANCEL_PENDING\",", "").replace("\"sealed\":false,", ""), null));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @ValueSource(strings = {"UNCONFIRMED", "REFUNDED"})
+    @DisplayName("manual-no-refund 의 원격 이유가 코드 모양이 아니면(소문자 · 숫자 시작 · 41자 · 한글 · 줄바꿈 · 공백) UNRECOGNIZED 로 바꿔 싣는다 — 결과 생성자 예외가 새지 않는다")
+    void manualRemoteReasonNeverBreaksResult(String outcome) {
+        List<String> malformedReasons = List.of("other_cancel_pending", "1REASON", "A".repeat(41), "환불 없음", "attacker\\r\\nFORGED_LINE", "WITH SPACE",
+            " OTHER_CANCEL_PENDING");
+        for (String malformed : malformedReasons) {
+            REQUESTS.clear();
+            RESPONSE_BODY.set(voidBody(outcome, malformed, "false"));
+
+            PaymentManualNoRefundQueryResult result = sealManually();
+
+            assertThat(result.reasonCode()).as(malformed).isEqualTo("UNRECOGNIZED");
+            assertThat(result.outcome()).as(malformed).isEqualTo(PaymentManualNoRefundQueryResult.Outcome.valueOf(outcome));
+            assertThat(REQUESTS).hasSize(1);
+        }
+        RESPONSE_BODY.set(voidBody(outcome, "A".repeat(40), "false"));
+        assertThat(sealManually().reasonCode()).as("40자 코드 모양은 그대로 싣는다").isEqualTo("A".repeat(40));
     }
 
     @ParameterizedTest(name = "{0} {1} → UNCONFIRMED · {2}")
     @CsvSource({
         "409, PAYMENT_012, REFUND_IN_PROGRESS",
         "409, PAYMENT_019, EVIDENCE_CONFLICT",
+        "400, PAYMENT_100, REQUEST_REJECTED",
+        "400, PAYMENT_101, REQUEST_REJECTED",
+        "400, PAYMENT_112, REQUEST_REJECTED",
+        "400, PAYMENT_128, REQUEST_REJECTED",
+        "400, PAYMENT_129, REQUEST_REJECTED",
+        "400, PAYMENT_130, REQUEST_REJECTED",
+        "400, PAYMENT_199, REQUEST_REJECTED",
         "404, PAYMENT_001, PAYMENT_RECORD_ANOMALY",
         "409, PAYMENT_017, PAYMENT_RECORD_ANOMALY",
-        "400, PAYMENT_101, PAYMENT_RECORD_ANOMALY",
-        "400, PAYMENT_128, PAYMENT_RECORD_ANOMALY",
-        "400, PAYMENT_129, PAYMENT_RECORD_ANOMALY",
-        "400, PAYMENT_130, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_008, PAYMENT_RECORD_ANOMALY",
+        "409, PAYMENT_130, PAYMENT_RECORD_ANOMALY",
+        "422, PAYMENT_115, PAYMENT_RECORD_ANOMALY",
         "409, PAYMENT_099, PAYMENT_RECORD_ANOMALY"
     })
-    @DisplayName("manual-no-refund 의 PAYMENT_* 4xx 는 UNCONFIRMED 이고 사유는 그 코드다 — 012 는 환불 진행 중, 019 는 근거 충돌, 나머지는 결제 기록 이상. 서킷 실패로 세지 않는다")
+    @DisplayName("manual-no-refund 의 PAYMENT_* 4xx 는 UNCONFIRMED 이고 사유는 그 코드다 — 012 는 환불 진행 중, 019 는 근거 충돌, 400 검증 코드(100 · 1xx)는 요청 거절, "
+        + "나머지는 결제 기록 이상. 봉인 여부(paymentSealed)는 모른다(null). 서킷 실패로 세지 않는다")
     void manualPaymentClientErrorsAreUnconfirmed(int status, String code, PaymentManualNoRefundQueryResult.UnconfirmedReason expectedGroup) {
         RESPONSE_STATUS.set(status);
         RESPONSE_BODY.set(failure(code));
 
-        assertThat(sealManually()).isEqualTo(PaymentManualNoRefundQueryResult.unconfirmed(expectedGroup, code));
+        PaymentManualNoRefundQueryResult result = sealManually();
+
+        assertThat(result).isEqualTo(PaymentManualNoRefundQueryResult.unconfirmed(expectedGroup, code));
+        assertThat(result.paymentSealed()).isNull();
         assertThat(REQUESTS).hasSize(1);
         assertThat(circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isZero();
     }
@@ -1061,6 +1125,41 @@ class PaymentCancelClientAdapterTest {
         assertThat(sealManually()).isEqualTo(PaymentManualNoRefundQueryResult.unavailable("TRANSPORT_FAILURE"));
         assertThat(REQUESTS).hasSize(1);
         assertThat(circuitBreakerRegistry.circuitBreaker(VOID_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("manual-no-refund 의 연결 거부(전송 실패)는 UNAVAILABLE · TRANSPORT_FAILURE 이고 서킷 실패로 센다 — payment 에 닿지 않았어도 결과를 모른다고 본다")
+    void manualConnectionRefusedIsUnavailable() {
+        PaymentCancelClient client = mock(PaymentCancelClient.class);
+        Request request = Request.create(Request.HttpMethod.POST,
+            "http://payment-service/internal/v1/payments/" + PAYMENT_ID + "/cancellations/" + CLAIM_ID + "/manual-no-refund", Map.of(), null, StandardCharsets.UTF_8, null);
+        when(client.sealManualNoRefund(anyLong(), anyLong(), any())).thenThrow(new RetryableException(-1, "Connection refused executing POST",
+            Request.HttpMethod.POST, new ConnectException("Connection refused"), (Long) null, request));
+        JsonMapper json = JsonMapper.builder().build();
+        CircuitBreakerRegistry registry = CircuitBreakerRegistry.ofDefaults();
+        PaymentCancelPort adapter = new PaymentCancelClientAdapter(client,
+            new PaymentCancelInternalResponseSupport(registry, json),
+            new PaymentCancelVoidInternalResponseSupport(registry, json),
+            new PaymentExternalRefundInternalResponseSupport(registry, json));
+
+        PaymentManualNoRefundQueryResult result =
+            adapter.confirmNoRefundManually(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ACTOR_ID, ManualNoRefundSource.PG_CONSOLE, MEMO);
+
+        assertThat(result).isEqualTo(PaymentManualNoRefundQueryResult.unavailable("TRANSPORT_FAILURE"));
+        assertThat(result.paymentSealed()).isNull();
+        assertThat(registry.circuitBreaker(VOID_CIRCUIT).getMetrics().getNumberOfFailedCalls()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("manual-no-refund 의 빈 200 본문은 확정하지 않고 UNAVAILABLE · CONTRACT_VIOLATION 이다")
+    void manualEmptySuccessBodyIsUnavailable() {
+        RESPONSE_BODY.set("");
+
+        PaymentManualNoRefundQueryResult result = sealManually();
+
+        assertThat(result).isEqualTo(PaymentManualNoRefundQueryResult.unavailable("CONTRACT_VIOLATION"));
+        assertThat(result.isConfirmed()).isFalse();
+        assertThat(REQUESTS).hasSize(1);
     }
 
     @Test
@@ -1134,7 +1233,7 @@ class PaymentCancelClientAdapterTest {
         sealManually();
         RESPONSE_BODY.set(voidBody("UNCONFIRMED", "attacker\\r\\nFORGED_LINE", "false"));
         assertThat(sealManually())
-            .isEqualTo(PaymentManualNoRefundQueryResult.unconfirmed(PaymentManualNoRefundQueryResult.UnconfirmedReason.PAYMENT_RECORD_ANOMALY, "UNRECOGNIZED"));
+            .isEqualTo(PaymentManualNoRefundQueryResult.unconfirmed(PaymentManualNoRefundQueryResult.UnconfirmedReason.PAYMENT_RECORD_ANOMALY, "UNRECOGNIZED", false));
         RESPONSE_BODY.set(voidBody("UNCONFIRMED", "OTHER_CANCEL_PENDING", "false"));
         sealManually();
         RESPONSE_BODY.set(voidBody("NO_REFUND_CONFIRMED", "PG_REJECTED", "true"));
@@ -1151,7 +1250,7 @@ class PaymentCancelClientAdapterTest {
 
         String logs = output.getAll();
         assertThat(logs).contains("sealed manual no-refund", "group=REFUND_IN_PROGRESS", "resultCode=PAYMENT_019", "group=EVIDENCE_CONFLICT",
-            "resultCode=PAYMENT_130", "manual no-refund response violates contract", "manual no-refund unavailable", "reason=UNRECOGNIZED");
+            "resultCode=PAYMENT_130", "group=REQUEST_REJECTED", "manual no-refund response violates contract", "manual no-refund unavailable", "reason=UNRECOGNIZED");
         assertThat(logs).doesNotContain("MEMO_MARKER_7f3a", Long.toString(ACTOR_ID), Long.toString(ORDER_ID), "FORGED_LINE", "RAW_REMOTE_MESSAGE");
         assertThat(logs.lines().filter(line -> line.contains("rejected manual no-refund") && line.contains("PAYMENT_019")).toList())
             .singleElement().asString().contains("WARN").doesNotContain("ERROR");
