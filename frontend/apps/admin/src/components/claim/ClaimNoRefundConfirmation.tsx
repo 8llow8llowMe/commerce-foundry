@@ -77,12 +77,21 @@ export function ClaimNoRefundConfirmation({
   const memoId = `${id}-memo`;
   const memoHintId = `${id}-memo-hint`;
   const memoErrorId = `${id}-memo-error`;
+  const memoMismatchId = `${id}-memo-mismatch`;
   const ackId = `${id}-ack`;
   const ackErrorId = `${id}-ack-error`;
+
+  /** 남은 메모가 있으면 그 메모 그대로만 보낸다(H1) */
+  const memoMismatch = sentMemo !== null && memo !== sentMemo;
 
   const openConfirm = () => {
     if (mutation.isLocked()) return;
     setFormError(null);
+    if (memoMismatch) {
+      // 칸 아래 안내가 이유를 말한다 — 되돌리기 버튼으로 옮긴다
+      rootRef.current?.querySelector<HTMLElement>('[data-focus="no-refund-restore"]')?.focus();
+      return;
+    }
     const invalid = noRefundMemoError(memo);
     setMemoError(invalid);
     setAckError(acknowledged ? null : NO_REFUND_ACK_REQUIRED);
@@ -98,7 +107,7 @@ export function ClaimNoRefundConfirmation({
 
   const send = () => {
     if (mutation.isLocked() || confirmVersion === null) return;
-    if (noRefundMemoError(memo) || !acknowledged) return;
+    if (memoMismatch || noRefundMemoError(memo) || !acknowledged) return;
     if (!mutation.start()) return;
     const sent = memo;
     setSending(true);
@@ -122,7 +131,7 @@ export function ClaimNoRefundConfirmation({
           setConfirmVersion(null);
           if ((failure.kind === 'form' || failure.kind === 'notice') && failure.keepMemo) {
             saveSentNoRefundMemo(claimId, sent);
-            setSentMemo(sent);
+            setSentMemo(readSentNoRefundMemo(claimId));
           }
           if (failure.kind === 'access') {
             onDenied();
@@ -144,7 +153,12 @@ export function ClaimNoRefundConfirmation({
             return;
           }
           onNotice({ tone: 'error', message: failure.message });
-          if (failure.close) onClose();
+          if (failure.close) {
+            // 이미 환불된 건 — '환불 없음' 대상이 아니니 남은 메모도 지워 폼을 실제로 닫는다
+            clearSentNoRefundMemo(claimId);
+            setSentMemo(null);
+            onClose();
+          }
           if (!failure.reload) return;
           const latest = await onReload();
           if (latest?.claimId !== claimId || !cancellationRejectionRecorded(latest)) return;
@@ -198,26 +212,28 @@ export function ClaimNoRefundConfirmation({
         <label htmlFor={memoId} className="text-sm font-medium">
           확인 메모 (필수)
         </label>
-        <textarea
+        <input
           id={memoId}
+          type="text"
           data-focus="no-refund-memo"
           value={memo}
-          rows={3}
           maxLength={NO_REFUND_MEMO_MAX}
           readOnly={sending || confirming}
           required
           aria-required="true"
           aria-invalid={memoError ? true : undefined}
-          aria-describedby={memoError ? `${memoHintId} ${memoErrorId}` : memoHintId}
+          aria-describedby={[
+            memoHintId,
+            memoError ? memoErrorId : null,
+            memoMismatch ? memoMismatchId : null,
+          ]
+            .filter(Boolean)
+            .join(' ')}
           onChange={(event) => {
             setMemo(event.currentTarget.value);
             setMemoError(null);
           }}
-          onKeyDown={(event) => {
-            // 줄바꿈은 서버가 받지 않는다(`ORDER_151`) — 한글 조합 중 Enter 는 글자 확정이라 그대로 둔다
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.preventDefault();
-          }}
-          className="min-w-0 rounded-md border border-border bg-bg px-3 py-2"
+          className="h-10 min-w-0 rounded-md border border-border bg-bg px-3"
         />
         <p id={memoHintId} className="text-xs text-muted-fg">
           결제사 관리자 화면에서 무엇을 확인했는지 적어 주세요(예: 결제사 관리자 화면에서 이 취소의
@@ -225,11 +241,14 @@ export function ClaimNoRefundConfirmation({
           결정 사유로 그대로 남으니 고객 개인정보 · 계좌번호 · 결제키는 적지 마세요.
         </p>
         <FieldError id={memoErrorId} messages={memoError ? [memoError] : []} />
-        {sentMemo !== null && memo !== sentMemo && (
+        {memoMismatch && (
           <div className="flex flex-wrap items-center gap-3">
-            <p className="text-sm text-danger">{NO_REFUND_MEMO_CHANGED}</p>
+            <p id={memoMismatchId} className="text-sm text-danger">
+              {NO_REFUND_MEMO_CHANGED}
+            </p>
             <Button
               variant="secondary"
+              data-focus="no-refund-restore"
               aria-disabled={mutation.busy || confirming || undefined}
               onClick={() => {
                 if (mutation.isLocked() || confirming) return;

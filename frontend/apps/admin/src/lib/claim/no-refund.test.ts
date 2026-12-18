@@ -1,5 +1,5 @@
 import { ApiError } from '@cf/api-client';
-import { afterEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { CANCELLATION_REJECT_ALREADY_REFUNDED } from './decision';
 import {
   NO_REFUND_CHECK_UNAVAILABLE,
@@ -78,7 +78,7 @@ describe('noRefundBody', () => {
 });
 
 describe('showsNoRefundConfirmation', () => {
-  afterEach(() => clearSentNoRefundMemo('7'));
+  beforeEach(() => clearSentNoRefundMemo('7'));
 
   it('078 을 받았거나 보낸 메모가 남은 거절 가능 취소에서 대표에게만 보인다', () => {
     expect(showsNoRefundConfirmation(claim(), true, false)).toBe(false);
@@ -99,6 +99,12 @@ describe('showsNoRefundConfirmation', () => {
     expect(readSentNoRefundMemo('7')).toBe(' 메모 ');
     clearSentNoRefundMemo('7');
     expect(readSentNoRefundMemo('7')).toBeNull();
+  });
+
+  it('남은 메모를 다른 메모로 덮지 않는다 — 처음 결과를 모른 메모가 남는다', () => {
+    saveSentNoRefundMemo('7', '처음 메모');
+    saveSentNoRefundMemo('7', '다른 메모');
+    expect(readSentNoRefundMemo('7')).toBe('처음 메모');
   });
 });
 
