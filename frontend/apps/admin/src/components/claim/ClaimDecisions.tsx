@@ -24,7 +24,7 @@ import {
   normalizeDecisionReason,
   type DecisionKind,
 } from '@/lib/claim/decision';
-import { showsNoRefundConfirmation } from '@/lib/claim/no-refund';
+import { clearSentNoRefundMemo, showsNoRefundConfirmation } from '@/lib/claim/no-refund';
 import type { ClaimDetail, ManualRefundChannel } from '@/lib/claim/types';
 import { useClaimMutation } from './claim-mutation';
 import { ClaimNoRefundConfirmation } from './ClaimNoRefundConfirmation';
@@ -126,6 +126,12 @@ export function ClaimDecisions({
       root?.querySelector<HTMLElement>('[data-focus="decision-notice"]')
     )?.focus();
   });
+
+  // 취소 거절이 기록된 상세면 '환불 없음' 재시도용으로 남긴 메모가 더 쓸모없다 — 남겨 두지 않는다
+  const rejectionRecorded = cancellationRejectionRecorded(claim);
+  useEffect(() => {
+    if (rejectionRecorded) clearSentNoRefundMemo(claim.claimId);
+  }, [rejectionRecorded, claim.claimId]);
 
   const actions = decisionActions(claim, canSettle);
   const needsOwner = decisionNeedsOwner(claim, canSettle);

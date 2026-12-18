@@ -38,8 +38,9 @@ export const NO_REFUND_SESSION_EXPIRED =
 /** 보낸 메모가 남아 있을 때 폼 위에 두는 안내 */
 export const NO_REFUND_RETRY_SAME_MEMO =
   '직전 요청의 결과를 확인하지 못했습니다. 결제 쪽에는 기록됐을 수 있으니 메모를 한 글자도(앞뒤 공백 포함) 바꾸지 말고 그대로 다시 확정하세요.';
+/** 보낸 메모가 남아 있는데 칸이 다를 때 — 확정을 막는다(메모가 다르면 결제 쪽 기록과 달라 `ORDER_079` 가 된다) */
 export const NO_REFUND_MEMO_CHANGED =
-  '보낸 메모와 다릅니다. 메모가 다르면 결제 쪽 기록과 달라 확정되지 않을 수 있습니다.';
+  '보낸 메모와 다릅니다. 결제 쪽에는 처음 보낸 메모가 기록됐을 수 있어 같은 메모로만 다시 확정할 수 있습니다. "보낸 메모로 되돌리기"를 눌러 주세요.';
 
 /** 서버 메모 패턴과 같다 — 제어(Cc) · 대리(Cs) · 서식(Cf) 문자, 줄 · 문단 구분자(Zl · Zp). 400 `ORDER_151` */
 const FORBIDDEN_CHARACTER = /[\p{Cc}\p{Cs}\p{Cf}\p{Zl}\p{Zp}]/u;
@@ -103,7 +104,12 @@ export function readSentNoRefundMemo(claimId: string): string | null {
   return memoryMemos.get(claimId) ?? null;
 }
 
+/**
+ * 결과를 모르는 채 보낸 메모를 남긴다. 이미 남은 메모가 있으면 덮지 않는다 — 결제 쪽에 기록됐을 수 있는 것은 처음 메모다.
+ * 화면은 남은 메모와 다른 메모로는 보내지 않는다.
+ */
 export function saveSentNoRefundMemo(claimId: string, memo: string) {
+  if (readSentNoRefundMemo(claimId) !== null) return;
   memoryMemos.set(claimId, memo);
   try {
     storage()?.setItem(STORAGE_PREFIX + claimId, memo);

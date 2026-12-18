@@ -12,7 +12,8 @@ import {
   NO_REFUND_MEMO_REQUIRED,
   NO_REFUND_RETRY_SAME_MEMO,
   NO_REFUND_UNKNOWN,
-  readSentNoRefundMemo,
+  clearSentNoRefundMemo,
+  saveSentNoRefundMemo,
 } from '@/lib/claim/no-refund';
 import type { ClaimDetail } from '@/lib/claim/types';
 import { ClaimDetailScreen } from './ClaimDetailScreen';
@@ -80,13 +81,16 @@ describe("'환불 없음' 수동 확정", () => {
     [...container.querySelectorAll('button')].find((item) => item.textContent === label);
   const click = (label: string) => act(async () => button(label)!.click());
   const memoField = () =>
-    container.querySelector<HTMLTextAreaElement>('[data-focus="no-refund-memo"]');
+    container.querySelector<HTMLInputElement>('[data-focus="no-refund-memo"]');
   const ack = () => container.querySelector<HTMLInputElement>('[data-focus="no-refund-ack"]')!;
   const notice = () => container.querySelector('[data-focus="decision-notice"]');
   const formError = () => container.querySelector('[data-focus="no-refund-form-error"]');
   const noRefundCalls = () => mockFetch.mock.calls.filter(([path]) => path === noRefundPath);
 
-  async function type(field: HTMLTextAreaElement | HTMLInputElement, value: string) {
+  /** 남긴 메모 — 이 탭 sessionStorage 를 직접 본다 */
+  const stored = () => window.sessionStorage.getItem('cf.claim.no-refund-memo.7');
+
+  async function type(field: HTMLInputElement, value: string) {
     await act(async () => {
       const prototype = Object.getPrototypeOf(field) as object;
       Object.getOwnPropertyDescriptor(prototype, 'value')?.set?.call(field, value);
@@ -121,6 +125,8 @@ describe("'환불 없음' 수동 확정", () => {
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    // 메모리 대신 값까지 지워 테스트 순서에 기대지 않는다
+    clearSentNoRefundMemo('7');
     window.sessionStorage.clear();
     mockFetch.mockReset().mockResolvedValueOnce(candidate);
     container = document.createElement('div');
@@ -156,7 +162,7 @@ describe("'환불 없음' 수동 확정", () => {
     expect(notice()?.textContent).toBe(NO_REFUND_DONE);
     expect(document.activeElement).toBe(notice());
     expect(memoField()).toBeNull();
-    expect(readSentNoRefundMemo('7')).toBeNull();
+    expect(stored()).toBeNull();
   });
 
   it('메모 · 되돌릴 수 없음 확인이 없으면 확인 단계를 열지 않는다', async () => {
@@ -182,7 +188,7 @@ describe("'환불 없음' 수동 확정", () => {
     expect(document.activeElement).toBe(formError());
     expect(memoField()?.value).toBe(memo);
     expect(container.textContent).toContain(NO_REFUND_RETRY_SAME_MEMO);
-    expect(readSentNoRefundMemo('7')).toBe(memo);
+    expect(stored()).toBe(memo);
     // 다시 읽지 않는다 — 서버는 거절하지 않았다
     expect(mockFetch).toHaveBeenCalledTimes(3);
 
@@ -204,7 +210,7 @@ describe("'환불 없음' 수동 확정", () => {
       [noRefundPath, body(4)],
       [noRefundPath, body(4)],
     ]);
-    expect(readSentNoRefundMemo('7')).toBeNull();
+    expect(stored()).toBeNull();
   });
 
   it.each([
@@ -219,7 +225,7 @@ describe("'환불 없음' 수동 확정", () => {
     expect(mockFetch.mock.calls.at(-1)).toEqual([detail, { cache: 'no-store' }]);
     expect(notice()?.textContent).toBe(NO_REFUND_UNKNOWN);
     expect(memoField()?.value).toBe(memo);
-    expect(readSentNoRefundMemo('7')).toBe(memo);
+    expect(stored()).toBe(memo);
 
     mockFetch.mockResolvedValueOnce(rejected);
     await click("'환불 없음'으로 확정");
@@ -237,7 +243,7 @@ describe("'환불 없음' 수동 확정", () => {
 
     expect(notice()?.textContent).toBe('취소 거절이 이미 기록됐습니다.');
     expect(memoField()).toBeNull();
-    expect(readSentNoRefundMemo('7')).toBeNull();
+    expect(stored()).toBeNull();
     expect(noRefundCalls()).toHaveLength(1);
   });
 
@@ -258,7 +264,7 @@ describe("'환불 없음' 수동 확정", () => {
     expect(formError()?.textContent).toBe(shown);
     expect(memoField()?.value).toBe(memo);
     expect(mockFetch).toHaveBeenCalledTimes(3);
-    expect(readSentNoRefundMemo('7')).toBeNull();
+    expect(stored()).toBeNull();
   });
 
   it('이미 환불된 건(052)은 기존 안내를 두고 폼을 닫는다', async () => {
@@ -268,6 +274,55 @@ describe("'환불 없음' 수동 확정", () => {
 
     expect(notice()?.textContent).toContain('이미 환불된 건이라 취소를 거절할 수 없습니다.');
     expect(memoField()).toBeNull();
+  });
+
+  it('결과를 모르는 메모가 남으면 다른 메모로는 확정을 열지도 보내지도 않는다', async () => {
+    await unlock();
+    mockFetch
+      .mockRejectedValueOnce(new ApiError('server', 500, 'COMMON_500', '서버'))
+      .mockResolvedValueOnce(candidate);
+    await fillAndConfirm();
+    expect(stored()).toBe(memo);
+
+    const edited = '합성 다른 메모';
+    await type(memoField()!, edited);
+    expect(container.textContent).toContain(NO_REFUND_MEMO_CHANGED);
+    expect(memoField()?.getAttribute('aria-describedby')).toContain('memo-mismatch');
+    await click("'환불 없음'으로 확정");
+    expect(button("'환불 없음'으로 확정 확인")).toBeUndefined();
+    expect(document.activeElement).toBe(button('보낸 메모로 되돌리기'));
+    expect(noRefundCalls()).toHaveLength(1);
+    expect(stored()).toBe(memo);
+
+    await click('보낸 메모로 되돌리기');
+    mockFetch.mockRejectedValueOnce(new ApiError('unavailable', 503, 'ORDER_080', '서버'));
+    await click("'환불 없음'으로 확정");
+    await click("'환불 없음'으로 확정 확인");
+    expect(noRefundCalls().map(([, init]) => init)).toEqual([body(4), body(4)]);
+    expect(stored()).toBe(memo);
+  });
+
+  it('남은 메모가 있어도 이미 환불된 건(052)이면 메모를 지우고 폼을 닫는다', async () => {
+    saveSentNoRefundMemo('7', memo);
+    mockFetch.mockRejectedValueOnce(new ApiError('conflict', 409, 'ORDER_052', '서버'));
+    await render();
+    expect(memoField()?.value).toBe(memo);
+    await act(async () => ack().click());
+    await click("'환불 없음'으로 확정");
+    await click("'환불 없음'으로 확정 확인");
+
+    expect(notice()?.textContent).toContain('이미 환불된 건이라 취소를 거절할 수 없습니다.');
+    expect(memoField()).toBeNull();
+    expect(stored()).toBeNull();
+  });
+
+  it('취소 거절이 기록된 상세를 열면 남은 메모를 지운다', async () => {
+    saveSentNoRefundMemo('7', memo);
+    mockFetch.mockReset().mockResolvedValueOnce(rejected);
+    await render();
+
+    expect(memoField()).toBeNull();
+    expect(stored()).toBeNull();
   });
 
   it('메모 검증 거절은 메모 칸에, 403 은 권한 안내로 보인다', async () => {
@@ -282,6 +337,6 @@ describe("'환불 없음' 수동 확정", () => {
     await click("'환불 없음'으로 확정");
     await click("'환불 없음'으로 확정 확인");
     expect(container.textContent).toContain('이 기능을 사용할 권한이 없습니다.');
-    expect(readSentNoRefundMemo('7')).toBeNull();
+    expect(stored()).toBeNull();
   });
 });
