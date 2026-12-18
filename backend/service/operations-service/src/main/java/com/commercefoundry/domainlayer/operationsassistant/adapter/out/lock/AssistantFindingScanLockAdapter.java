@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.operationsassistant.adapter.out.lock;
 
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import java.time.Clock;
 import java.time.Duration;
@@ -12,8 +13,8 @@ import net.javacrumbs.shedlock.core.SimpleLock;
 import org.springframework.stereotype.Component;
 
 /**
- * ShedLock {@code operations-assistant-finding-scan}. lease 만료가 직렬화를 보장하지 않으므로 저장 쪽(스캔 행 NOWAIT · 관측 시각 증가)이
- * 겹친 스캔을 다시 걸러낸다.
+ * 종류별 ShedLock — 미출고 {@code operations-assistant-finding-scan}(P1-3 이름 그대로), 미처리 반품 {@code operations-assistant-finding-scan-unresolved-return}.
+ * lease 만료가 직렬화를 보장하지 않으므로 저장 쪽(종류별 스캔 행 NOWAIT · 관측 시각 증가)이 겹친 스캔을 다시 걸러낸다.
  */
 @Slf4j
 @Component
@@ -21,16 +22,17 @@ import org.springframework.stereotype.Component;
 public class AssistantFindingScanLockAdapter implements AssistantFindingScanLockPort {
 
     static final String LOCK_NAME = "operations-assistant-finding-scan";
+    static final String UNRESOLVED_RETURN_LOCK_NAME = "operations-assistant-finding-scan-unresolved-return";
 
     private final LockProvider locks;
     private final Clock clock;
     private final AssistantFindingProperties properties;
 
     @Override
-    public void runLocked(Runnable action) {
-        var lock = locks.lock(new LockConfiguration(clock.instant(), LOCK_NAME, properties.scan().lockAtMost(), Duration.ZERO));
+    public void runLocked(AssistantFindingType type, Runnable action) {
+        var lock = locks.lock(new LockConfiguration(clock.instant(), lockName(type), properties.scan().lockAtMost(), Duration.ZERO));
         if (lock.isEmpty()) {
-            log.info("assistant_finding_scan_skipped reason=lock_busy");
+            log.info("assistant_finding_scan_skipped type={} reason=lock_busy", type);
             return;
         }
         try {
@@ -38,6 +40,14 @@ public class AssistantFindingScanLockAdapter implements AssistantFindingScanLock
         } finally {
             unlock(lock.get());
         }
+    }
+
+    /** 종류를 더하면 여기서 락 이름을 정해야 컴파일된다. 미출고는 P1-3 배포 문서의 이름을 그대로 쓴다. */
+    static String lockName(AssistantFindingType type) {
+        return switch (type) {
+            case OVERDUE_FULFILLMENT -> LOCK_NAME;
+            case UNRESOLVED_RETURN -> UNRESOLVED_RETURN_LOCK_NAME;
+        };
     }
 
     /** 스캔이 이미 끝난 뒤의 해제 실패는 스캔 실패로 올리지 않는다 — lease 는 lock-at-most 뒤 저절로 풀린다. */

@@ -355,6 +355,12 @@ ShedLock 은 겹침만 막고(lockAtLeast 0) 주기는 인스턴스별이라, op
 바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_072`를 구분한다.
 DB 조회·트랜잭션 실패는 503 `ORDER_073`이며 정상 빈 결과는 200의 `candidates: []`다.
 
+호출자는 operations 운영 비서 미처리 반품 탐지(#224 P2, `operations-assistant.md` "미처리 반품 탐지")다. 기본 OFF 게이트를 켜면 10분마다 접수 시각 창
+`[지금 − 1분 − 31일, 지금 − 1분)` 을 `limit=50` 으로 최대 10번 부른다(`unresolvedReturnSourceClient`, 연결 2초 · 응답 3초, 서킷 `order-unresolved-returns`).
+창 끝을 1분 앞당겨 인스턴스 간 시계 차로 컷오프가 서버 현재 시각을 넘지 않게 한다(`ORDER_072` 방지). 쪽 이음은 §1-5d 와 같다 — 직전 쪽의 마지막 `requestedAt` 부터 다시 읽고
+겹친 클레임은 아이디로 거르며, 잘린 쪽 전체가 한 접수 시각이면 `[t, t + 1µs)` 확인 조회 뒤 `t + 1µs` 부터 잇는다. 상태별 "미처리" 기준(접수 48시간 · 승인 뒤 24시간 · 종결 실패 즉시)과
+수신자(`ORDER_READ` 운영자)는 호출자가 정한다. `orderId` · `attemptCount` · `nextAttemptAt` 은 형식만 검증하고 쓰지 않는다. 실패 · 계약 위반이면 그 스캔은 반품 탐지 결과를 바꾸지 않는다.
+
 ## 2. 응답 구조
 
 - 공통 래퍼 `Response<T>` 를 쓰고, Controller 반환은 `ResponseEntity<Response<T>>` 로 통일한다.
