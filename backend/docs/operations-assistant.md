@@ -307,7 +307,7 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 종류마다 따�
 
 ## 탐지 결과 조회 (P3-1)
 
-운영자가 위 탐지(미출고 · 미처리 반품 · 결제 결과 미확정)의 결과를 콘솔 목록으로 본다. 알림은 건수만 알리고, 어떤 주문 · 클레임인지는 이 목록과 원천 상세 화면에서 본다.
+운영자가 위 탐지(미출고 · 미처리 반품 · 결제 결과 미확정 · 반복 취소 회원)의 결과를 콘솔 목록으로 본다. 알림은 건수만 알리고, 어떤 주문 · 클레임 · 회원인지는 이 목록과 원천 화면에서 본다.
 결제 결과 미확정은 알림 없이 이 목록에서만 본다(아래 "결제 UNKNOWN 장기 체류").
 계약 표는 [api-design-guide.md](api-design-guide.md) §7-6, 권한은 [security-guide.md](security-guide.md) §3-1.
 
@@ -321,7 +321,7 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
 ```
 
 - **보이는 종류** — 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ` — 그 종류의 알림 수신자 권한과 같다,
-  `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ` — 알림이 없어 수신자 권한으로 쓰지 않는다)이고,
+  `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ` — 알림이 없어 수신자 권한으로 쓰지 않는다, `REPEATED_CANCELLATION` → `ORDER_READ` — 수신자 권한과 같다)이고,
   `status=OPEN` 이면 그중 켜진 종류(공통 `scan.enabled` 와 그 종류의 `enabled` 가 모두 켜짐)만 남긴다. **OPEN 에서 꺼진 종류는 숨긴다** — 플래그를 끄면 스캔이
   그 종류를 건드리지 않아 OPEN 행이 닫히지 않고 남으므로, 보여 주면 이미 처리된 건이 할 일로 보인다. 다시 켜면 다음 완전 스캔이 해소 · 만료를 판정한 뒤의 상태가 보인다.
   `RESOLVED` · `EXPIRED` 는 닫힌 이력이라 꺼져도 권한만 맞으면 보인다.
@@ -332,8 +332,9 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
   `idx_assistant_finding_status_type_id (status, type, id)` 의 앞 두 칸으로 거른다(DDL 없음). 조건 밖 종류의 행(다른 버전이 남긴 모르는 종류 포함)은 읽지 않는다.
 - **정렬** — 탐지 결과 행 생성순(최근 생성 먼저)이다. 행은 `(type, source_id)` 마다 하나라 닫혔다가 다시 열린 결과는 원래 자리에 남는다 — 화면은 `firstDetectedAt`
   (이번 회차 첫 탐지 시각)을 함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다. 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
-- **응답 칸** — `findingId`, `type` · `status` · `severity`(`{code, name, description}`), `sourceId`(미출고 주문 아이디 · 미처리 반품 클레임 아이디 · 결제 결과 미확정 결제 아이디, 문자열),
-  `linkPath`(원천 상세 콘솔 경로 `/admin/orders/{orderId}` · `/admin/claims/{claimId}` · 결제는 상세 화면이 없어 목록 결과 미확정 필터 `/admin/payments?status=UNKNOWN` 고정 — 알림 링크와 같이 `/admin` 아래로 적고
+- **응답 칸** — `findingId`, `type` · `status` · `severity`(`{code, name, description}`), `sourceId`(미출고 주문 아이디 · 미처리 반품 클레임 아이디 · 결제 결과 미확정 결제 아이디 ·
+  반복 취소 회원 아이디, 문자열), `linkPath`(원천 상세 콘솔 경로 `/admin/orders/{orderId}` · `/admin/claims/{claimId}` · 결제는 상세 화면이 없어 목록 결과 미확정 필터
+  `/admin/payments?status=UNKNOWN` 고정 · 반복 취소 회원은 회원 필터 화면이 없어 취소 클레임 목록 `/admin/claims?type=CANCELLATION` 고정 — 알림 링크와 같이 `/admin` 아래로 적고
   콘솔이 앞 마디를 뗀다),
   `occurredAt` · `firstDetectedAt` · `lastSeenAt` · `resolvedAt`. 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다.
   단계 문구(예: "환불 실패")는 후속이다 — 지금은 `severity` 로만 구분한다.
@@ -345,6 +346,8 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
   알림을 보내는 종류(`notifiesOperators`)의 조회 권한은 auth 수신자 조회 허용 목록(`FULFILLMENT_READ` · `ORDER_READ` · `CS_READ` · `INVENTORY_READ` · `CATALOG_READ` ·
   `REPORT_READ`) 안이어야 한다 — 밖이면 수신자 조회가 400 으로 늘 실패한다
   (`AssistantFindingAdminControllerTest` · `OperationsAdminAuthorizationMappingTest` 가 대조한다).
+  원천 순회는 시각 순 원천이면 `AssistantFindingSourceWalk`(· 기준 전 행을 거르면 `AssistantFindingFilteredWalk`), 아이디 keyset 원천이면 `AssistantFindingKeysetWalk`
+  (끝까지 읽지 못한 스캔은 해소 없음 — 아래 "반복 취소 회원")를 쓴다.
 - 시험: `AssistantFindingTypePolicyTest`(켜짐 = 스캔 ∧ 종류 플래그 · 조회 권한 · 콘솔 경로),
   `AssistantFindingQueryProcessorTest`(역할별 종류 · 권한 밖 · 모르는 종류 빈 페이지 · OPEN 만 꺼진 종류 숨김 · 빈 type · page × size 초과 · 읽지 않음 · 응답 칸),
   `AssistantFindingAdminControllerTest`(역할별 200 · 401 · 403, 권한 식 = 종류별 조회 권한 전체 · R2, 기본 조건, 빈 type, 내부 칸 없음, 검증 코드 · page × size 초과, 503, no-store),
@@ -413,4 +416,74 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
   예외 · 로그에 결제 아이디 없음), `AssistantFindingScanSchedulerFacadeTest`(수신자 · 알림 없음, 원천 실패 고정 사유, 다른 종류 실패와 독립), `AssistantFindingTypePolicyTest`
   (`SETTLEMENT_READ` · 알림 여부 · 수신자 허용 목록 · `/admin/payments?status=UNKNOWN`), `AssistantFindingQueryProcessorTest` · `AssistantFindingAdminControllerTest`(ADMIN · OWNER 만 보임, 권한 식),
   `PaymentUnknownStuckScanH2Test`(OPEN · 알린 단계 null · 알림 행 0, 재실행, 해소, `NO_PROGRESS` 부분 해소, payment 실패 시 무변경 · 다른 종류 정상, 플래그 OFF, NEVER),
+  `AssistantFindingPropertiesTest` · `OperationsServiceApplicationTests`(기본 OFF · 기본값 · 범위).
+
+## 반복 취소 회원 (P3-2)
+
+최근 기간에 서로 다른 주문 여러 건에서 **결제 후 취소를 접수한** 회원을 탐지 결과 목록에 올리고 `ORDER_READ` 운영자에게 건수만 알린다. 종류는 `REPEATED_CANCELLATION`,
+원천 아이디는 **회원 아이디**다(`type` 열에 CHECK 가 없어 DDL 없음). **AI 를 부르지 않고**, 금액을 다루지 않으며, 주문 · 클레임 · 회원 상태를 바꾸지 않는다 — order 의 읽기 전용
+반복 취소 회원 조회([api-design-guide.md](api-design-guide.md) §1-5g, P3-2a)만 읽는다. 이상 거래 판정이 아니라 "살펴볼 회원" 목록이다 — 제재 · 차단은 사람이 판단한다.
+
+```text
+AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미처리 반품 · 결제 결과 미확정 다음, 종류마다 따로
+  ShedLock operations-assistant-finding-scan-repeated-cancellation
+    ① 수신자   findRecipients(ORDER_READ)                                                         — auth, 트랜잭션 밖
+    ② 원천     RepeatedCancellationSourceProcessor.readMembers(from, cutoff, minOrders, after, 50)  — order, 트랜잭션 밖(NEVER), 쪽마다
+               → RepeatedCancellationFindingProcessor.accept(순회, 쪽)                              — 원천에 나온 회원 = 탐지 항목
+    ③ 저장     TransactionTemplate(15초) { record → (대기 · 수신자 ≥ 1) fanOut → markAlerted }       — P1-3 · P2 와 같은 코드
+    ④ 전달     커밋 뒤 push
+```
+
+- **판정** — 원천이 돌려준 회원(창 안에 취소를 접수한 서로 다른 주문 수 ≥ `min-orders`)은 모두 1 · `WARNING` 이다. 기준은 원천이 이미 적용했고 operations 는 다시 세지 않는다
+  (응답의 `canceledOrderCount` 가 하한보다 작으면 계약 위반으로 거절한다). `occurred_at` 은 `lastRequestedAt`(그 회원의 창 안 마지막 취소 접수 시각)이고, 다시 관측할 때 원천 값으로 갱신된다.
+- **세는 것** — 결제 후 취소 **접수** 기준이다. order 원천은 클레임 상태를 거르지 않아 **거절(`REJECTED`)된 취소 요청 · 진행 중 · 종결 실패도 접수 한 번으로 센다**
+  ("취소 완료 주문 수"가 아니다). 한 주문의 부분 취소 여러 건은 주문 하나로 세고, 결제 전 취소와 반품은 세지 않는다. 표시 설명도 "결제 후 취소를 접수한 회원 · 거절된 접수도 센다"로 쓴다.
+- **조회 창** — 취소 클레임 접수 시각 `[관측 − window, 관측 − 1분)`(기본 30일). 1분은 원천 컷오프가 원천 서버 현재 시각을 넘지 않게 하는 시계 여유다. 기준 시간이 없어 창 끝을 당기지 않는다.
+  원천 계약 창 상한이 31일이라 `window` 도 31일 이하다. 창 시작은 관측마다 함께 움직인다 — 접수가 창 밖으로 빠지면 회원이 기준 아래로 내려간다.
+- **순회** — 원천이 회원 아이디 keyset 이라 시각 커서가 아니라 `AssistantFindingKeysetWalk` 로 읽는다: 첫 쪽 `afterMemberId=0`, 다음 쪽은 직전 쪽 마지막 회원 아이디, 쪽 50명 × 최대 10쪽(고정, 설정 없음).
+  응답은 정규형 양의 long 문자열 아이디, 커서보다 큰 엄격한 오름차순, 개수 ≤ 상한 · 잘림이면 정확히 상한, `canceledOrderCount ≥ minOrders`, 창 안 마이크로초 시각만 받고
+  그 밖(중복 키 포함)은 계약 위반(`INVALID_RESPONSE` → `SOURCE_UNAVAILABLE`)이다. 원천은 쪽마다 별도 읽기 트랜잭션이라 쪽 사이 스냅숏을 묶지 않는다 — 쪽 사이에 기준을 넘은 회원이
+  이미 지난 커서 앞이면 다음 스캔에서 본다.
+- **해소 의미 · 완전성** — 끝까지 읽은(마지막 쪽 `truncated=false`) 스캔만 해소를 판정한다. 그때 이번에 보이지 않은 OPEN 은 "기준 아래로 내려감"으로 `RESOLVED` 다
+  (접수가 창 밖으로 빠졌거나 원천에서 사라짐) — 회원이 무엇을 고쳤다는 뜻이 아니다. 저장된 `occurred_at`(마지막 관측 때의 마지막 접수 시각)이 창 시작보다 이르면 `RESOLVED` 가 아니라 `EXPIRED` 다.
+  10쪽에서 멈추면(`MAX_PAGES`) 회원 아이디 순서라 "어느 시각까지 읽었다"가 성립하지 않으므로 해소를 하나도 판정하지 않는다 — 관측은 `coveredUntil = 창 시작` 인 미완 관측이다
+  (`AssistantFindingObservation.incomplete`, 기존 API). 다만 창 시작보다 이른 OPEN 의 `EXPIRED` 는 미완 스캔에서도 기존 규칙대로 일어난다.
+- **순회 한계 · 비용** — 쪽 상한 10(최대 500명)은 저장 트랜잭션 계산(쪽 크기 × 쪽 수 ≤ 1,000)과 P1-3 · P2 와 같은 쪽 수 상한이고, 기본 기준(30일에 주문 3건 이상)이면 보통 첫 쪽에서 끝난다.
+  500명을 넘으면 매 스캔 `MAX_PAGES` 로 해소가 멈추고 회원 아이디가 큰 회원은 탐지되지 않는다 — 신호는 `assistant_finding_scan_incomplete type=REPEATED_CANCELLATION reason=MAX_PAGES` 와
+  스캔 행 `incomplete_reason=MAX_PAGES` 이고, 그때는 `min-orders` 를 올리거나 `window` 를 줄인다.
+  **비용**: order 원천에 `claim.created_at` 인덱스가 없어 쪽마다 취소 클레임 전체를 처음부터 다시 집계한다 — 한 스캔의 비용은 대략 **읽은 쪽 수 × 전체 취소 클레임 수**이고,
+  스캔 주기(`scan.fixed-delay` 10분)마다 반복된다. 한 쪽이 order 의 읽기 트랜잭션 5초를 넘으면 503 `ORDER_083` → `UNAVAILABLE` 로 그 스캔은 `SOURCE_UNAVAILABLE` 로 끝나고
+  결과를 바꾸지 않는다(Feign `repeatedCancellationSourceClient` 읽기 타임아웃은 서버 상한이 먼저 걸리게 7초). 같은 실패가 이어지면 서킷이 열린다. 첫 쪽부터 느려지면 쪽 상한을 낮춰도
+  소용이 없으므로 원천의 `idx_claim_type_created_at_order_id` 운영 DDL(§1-5g 한계)이 해법이다.
+- **알림** — 종류 `ANOMALY` · `WARNING`, 출처 `ASSISTANT_REPEATED_CANCELLATION`(수신자마다 새 아이디), 링크 `/admin/claims?type=CANCELLATION` 고정(콘솔 취소 클레임 목록, 화면 권한 `ORDER_READ` —
+  회원 필터 화면이 없어 회원 아이디를 경로에 넣지 않는다). 제목은 기간 · 하한 · 건수만 — "최근 30일 동안 주문 3건 이상에 결제 후 취소를 접수한 회원 N명을 새로 확인했습니다. 취소 클레임을 확인해 주세요.",
+  재알림 "결제 후 취소를 반복 접수한 회원 N명이 아직 기준 이상입니다. …". 회원 아이디 · 이름 · 연락처 · 주문번호 · 금액을 넣지 않는다. 수신자는 같은 스캔에서
+  `findRecipients(ORDER_READ)` 로 받은 목록뿐이다(`ORDER_READ` 는 auth 수신자 조회 허용 목록 안). 재알림은 P2 와 같은 규칙이고 기본 꺼짐이다.
+- **회원 아이디 취급** — 회원 아이디는 탐지 결과 행의 `source_id` 와 `ORDER_READ` 운영자의 어드민 목록 `sourceId` 에만 남는다. 로그 · 알림 · 외부 AI 입력 · 예외 메시지에 싣지 않는다 —
+  원천 응답 검증 실패는 고정 사유(`RepeatedCancellationSourceException.Reason`)만, 스캔 로그는 종류 · 건수 · 쪽 수 · 고정 사유 코드만 남긴다(`RepeatedCancellationMember.toString` 도 아이디를 내지 않는다).
+  닫힌(`RESOLVED` · `EXPIRED`) 결과의 보존 기간은 다른 종류와 같이 후속 과제(closed-finding retention)를 따른다 — 그때까지 닫힌 행도 회원 아이디를 담은 채 남는다.
+- **권한** — 조회 권한 `ORDER_READ`(콘솔 클레임 화면 권한과 같다, 알림 수신자 권한과도 같다). 컨트롤러 `READ_AUTHORITY` 식에 이미 들어 있어 식은 바뀌지 않는다.
+- **원천** — `GET /internal/v1/claims/repeated-cancellation-members?fromInclusive=&cutoffExclusive=&minOrders=&afterMemberId=&limit=`(operations 전용 서비스 토큰, Feign `repeatedCancellationSourceClient`,
+  서킷 `order-repeated-cancellations` — 미출고 · 반품 원천 서킷과 나눈다). 요청 전에 계약 밖 인자(1970 이전 · 마이크로초 밖 · 31일 초과 · 컷오프가 지금 뒤 · 하한 2~100 · 커서 음수 · 상한 1~50)를
+  `RepeatedCancellationSourceProcessor` 가 막는다. 401 `UNAUTHENTICATED` · 403 `FORBIDDEN` · 그 밖의 4xx(400 `ORDER_082` · `ORDER_198` · `ORDER_199`, 404) `REQUEST_REJECTED` ·
+  408 · 429 · 5xx(503 `ORDER_083`) · 서킷 열림 `UNAVAILABLE` 이고 모두 스캔 행 `SOURCE_UNAVAILABLE` 이다. 로그는 `reason=source source_reason=<고정 코드> pages=<n>`.
+- **종류별 독립** — 락 · 스캔 행 · 저장 트랜잭션이 종류별이라 order 반복 취소 원천 장애는 이 종류만 `SOURCE_UNAVAILABLE` 로 남기고 다른 세 종류는 그대로 돈다(거꾸로도 같다).
+
+| 설정 (`operations.assistant.findings.repeated-cancellation.*`) | 기본 | 범위 | 뜻 |
+|---------------------------------------------------------------|------|------|----|
+| `enabled` | `false` (`OPERATIONS_ASSISTANT_REPEATED_CANCELLATION_ENABLED`) | | 꺼져 있으면 이 스캔이 락도 잡지 않고, 목록의 OPEN 에서 이 종류를 숨긴다. 공통 `scan.enabled` 도 켜야 돈다 |
+| `window` | 30일 | 1일~31일, 분 단위 | 취소 접수 시각 조회 창(원천 계약 상한 31일). 알림 제목의 "최근 N일" |
+| `min-orders` | 3 | 2~100 | 취소를 접수한 서로 다른 주문 수의 하한(원천 `minOrders`) |
+| `reminder-interval` | `0s` | 0 또는 1분~30일 | P2 와 같은 재알림 규칙 |
+
+`min-orders` 를 올리거나 `window` 를 줄이면 새 기준에 못 미치는 OPEN 결과가 다음 완전 스캔에서 `RESOLVED` 로 닫힌다(거꾸로 내리면 새로 열리고 알린다).
+
+- **배포 순서** — ① order 반복 취소 회원 조회(P3-2a)를 모든 order 인스턴스에 배포 → ② 이 operations 를 모든 인스턴스에 배포(플래그 OFF 그대로) →
+  ③ 운영자가 `OPERATIONS_ASSISTANT_REPEATED_CANCELLATION_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동한다
+  ([deploy-guide.md](deploy-guide.md) "운영 비서 반복 취소 회원 탐지 활성화"). ①이 빠지면 주기마다 404 로 `reason=source source_reason=REQUEST_REJECTED` 와 `SOURCE_UNAVAILABLE` 만 남는다.
+- 시험: `RepeatedCancellationFindingProcessorTest`(창 · 하한 · 단계 · 제목 · 재알림 · 기간 문구), `AssistantFindingKeysetWalkTest`(커서 · 잘림 · 쪽 상한 미완 관측 · 계약 위반),
+  `RepeatedCancellationSourceProcessorTest`(계약 밖 요청 차단), `RepeatedCancellationSourceClientAdapterTest`(경로 · 질의, 계약 위반 · 중복 키, 상태 코드 사유, 서킷 분리 · 열림, 출력에 회원 아이디 없음),
+  `AssistantFindingScanSchedulerFacadeTest`(`ORDER_READ` 수신자 · 건수만 알림, keyset 쪽, 원천 실패 고정 사유, 다른 종류와 독립), `AssistantFindingTypePolicyTest` · `AssistantFindingQueryProcessorTest` ·
+  `AssistantFindingAdminControllerTest`(`ORDER_READ` · 알림 여부 · 링크, 역할별 보임), `RepeatedCancellationScanH2Test`(OPEN · 알림 행 · 재실행 무알림, 기준 아래 `RESOLVED` · 창 밖 `EXPIRED`,
+  `MAX_PAGES` 무해소 뒤 완전 스캔 해소, order 실패 시 무변경 · 반품 정상, 플래그 OFF, NEVER, 로그에 회원 아이디 없음),
   `AssistantFindingPropertiesTest` · `OperationsServiceApplicationTests`(기본 OFF · 기본값 · 범위).

@@ -2,18 +2,21 @@ package com.commercefoundry.domainlayer.operationsassistant.application.service;
 
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.REPEATED_CANCELLATION;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.UNRESOLVED_RETURN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -32,11 +35,14 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.RepeatedCancellationSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
@@ -46,6 +52,8 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.Assistan
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMember;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMemberPage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidatePage;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
@@ -56,6 +64,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -80,12 +89,15 @@ class AssistantFindingScanSchedulerFacadeTest {
     private static final List<Long> OPERATORS = List.of(41L, 42L);
     /** 결제 아이디(PG 주문번호와 같은 값) — 로그에 없는지 찾는다. */
     private static final long PAYMENT = 9_007_199_254_741_997L;
+    /** 회원 아이디 — 로그에 없는지 찾는다. */
+    private static final long MEMBER = 9_007_199_254_742_991L;
 
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final AssistantFindingStateProcessor states = mock(AssistantFindingStateProcessor.class);
     private final FulfillmentEvidenceComparisonProcessor evidence = mock(FulfillmentEvidenceComparisonProcessor.class);
     private final UnresolvedReturnSourceProcessor returnSource = mock(UnresolvedReturnSourceProcessor.class);
     private final PaymentUnknownSourceProcessor paymentSource = mock(PaymentUnknownSourceProcessor.class);
+    private final RepeatedCancellationSourceProcessor cancellationSource = mock(RepeatedCancellationSourceProcessor.class);
     private final OperatorNotificationRecipientProcessor recipients = mock(OperatorNotificationRecipientProcessor.class);
     private final OperatorSummaryNotificationProcessor summaries = mock(OperatorSummaryNotificationProcessor.class);
     private final OperatorSummaryNotificationPushProcessor push = mock(OperatorSummaryNotificationPushProcessor.class);
@@ -116,17 +128,43 @@ class AssistantFindingScanSchedulerFacadeTest {
     private AssistantFindingScanSchedulerFacade facade(
         boolean overdueEnabled, boolean returnsEnabled, boolean paymentsEnabled, Clock clock, AssistantFindingScanProcessor scans
     ) {
+        return facade(overdueEnabled, returnsEnabled, paymentsEnabled, false, clock, scans);
+    }
+
+    private AssistantFindingScanSchedulerFacade facade(
+        boolean overdueEnabled, boolean returnsEnabled, boolean paymentsEnabled, boolean cancellationsEnabled, Clock clock, AssistantFindingScanProcessor scans
+    ) {
         var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
             new AssistantFindingProperties.OverdueFulfillment(overdueEnabled, null, null, null, null, null),
             new AssistantFindingProperties.UnresolvedReturn(returnsEnabled, null, null, null, null, null, null),
-            new AssistantFindingProperties.PaymentUnknownStuck(paymentsEnabled, null, null));
+            new AssistantFindingProperties.PaymentUnknownStuck(paymentsEnabled, null, null),
+            new AssistantFindingProperties.RepeatedCancellation(cancellationsEnabled, null, null, null));
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
-            new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, recipients, summaries, push, transactions);
+            new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
+            recipients, summaries, push, transactions);
     }
 
     private AssistantFindingScanSchedulerFacade paymentsOnly(AssistantFindingScanLockPort lock) {
         return facade(false, false, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock));
+    }
+
+    private AssistantFindingScanSchedulerFacade cancellationsOnly(AssistantFindingScanLockPort lock) {
+        return facade(false, false, false, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock));
+    }
+
+    private static RepeatedCancellationMember cancellationMember(long offset) {
+        return new RepeatedCancellationMember(MEMBER + offset, 4, NOW.minus(Duration.ofHours(3)));
+    }
+
+    /** 반복 취소 회원 반영 결과 — 새로 연 회원 하나가 알림 대기다. */
+    private static AssistantFindingRecordResult cancellationPendingResult() {
+        var item = new AssistantFindingObservation.Item(MEMBER, NOW.minus(Duration.ofHours(3)), 1, AssistantFinding.Severity.WARNING);
+        var opened = AssistantFinding.open(40L, REPEATED_CANCELLATION, item, NOW);
+        var saved = new AssistantFinding(opened.id(), opened.type(), opened.sourceId(), opened.status(), opened.stage(), opened.severity(), null, 1,
+            opened.occurredAt(), opened.firstDetectedAt(), opened.lastSeenAt(), null, 0L);
+        return new AssistantFindingRecordResult(null, new AssistantFindingScan(REPEATED_CANCELLATION, NOW, NOW, null, null, 0L), 1, 0, 0, 0, 0, 1,
+            List.of(saved));
     }
 
     private void paymentSourceReturnsOneManualReview() {
@@ -181,7 +219,7 @@ class AssistantFindingScanSchedulerFacadeTest {
     void aDisabledDetectorDoesNothing() {
         facade(false).scan();
 
-        verifyNoInteractions(recipients, evidence, returnSource, paymentSource, states, summaries, push, transactions);
+        verifyNoInteractions(recipients, evidence, returnSource, paymentSource, cancellationSource, states, summaries, push, transactions);
     }
 
     @Test
@@ -268,6 +306,115 @@ class AssistantFindingScanSchedulerFacadeTest {
         assertThatCode(() -> facade(true, true, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock)).scan())
             .doesNotThrowAnyException();
         verify(states).recordSourceFailure(PAYMENT_UNKNOWN_STUCK, NOW, "SOURCE_UNAVAILABLE");
+    }
+
+    @Test
+    void repeatedCancellationsAlertOrderReadersWithCountsOnlyAndNoMemberId(CapturedOutput output) {
+        var locked = new ArrayList<AssistantFindingType>();
+        when(recipients.findRecipients(AdminPermission.ORDER_READ)).thenReturn(OPERATORS);
+        when(cancellationSource.readMembers(any(), any(), anyInt(), anyLong(), anyInt()))
+            .thenReturn(new RepeatedCancellationMemberPage(List.of(cancellationMember(0)), false));
+        var result = cancellationPendingResult();
+        when(states.record(any())).thenReturn(result);
+        var notification = Notification.create(141L, new NotificationRequest(NotificationKind.ANOMALY, NotificationSeverity.WARNING, "요약",
+            RepeatedCancellationFindingProcessor.LINK_PATH, 41L, RepeatedCancellationFindingProcessor.SOURCE_TYPE, 141L));
+        var title = ArgumentCaptor.forClass(String.class);
+        when(summaries.fanOut(eq(OPERATORS), eq(NotificationKind.ANOMALY), eq(NotificationSeverity.WARNING), title.capture(),
+            eq("/admin/claims?type=CANCELLATION"), eq("ASSISTANT_REPEATED_CANCELLATION"))).thenReturn(List.of(notification));
+
+        cancellationsOnly((type, action) -> {
+            locked.add(type);
+            action.run();
+        }).scan();
+
+        assertThat(locked).containsExactly(REPEATED_CANCELLATION);
+        // 수신자는 클레임 화면 권한 ORDER_READ 운영자. 창은 취소 접수 시각 [관측 − 30일, 관측 − 1분), 하한 3, 첫 쪽 커서 0, 50명씩.
+        verify(recipients).findRecipients(AdminPermission.ORDER_READ);
+        verify(cancellationSource).readMembers(NOW.minus(Duration.ofDays(30)), NOW.minus(Duration.ofMinutes(1)), 3, 0L, 50);
+        var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
+        verify(states).record(observation.capture());
+        assertThat(observation.getValue().complete()).isTrue();
+        assertThat(observation.getValue().items()).singleElement().satisfies(item -> {
+            assertThat(item.sourceId()).isEqualTo(MEMBER);
+            assertThat(item.stage()).isEqualTo(1);
+            assertThat(item.severity()).isEqualTo(AssistantFinding.Severity.WARNING);
+        });
+        verify(states).markAlerted(REPEATED_CANCELLATION, result.pendingAlerts());
+        verify(transactions).commit(status);
+        verify(push).push(List.of(notification));
+        assertThat(title.getValue()).isEqualTo("최근 30일 동안 주문 3건 이상에 결제 후 취소를 접수한 회원 1명을 새로 확인했습니다. 취소 클레임을 확인해 주세요.")
+            .doesNotContain(Long.toString(MEMBER));
+        verifyNoInteractions(evidence, returnSource, paymentSource);
+        assertThat(output.getAll()).contains("assistant_finding_scan_recorded type=REPEATED_CANCELLATION complete=true seen=1 alerts=1")
+            .doesNotContain(Long.toString(MEMBER));
+    }
+
+    @Test
+    void repeatedCancellationPagesFollowTheMemberKeyset() {
+        var full = LongStream.range(0, 50).mapToObj(AssistantFindingScanSchedulerFacadeTest::cancellationMember).toList();
+        when(cancellationSource.readMembers(any(), any(), anyInt(), eq(0L), anyInt())).thenReturn(new RepeatedCancellationMemberPage(full, true));
+        when(cancellationSource.readMembers(any(), any(), anyInt(), eq(MEMBER + 49), anyInt()))
+            .thenReturn(new RepeatedCancellationMemberPage(List.of(cancellationMember(60)), false));
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
+
+        cancellationsOnly((type, action) -> action.run()).scan();
+
+        verify(cancellationSource).readMembers(NOW.minus(Duration.ofDays(30)), NOW.minus(Duration.ofMinutes(1)), 3, MEMBER + 49, 50);
+        var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
+        verify(states).record(observation.capture());
+        assertThat(observation.getValue().complete()).isTrue();
+        assertThat(observation.getValue().items()).hasSize(51);
+    }
+
+    @Test
+    void aRepeatedCancellationSourceFailureOnlyRecordsTheScanReasonWithAFixedCodeAndNoMemberId(CapturedOutput output) {
+        when(recipients.findRecipients(AdminPermission.ORDER_READ)).thenReturn(OPERATORS);
+        when(cancellationSource.readMembers(any(), any(), anyInt(), anyLong(), anyInt()))
+            .thenThrow(new RepeatedCancellationSourceException(RepeatedCancellationSourceException.Reason.INVALID_RESPONSE));
+
+        cancellationsOnly((type, action) -> action.run()).scan();
+
+        verify(states).recordSourceFailure(REPEATED_CANCELLATION, NOW, "SOURCE_UNAVAILABLE");
+        verify(states, never()).record(any());
+        verifyNoInteractions(summaries, push);
+        assertThat(output.getAll())
+            .contains("assistant_finding_scan_failed type=REPEATED_CANCELLATION reason=source source_reason=INVALID_RESPONSE pages=0")
+            .doesNotContain("Exception").doesNotContain("\tat ").doesNotContain(Long.toString(MEMBER));
+    }
+
+    @Test
+    void otherTypesFailingDoNotStopTheRepeatedCancellationScanAndItsFailureDoesNotStopThem(CapturedOutput output) {
+        // 미출고는 락 실패, 반품은 원천 실패, 결제 결과 미확정은 정상 — 반복 취소 회원은 그대로 돈다(순서상 마지막).
+        var locked = new ArrayList<AssistantFindingType>();
+        AssistantFindingScanLockPort lock = (type, action) -> {
+            locked.add(type);
+            if (type == OVERDUE_FULFILLMENT) {
+                throw new IllegalStateException("synthetic lock");
+            }
+            action.run();
+        };
+        when(returnSource.readCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic source"));
+        when(recipients.findRecipients(AdminPermission.ORDER_READ)).thenReturn(OPERATORS);
+        paymentSourceReturnsOneManualReview();
+        when(cancellationSource.readMembers(any(), any(), anyInt(), anyLong(), anyInt()))
+            .thenReturn(new RepeatedCancellationMemberPage(List.of(cancellationMember(0)), false));
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
+
+        facade(true, true, true, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock)).scan();
+
+        assertThat(locked).containsExactly(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN, PAYMENT_UNKNOWN_STUCK, REPEATED_CANCELLATION);
+        verify(states).recordSourceFailure(UNRESOLVED_RETURN, NOW, "SOURCE_UNAVAILABLE");
+        verify(cancellationSource).readMembers(any(), any(), eq(3), eq(0L), eq(50));
+        // 반품 · 반복 취소 회원이 각각 ORDER_READ 수신자를 묻는다(종류별 독립).
+        verify(recipients, times(2)).findRecipients(AdminPermission.ORDER_READ);
+
+        // 거꾸로 반복 취소 회원 원천이 예상 밖으로 실패해도 스캔 밖으로 새지 않고, 앞의 종류는 이미 제 몫을 끝냈다.
+        when(cancellationSource.readMembers(any(), any(), anyInt(), anyLong(), anyInt())).thenThrow(new IllegalStateException("synthetic member " + MEMBER));
+        assertThatCode(() -> facade(true, true, true, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock)).scan())
+            .doesNotThrowAnyException();
+        verify(states).recordSourceFailure(REPEATED_CANCELLATION, NOW, "SOURCE_UNAVAILABLE");
+        assertThat(output.getAll()).contains("assistant_finding_scan_failed type=REPEATED_CANCELLATION reason=source source_reason=UNEXPECTED")
+            .doesNotContain("synthetic member").doesNotContain(Long.toString(MEMBER));
     }
 
     @Test

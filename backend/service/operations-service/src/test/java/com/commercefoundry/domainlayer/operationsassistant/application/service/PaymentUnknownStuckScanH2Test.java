@@ -24,6 +24,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
@@ -83,6 +85,7 @@ class PaymentUnknownStuckScanH2Test {
     @Autowired FulfillmentEvidenceComparisonProcessor evidence;
     @Autowired UnresolvedReturnSourceProcessor returnSource;
     @Autowired PaymentUnknownSourceProcessor paymentSource;
+    @Autowired RepeatedCancellationSourceProcessor cancellationSource;
     @Autowired OperatorNotificationRecipientProcessor recipientProcessor;
     @Autowired OperatorSummaryNotificationProcessor summaries;
     @Autowired OperatorSummaryNotificationPushProcessor pushProcessor;
@@ -252,10 +255,11 @@ class PaymentUnknownStuckScanH2Test {
 
     /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. */
     private AssistantFindingScanSchedulerUseCase facade(OverdueFulfillment overdue, UnresolvedReturn returnSettings, PaymentUnknownStuck paymentSettings) {
-        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), overdue, returnSettings, paymentSettings);
+        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), overdue, returnSettings, paymentSettings, null);
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
-            new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, recipientProcessor, summaries, pushProcessor, transactionManager);
+            new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
+            recipientProcessor, summaries, pushProcessor, transactionManager);
     }
 
     private static void assertNoPaymentIdIn(CapturedOutput output) {

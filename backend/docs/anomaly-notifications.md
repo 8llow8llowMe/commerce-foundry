@@ -282,11 +282,13 @@ order 가 기준 횟수(`order.claim-refund-recording-alert.threshold`, 기본 3
   해소는 기준 이상 연속 실패 클레임이 없다는 뜻뿐이며 주문 반영 완료를 증명하지 않는다.
 - 배포: `deploy-guide.md` "환불 기록 연속 실패 이상 알림 활성화 (#727 PR-B)". 원천 CHECK 확장 운영 DDL 이 필요하다. FE 응답 스키마 변경은 없다.
 
-## 운영자 권한별 수신자 · 수신자별 요약 알림 (#224 P1-2 · P1-3 · P2)
+## 운영자 권한별 수신자 · 수신자별 요약 알림 (#224 P1-2 · P1-3 · P2 · P3-2)
 
-운영 비서 업무 할 일 알림(출고 지연 주문 · 미처리 반품)의 notification 쪽 경계다. 부르는 쪽은 operationsassistant 의 스캔 Facade 하나이고(#224 P1-3 · P2, 게이트 기본 OFF —
-[operations-assistant.md](operations-assistant.md) "업무 할 일 탐지 실행" · "미처리 반품 탐지"), 미출고 탐지는 `FULFILLMENT_READ`, 미처리 반품 탐지는 `ORDER_READ` 로
-수신자를 읽어 기존 종류 `ANOMALY` 로 보낸다(출처 `ASSISTANT_OVERDUE_FULFILLMENT` · `ASSISTANT_UNRESOLVED_RETURN`, 링크 `/admin/orders?status=PREPARING` · `/admin/claims?type=RETURN`).
+운영 비서 업무 할 일 알림(출고 지연 주문 · 미처리 반품 · 반복 취소 회원)의 notification 쪽 경계다. 부르는 쪽은 operationsassistant 의 스캔 Facade 하나이고(#224 P1-3 · P2 · P3-2,
+게이트 기본 OFF — [operations-assistant.md](operations-assistant.md) "업무 할 일 탐지 실행" · "미처리 반품 탐지" · "반복 취소 회원"), 미출고 탐지는 `FULFILLMENT_READ`,
+미처리 반품 · 반복 취소 회원 탐지는 `ORDER_READ` 로 수신자를 읽어 기존 종류 `ANOMALY` 로 보낸다(출처 `ASSISTANT_OVERDUE_FULFILLMENT` · `ASSISTANT_UNRESOLVED_RETURN` ·
+`ASSISTANT_REPEATED_CANCELLATION`, 링크 `/admin/orders?status=PREPARING` · `/admin/claims?type=RETURN` · `/admin/claims?type=CANCELLATION`). 반복 취소 회원 알림의 제목 · 본문은
+기간 · 하한 · 회원 수만 담고 회원 아이디 · 이름 · 주문번호 · 금액을 담지 않는다.
 새 알림 종류 · DB CHECK 변경 · 새 Vault 비밀 · FE 응답 스키마 변경은 없다. 위의 시스템 경보(대표 관리자 전원, `NotificationRecipientPort`)와 수신자 범위가 다르다.
 결제 결과 미확정 탐지(`PAYMENT_UNKNOWN_STUCK`, #224 P3-1 PR-C)는 이 경계를 쓰지 않는다 — 같은 사건을 위 결제 이상 알림(ADMIN · OWNER)이 이미 알려 목록 전용이고,
 조회 권한 `SETTLEMENT_READ` 는 아래 허용 목록 밖이라 스캔 Facade 가 수신자 조회 전에 그 종류를 건너뛴다(`AssistantFindingTypePolicy.notifiesOperators`).

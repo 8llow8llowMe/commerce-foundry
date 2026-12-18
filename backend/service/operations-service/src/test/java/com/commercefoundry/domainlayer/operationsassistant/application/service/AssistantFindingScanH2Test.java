@@ -26,9 +26,11 @@ import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persisten
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingScanRepository;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.RepeatedCancellationSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.PaymentUnknownSourcePort;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.RepeatedCancellationSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.UnresolvedReturnSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
@@ -36,6 +38,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
@@ -43,6 +47,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMember;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMemberPage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidatePage;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
@@ -117,6 +123,7 @@ class AssistantFindingScanH2Test {
     @Autowired FulfillmentEvidenceComparisonProcessor evidence;
     @Autowired UnresolvedReturnSourceProcessor returnSource;
     @Autowired PaymentUnknownSourceProcessor paymentSource;
+    @Autowired RepeatedCancellationSourceProcessor cancellationSource;
     @Autowired OperatorNotificationRecipientProcessor recipientProcessor;
     @Autowired OperatorSummaryNotificationProcessor summaries;
     @Autowired OperatorSummaryNotificationPushProcessor pushProcessor;
@@ -404,10 +411,11 @@ class AssistantFindingScanH2Test {
 
     /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. 미처리 반품 탐지는 꺼 둔다. */
     private AssistantFindingScanSchedulerUseCase facade(AssistantFindingProperties.OverdueFulfillment settings) {
-        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), settings, null, null);
+        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), settings, null, null, null);
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
-            new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, recipientProcessor, summaries, pushProcessor, transactionManager);
+            new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
+            recipientProcessor, summaries, pushProcessor, transactionManager);
     }
 
     private Map<String, Object> onlyFinding() {
@@ -441,6 +449,7 @@ class AssistantFindingScanH2Test {
         OverdueFulfillmentFindingProcessor.class, UnresolvedReturnFindingProcessor.class, AssistantFindingTypePolicy.class, AssistantFindingScanSchedulerFacade.class,
         FulfillmentEvidenceComparisonProcessor.class, UnresolvedReturnSourceProcessor.class,
         PaymentUnknownStuckFindingProcessor.class, PaymentUnknownSourceProcessor.class,
+        RepeatedCancellationFindingProcessor.class, RepeatedCancellationSourceProcessor.class,
         OperatorNotificationRecipientProcessor.class, OperatorSummaryNotificationProcessor.class, OperatorSummaryNotificationPushProcessor.class,
         NotificationBatchInsertAdapter.class, NotificationRepositoryAdapter.class})
     static class Config {
@@ -474,7 +483,7 @@ class AssistantFindingScanH2Test {
         @Bean
         AssistantFindingProperties assistantFindingProperties() {
             return new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
-                new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null, null);
+                new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null, null, null);
         }
 
         @Bean
@@ -495,6 +504,11 @@ class AssistantFindingScanH2Test {
         @Bean
         FakePayments fakePayments() {
             return new FakePayments();
+        }
+
+        @Bean
+        FakeCancellations fakeCancellations() {
+            return new FakeCancellations();
         }
 
         @Bean
@@ -641,6 +655,49 @@ class AssistantFindingScanH2Test {
                 .toList();
             var page = matching.subList(0, Math.min(limit, matching.size()));
             return new PaymentUnknownCandidatePage(page, page.isEmpty() ? null : page.getLast().approvalStartedAt(), matching.size() > page.size());
+        }
+    }
+
+    /**
+     * order {@code repeated-cancellation-members} 계약 흉내: 회원마다 취소 접수(주문 아이디 → 접수 시각)를 두고, 접수 시각 {@code [from, cutoff)} 안의
+     * 서로 다른 주문 수가 하한 이상인 회원을 {@code afterMemberId} 뒤부터 회원 아이디 오름차순으로 limit 명, 더 있으면 잘림.
+     */
+    static final class FakeCancellations implements RepeatedCancellationSourcePort {
+
+        private final Map<Long, Map<Long, Instant>> requests = new TreeMap<>();
+        final List<Object[]> calls = new CopyOnWriteArrayList<>();
+        volatile boolean failing;
+
+        void reset() {
+            requests.clear();
+            calls.clear();
+            failing = false;
+        }
+
+        /** 회원이 주문 하나에 취소를 접수했다(같은 주문이면 마지막 접수 시각만 남는다 — 원천은 주문 수를 센다). */
+        void request(long memberId, long orderId, Instant requestedAt) {
+            requests.computeIfAbsent(memberId, ignored -> new TreeMap<>()).put(orderId, requestedAt);
+        }
+
+        void forget(long memberId) {
+            requests.remove(memberId);
+        }
+
+        @Override
+        public RepeatedCancellationMemberPage readMembers(Instant fromInclusive, Instant cutoffExclusive, int minOrders, long afterMemberId, int limit) {
+            calls.add(new Object[] {fromInclusive, cutoffExclusive, minOrders, afterMemberId, limit});
+            if (failing) {
+                throw new RepeatedCancellationSourceException(RepeatedCancellationSourceException.Reason.UNAVAILABLE);
+            }
+            var matching = new ArrayList<RepeatedCancellationMember>();
+            requests.forEach((memberId, orders) -> {
+                var inWindow = orders.values().stream().filter(at -> !at.isBefore(fromInclusive) && at.isBefore(cutoffExclusive)).toList();
+                if (memberId > afterMemberId && inWindow.size() >= minOrders) {
+                    matching.add(new RepeatedCancellationMember(memberId, inWindow.size(), inWindow.stream().max(Comparator.naturalOrder()).orElseThrow()));
+                }
+            });
+            var page = matching.subList(0, Math.min(limit, matching.size()));
+            return new RepeatedCancellationMemberPage(List.copyOf(page), matching.size() > page.size());
         }
     }
 
