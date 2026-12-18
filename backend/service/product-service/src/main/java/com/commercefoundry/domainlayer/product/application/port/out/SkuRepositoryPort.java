@@ -38,6 +38,8 @@ public interface SkuRepositoryPort {
      * 고객이 고른 통화 {@code currency} 의 상품별 SKU 집계(#20 C2) — 집계 대상은 그 통화로 파는 SKU(기준통화가 그 통화면 전체, 아니면 그 통화 SKU 가격행이 있는 SKU)이고
      * 추가금은 그 통화 값이다. 판매중 · 구매 가능 판정과 결과 모양은 {@link #aggregateByProductIds} 와 같다. 은퇴 옵션 SKU 를 따로 거르지 않는다(은퇴 SKU 는 판매 종료다).
      * SKU 가 없는 상품은 결과에 행이 없다. {@code skuCount} 는 통화와 무관한 SKU 수다.
+     *
+     * @param currency 고른 통화 — null 이 아니다. 통화 미지정은 {@link #aggregateByProductIds} 다
      */
     List<SkuAggregateQueryResult> aggregateByProductIdsSoldIn(Collection<Long> productIds, CurrencyCode currency);
 

@@ -70,11 +70,11 @@ class ProductWebFacadeTest {
     @Test
     @DisplayName("카테고리 조건이 없으면 카테고리를 읽지 않고 전체로 찾는다")
     void searchWithoutCategory() {
-        given(productListProcessor.search(any(), any())).willReturn(EMPTY);
+        given(productListProcessor.search(any(), any(), isNull())).willReturn(EMPTY);
 
         facade.searchProducts(null, null, ProductSortType.PRICE_ASC, 2, 30);
 
-        verify(productListProcessor).search(new ProductSearchCriteria(null, null, ProductSortType.PRICE_ASC, 2, 30), LocaleContextHolder.getLocale());
+        verify(productListProcessor).search(new ProductSearchCriteria(null, null, ProductSortType.PRICE_ASC, 2, 30), LocaleContextHolder.getLocale(), null);
         verifyNoInteractions(categoryProcessor);
         verify(productWebPresenter).toListResponse(EMPTY, LocaleContextHolder.getLocale());
     }
@@ -83,34 +83,34 @@ class ProductWebFacadeTest {
     @DisplayName("카테고리 조건은 CategoryProcessor.subtreeIdsOf 의 하위 집합(숨김 무관)으로 펼친다")
     void searchExpandsSubtreeIncludingHidden() {
         given(categoryProcessor.subtreeIdsOf(11L)).willReturn(Set.of(11L, 111L, 1111L));
-        given(productListProcessor.search(any(), any())).willReturn(EMPTY);
+        given(productListProcessor.search(any(), any(), isNull())).willReturn(EMPTY);
 
         facade.searchProducts(null, 11L, ProductSortType.NEWEST, 0, 20);
 
         verify(productListProcessor).search(new ProductSearchCriteria(null, Set.of(11L, 111L, 1111L), ProductSortType.NEWEST, 0, 20),
-            LocaleContextHolder.getLocale());
+            LocaleContextHolder.getLocale(), null);
     }
 
     @Test
     @DisplayName("없는 카테고리면 빈 집합으로 넘긴다 — 어댑터가 쿼리 없이 빈 목록을 준다")
     void searchWithUnknownCategory() {
         given(categoryProcessor.subtreeIdsOf(999L)).willReturn(Set.of());
-        given(productListProcessor.search(any(), any())).willReturn(EMPTY);
+        given(productListProcessor.search(any(), any(), isNull())).willReturn(EMPTY);
 
         facade.searchProducts(null, 999L, ProductSortType.NEWEST, 0, 20);
 
-        verify(productListProcessor).search(new ProductSearchCriteria(null, Set.of(), ProductSortType.NEWEST, 0, 20), LocaleContextHolder.getLocale());
+        verify(productListProcessor).search(new ProductSearchCriteria(null, Set.of(), ProductSortType.NEWEST, 0, 20), LocaleContextHolder.getLocale(), null);
     }
 
     @Test
     @DisplayName("검색어는 앞뒤 공백을 뺀 채 카테고리 조건과 함께 조회 조건에 담는다")
     void searchWithKeyword() {
         given(categoryProcessor.subtreeIdsOf(11L)).willReturn(Set.of(11L));
-        given(productListProcessor.search(any(), any())).willReturn(EMPTY);
+        given(productListProcessor.search(any(), any(), isNull())).willReturn(EMPTY);
 
         facade.searchProducts("  저고리 ", 11L, ProductSortType.NEWEST, 0, 20);
 
-        verify(productListProcessor).search(new ProductSearchCriteria("저고리", Set.of(11L), ProductSortType.NEWEST, 0, 20), LocaleContextHolder.getLocale());
+        verify(productListProcessor).search(new ProductSearchCriteria("저고리", Set.of(11L), ProductSortType.NEWEST, 0, 20), LocaleContextHolder.getLocale(), null);
     }
 
     @Test
@@ -134,14 +134,15 @@ class ProductWebFacadeTest {
     }
 
     @Test
-    @DisplayName("목록 통화 미지정(null)은 기존 Processor 메서드 그대로다 — 통화 오버로드를 부르지 않는다")
+    @DisplayName("목록 통화 미지정은 null 그대로 같은 Processor 메서드에 넘긴다 — 기존 질의로 가는 판단은 Processor 가 한다(ProductListProcessorTest)")
     void searchWithoutCurrencyKeepsTheExistingPath() {
-        given(productListProcessor.search(any(), any())).willReturn(EMPTY);
+        given(productListProcessor.search(any(), any(), isNull())).willReturn(EMPTY);
 
         facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20, null);
 
-        verify(productListProcessor).search(new ProductSearchCriteria(null, null, ProductSortType.NEWEST, 0, 20), LocaleContextHolder.getLocale());
-        verify(productListProcessor, org.mockito.Mockito.never()).search(any(), any(), any());
+        verify(productListProcessor).search(new ProductSearchCriteria(null, null, ProductSortType.NEWEST, 0, 20), LocaleContextHolder.getLocale(), null);
+        verify(productListProcessor, org.mockito.Mockito.never()).search(any(), any());
+        verify(productWebPresenter).toListResponse(EMPTY, LocaleContextHolder.getLocale());
     }
 
     @Test
@@ -192,7 +193,7 @@ class ProductWebFacadeTest {
         try {
             Product product = ProductFixtures.product(7L, 1111L);
             ProductDetailInfo detail = mock(ProductDetailInfo.class);
-            given(productListProcessor.search(any(), any())).willReturn(EMPTY);
+            given(productListProcessor.search(any(), any(), isNull())).willReturn(EMPTY);
             given(productDetailProcessor.getVisibleProduct(7L)).willReturn(product);
             given(categoryProcessor.visiblePathOf(1111L)).willReturn(VISIBLE_PATH);
             given(productDetailProcessor.getDetail(product, VISIBLE_PATH, Locale.ENGLISH, null)).willReturn(detail);
@@ -200,7 +201,7 @@ class ProductWebFacadeTest {
             facade.searchProducts(null, null, ProductSortType.NEWEST, 0, 20);
             facade.getProduct(7L);
 
-            verify(productListProcessor).search(any(), org.mockito.ArgumentMatchers.eq(Locale.ENGLISH));
+            verify(productListProcessor).search(any(), org.mockito.ArgumentMatchers.eq(Locale.ENGLISH), isNull());
             verify(productDetailProcessor).getDetail(product, VISIBLE_PATH, Locale.ENGLISH, null);
             verify(productWebPresenter).toListResponse(EMPTY, Locale.ENGLISH);
             verify(productWebPresenter).toDetailResponse(detail, Locale.ENGLISH);
@@ -214,7 +215,7 @@ class ProductWebFacadeTest {
         var previous = LocaleContextHolder.getLocaleContext();
         LocaleContextHolder.setLocale(Locale.UK);
         try {
-            given(productListProcessor.search(any(), org.mockito.ArgumentMatchers.eq(Locale.UK))).willAnswer(invocation -> {
+            given(productListProcessor.search(any(), org.mockito.ArgumentMatchers.eq(Locale.UK), isNull())).willAnswer(invocation -> {
                 LocaleContextHolder.setLocale(Locale.KOREAN);
                 return EMPTY;
             });

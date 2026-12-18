@@ -1093,7 +1093,7 @@ JSON 모양 `{code, name, description}`과 판매 가능 판정 · code는 유�
 | 담는 상품 | 숨김 · 삭제 제외에 더해 **그 통화로 파는 상품만** — 같은 통화 상세가 404 가 아닌 상품과 정확히 같다(기준통화가 그 통화이거나, 그 통화 상품 가격행과 그 통화로 파는 보이는 SKU 가 있다). 판매 종료 · 품절 상품은 남고 `saleStatus` 로 알린다 |
 | 페이지 | 거른 뒤 자른다(offset 전 WHERE) — `hasNext` · 페이지 크기는 그 통화로 파는 상품 기준. 검색어 · 카테고리 조건은 지금과 같다 |
 | 정렬 | `PRICE_ASC` · `PRICE_DESC` 는 **그 통화 기본 판매가**(기준통화면 상품 가격, 아니면 그 통화 상품 가격행), 같은 값끼리는 최신순(아이디 내림차순). `NEWEST` 는 그대로 |
-| 카드 값 | `salePrice` · `listPrice` · `discountRate` · `hasOptionSurcharge` · `saleStatus` 를 그 통화 기본가 · 정가와 그 통화로 파는 SKU 의 추가금 · 판매 상태 · 재고로 미지정과 같은 규칙으로 계산한다 — 같은 통화 상세 상단 값과 같다. 금액 `currency` 는 요청 통화다 |
+| 카드 값 | `salePrice` · `listPrice` · `discountRate` · `hasOptionSurcharge` · `saleStatus` 를 그 통화 기본가 · 정가와 그 통화로 파는 SKU 의 추가금 · 판매 상태 · 재고로 미지정과 같은 규칙으로 계산한다 — 같은 통화 상세 상단 값과 같다. 금액 `currency` 는 요청 통화다. `hasOptionSurcharge` 는 **그 통화로 파는 판매중 SKU 의 추가금 최소 ≠ 최대**다(그 통화로 팔지 않는 SKU · 판매 중지 SKU 는 세지 않고, 품절 SKU 는 센다). 목록은 가격행을 PriceBook 으로 검증하지 않는다 — `PRICE_BOOK` 모드에서 가격행이 legacy 와 어긋난(drift) 상품은 목록에 있어도 상세가 500 `COMMON_000` 일 수 있다(D9 한계, 404 는 아니다) |
 | 응답 모양 | 필드 추가 없음(`ProductListItemResponse` 그대로) |
 | 구매 · 캐시 | 상세와 같다 — 조회 전용(C3 FE 가 목록 · 카드 빠른 담기를 막는다), `Vary: Accept-Language` 그대로, `currency` 는 URL 쿼리라 CDN 은 쿼리 포함 키 |
 

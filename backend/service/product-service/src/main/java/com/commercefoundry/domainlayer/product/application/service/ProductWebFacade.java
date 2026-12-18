@@ -44,23 +44,26 @@ public class ProductWebFacade implements ProductWebUseCase {
      * 카테고리 조건은 하위 카테고리까지 펼친다 — 숨김 여부와 무관하다(숨김은 메뉴에서만 뺀다). 없는 아이디는 빈 집합이라 어댑터가 쿼리 없이 빈 목록을 준다.
      */
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SliceResponse<ProductListItemResponse> searchProducts(String keyword, Long categoryId, ProductSortType sortType, int page, int size) {
         return searchProducts(keyword, categoryId, sortType, page, size, null);
     }
 
     /**
      * 통화 판정이 카테고리 · 상품 조회보다 먼저다 — 고를 수 없는 통화는 400 {@code PRODUCT_009} 이고 아무것도 읽지 않는다(#20 C2).
-     * 미지정(null)은 기존 Processor 메서드 · 질의 그대로다. 격리 수준은 기본(read-only)을 유지한다 — 목록 4 질의 사이 경합은 상세와 달리 snapshot 으로 묶지 않는다.
+     * 통화는 고른 값(미지정이면 null) 그대로 {@link ProductListProcessor} 에 넘긴다 — null 이면 기존 질의를 타는 판단은 Processor 가 한다.
+     *
+     * <p>REPEATABLE_READ 는 상품 행 · SKU 집계 · 대표 이미지 · 정지 이미지 4 질의가 한 시점을 보게 하려는 것이다 — 사이에 커밋된 가격 · SKU 수정이 카드 한 장에
+     * 섞이지 않는다({@link #getProduct(long, String)} 와 같은 격리). 읽기 전용이라 질의 · 응답은 같다.
      */
     @Override
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public SliceResponse<ProductListItemResponse> searchProducts(String keyword, Long categoryId, ProductSortType sortType, int page, int size, String currency) {
         CurrencyCode requestedCurrency = storeCurrencyProcessor.select(currency).orElse(null);
         Locale locale = LocaleContextHolder.getLocale();
         Set<Long> categoryIds = categoryId == null ? null : categoryProcessor.subtreeIdsOf(categoryId);
         ProductSearchCriteria criteria = new ProductSearchCriteria(keyword, categoryIds, sortType, page, size);
-        Slice<ProductListItemInfo> items = requestedCurrency == null
-            ? productListProcessor.search(criteria, locale)
-            : productListProcessor.search(criteria, locale, requestedCurrency);
+        Slice<ProductListItemInfo> items = productListProcessor.search(criteria, locale, requestedCurrency);
         return productWebPresenter.toListResponse(items, locale);
     }
 
