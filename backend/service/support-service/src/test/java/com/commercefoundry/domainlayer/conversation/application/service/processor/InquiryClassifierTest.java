@@ -86,7 +86,16 @@ class InquiryClassifierTest {
         "My password is hunter22",
         "The OTP is 482913",
         "verification code: 482913",
-        "CVV 123"
+        "CVV 123",
+        // 주문 · 배송 · 환불 낱말이 앞에 있어도 숫자에 바로 붙은 주문번호 · 송장 낱말이 아니면 묶음 카드다
+        "주문할 때 쓴 카드 4111 1111 1111 1111 로 환불해 주세요",
+        "배송비 결제한 카드 4111-1111-1111-1111",
+        "Please refund to my card 4111 1111 1111 1111",
+        "I ordered with card 4111 1111 1111 1111",
+        "item paid by card 4012888888881881",
+        "카드 4111111111111111 로 결제했어요",
+        "Bank account 110-123-456789",
+        "IBAN 1234567890123456"
     })
     void detectsSensitiveDataInTheRawMessage(String content) {
         assertThat(InquiryClassifier.containsSensitiveData(content)).isTrue();
@@ -138,7 +147,25 @@ class InquiryClassifierTest {
         "비밀번호는 8~16자로 해야 하나요? | OTHER",
         "인증번호를 010-1234-5678로 받았어요 | OTHER",
         "How do I reset my password? | OTHER",
-        "My account was created in 2024 | OTHER"
+        "My account was created in 2024 | OTHER",
+        // 숫자에 바로 붙은 주문번호 · 송장 낱말 뒤의 묶음 숫자는 여전히 주문번호 · 송장번호다
+        "Order number 4111 1111 1111 1111 is missing | ORDER",
+        "주문번호: 4111 1111 1111 1111 | ORDER",
+        "송장 4111-1111-1111-1111 조회가 안 돼요 | DELIVERY",
+        // 영문 'account' 단독 · 미국 전화번호(3-3-4) · 070 · 050X · 080 번호는 계좌가 아니다
+        "I cannot log in to my account, call 415-555-1234 | OTHER",
+        "My account phone is 415-555-1234 | OTHER",
+        "계좌 입금 확인 부탁드려요 연락처 070-1234-5678 | OTHER",
+        "계좌 확인은 안심번호 0507-1234-5678 로 연락 주세요 | OTHER",
+        "계좌 문의 080-123-4567 | OTHER",
+        // 인증값 자리의 시각 · 단위 붙은 수
+        "인증번호가 10:30부터 안 와요 | OTHER",
+        "OTP 30sec 지나면? | OTHER",
+        "브로치 pin 3cm 짜리 있나요 | OTHER",
+        // 공백 구분 주민번호 모양은 '주민' 문맥이 있어야 하고, 묶음 뒤 '원' · '개' 는 금액 · 수량, 연도 나열은 카드가 아니다
+        "241218 1500000원 결제했는데 | ORDER",
+        "2023 2024 2025 2026 | OTHER",
+        "4111 1111 1111 1111원 | OTHER"
     })
     void keepsOrderTrackingPhoneDateAmountAndSizeNumbersWithTheAutomaticAnswer(String content, InquiryClassifier.Type type) {
         assertThat(InquiryClassifier.containsSensitiveData(content)).isFalse();
@@ -172,7 +199,16 @@ class InquiryClassifierTest {
         "I want a $20 coupon",
         "Give me store credit",
         "You owe me $30",
-        "I expect compensation"
+        "I expect compensation",
+        "쿠폰 요청합니다",
+        "적립금 지급하세요",
+        "마일리지 넣어주십시오",
+        "You must pay me for damages",
+        "Pay me damages now",
+        "Pay for my damages",
+        "I will claim damages",
+        // 'Can you ...' 는 공손한 요청으로 본다(사실 질문 'Do you ...?' 만 뺀다)
+        "Can you give me store credit?"
     })
     void monetaryPromisesRequireHumanReview(String content) {
         assertThat(InquiryClassifier.classify(content).urgency()).isEqualTo(InquiryClassifier.Urgency.ELEVATED);
@@ -187,7 +223,17 @@ class InquiryClassifierTest {
         "3만원 이상 무료배송인가요? | DELIVERY",
         "My name is Sue | OTHER",
         "Do you offer coupons? | OTHER",
-        "How much is shipping in dollars? | DELIVERY"
+        "How much is shipping in dollars? | DELIVERY",
+        // 요구 동사는 명령형 · 요구 선언만 — '주시나요' · '요청은' · 의문 어미 · 'Do you ...?' 는 질문이다
+        "회원가입 쿠폰 주시나요? | OTHER",
+        "적립금 주시는 이벤트 있나요? | OTHER",
+        "생일 쿠폰 요청은 어디서 하나요? | OTHER",
+        "쿠폰 지급해 주실 수 있나요? | OTHER",
+        "쿠폰 줘요? | OTHER",
+        "Do you send me coupons by email? | OTHER",
+        "Do I need a coupon code? | OTHER",
+        "소비자 상담센터 운영시간이 어떻게 되나요? | OTHER",
+        "Who pays for damages during shipping? | DELIVERY"
     })
     void plainMoneyQuestionsStayNormal(String content, InquiryClassifier.Type type) {
         var classification = InquiryClassifier.classify(content);

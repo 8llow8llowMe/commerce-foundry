@@ -27,19 +27,31 @@ final class InquiryClassifier {
         "승인|예외|보상|환불\\s*(?:해\\s*줘|해\\s*주|처리)|\\b(?:approv\\w*|exception|compensat\\w*|process my refund|refund me)\\b");
     // 금전 약속 요구(#471) — 배상 · 위자료 · 법적 조치 · 소비자원 신고 · 금액을 특정한 지급 요구 · 쿠폰/적립금 지급 요구.
     // '보상' · compensat* 는 APPROVAL 이 이미 잡는다(보상 판매 같은 단순 문의도 그대로 ELEVATED). 여기에는 APPROVAL 에 없는 표현만 둔다.
-    private static final String KO_AMOUNT = "(?:\\d[\\d,]*+(?:\\.\\d+)? ?(?:만|천)? ?원|[일이삼사오육칠팔구십백천]+ ?만 ?원|(?<![가-힣])만 ?원)";
+    private static final String KO_AMOUNT = "(?:\\d[\\d,]*+(?:\\.\\d+)? ?(?:만|천)? ?원|[일이삼사오육칠팔구십백천]++ ?만 ?원|(?<![가-힣])만 ?원)";
+    // 쿠폰 · 적립금 요구는 명령형 · 요구 선언만 본다. '주시나요' · '요청은 어디서' 같은 질문과 의문 어미('나요' · '까요' · '?')가 붙은 문장은 요구가 아니다
+    private static final String KO_IMPERATIVE = "(?:주세요|줘|주십시오|주시기 ?바랍|달라)";
+    private static final String KO_DEMAND = "(?:(?:(?:지급|발급|적립) ?해 ?|보내 ?|넣어 ?|챙겨 ?)?" + KO_IMPERATIVE
+        + "|(?:지급|발급|적립) ?(?:바랍|부탁|하(?:세요|십시오))|(?:지급 ?|발급 ?)?(?:요구|요청) ?(?:합니다|드립니다|드려요|해요|할게요|하겠습니다)|내놔)"
+        + "(?! ?(?:요 ?)?(?:나요|까요|\\?))";
+    // 'Do you send me coupons by email?' 같은 사실 질문은 요구가 아니다
+    private static final String EN_NOT_QUESTION = "(?<!\\b(?:do|does|did) (?:you|they|we|it) )";
     private static final String EN_AMOUNT = "(?:\\$ ?\\d[\\d,]*+(?:\\.\\d{1,2})?|\\d[\\d,]*+(?:\\.\\d{1,2})? ?(?:dollars?|usd|krw|won)\\b)";
     private static final Pattern MONETARY_CLAIM = Pattern.compile(
         "(?<!택)배상(?![자품])|위자료|소송|고소 ?(?:장|하겠|할 ?(?:거|게|겁|것|예정|생각))|법적 ?(?:조치|대응|절차)|변호사"
-            + "|(?:한국 ?)?소비자원|소비자 ?(?:보호원|상담 ?센터)|공정 ?(?:거래 ?)?위(?:원회)? ?(?:에 ?)?(?:신고|민원)"
+            + "|(?:한국 ?)?소비자원|소비자 ?보호원|공정 ?(?:거래 ?)?위(?:원회)? ?(?:에 ?)?(?:신고|민원)"
             + "|" + KO_AMOUNT + " ?(?:[을를] ?|정도 ?|만큼 ?)?(?:환급 ?해|돌려 ?(?:줘|주|받)|물어 ?(?:줘|주|내)|지급 ?해|변상|보전)"
-            + "|(?:쿠폰|적립금|포인트|마일리지) ?(?:[을를]|으로|로)? ?(?:좀 ?)?"
-            + "(?:주세요|줘|주시|주실|달라|지급 ?(?:해|하|바랍|부탁|요청)|발급 ?(?:해|바랍|부탁)|보내 ?(?:줘|주)|넣어 ?(?:줘|주)|챙겨 ?(?:줘|주)|요구|요청)"
+            + "|(?:쿠폰|적립금|포인트|마일리지) ?(?:[을를]|으로|로)? ?(?:좀 ?)?" + KO_DEMAND
             + "|\\b(?:lawsuit|lawyer|attorney|legal action|small claims|chargeback|better business bureau|bbb|consumer (?:protection|agency|council|affairs))\\b"
             + "|\\b(?:sue|suing) (?:you|your|the|this|them)\\b|\\btake (?:you|this|it|them) to court\\b"
-            + "|\\b(?:pay|claim|seek|sue)\\w* (?:for )?(?:punitive |compensatory )?damages\\b|\\b(?:punitive|compensatory) damages\\b"
-            + "|\\b(?:give|send|issue|owe|pay|reimburse|credit) (?:me|us) (?:back )?(?:a |an |some )?(?:" + EN_AMOUNT + "|coupons?\\b|vouchers?\\b|store credit|points\\b)"
-            + "|\\bi (?:want|demand|expect|deserve|need) (?:a |an |some )?(?:" + EN_AMOUNT + " ?)?(?:coupons?|vouchers?|store credit|points|reimbursement)\\b");
+            // 'Who pays for damages during shipping?' 같은 책임 질문은 빼고, 지급 요구 문맥(you must pay me · pay me · I demand)만 본다
+            + "|\\b(?:you (?:should|must|need to|have to|will|are going to) pay|pay (?:me|us)|i (?:want|demand|expect) you to pay"
+            + "|i (?:want|demand|expect))(?: me| us)? (?:for )?(?:my |our |the )?(?:punitive |compensatory )?damages\\b"
+            + "|\\bpay (?:for )?(?:my|our) damages\\b|\\b(?:claim|seek|sue)\\w* (?:for )?(?:punitive |compensatory )?damages\\b"
+            + "|\\b(?:punitive|compensatory) damages\\b"
+            + "|" + EN_NOT_QUESTION + "\\b(?:give|send|issue|owe|pay|reimburse|credit) (?:me|us) (?:back )?(?:a |an |some )?"
+            + "(?:" + EN_AMOUNT + "|coupons?\\b|vouchers?\\b|store credit|points\\b)"
+            + "|(?<!\\b(?:do|did|can|could|should|would|will) )\\bi (?:want|demand|expect|deserve|need) (?:a |an |some )?"
+            + "(?:" + EN_AMOUNT + " ?)?(?:coupons?|vouchers?|store credit|points|reimbursement)\\b");
     private static final Pattern ORDER_CHANGE = Pattern.compile(
         "(?:주문|결제)\\s*(?:[을를]\\s*)?(?:취소|변경)"
             + "|(?:배송지|주소|맞춤\\s*제작[^.!?\\n]{0,20}?)\\s*(?:[을를]\\s*)?(?:변경|수정)"

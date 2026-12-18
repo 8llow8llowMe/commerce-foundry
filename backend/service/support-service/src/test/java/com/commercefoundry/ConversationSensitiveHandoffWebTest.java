@@ -134,6 +134,29 @@ class ConversationSensitiveHandoffWebTest {
         assertSystemDecisionHandoff(conversationId, question, "4111 1111 1111 1111", guest.token());
     }
 
+    /** 같은 멱등 키로 다시 보내면 같은 메시지를 재생할 뿐 이관 · 이관 기록 · outbox 는 한 번이다 — 재생은 원문 민감 판정을 다시 쓰지 않는다. */
+    @Test
+    void replayingTheSameKeyHandsOffOnlyOnce() throws Exception {
+        String question = "결제한 카드는 5555 5555 5555 4444 입니다";
+        publishExactFaq(ConversationLocale.KO, stored(question));
+        long memberId = TestTokens.MEMBER_ID + 20;
+        long conversationId = conversations.createForMember(memberId, ConversationLocale.KO).id();
+        String customer = bearer(memberId, MemberRole.CUSTOMER);
+        String key = UUID.randomUUID().toString();
+
+        String first = send(post(CUSTOMER + "/messages", conversationId).header("Authorization", customer), question, key)
+            .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        String replay = send(post(CUSTOMER + "/messages", conversationId).header("Authorization", customer), question, key)
+            .andExpect(jsonPath("$.dataBody.faqAnswer").doesNotHaveJsonPath())
+            .andExpect(jsonPath("$.dataBody.faqNotice").doesNotHaveJsonPath())
+            .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+
+        assertThat(JSON.readTree(replay).path("dataBody").path("id").asString()).isNotBlank()
+            .isEqualTo(JSON.readTree(first).path("dataBody").path("id").asString());
+        verifyNoInteractions(faqDecision, ledger, assignments);
+        assertSystemDecisionHandoff(conversationId, question, "5555 5555 5555 4444");
+    }
+
     /** 주문번호 · 휴대폰 번호만 있는 문의는 이관하지 않는다 — 게시 FAQ 판정을 그대로 거친다. */
     @Test
     void orderAndPhoneNumbersAloneStayWithTheAutomaticAnswer() throws Exception {
@@ -186,7 +209,11 @@ class ConversationSensitiveHandoffWebTest {
     }
 
     private ResultActions send(MockHttpServletRequestBuilder request, String question) throws Exception {
-        return mvc.perform(request.header("Idempotency-Key", UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON)
+        return send(request, question, UUID.randomUUID().toString());
+    }
+
+    private ResultActions send(MockHttpServletRequestBuilder request, String question, String key) throws Exception {
+        return mvc.perform(request.header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON)
                 .content(JSON.writeValueAsString(Map.of("content", question, "includeFaqAnswer", true))))
             .andExpect(status().isOk());
     }
