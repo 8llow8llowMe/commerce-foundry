@@ -1529,6 +1529,13 @@ B2 가 쓴 행을 B1 이 읽을 수 있어 B2 → B1 롤백 때 매퍼가 깨지
 v1 교환에서 반품과 재주문을 연결할 근거는 이 조회에 없으므로 각각의 기록을 독립적으로 다룬다.
 operations-service 는 internal `GET /internal/v1/claims/unresolved-return-review-candidates`(`api-design-guide.md` §1-5f)로 읽는다. 입력 오류 400 `ORDER_072`, 조회 불가 503 `ORDER_073`.
 
+**반복 취소 회원 원천 (#224)** — `RepeatedCancellationMemberUseCase`는 접수 시각(`claim.created_at`)의 `[fromInclusive, cutoffExclusive)`에 속한 `CANCELLATION` 클레임을
+주문의 회원(`orders.member_id`)으로 묶어, 서로 다른 주문 수가 하한(2~100) 이상인 회원을 회원 아이디 오름차순 keyset 으로 최대 50명 읽는다. 범위 규칙은 위 반품 원천과 같다.
+결제 전 취소는 클레임 없이 주문 상태만 바꾸므로 세지 않는다 — 이 수는 결제 후 취소 접수만의 수다. 상태는 거르지 않아 거절(`REJECTED`)된 취소 요청도 접수로 센다.
+부분 취소로 한 주문에 클레임이 여럿이어도 주문 하나다(`count(distinct order_id)`). 반환은 회원 아이디 · 취소 주문 수 · 마지막 접수 시각뿐이고 판정 · 알림은 호출자가 한다.
+`claim.created_at` 인덱스가 없어 조회 비용은 전체 취소 클레임 수에 비례한다 — 운영 규모 실행 계획 확인은 호출 연결 전 범위다.
+operations-service 는 internal `GET /internal/v1/claims/repeated-cancellation-members`(`api-design-guide.md` §1-5g)로 읽는다. 입력 오류 400 `ORDER_082`, 조회 불가 503 `ORDER_083`.
+
 ### 반품 환불 · 복원 엔진 (#17 B2a)
 
 승인된 반품(`APPROVED`)의 환불 → 기록 · 주문 정리 → 재고 복원을 **결제 후 취소와 같은 파이프라인**(`OrderCancellationPipelineProcessor` · `OrderCancellationProcessor` ·
