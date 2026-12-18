@@ -225,7 +225,7 @@ operations:
       monthly-at: "08:00"
   # 운영 비서 어드민 질문 접수 POST /api/v1/admin/assistant/questions (#224, operations-assistant.md). 기본 OFF, 비밀 아님.
   # 꺼져 있으면 권한 확인 뒤 503(OPERATIONS_ASSISTANT_502)이고 작업을 만들지 않는다. 저장된 질문 조회는 이 플래그와 무관하다.
-  # 공개 접수 전에 같은 Kafka 그룹에서 실행 신호를 받는 모든 워커가 질문 처리기(ASSISTANT_SALES_QUESTION)를 등록했는지 확인한 뒤 켠다
+  # 질문 처리기(ASSISTANT_SALES_QUESTION)는 항상 등록된다. 같은 Kafka 그룹에서 실행 신호를 받는 모든 워커가 그 버전 이상으로 배포된 뒤 켠다
   assistant:
     question-submission-enabled: ${OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED:false}
     # 업무 할 일 탐지 (#224 P1-3, operations-assistant.md "업무 할 일 탐지 실행"). 기본 OFF, 비밀 아님. 스캔 게이트와 종류 게이트가 모두 켜져야 돈다.

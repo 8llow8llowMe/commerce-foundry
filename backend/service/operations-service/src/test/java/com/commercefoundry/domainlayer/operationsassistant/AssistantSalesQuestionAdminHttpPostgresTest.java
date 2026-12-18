@@ -12,13 +12,13 @@ import com.commercefoundry.domainlayer.job.application.exception.JobException;
 import com.commercefoundry.domainlayer.job.application.command.JobAdminSearchCommand;
 import com.commercefoundry.domainlayer.job.application.port.in.JobAdminUseCase;
 import com.commercefoundry.domainlayer.job.application.port.in.JobResultDownloadUseCase;
-import com.commercefoundry.domainlayer.job.application.port.in.JobWorkerUseCase;
 import com.commercefoundry.domainlayer.job.application.port.out.JobRepositoryPort;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobHandlerProcessor;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.RetryPolicy;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesQuestionJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
@@ -56,9 +56,8 @@ import tools.jackson.databind.ObjectMapper;
     "spring.jpa.hibernate.ddl-auto=validate",
     "spring.datasource.hikari.connection-init-sql=SET lock_timeout = '500ms'",
     "operations.jobs.lease-sweep.initial-delay=1h",
-    "operations.jobs.worker.enabled=false",
-    // 접수 플래그를 켜도 이 구성에는 질문 처리기가 없다 — 공개 POST 는 처리기 미등록으로 503 이어야 한다
-    "operations.assistant.question-submission-enabled=true"
+    // 접수 플래그(operations.assistant.question-submission-enabled)는 기본 OFF 그대로다 — 처리기는 등록돼 있어도 공개 POST 는 503 이어야 한다
+    "operations.jobs.worker.enabled=false"
 })
 @ActiveProfiles("test")
 @Testcontainers
@@ -86,7 +85,6 @@ class AssistantSalesQuestionAdminHttpPostgresTest {
     @LocalServerPort private int port;
     @Autowired private JobRepositoryPort jobs;
     @Autowired private JobHandlerProcessor handlers;
-    @Autowired private JobWorkerUseCase worker;
     @Autowired private JobAdminUseCase jobAdmin;
     @Autowired private JobResultDownloadUseCase download;
     @Autowired private AssistantSalesQuestionFacade assistant;
@@ -102,25 +100,41 @@ class AssistantSalesQuestionAdminHttpPostgresTest {
         jdbc.update("delete from operations.job where id in (?, ?)", QUESTION, SOURCE);
     }
 
+    /**
+     * 배포 구성은 처리기를 등록하지만 접수 플래그가 꺼져 있다. 공개 POST 는 같은 키 · 새 키 모두 작업 행 · outbox 없이 503 이고,
+     * 이미 있는 질문 행은 등록된 처리기 덕에 공용 작업 목록 · 상세에서 요청자에게만 보인다. 처리기가 없는 인스턴스의 거절(UNKNOWN_JOB_TYPE)은
+     * {@code AssistantSalesQuestionFacadeTest} · {@code JobWorkerFacadeTest} · {@code AssistantSalesQuestionAdminControllerTest} 가 본다.
+     */
     @Test
-    void unregisteredQuestionRejectsSubmitAndDispatchWithoutJobOrOutboxWrites() throws Exception {
+    void closedSubmissionRejectsPostWithoutJobOrOutboxWritesWhileTheRegisteredHandlerShowsOnlyTheRequestersQuestion() throws Exception {
         var requester = new MemberPrincipal(MEMBER, MemberRole.MANAGER, "synthetic-requester", NOW);
         var prepared = assistant.prepare(requester, new Question(DAILY, FINAL_DAY, KRW, SOURCE, new UUID(0L, 1L)));
-        var newRequest = assistant.prepare(requester, new Question(DAILY, FINAL_DAY, KRW, SOURCE, new UUID(0L, 2L)));
         var request = assistant.toJobRequest(requester, prepared);
         var existing = Job.register(QUESTION, request.type(), request.payloadJson(), request.dedupKey(), request.requestedByMemberId(), 0, NOW, 2);
         insert(existing);
 
-        assertThat(handlers.find(JOB_TYPE)).isEmpty();
+        assertThat(handlers.find(JOB_TYPE)).hasValueSatisfying(registered -> {
+            assertThat(registered.handler()).isInstanceOf(AssistantSalesQuestionJobProcessor.class);
+            assertThat(registered.permission()).isEqualTo(AdminPermission.REPORT_READ);
+        });
         long jobCount = jdbc.queryForObject("select count(*) from operations.job", Long.class);
         long outboxCount = jdbc.queryForObject("select count(*) from operations.outbox", Long.class);
         var permissions = Set.of(AdminPermission.REPORT_READ);
         var page = jobAdmin.getJobs(new JobAdminSearchCommand(null, JOB_TYPE, 0, 1), MEMBER, permissions);
-        assertThat(page.contents()).isEmpty();
-        assertThat(page.totalElements()).isZero();
-        assertThatThrownBy(() -> jobAdmin.getJob(QUESTION, MEMBER, permissions)).isInstanceOfSatisfying(JobException.class,
+        assertThat(page.totalElements()).isOne();
+        assertThat(page.contents()).singleElement().satisfies(item -> {
+            assertThat(item.jobId()).isEqualTo(Long.toString(QUESTION));
+            assertThat(item.typeName()).isEqualTo("매출 질문 확인");
+        });
+        assertThat(jobAdmin.getJob(QUESTION, MEMBER, permissions).typeName()).isEqualTo("매출 질문 확인");
+        var foreign = jobAdmin.getJobs(new JobAdminSearchCommand(null, JOB_TYPE, 0, 1), OTHER, permissions);
+        assertThat(foreign.contents()).isEmpty();
+        assertThat(foreign.totalElements()).isZero();
+        assertThatThrownBy(() -> jobAdmin.getJob(QUESTION, OTHER, permissions)).isInstanceOfSatisfying(JobException.class,
             exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
-        assertThatThrownBy(() -> download.download(QUESTION, MEMBER, permissions)).isInstanceOfSatisfying(JobException.class,
+        assertThatThrownBy(() -> jobAdmin.getJob(QUESTION, MEMBER, Set.of(AdminPermission.INVENTORY_READ))).isInstanceOfSatisfying(JobException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
+        assertThatThrownBy(() -> download.download(QUESTION, OTHER, permissions)).isInstanceOfSatisfying(JobException.class,
             exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.NOT_FOUND_JOB));
         assertThat(read(QUESTION, MemberRole.MANAGER, MEMBER).at("/dataBody/status/code").asString()).isEqualTo("QUEUED");
 
@@ -137,16 +151,9 @@ class AssistantSalesQuestionAdminHttpPostgresTest {
             try (var client = HttpClient.newHttpClient()) {
                 var response = client.send(post, HttpResponse.BodyHandlers.ofString());
                 assertError(response, 503, "OPERATIONS_ASSISTANT_502");
-                assertThat(response.body()).doesNotContain(JOB_TYPE, "JOB_002");
+                assertThat(response.body()).doesNotContain(JOB_TYPE, "JOB_002", Long.toString(QUESTION));
             }
         }
-
-        assertThatThrownBy(() -> assistant.submitPrepared(requester, newRequest)).isInstanceOfSatisfying(JobException.class,
-            exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
-        assertThatThrownBy(() -> assistant.submitPrepared(requester, prepared)).isInstanceOfSatisfying(JobException.class,
-            exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
-        assertThatThrownBy(() -> worker.dispatch(QUESTION, 0, JOB_TYPE)).isInstanceOfSatisfying(JobException.class,
-            exception -> assertThat(exception.getErrorCode()).isEqualTo(JobErrorCode.UNKNOWN_JOB_TYPE));
 
         assertThat(jdbc.queryForObject("select count(*) from operations.job", Long.class)).isEqualTo(jobCount);
         assertThat(jdbc.queryForObject("select count(*) from operations.outbox", Long.class)).isEqualTo(outboxCount);
