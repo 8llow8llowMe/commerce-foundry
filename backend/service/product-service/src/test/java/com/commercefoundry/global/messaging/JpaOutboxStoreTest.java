@@ -12,8 +12,12 @@ import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -21,12 +25,11 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -35,7 +38,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * 스키마는 DDL 스냅숏 + {@code ddl-auto=validate} 다. Docker 없는 로컬은 건너뛰고 CI 에서는 Docker 가 없으면 실패한다.
  */
 @DataJpaTest
-@Testcontainers
+@ResourceLock(ProductMessagingTestPostgres.RESOURCE_LOCK)
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -47,15 +50,20 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({QuerydslConfigurer.class, ProductServiceFeaturesConfig.class, JpaOutboxStore.class, JpaOutboxStoreTest.OutboxStoreTestConfig.class})
 class JpaOutboxStoreTest extends OutboxStoreContract {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/product-schema.sql");
+    static final PostgreSQLContainer POSTGRES = ProductMessagingTestPostgres.container();
 
     @Autowired
     private JpaOutboxStore outboxStore;
 
     @Autowired
     private OutboxRepository outboxRepository;
+
+    @BeforeAll
+    @AfterAll
+    static void verifyNoCommittedFixtures(@Autowired JdbcTemplate jdbc) {
+        ProductMessagingTestPostgres.assertNoCommittedFixtures(jdbc);
+    }
 
     @Override
     protected OutboxStore outboxStore() {
@@ -104,9 +112,16 @@ class JpaOutboxStoreTest extends OutboxStoreContract {
     @Test
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     @DisplayName("append 는 업무 트랜잭션 안에서만 — 트랜잭션 밖에서 부르면 실패하고 행이 남지 않는다")
-    void appendRequiresTransaction() {
-        assertThatThrownBy(() -> outboxStore.append(row("1", NOW))).isInstanceOf(IllegalTransactionStateException.class);
-        assertThat(outboxRepository.count()).isZero();
+    void appendRequiresTransaction(@Autowired JdbcTemplate jdbc) {
+        var fixture = row(UUID.randomUUID().toString(), NOW);
+        try {
+            assertThatThrownBy(() -> outboxStore.append(fixture)).isInstanceOf(IllegalTransactionStateException.class);
+            assertThat(outboxRepository.count()).isZero();
+        } finally {
+            // 트랜잭션 경계가 깨져 행이 커밋됐더라도 이번 시험이 만든 행만 정리한다.
+            jdbc.update("delete from product.outbox where aggregate_type = ? and aggregate_id = ? and event_type = ?",
+                fixture.aggregateType(), fixture.aggregateId(), fixture.eventType());
+        }
     }
 
     @TestConfiguration
