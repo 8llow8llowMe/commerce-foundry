@@ -21,9 +21,12 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -31,9 +34,8 @@ import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -44,8 +46,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Docker 없는 로컬은 건너뛰고, CI 에서는 Docker 가 없으면 실패한다 ({@link EnabledWithDockerOrOnCi}).
  */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
+@ResourceLock(CartTestPostgres.RESOURCE_LOCK)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
@@ -56,9 +58,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Import({QuerydslConfigurer.class, OrderServiceFeaturesConfig.class, CartItemRepositoryAdapter.class, CartItemMapperImpl.class})
 class CartItemPersistenceAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/order-schema.sql");
+    static final PostgreSQLContainer POSTGRES = CartTestPostgres.instance();
 
     private static final long MEMBER = 1L;
     private static final long OTHER_MEMBER = 2L;
@@ -70,6 +71,16 @@ class CartItemPersistenceAdapterTest {
     private CartItemRepositoryPort cartItemRepositoryPort;
 
     private final AtomicLong ids = new AtomicLong(5000);
+
+    @BeforeAll
+    static void assertCleanDatabase(@Autowired JdbcTemplate jdbc) {
+        CartTestPostgres.assertEmpty(jdbc);
+    }
+
+    @AfterAll
+    static void assertFixturesRolledBack(@Autowired JdbcTemplate jdbc) {
+        CartTestPostgres.assertEmpty(jdbc);
+    }
 
     // 회원 1: 101(SKU 9001, 입력 2칸) · 102(SKU 9002, 입력 없음) · 103(SKU 9001, 다른 입력)   회원 2: 201(SKU 9001)
     @BeforeEach

@@ -50,8 +50,11 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -66,14 +69,12 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /** 실제 장바구니 쓰기와 order outbox 저장소까지만 구동한다. 시험 데이터는 합성 fixture로 준비한다. */
 @DataJpaTest
-@Testcontainers
 @EnabledWithDockerOrOnCi
+@ResourceLock(CartTestPostgres.RESOURCE_LOCK)
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
@@ -98,9 +99,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 })
 class CartAbandonmentPostgresTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/order-schema.sql");
+    static final PostgreSQLContainer POSTGRES = CartTestPostgres.instance();
 
     private static final long MEMBER = 101L;
     private static final Instant NOW = Instant.parse("2026-11-15T09:00:00Z");
@@ -140,11 +140,20 @@ class CartAbandonmentPostgresTest {
     @Autowired
     private EntityManager entityManager;
 
+    @BeforeAll
+    static void assertCleanDatabase(@Autowired JdbcTemplate jdbc) {
+        CartTestPostgres.assertEmpty(jdbc);
+    }
+
+    @AfterAll
+    static void clearCommittedFixtures(@Autowired JdbcTemplate jdbc) {
+        CartTestPostgres.clearCommittedFixtures(jdbc);
+        CartTestPostgres.assertEmpty(jdbc);
+    }
+
     @BeforeEach
     void clearFixtures() {
-        jdbc.update("delete from orders.cart_abandonment_state");
-        jdbc.update("delete from orders.cart_item");
-        jdbc.update("delete from orders.outbox");
+        CartTestPostgres.clearCommittedFixtures(jdbc);
     }
 
     @Test
