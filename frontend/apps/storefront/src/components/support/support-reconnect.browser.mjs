@@ -105,7 +105,7 @@ function readResponse(page, member, cursor) {
 async function verifyReconnect(
   locale,
   { support: labels, customerCare, header, auth },
-  { readRetry = false, onlineRecovery = false } = {},
+  { readRetry = false, onlineRecovery } = {},
 ) {
   const a = {
     id: '401',
@@ -566,11 +566,13 @@ async function verifyReconnect(
 
       closeBeforeSnapshot = false;
       const initialHistory = a.history.slice();
-      addMessage(a, 'Agent reply recovered on network return');
+      const reply = addMessage(a, 'Agent reply recovered on network return');
       statuses.set(a.id, 'HUMAN_ACTIVE');
       const detailOffset = detailReads.length;
       const readOffset = reads.length;
-      const recoveryRead = holdRead(a, 1);
+      const firstReadFails = onlineRecovery === 'read-failure';
+      let recoveryRead = holdRead(a, 1, firstReadFails ? 503 : 200);
+      const firstResponse = readResponse(page, a, 1);
       await page.evaluate(() => window.dispatchEvent(new Event('online')));
       await page.clock.runFor(1);
       await recoveryRead.started;
@@ -580,11 +582,37 @@ async function verifyReconnect(
       assert.equal(await agentNotice.count(), 0);
       assert.equal(ticketRequests, 5);
 
+      if (firstReadFails) {
+        recoveryRead.release();
+        const failure = await firstResponse;
+        assert.equal(failure.status(), 503);
+        await failure.finished();
+
+        // 자동 재조회 응답을 보류해 실패 직후와 복구 전 사이에 이력과 구독이 바뀌었는지 확인한다.
+        recoveryRead = holdRead(a, 1);
+        await page.clock.resume();
+        await recoveryRead.started;
+        await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 3000));
+        await assertAccessibleStatus(labels.realtimeUnavailable);
+        await assertAccessibleStatus(labels.waiting);
+        await assertHistory(initialHistory);
+        assert.equal(await agentNotice.count(), 0);
+        assert.equal(await aiNotice.count(), 0);
+        assert.equal(ticketRequests, 5);
+        assert.equal(subscriptions.length, 5);
+        assert.deepEqual(reads.slice(readOffset), [
+          [a.id, 1],
+          [a.id, 1],
+        ]);
+      }
+
       const snapshotRead = holdRead(a, 2);
       const subscription = waitFor('subscribe');
       const snapshot = waitFor('browser-socket-snapshot');
+      const confirmedResponse = firstReadFails ? readResponse(page, a, 1) : firstResponse;
       recoveryRead.release();
-      await subscription;
+      assert.equal((await confirmedResponse).status(), 200);
+      const [reconnected] = await subscription;
       await snapshot;
       assert.equal(ticketRequests, 6);
       assert.deepEqual(
@@ -603,11 +631,33 @@ async function verifyReconnect(
       await assertAccessibleStatus(labels.newAgentReply);
       assert.equal(await agentNotice.count(), 1);
       await assertHistory(a.history);
-      assert.deepEqual(detailReads.slice(detailOffset), [a.id, a.id]);
-      assert.deepEqual(reads.slice(readOffset), [
-        [a.id, 1],
-        [a.id, 2],
-      ]);
+      if (firstReadFails) {
+        const announcedReply = await agentNotice.elementHandle();
+        const replayed = waitFor('browser-socket-message.created');
+        const replayResponse = readResponse(page, a, 2);
+        notify(reconnected, reply);
+        await replayed;
+        await page.clock.runFor(100);
+        const confirmedReplay = await replayResponse;
+        assert.equal(confirmedReplay.status(), 200);
+        await confirmedReplay.finished();
+        await assertHistory(a.history);
+        assert.equal(await agentNotice.count(), 1);
+        assert.ok(
+          await agentNotice.evaluate((node, original) => node === original, announcedReply),
+        );
+        await announcedReply.dispose();
+        assert.equal(ticketRequests, 6);
+      }
+      const recoveryCursors = firstReadFails ? [1, 1, 2, 2] : [1, 2];
+      assert.deepEqual(
+        detailReads.slice(detailOffset),
+        recoveryCursors.map(() => a.id),
+      );
+      assert.deepEqual(
+        reads.slice(readOffset),
+        recoveryCursors.map((cursor) => [a.id, cursor]),
+      );
       return;
     }
 
@@ -975,6 +1025,11 @@ for (const [locale, dictionary] of Object.entries({ ko, en })) {
   test(
     locale + ' 재접속 한도 소진 뒤 온라인 복귀에서 상담 이력과 연결 안내를 복구한다',
     { timeout: 60_000 },
-    () => verifyReconnect(locale, dictionary, { onlineRecovery: true }),
+    () => verifyReconnect(locale, dictionary, { onlineRecovery: 'success' }),
+  );
+  test(
+    locale + ' 온라인 복귀 첫 조회가 503이면 기존 커서를 보존하고 재조회 후 다시 구독한다',
+    { timeout: 60_000 },
+    () => verifyReconnect(locale, dictionary, { onlineRecovery: 'read-failure' }),
   );
 }
