@@ -36,6 +36,7 @@ const cases = {
     input: '메시지',
     draft: '상품 사이즈를 문의하고 싶어요.',
     send: '보내기',
+    error: '요청을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.',
     receipt: '메시지가 접수되었습니다.',
     refresh: '대화 새로고침',
     history: '상담 대화',
@@ -53,6 +54,7 @@ const cases = {
     input: 'Message',
     draft: 'I have a question about product sizing.',
     send: 'Send',
+    error: 'The request could not be completed. Try again shortly.',
     receipt: 'Your message was received.',
     refresh: 'Refresh conversation',
     history: 'Support conversation',
@@ -108,10 +110,28 @@ const gateway = createServer(async (req, res) => {
       case 'GET ' + detail:
         return respond(res, conversation);
       case 'POST ' + messages: {
-        const { content } = await readBody(req);
-        scenario.writes.push({ content, key: req.headers['idempotency-key'] });
-        const customer = { seq: 1, authorType: 'CUSTOMER', content };
-        scenario.history = [customer, { seq: 2, authorType: 'AGENT', content: scenario.reply }];
+        const body = await readBody(req);
+        const key = req.headers['idempotency-key'];
+        scenario.writes.push({ body, key });
+        assert.match(key ?? '', /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+        const accepted = scenario.accepted.get(key);
+        if (accepted) {
+          assert.deepEqual(body, accepted.body);
+          return respond(res, accepted.customer);
+        }
+
+        const seq = scenario.history.length + 1;
+        const customer = { seq, authorType: 'CUSTOMER', content: body.content };
+        scenario.accepted.set(key, { body, customer });
+        scenario.history.push(customer, {
+          seq: seq + 1,
+          authorType: 'AGENT',
+          content: scenario.reply,
+        });
+        // 첫 응답을 잃어도 Gateway에서 이미 접수한 이력과 멱등 키는 남는다.
+        if (scenario.loseFirstResponse && scenario.writes.length === 1) {
+          return respond(res, null, 503);
+        }
         return respond(res, customer);
       }
       case 'GET ' + messages: {
@@ -186,9 +206,20 @@ after(async () => {
   if (gateway.listening) await new Promise((done) => gateway.close(done));
 });
 
-for (const [locale, labels] of Object.entries(cases)) {
-  test(locale + ' 회원 위젯 문의 접수·복원', { timeout: 60_000 }, async () => {
-    scenario = { reply: labels.reply, opens: [], writes: [], history: [], cursors: [] };
+function testRoundtrip(locale, labels, loseFirstResponse) {
+  const title = loseFirstResponse
+    ? '회원 문의 접수 후 503을 같은 본문과 키로 재시도해 한 건만 복원한다'
+    : '회원 위젯 문의 접수·복원';
+  test(locale + ' ' + title, { timeout: 60_000 }, async () => {
+    scenario = {
+      reply: labels.reply,
+      loseFirstResponse,
+      accepted: new Map(),
+      opens: [],
+      writes: [],
+      history: [],
+      cursors: [],
+    };
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 },
       serviceWorkers: 'block',
@@ -210,6 +241,7 @@ for (const [locale, labels] of Object.entries(cases)) {
       ]);
       const page = await context.newPage();
       page.setDefaultTimeout(15_000);
+      if (loseFirstResponse) await page.clock.install();
       const browserWrites = [];
       page.on('request', (req) => {
         if (req.method() === 'POST' && new URL(req.url()).pathname === messages) {
@@ -218,8 +250,18 @@ for (const [locale, labels] of Object.entries(cases)) {
       });
       const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
       const input = dialog.getByRole('textbox', { name: labels.input, exact: true });
+      const send = dialog.getByRole('button', { name: labels.send, exact: true });
+      const alert = dialog.getByRole('alert');
+      const receipt = dialog.getByText(labels.receipt, { exact: true });
       const refresh = dialog.getByRole('button', { name: labels.refresh, exact: true });
       const list = dialog.getByRole('list', { name: labels.history, exact: true });
+      const sendMessage = async () => {
+        const response = page.waitForResponse(
+          (res) => res.request().method() === 'POST' && res.url() === storefrontOrigin + messages,
+        );
+        await send.click();
+        return response;
+      };
       const openWidget = async () => {
         assert.equal(await page.locator('html').getAttribute('lang'), locale);
         await page.getByText(labels.guide, { exact: true }).waitFor();
@@ -258,8 +300,30 @@ for (const [locale, labels] of Object.entries(cases)) {
       assert.deepEqual(browserWrites, []);
       assert.deepEqual(scenario.writes, []);
 
-      await dialog.getByRole('button', { name: labels.send, exact: true }).click();
-      await dialog.getByText(labels.receipt, { exact: true }).waitFor();
+      let storedAfterFailure;
+      if (loseFirstResponse) {
+        const failure = await sendMessage();
+        assert.equal(failure.status(), 503);
+        await alert.getByText(labels.error, { exact: true }).waitFor();
+        await send.and(dialog.locator('button:enabled')).waitFor();
+        await page.clock.runFor(30_000);
+        assert.deepEqual(browserWrites, [storefrontOrigin + messages]);
+        assert.equal(scenario.writes.length, 1);
+        assert.equal(scenario.accepted.size, 1);
+        const [customer] = scenario.history.filter(({ authorType }) => authorType === 'CUSTOMER');
+        assert.deepEqual(customer, { seq: 1, authorType: 'CUSTOMER', content: labels.draft });
+        storedAfterFailure = customer;
+        assert.equal(await input.inputValue(), labels.draft);
+        assert.equal(await receipt.count(), 0);
+        assert.equal(await list.getByRole('listitem').count(), 0);
+      }
+
+      const success = await sendMessage();
+      assert.equal(success.status(), 200);
+      const { dataBody } = await success.json();
+      if (loseFirstResponse) assert.deepEqual(dataBody, storedAfterFailure);
+      await receipt.waitFor();
+      await alert.waitFor({ state: 'hidden' });
       await assertHistory(labels.reply);
       assert.equal(await input.inputValue(), '');
       scenario.history.push({ seq: 3, authorType: 'AGENT', content: labels.followup });
@@ -270,14 +334,26 @@ for (const [locale, labels] of Object.entries(cases)) {
       await openWidget();
       await assertHistory(labels.reply, labels.followup);
       assert.equal(await input.inputValue(), '');
-      assert.deepEqual(browserWrites, [storefrontOrigin + messages]);
-      assert.equal(scenario.writes.length, 1);
-      assert.equal(scenario.writes[0].content, labels.draft);
-      assert.match(scenario.writes[0].key, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+      const expectedWrites = loseFirstResponse ? 2 : 1;
+      assert.deepEqual(browserWrites, Array(expectedWrites).fill(storefrontOrigin + messages));
+      assert.equal(scenario.writes.length, expectedWrites);
+      const [first, second] = scenario.writes;
+      assert.deepEqual(first.body, { content: labels.draft });
+      if (loseFirstResponse) assert.deepEqual(second, first);
+      assert.equal(scenario.accepted.size, 1);
+      assert.deepEqual(
+        scenario.history.filter(({ authorType }) => authorType === 'CUSTOMER'),
+        [dataBody],
+      );
       assert.deepEqual(scenario.opens, [locale.toUpperCase(), locale.toUpperCase()]);
       assert.deepEqual(scenario.cursors, [0, 0, 0, 2, 0]);
     } finally {
       await context.close();
     }
   });
+}
+
+for (const [locale, labels] of Object.entries(cases)) {
+  testRoundtrip(locale, labels, false);
+  testRoundtrip(locale, labels, true);
 }
