@@ -25,8 +25,117 @@ const displayApi = '/api/v1/displays/main';
 const looksApi = '/api/v1/looks';
 const productApi = productsApi + '/100';
 const productLooksApi = productApi + '/looks';
+const cartApi = '/api/v1/carts/me';
+const addressesApi = '/api/v1/members/me/shipping-addresses';
+const quotesApi = '/api/v1/orders/quotes';
+const orderOrPaymentApi = /^\/api\/v1\/(?:orders|payments)(?:\/|$)/;
 const detailPage = '/en/products/100';
 const saleStatus = { code: 'ON_SALE', name: 'Available', description: '' };
+const memberToken = 'synthetic-checkout-member';
+
+function krw(amount) {
+  return { amount, currency: 'KRW' };
+}
+
+const cartLine = {
+  itemId: '301',
+  skuId: '1001',
+  productId: '100',
+  productName: 'Synthetic KRW item 100',
+  optionName: '',
+  quantity: 2,
+  unitPrice: krw(39_000),
+  lineAmount: krw(78_000),
+  status: saleStatus,
+  maxQuantityPerOrder: null,
+  customOrder: false,
+  customOptions: [],
+  quantityExceeded: false,
+};
+const savedAddress = {
+  addressId: '401',
+  label: 'Synthetic address',
+  recipientName: 'Synthetic recipient',
+  recipientPhone: '01000000000',
+  countryCode: 'KR',
+  postalCode: '01234',
+  addressLine1: 'Synthetic address line',
+  addressLine2: null,
+  city: null,
+  stateProvince: null,
+  isDefault: true,
+};
+const quoteRequest = {
+  items: [{ skuId: cartLine.skuId, quantity: cartLine.quantity }],
+  destination: { countryCode: savedAddress.countryCode, postalCode: savedAddress.postalCode },
+};
+// 견적은 장바구니에 표시된 가격과 달라야 주문서가 서버 견적을 쓰는지 확인할 수 있다.
+const quote = {
+  currency: 'KRW',
+  items: [
+    {
+      orderItemId: null,
+      skuId: cartLine.skuId,
+      productId: cartLine.productId,
+      productName: cartLine.productName,
+      optionName: '',
+      unitPrice: krw(40_123),
+      quantity: cartLine.quantity,
+      canceledQuantity: null,
+      lineAmount: krw(80_246),
+      customOrder: false,
+      customOptions: [],
+    },
+  ],
+  amounts: { itemsAmount: krw(80_246), shippingFee: krw(3_210), totalAmount: krw(83_456) },
+  shipping: {
+    scope: 'DOMESTIC',
+    baseFee: krw(3_210),
+    freeShippingApplied: false,
+    remoteAreaSurcharge: krw(0),
+    remoteAreaName: null,
+    freeShippingThreshold: null,
+    weightFee: null,
+    shippingZoneName: null,
+  },
+};
+
+const checkoutCases = {
+  ko: {
+    prefix: '',
+    displayCurrency: '표시 통화',
+    apply: '적용',
+    cart: '장바구니',
+    cartAmount: '78,000원',
+    checkoutLink: '주문하기',
+    checkoutHeading: '주문서',
+    items: '주문 상품',
+    lineAmount: '80,246원',
+    quoteSummary: '결제 금액',
+    amounts: [
+      ['상품 합계', '80,246원'],
+      ['배송비', '3,210원'],
+      ['총 결제 금액', '83,456원'],
+    ],
+  },
+  en: {
+    prefix: '/en',
+    displayCurrency: 'Display currency',
+    apply: 'Apply',
+    cart: 'Bag',
+    cartAmount: '₩78,000',
+    checkoutLink: 'Checkout',
+    checkoutHeading: 'Checkout',
+    items: 'Items',
+    lineAmount: '₩80,246',
+    quoteSummary: 'Order total',
+    amounts: [
+      ['Subtotal', '₩80,246'],
+      ['Shipping', '₩3,210'],
+      ['Total', '₩83,456'],
+    ],
+  },
+};
 
 function card(currency, id = '100') {
   return {
@@ -181,16 +290,39 @@ function startStorefront(standalone, gatewayOrigin) {
 test(
   '선택 통화가 카탈로그 조회에 유지되고 명시 통화에서는 구매 진입이 잠긴다',
   {
-    timeout: 90_000,
+    timeout: 120_000,
   },
   async (t) => {
     const reads = [];
+    const quotes = [];
     const problems = [];
-    const gateway = createServer((request, response) => {
+    const blockedRequests = [];
+    const gateway = createServer(async (request, response) => {
       try {
-        assert.equal(request.method, 'GET');
         const url = new URL(request.url, origin);
         const path = url.pathname;
+        if (path === quotesApi) {
+          assert.equal(request.method, 'POST');
+          assert.equal(request.headers.authorization, 'Bearer ' + memberToken);
+          request.setEncoding('utf8');
+          let body = '';
+          for await (const chunk of request) body += chunk;
+          quotes.push({ query: url.search, body: JSON.parse(body) });
+          return reply(response, quote);
+        }
+        assert.doesNotMatch(path, orderOrPaymentApi);
+        assert.equal(request.method, 'GET');
+        if (path === cartApi || path === addressesApi) {
+          assert.equal(request.headers.authorization, 'Bearer ' + memberToken);
+          assert.equal(url.search, '');
+          return path === cartApi
+            ? reply(response, {
+                items: [cartLine],
+                totalAmount: cartLine.lineAmount,
+                purchasableCount: 1,
+              })
+            : reply(response, { addresses: [savedAddress], maxCount: 10 });
+        }
         const requested = url.searchParams.get('currency');
         assert.ok(requested === null || requested === 'USD' || requested === 'KRW');
         const currency = requested ?? 'KRW';
@@ -240,6 +372,7 @@ test(
             gateway.closeAllConnections();
             await closed;
             assert.deepEqual(problems, [], 'Unexpected synthetic gateway traffic');
+            assert.deepEqual(blockedRequests, [], 'Unexpected browser checkout or write requests');
           } finally {
             if (runtime) await rm(runtime, { recursive: true, force: true });
           }
@@ -269,15 +402,30 @@ test(
       ],
     });
 
-    const blockedWrites = [];
-    async function newPage() {
+    async function newPage({ member = false } = {}) {
       const context = await browser.newContext({
         serviceWorkers: 'block',
         viewport: { width: 1440, height: 900 },
       });
+      if (member) {
+        await context.addCookies([
+          { url: origin, name: 'cf_at', value: memberToken, httpOnly: true, sameSite: 'Lax' },
+        ]);
+      }
       await context.route(/^https?:\/\//, (route) => {
         const request = route.request();
         const url = new URL(request.url());
+        if (orderOrPaymentApi.test(url.pathname)) {
+          if (
+            member &&
+            url.origin === origin &&
+            url.pathname === quotesApi &&
+            request.method() === 'POST'
+          )
+            return route.continue();
+          blockedRequests.push(request.method() + ' ' + url.href);
+          return route.abort();
+        }
         if (url.origin !== origin) return route.abort();
         if (['GET', 'HEAD'].includes(request.method())) return route.continue();
         if (
@@ -286,7 +434,7 @@ test(
           !url.pathname.startsWith('/api/')
         )
           return route.continue();
-        blockedWrites.push(request.method() + ' ' + url.pathname);
+        blockedRequests.push(request.method() + ' ' + url.pathname);
         return route.abort();
       });
       return context.newPage();
@@ -414,6 +562,68 @@ test(
     await lookAdd.first().waitFor();
     assert.equal(await lookAdd.first().isEnabled(), true);
     assert.equal(await page.evaluate(() => localStorage.getItem('cf_cart')), null);
-    assert.deepEqual(blockedWrites, []);
+
+    for (const [locale, labels] of Object.entries(checkoutCases)) {
+      await t.test(`${locale} 주문서는 USD 표시 선택과 관계없이 KRW로 견적한다`, async () => {
+        const previousQuotes = quotes.length;
+        const checkoutPage = await newPage({ member: true });
+        checkoutPage.setDefaultTimeout(12_000);
+        try {
+          await checkoutPage.goto(origin + (labels.prefix || '/'));
+          await checkoutPage
+            .getByRole('combobox', { name: labels.displayCurrency })
+            .selectOption('USD');
+          await checkoutPage.getByRole('button', { name: labels.apply, exact: true }).click();
+          await checkoutPage.getByText('Synthetic USD item 100', { exact: true }).first().waitFor();
+          await checkoutPage.getByText('$42.00', { exact: true }).first().waitFor();
+
+          await checkoutPage.getByRole('link', { name: labels.cart, exact: true }).click();
+          await checkoutPage.waitForURL(origin + labels.prefix + '/cart');
+          const main = checkoutPage.getByRole('main');
+          await main.getByText(cartLine.productName, { exact: true }).waitFor();
+          await main.getByText(labels.cartAmount, { exact: true }).first().waitFor();
+
+          const [response] = await Promise.all([
+            checkoutPage.waitForResponse(
+              (response) => new URL(response.url()).pathname === quotesApi,
+            ),
+            main.getByRole('link', { name: labels.checkoutLink, exact: true }).click(),
+          ]);
+          await checkoutPage.waitForURL(origin + labels.prefix + '/checkout');
+          await main.getByRole('heading', { name: labels.checkoutHeading, level: 1 }).waitFor();
+          const cookies = await checkoutPage.context().cookies(origin);
+          assert.equal(
+            cookies.find((cookie) => cookie.name === 'cf_catalog_currency')?.value,
+            'USD',
+          );
+
+          assert.equal(response.url(), origin + quotesApi);
+          assert.equal(response.request().method(), 'POST');
+          assert.deepEqual(response.request().postDataJSON(), quoteRequest);
+          assert.equal(response.status(), 200);
+          assert.deepEqual((await response.json()).dataBody, quote);
+
+          const items = main.getByRole('region', { name: labels.items, exact: true });
+          await items.getByText(cartLine.productName, { exact: true }).waitFor();
+          await items.getByText(labels.lineAmount, { exact: true }).waitFor();
+          const summary = main.getByRole('complementary', {
+            name: labels.quoteSummary,
+            exact: true,
+          });
+          for (const [label, amount] of labels.amounts) {
+            await summary
+              .getByText(label, { exact: true })
+              .locator('..')
+              .getByText(amount, { exact: true })
+              .waitFor();
+          }
+          assert.doesNotMatch(await items.innerText(), /\$/);
+          assert.doesNotMatch(await summary.innerText(), /\$/);
+          assert.deepEqual(quotes.slice(previousQuotes), [{ query: '', body: quoteRequest }]);
+        } finally {
+          await checkoutPage.context().close();
+        }
+      });
+    }
   },
 );
