@@ -33,6 +33,7 @@ import com.commercefoundry.domainlayer.product.application.port.out.SkuRepositor
 import com.commercefoundry.domainlayer.product.application.port.out.query.ProductListQueryResult;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductListProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductLookupProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.StoreCurrencyProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
 import com.commercefoundry.global.media.MediaUrlPolicy;
 import com.commercefoundry.global.properties.StoreProperties;
@@ -54,7 +55,7 @@ class DisplayLookReferenceTest {
     private final SkuRepositoryPort skuPort = mock(SkuRepositoryPort.class);
     private final ProductImageRepositoryPort imagePort = mock(ProductImageRepositoryPort.class);
     private final DisplaySectionProcessor display = new DisplaySectionProcessor(displayPort, new SnowflakeIdGenerator(1, 1), MediaUrlPolicy.of(""), Clock.systemUTC());
-    private final StoreProperties enabled = new StoreProperties(new StoreProperties.Features(false, false, false, true));
+    private final StoreProperties enabled = new StoreProperties(new StoreProperties.Features(false, false, false, true), List.of(CurrencyCode.USD));
     private final ProductListProcessor products = new ProductListProcessor(productPort, skuPort, imagePort, enabled);
     private final LookWebProcessor looks = new LookWebProcessor(lookPort, enabled);
 
@@ -68,9 +69,9 @@ class DisplayLookReferenceTest {
         ));
         given(lookPort.findAll()).willReturn(List.of(look(10, true, "원본.jpg"), look(20, false, "숨김.jpg")));
         given(lookPort.findItemsByLookIds(List.of(10L))).willReturn(List.of(new LookItem(101, 10, 800, 0), new LookItem(102, 10, 900, 1)));
-        given(productPort.findVisibleListRowsByIds(anyCollection())).willReturn(List.of(row(700), row(800)));
+        given(productPort.findVisibleListRowsByIdsSoldIn(anyCollection(), org.mockito.ArgumentMatchers.eq(CurrencyCode.USD))).willReturn(List.of(row(700), row(800)));
 
-        var main = facade(looks).getMain();
+        var main = facade(looks).getMain("USD");
 
         var items = main.sections().getFirst().items();
         assertThat(items).hasSize(1);
@@ -79,13 +80,13 @@ class DisplayLookReferenceTest {
         assertThat(items.getFirst().look().products()).extracting(card -> card.productId()).containsExactly("800");
         verify(lookPort).findAll();
         verify(lookPort).findItemsByLookIds(List.of(10L));
-        verify(productPort).findVisibleListRowsByIds(Set.of(700L, 800L, 900L));
-        verify(skuPort).aggregateByProductIds(List.of(700L, 800L));
+        verify(productPort).findVisibleListRowsByIdsSoldIn(Set.of(700L, 800L, 900L), CurrencyCode.USD);
+        verify(skuPort).aggregateByProductIdsSoldIn(List.of(700L, 800L), CurrencyCode.USD);
         verify(imagePort).findThumbnailsByProductIds(List.of(700L, 800L));
         verify(imagePort).findStillImagesByProductIds(List.of(700L, 800L));
 
         given(lookPort.findAll()).willReturn(List.of(look(10, true, "교체.jpg")));
-        assertThat(facade(looks).getMain().sections().getFirst().items().getFirst().look().image().url()).endsWith("교체.jpg");
+        assertThat(facade(looks).getMain("USD").sections().getFirst().items().getFirst().look().image().url()).endsWith("교체.jpg");
     }
 
     @Test
@@ -93,12 +94,12 @@ class DisplayLookReferenceTest {
         given(displayPort.findAll()).willReturn(List.of(section(1, DisplaySectionType.LOOK)));
         given(displayPort.findItemsBySectionIds(anyCollection())).willReturn(List.of(new DisplayItem(11, 1, 0, DisplayItemType.LOOK, null, null, 10L, null)));
         var off = new LookWebProcessor(lookPort, new StoreProperties(null));
-        assertThat(facade(off).getMain().sections().getFirst().items()).isEmpty();
+        assertThat(facade(off).getMain(null).sections().getFirst().items()).isEmpty();
         verifyNoInteractions(lookPort, productPort, skuPort, imagePort);
 
         given(lookPort.findAll()).willReturn(List.of(look(10, true, "화보.jpg")));
         given(lookPort.findItemsByLookIds(List.of(10L))).willReturn(List.of());
-        assertThat(facade(looks).getMain().sections().getFirst().items()).isEmpty();
+        assertThat(facade(looks).getMain(null).sections().getFirst().items()).isEmpty();
     }
 
     @Test
@@ -107,7 +108,7 @@ class DisplayLookReferenceTest {
         given(displayPort.findAll()).willReturn(List.of(legacy.section()));
         given(displayPort.findItemsBySectionIds(anyCollection())).willReturn(legacy.items());
 
-        assertThat(facade(looks).getMain().sections()).isEmpty();
+        assertThat(facade(looks).getMain(null).sections()).isEmpty();
         assertThat(display.toAdminInfo(legacy, java.util.Map.of()).items().getFirst().product().productId()).isEqualTo(700);
         verifyNoInteractions(lookPort, productPort, skuPort, imagePort);
         assertError(() -> display.draftOf(command(List.of(DisplaySectionUpsertCommand.Item.builder().itemType(DisplayItemType.PRODUCT).productId(700L).build()))),
@@ -152,7 +153,7 @@ class DisplayLookReferenceTest {
     }
 
     private DisplayWebFacade facade(LookWebProcessor processor) {
-        return new DisplayWebFacade(display, products, new DisplayWebPresenter(), processor);
+        return new DisplayWebFacade(display, products, new DisplayWebPresenter(), processor, new StoreCurrencyProcessor(enabled));
     }
 
     private static DisplaySection section(long id, DisplaySectionType type) {
@@ -164,7 +165,7 @@ class DisplayLookReferenceTest {
     }
 
     private static ProductListQueryResult row(long id) {
-        return new ProductListQueryResult(id, "상품", 39000, CurrencyCode.KRW, null, null, SaleStatus.ON_SALE, false, false);
+        return new ProductListQueryResult(id, "상품", 1000, CurrencyCode.USD, null, null, SaleStatus.ON_SALE, false, false);
     }
 
     private static DisplaySectionUpsertCommand command(List<DisplaySectionUpsertCommand.Item> items) {

@@ -8,18 +8,21 @@ import com.commercefoundry.domainlayer.display.domain.model.DisplaySectionConten
 import com.commercefoundry.domainlayer.look.application.service.processor.LookWebProcessor;
 import com.commercefoundry.domainlayer.look.domain.model.LookContent;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductListProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.StoreCurrencyProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.ProductSummary;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-import java.util.Locale;
 import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 고객 메인 전시. 쿼리는 섹션 1 + 아이템 1(보이는 섹션 in 절) + 상품 카드 3(모든 섹션의 상품 아이디를 합쳐 한 번 — 상품 행 · SKU 집계 · 대표 이미지)이다.
- * 상품 카드는 상품 컨텍스트 {@link ProductListProcessor#summarizeVisible} 로 받아 상품 목록과 같은 값을 낸다 — 숨긴 상품은 거기서 빠진다.
+ * 고객 메인 전시. 모든 섹션과 참조 룩의 상품 아이디를 모아 {@link ProductListProcessor#summarizeVisible} 로 한 번에 읽는다.
+ * 섹션 · 룩과 카드의 상품 행 · SKU 집계 · 이미지가 같은 시점의 데이터를 보도록 읽기 전용 REPEATABLE_READ 로 조회한다.
  */
 @Service
 @RequiredArgsConstructor
@@ -29,16 +32,18 @@ public class DisplayWebFacade implements DisplayWebUseCase {
     private final ProductListProcessor productListProcessor;
     private final DisplayWebPresenter displayWebPresenter;
     private final LookWebProcessor lookWebProcessor;
+    private final StoreCurrencyProcessor storeCurrencyProcessor;
 
     @Override
-    @Transactional(readOnly = true)
-    public DisplayMainResponse getMain() {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public DisplayMainResponse getMain(String currency) {
+        CurrencyCode requestedCurrency = storeCurrencyProcessor.select(currency).orElse(null);
         Locale locale = LocaleContextHolder.getLocale();
         List<DisplaySectionContent> contents = displaySectionProcessor.getLiveContents();
         Map<Long, LookContent> looks = lookWebProcessor.getVisibleContentsByIds(displaySectionProcessor.lookIdsOf(contents));
         var productIds = displaySectionProcessor.productIdsOf(contents.stream().filter(content -> !content.isLegacyLook()).toList());
         productIds.addAll(LookContent.productIdsOf(looks.values()));
-        Map<Long, ProductSummary> visibleProducts = productListProcessor.summarizeVisible(productIds, locale);
+        Map<Long, ProductSummary> visibleProducts = productListProcessor.summarizeVisible(productIds, locale, requestedCurrency);
         return displayWebPresenter.toMainResponse(displaySectionProcessor.toMainInfo(contents, visibleProducts, looks), locale);
     }
 }

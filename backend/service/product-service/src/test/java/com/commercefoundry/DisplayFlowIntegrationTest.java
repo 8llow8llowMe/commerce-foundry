@@ -1,6 +1,7 @@
 package com.commercefoundry;
 
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
+import static com.commercefoundry.shared.commerce.CurrencyCode.USD;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.domainlayer.display.adapter.out.persistence.entity.DisplayItemEntity;
@@ -13,9 +14,13 @@ import com.commercefoundry.domainlayer.look.adapter.out.persistence.repository.L
 import com.commercefoundry.domainlayer.look.adapter.out.persistence.repository.LookRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductImageEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.ProductPriceEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.SkuEntity;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.SkuPriceEntity;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductImageRepository;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductPriceRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.ProductRepository;
+import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.SkuPriceRepository;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.repository.SkuRepository;
 import com.commercefoundry.domainlayer.product.domain.model.ImageType;
 import com.commercefoundry.domainlayer.product.domain.model.SaleStatus;
@@ -23,6 +28,7 @@ import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -43,7 +49,10 @@ import tools.jackson.databind.json.JsonMapper;
  * 메인 전시 어드민 쓰기 → 고객 메인 조회를 실제 빈 구성(Facade · Processor · 어댑터 · H2)으로 잇는다 — 매퍼 · 잠금 조회 · 아이템 bulk 삭제 뒤 같은 순서 번호로 다시 넣기
  * (유니크 키와 flush 순서) · 노출 필터 · 숨긴 상품 제외를 본다. 엔진 고유 동작(check 제약 · 잠금 대기)은 PostgreSQL 리포지토리 테스트가 본다.
  */
-@SpringBootTest(properties = {"store.media.public-base-url=https://cdn.example.com/media/", "store.features.preorder=true", "store.features.looks=true"})
+@SpringBootTest(properties = {
+    "store.media.public-base-url=https://cdn.example.com/media/", "store.features.preorder=true",
+    "store.features.looks=true", "store.selectable-currencies=USD"
+})
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
 class DisplayFlowIntegrationTest {
@@ -62,6 +71,12 @@ class DisplayFlowIntegrationTest {
 
     @Autowired
     private SkuRepository skuRepository;
+
+    @Autowired
+    private ProductPriceRepository productPriceRepository;
+
+    @Autowired
+    private SkuPriceRepository skuPriceRepository;
 
     @Autowired
     private ProductImageRepository productImageRepository;
@@ -89,6 +104,8 @@ class DisplayFlowIntegrationTest {
         lookRepository.deleteAllInBatch();
         displayItemRepository.deleteAllInBatch();
         displaySectionRepository.deleteAllInBatch();
+        skuPriceRepository.deleteAllByIdInBatch(List.of(9_401L));
+        productPriceRepository.deleteAllByIdInBatch(List.of(9_301L, 9_302L));
         skuRepository.deleteAllById(List.of(9_101L, 9_102L));
         productImageRepository.deleteAllById(List.of(9_201L, 9_202L));
         productRepository.deleteAllById(List.of(VISIBLE_PRODUCT, HIDDEN_PRODUCT, OTHER_PRODUCT));
@@ -303,6 +320,93 @@ class DisplayFlowIntegrationTest {
         }
         assertThat(displaySectionRepository.count()).isZero();
         assertThat(displayItemRepository.count()).isZero();
+    }
+
+    @Test
+    @DisplayName("네 고객 조회에서 USD 가격과 판매 조건을 적용하며 미지정 요청은 기준통화로 읽는다")
+    void displaysAndLooksUseSelectedCurrencyWithoutFallback() {
+        skuRepository.save(SkuEntity.builder().id(9_101L).productId(VISIBLE_PRODUCT).optionValueKey("1").additionalPriceAmount(1_000L)
+            .additionalPriceCurrency(KRW).saleStatus(SaleStatus.ON_SALE).build());
+        productPriceRepository.save(ProductPriceEntity.builder().id(9_301L).productId(VISIBLE_PRODUCT).salePriceAmount(1_200L).salePriceCurrency(USD)
+            .listPriceAmount(2_500L).listPriceCurrency(USD).build());
+        skuPriceRepository.save(SkuPriceEntity.builder().id(9_401L).skuId(9_101L).additionalPriceAmount(75L).additionalPriceCurrency(USD).build());
+        productPriceRepository.save(ProductPriceEntity.builder().id(9_302L).productId(OTHER_PRODUCT).salePriceAmount(2_300L).salePriceCurrency(USD).build());
+
+        String lookId = createLook(VISIBLE_PRODUCT, OTHER_PRODUCT);
+        String withoutUsd = createLook(OTHER_PRODUCT);
+        post("""
+            {"sectionType":"PRODUCT_PICK","visible":true,"items":[
+              {"itemType":"PRODUCT","productId":"%d"},{"itemType":"PRODUCT","productId":"%d"}]}
+            """.formatted(VISIBLE_PRODUCT, OTHER_PRODUCT));
+        post("""
+            {"sectionType":"LOOK","visible":true,"items":[{"itemType":"LOOK","lookId":"%s"},{"itemType":"LOOK","lookId":"%s"}]}
+            """.formatted(lookId, withoutUsd));
+
+        Map<String, String> productPaths = Map.of(
+            "/api/v1/displays/main", "/sections/1/items/0/look/products",
+            "/api/v1/looks", "/contents/0/products",
+            "/api/v1/looks/" + lookId, "/products",
+            "/api/v1/products/" + VISIBLE_PRODUCT + "/looks", "/looks/0/products"
+        );
+        productPaths.forEach((uri, productsPath) -> {
+            JsonNode defaultProducts = customerBody(uri).at(productsPath);
+            assertThat(defaultProducts.size()).as(uri).isEqualTo(2);
+            assertThat(defaultProducts.at("/0/salePrice/amount").asLong()).isEqualTo(40_000L);
+            assertThat(defaultProducts.at("/0/salePrice/currency").asString()).isEqualTo("KRW");
+            assertThat(defaultProducts.at("/1/productId").asString()).isEqualTo(String.valueOf(OTHER_PRODUCT));
+
+            JsonNode selectedProducts = customerBody(uri, "USD").at(productsPath);
+            assertThat(selectedProducts.size()).as(uri).isOne();
+            assertThat(selectedProducts.at("/0/productId").asString()).isEqualTo(String.valueOf(VISIBLE_PRODUCT));
+            assertThat(selectedProducts.at("/0/salePrice/amount").asLong()).isEqualTo(1_275L);
+            assertThat(selectedProducts.at("/0/salePrice/currency").asString()).isEqualTo("USD");
+            assertThat(selectedProducts.at("/0/listPrice/amount").asLong()).isEqualTo(2_500L);
+        });
+
+        JsonNode sections = customerBody("/api/v1/displays/main", "USD").at("/sections");
+        assertThat(sections.at("/0/items").size()).isOne();
+        assertThat(sections.at("/0/items/0/product")).isEqualTo(sections.at("/1/items/0/look/products/0"));
+        assertThat(sections.at("/1/items/1/look/lookId").asString()).isEqualTo(withoutUsd);
+        assertThat(sections.at("/1/items/1/look/products").size()).isZero();
+        assertThat(customerBody("/api/v1/looks/" + withoutUsd, "USD").at("/products").size()).isZero();
+
+        String unavailable = "/api/v1/products/" + OTHER_PRODUCT + "/looks";
+        assertThat(customerBody(unavailable).at("/looks").size()).isEqualTo(2);
+        MvcTestResult result = mvc.get().uri(unavailable).param("currency", "USD").exchange();
+        assertThat(result).hasStatus(HttpStatus.NOT_FOUND);
+        assertThat(body(result).at("/dataHeader/resultCode").asString()).isEqualTo("PRODUCT_001");
+    }
+
+    @Test
+    void invalidCurrencyWinsOverMissingLookOrParentProduct() {
+        for (String uri : List.of("/api/v1/displays/main", "/api/v1/looks", "/api/v1/looks/1", "/api/v1/products/1/looks")) {
+            for (String[] values : List.of(new String[]{""}, new String[]{" USD"}, new String[]{"usd"}, new String[]{"KRW"}, new String[]{"USD", "KRW"})) {
+                var result = mvc.get().uri(uri).param("currency", values).exchange();
+                assertThat(result).as(uri).hasStatus(HttpStatus.BAD_REQUEST);
+                assertThat(body(result).at("/dataHeader/resultCode").asString()).isEqualTo("PRODUCT_009");
+                assertThat(result.getResponse().getHeaders(HttpHeaders.CACHE_CONTROL)).noneMatch(value -> value.contains("public"));
+            }
+        }
+    }
+
+    private String createLook(long... productIds) {
+        var result = exchange("POST", "/api/v1/admin/looks", """
+            {"title":"통합 룩","visible":true,"image":{"url":"https://cdn.example.com/media/look.jpg"},"productIds":%s}
+            """.formatted(JSON.writeValueAsString(productIds)));
+        assertThat(result).hasStatus(HttpStatus.CREATED);
+        return body(result).at("/dataBody/lookId").asString();
+    }
+
+    private JsonNode customerBody(String uri, String... currencies) {
+        var request = mvc.get().uri(uri).header(HttpHeaders.ACCEPT_LANGUAGE, "ko-KR");
+        if (currencies.length > 0) {
+            request.param("currency", currencies);
+        }
+        var result = request.exchange();
+        assertThat(result).as(uri).hasStatusOk();
+        assertThat(result).hasHeader(HttpHeaders.CACHE_CONTROL, "max-age=60, public");
+        assertThat(result.getResponse().getHeaders(HttpHeaders.VARY)).contains("Accept-Language");
+        return body(result).at("/dataBody");
     }
 
     private static JsonNode withoutDisplayIds(JsonNode value) {

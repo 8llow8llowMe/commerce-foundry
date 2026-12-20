@@ -11,7 +11,7 @@ B2 관리자 추가 통화 편집 API 는 기본 꺼짐 플래그 뒤에 구현�
 예외: 추가 통화 행이 저장된 상품은 플래그와 무관하게 그 통화의 판매중 추가금 0 조건이 기존 SKU 판매 중지·옵션 은퇴를 400 `SKU_ADMIN_004` 로 막을 수 있다(§4-1).
 C1 고객 상품 **상세**의 명시 통화 조회(`?currency=`)는 기본 꺼짐 설정 `store.selectable-currencies` 뒤에 구현됐다(§7 "C1 구현 범위"). local · dev 만 켠다.
 C2a 고객 상품 **목록**의 명시 통화 조회(`GET /api/v1/products?currency=`)도 같은 설정 뒤에 구현됐다(§7 "C2 구현 범위 (C2a 목록)").
-통화를 안 보낸 요청의 응답은 바이트까지 같고, 전시 · 룩(C2b) · FE(C3) · internal 명시 통화(D) · 구매 통화는 바뀌지 않았다.)
+C2b는 전시 · 룩 카드의 명시 통화 조회를 같은 설정으로 제공한다. 이 단계의 대상은 고객 조회이며 통화 미지정 요청은 기존 응답을 사용한다.)
 이 문서가 작성됐다고 신규 명시 통화 USD 표시·주문·결제가 활성화되거나 기존 API가 바뀌지 않는다.
 
 | 구분 | 현재 구현 | 확정된 목표 정책 |
@@ -20,7 +20,7 @@ C2a 고객 상품 **목록**의 명시 통화 조회(`GET /api/v1/products?curre
 | internal SKU 조회 | 통화 없는 조회, 금액 필수인 기존 모델 | 별도 명시 통화 계약과 호환 adapter |
 | 주문 통화 | 조회한 SKU에서 추론 | 명시 통화 선택과 기존 미지정 동작 병행 |
 | 결제 | KRW만 허용 | E 검증·개방 승인 후 USD 지원 |
-| 고객 통화 선택 | 상품 상세 · 목록 `?currency=`(C1 · C2a, 기본 꺼짐 · 조회 전용). 전시 · 룩은 C2b | 언어와 독립적인 명시 통화 선택 |
+| 고객 통화 선택 | 상품 상세 · 목록 · 전시 · 룩 `?currency=`(C1 · C2a · C2b, 기본 꺼짐 · 조회 전용) | 언어와 독립적인 명시 통화 선택 |
 
 기존 단일 통화 금액을 KRW라고 가정하지 않는다. 실제 DB의 통화 분포·가격값은 확인하지 않았다.
 기존 기준통화, 통화 미지정 요청의 선택 의미·응답, v1 주문 지문은 영구 호환 대상이다.
@@ -386,7 +386,7 @@ drift가 있어도 투영 자체는 실제 가격행을 선택하며, 별도 대
 - **D9 (사용자 결정)** — **통화를 고르지 않은** 목록류는 `PRICE_BOOK` 에서도 legacy 컬럼을 **호환 투영**으로 계속 읽는다. 대상: 고객 상품 목록(`ProductListProcessor.search`),
   전시 섹션(`DisplaySectionProcessor`)·룩(`LookWebProcessor`) — 셋 다 `ProductListProcessor.summarize`/`summarizeVisible` 을 공유한다 — 와 어드민 상품 목록(`ProductAdminQueryProcessor`).
   writer 는 legacy 컬럼과 기준통화 가격행을 같은 TX·부모 CAS 로 동기화하므로(§4 1단계, B3) legacy 컬럼은 가격행의 호환 투영이다(§4 "전환 완료 후 기존 필드는 호환 투영").
-  고객이 통화를 고른 목록(C2a `?currency=`, 전시 · 룩은 C2b)은 D9 의 대상이 아니다 — 기준통화가 아닌 통화는 그 통화 가격행(`product_price` · `sku_price`)을 SQL 로 직접 읽는다.
+  고객이 통화를 고른 목록 · 전시 · 룩(C2a · C2b `?currency=`)은 D9 의 대상이 아니다 — 기준통화가 아닌 통화는 그 통화 가격행(`product_price` · `sku_price`)을 SQL 로 직접 읽는다.
   다만 snapshot 을 읽지 않고 PriceBook 검증도 하지 않는다(§7 "C2 구현 범위") — 표시 전용이라 어긋난 행은 목록에 그대로 보이고 같은 상품 상세는 500 일 수 있다(404 는 아니다).
 - **D1** — 목록 정렬 `PRICE_ASC`/`PRICE_DESC` 는 legacy `salePriceAmount` 를 유지한다. 인덱스·DDL 변경 없음. 비기준통화(USD 등) 정렬은 범위 밖이다.
   통화를 안 보낸 목록은 앞으로도 이 정렬 그대로다. 명시 통화 목록의 선택 통화 정렬은 C2a 가 명시 요청에만 새 질의로 더했다 — 그 통화 기본가, 동률 최신순(§7 "C2 구현 범위").
@@ -513,7 +513,7 @@ USD 가격 정책만으로 회신·취소·복구 gate를 변경하거나 켜지
 | A 정책·명세 | 이 문서와 기존 문서 링크, 현재/목표 구분, 단계별 계획 | 문서만 승인, 구현 없음 |
 | B1 저장·이행 | 가격행, 모든 구 writer 호환, 정본 전환·복구 검증 | 신규 명시 통화 USD 미개방 |
 | B2 관리자 편집 | 통화별 원자 편집·삭제, 부분 SKU·zero·인가·감사 | 신규 명시 통화 USD 미개방 |
-| C 고객 | 명시 통화, 목록·상세·카드·정렬·캐시 (C1 상세 · C2a 목록 완료 — 기본 꺼짐, local · dev 만 켬, 조회 전용. C2b 전시 · 룩 남음) | gate 실증 전 신규 명시 USD 구매 노출 불가(C3 FE 가 담기 · 구매 차단) |
+| C 고객 | 명시 통화, 목록·상세·카드·정렬·캐시 (C1 상세 · C2a 목록 · C2b 전시 및 룩 완료. 기본 꺼짐, local · dev 만 켬, 조회 전용) | gate 실증 전 신규 명시 USD 구매 노출 불가(C3 FE 가 담기 · 구매 차단) |
 | D cart·order·internal | 합계·지문·스냅숏·신규 gate·완료 재생, internal 명시 통화 계약·호환 adapter | E 개방 승인 전 USD 구매 OFF |
 | E 결제·배송·FE | USD PG 전 경로·배송·#308 C3·FE 계약과 운영 준비 검증 | 별도 개방 승인 필요 |
 
@@ -705,7 +705,6 @@ C2a 는 전시 · 룩 컨트롤러 · Facade 를 바꾸지 않는다.
   목록에 보이고 `PRICE_BOOK` 상세는 500 이다(D9 한계). 404 가 아니므로 "목록 ⇔ 상세 404 아님" 대조는 성립한다.
 - **격리**: `ProductWebFacade.searchProducts` 는 상세와 같은 read-only · `REPEATABLE_READ` 다 — 4 질의(상품 행 · SKU 집계 · 대표 이미지 · 정지 이미지)가 한 시점을 본다.
   사이에 커밋된 가격행 · SKU 수정이 한 카드 안에서 섞이지 않는다. 질의 문장은 같고(snapshot 질의를 더하지 않는다) 통화 미지정 목록도 같은 격리로 읽는다 — 응답은 같다.
-  전시 · 룩 Facade 의 격리는 C2b 에서 정한다.
 - **실측 비용** (로컬 Testcontainers `postgres:17-alpine`, 데이터 캐시 적중 · 동시 부하 없음 — **운영 수치가 아니다**). 데이터: 상품 2,000(노출 1,900) × SKU 10 × 옵션 값 10(그룹 2),
   짝수 상품 1,000 에 USD 상품 가격행 · USD SKU 가격행, 은퇴 값 40 · 은퇴 그룹 20. Hibernate 가 실제로 보낸 SQL 을 `auto_explain`(analyze · buffers, `EXPLAIN (ANALYZE, BUFFERS)` 와 같은 출력)으로
   8번씩 잰 서버 실행 시간 중앙값(최소~최대):
@@ -733,7 +732,13 @@ C2a 는 전시 · 룩 컨트롤러 · Facade 를 바꾸지 않는다.
   H2 와 PostgreSQL 하위 클래스 통합(`PriceSourceSnapshotIntegrationTest` — 실제 상세 Facade 로 "목록에 있다 ⇔ 같은 통화 상세가 404 가 아니다" 대조 행렬 21 사례를 두 모드 ·
   USD · KRW 로, 목록 카드와 상세 상단 값 일치, 카드 `hasOptionSurcharge` 와 상세 SKU 에서 구한 값 일치, 같은 아이디들의 `summarizeVisible` 결과 = 목록, offset 전 필터, 정렬,
   두 모드 결과 동일, 쿼리 4, 미지정 SQL · JSON 무변경, 기준통화 명시 = 미지정).
-- **남은 것**: C2b 전시 · 룩(`/displays/main` · `/looks` · `/looks/{id}` · `/products/{id}/looks`), 카테고리 판매 가능 여부의 통화(C3/D), 운영 켜기 전 확인(deploy-guide.md §4).
+### C2 구현 범위 (C2b 전시 · 룩)
+
+- **요청**: 고객 GET `/api/v1/displays/main`, `/api/v1/looks`, `/api/v1/looks/{lookId}`, `/api/v1/products/{productId}/looks`의 선택 쿼리 `currency`. 요청 바인딩·경로·페이지 검증 뒤 `StoreCurrencyProcessor.select`로 판정한다. 빈 값, 허용 목록 밖 통화, 선택 통화 설정이 비어 있는 경우는 전시·룩·상품 조회 전 `400 PRODUCT_009`다.
+- **카드**: `ProductListProcessor.summarizeVisible(ids, locale, currency)`를 요청당 한 번 호출한다. 전시 픽과 전시 안 룩의 구성품도 같은 ID 집합으로 읽는다. 선택 통화로 파는 카드만 그 통화의 가격 및 SKU 집계로 표시하고, 남은 카드의 순서는 유지한다. 룩과 페이지 경계는 해당 룩의 노출 규칙을 따르며 구성 카드가 모두 제외된 룩은 `products: []`로 남는다.
+- **상품별 룩**: 앵커 상품이 없거나 고객에게 숨겨졌거나 명시 통화로 판매되지 않으면 룩 노출 플래그·목록 조회 전에 `404 PRODUCT_001`을 반환한다. 판정은 C2a 카드와 같은 상품 조건을 쓴다.
+- **호환 · 일관성**: 통화 생략 시 기존 기준통화 카드 질의와 응답 모양을 쓴다. 읽기 전용 `REPEATABLE_READ`에서 카드 구성과 가격을 같은 시점으로 읽는다. `Vary: Accept-Language`와 고객 전시·룩의 공개 캐시 60초를 유지하며 캐시 키에는 URL 쿼리를 포함한다.
+- **남은 것**: C3 통화 선택과 구매 차단, 카테고리 판매 가능 여부의 통화(C3/D), 운영 켜기 전 확인(deploy-guide.md §4).
 
 ### 7-3. C·D·E 후속 완료 기준
 

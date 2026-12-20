@@ -1066,9 +1066,9 @@ JSON 모양 `{code, name, description}`과 판매 가능 판정 · code는 유�
 
 공개 전시의 `itemType` · `mediaType`, 상품 상세의 `images[].mediaType` · `customOrder.fields[].inputType`은 화면 분기용 문자열 코드다.
 표시형 enum에서 FE는 `code`로 분기하고 `name`과 `description`을 표시한다(계약 검토자 `seonghoho`). [Enum 메타데이터 규약](coding-conventions.md#11-enum-metadata)
-언어는 가격 · 통화 · 재고를 바꾸지 않는다. 가격 통화는 아래 "고객 상품 상세 명시 통화" · "고객 상품 목록 명시 통화"의 `currency` 쿼리로만 고른다(언어와 독립).
+언어는 가격 · 통화 · 재고를 바꾸지 않는다. 가격 통화는 아래 고객 상세 · 목록 · 전시 · 룩의 `currency` 쿼리로만 고른다(언어와 독립).
 
-**고객 상품 상세 명시 통화 (#20 C1)** — 정책 정본은 [usd-pricing-guide.md](usd-pricing-guide.md) §7 "C1 구현 범위"다. 목록은 아래 C2a 표, 전시 · 룩은 C2b 이고 아직 `currency` 를 받지 않는다.
+**고객 상품 상세 명시 통화 (#20 C1)** — 정책 정본은 [usd-pricing-guide.md](usd-pricing-guide.md) §7 "C1 구현 범위"다. 목록과 전시 · 룩은 아래 C2a · C2b 표를 따른다.
 
 | 항목 | 계약 |
 |---|---|
@@ -1084,7 +1084,7 @@ JSON 모양 `{code, name, description}`과 판매 가능 판정 · code는 유�
 | 캐시 | 서버 캐시 없음. 컨트롤러는 `Cache-Control` 을 싣지 않는다(Security 기본 헤더 `no-cache, no-store, max-age=0, must-revalidate` 는 별개) · `Vary: Accept-Language`. `currency` 는 URL 쿼리라 캐시 키를 가른다(CDN 은 쿼리 포함 키, deploy-guide.md) |
 | 해석 실패 | 가격 원천 drift · 손상은 기존 B4 와 같은 500 `COMMON_000` |
 
-**고객 상품 목록 명시 통화 (#20 C2a)** — 정책 정본은 [usd-pricing-guide.md](usd-pricing-guide.md) §7 "C2 구현 범위 (C2a 목록)"다. 전시 · 룩(C2b)은 아직 `currency` 를 받지 않는다.
+**고객 상품 목록 명시 통화 (#20 C2a)** — 정책 정본은 [usd-pricing-guide.md](usd-pricing-guide.md) §7 "C2 구현 범위 (C2a 목록)"다.
 
 | 항목 | 계약 |
 |---|---|
@@ -1096,6 +1096,17 @@ JSON 모양 `{code, name, description}`과 판매 가능 판정 · code는 유�
 | 카드 값 | `salePrice` · `listPrice` · `discountRate` · `hasOptionSurcharge` · `saleStatus` 를 그 통화 기본가 · 정가와 그 통화로 파는 SKU 의 추가금 · 판매 상태 · 재고로 미지정과 같은 규칙으로 계산한다 — 같은 통화 상세 상단 값과 같다. 금액 `currency` 는 요청 통화다. `hasOptionSurcharge` 는 **그 통화로 파는 판매중 SKU 의 추가금 최소 ≠ 최대**다(그 통화로 팔지 않는 SKU · 판매 중지 SKU 는 세지 않고, 품절 SKU 는 센다). 목록은 가격행을 PriceBook 으로 검증하지 않는다 — `PRICE_BOOK` 모드에서 가격행이 legacy 와 어긋난(drift) 상품은 목록에 있어도 상세가 500 `COMMON_000` 일 수 있다(D9 한계, 404 는 아니다) |
 | 응답 모양 | 필드 추가 없음(`ProductListItemResponse` 그대로) |
 | 구매 · 캐시 | 상세와 같다 — 조회 전용(C3 FE 가 목록 · 카드 빠른 담기를 막는다), `Vary: Accept-Language` 그대로, `currency` 는 URL 쿼리라 CDN 은 쿼리 포함 키 |
+
+**고객 전시 · 룩 카드 명시 통화 (#20 C2b)** — [가격 가이드 §7](usd-pricing-guide.md#7-ae-단계와-승인-경계)의 C2b 계약을 따른다.
+
+| 항목 | 계약 |
+|---|---|
+| 요청 | `GET /api/v1/displays/main`, `GET /api/v1/looks`, `GET /api/v1/looks/{lookId}`, `GET /api/v1/products/{productId}/looks`의 선택 쿼리 `currency` |
+| 허용 값 · 400 | C1 · C2a와 같은 `store.selectable-currencies` 판정. 요청 검증 다음, 데이터 조회 전에 `400 PRODUCT_009`를 반환한다. 빈 값과 설정 비활성도 포함한다 |
+| 카드 · 페이지 | 명시 통화로 파는 카드만 C2a와 같은 통화·금액·판매 상태로 표시한다. 구성 카드가 모두 제외된 룩은 `products: []`로 남고 룩 목록의 `hasNext`는 보이는 룩 기준이다 |
+| 상품별 룩의 404 | 숨김·삭제·없는 앵커 상품과 명시 통화로 팔지 않는 앵커 상품은 `404 PRODUCT_001`. 앵커 판정은 룩 기능 플래그보다 먼저다 |
+| 응답·캐시 | 통화 생략 시 기존 기준통화 카드 조회와 응답을 유지한다. `Cache-Control: max-age=60, public` · `Vary: Accept-Language`를 사용한다. CDN 캐시 키는 URL 쿼리를 포함한다 |
+| FE 영향 | 기존 스토어프론트의 통화 미지정 호출은 기존 응답을 받는다. C3에서 명시 통화 조회를 연결할 때 캐시 키에 통화를 포함하고 조회와 구매 차단을 함께 적용한다 |
 
 | 응답 | 필드 | 뜻 |
 |------|------|----|
@@ -1150,7 +1161,7 @@ JPEG · PNG · WebP, 1바이트~10MiB만 허용한다. 업로드 키는 canonica
 
 | 경로 | 권한 | 성공 | 주요 오류 |
 |------|------|------|-----------|
-| `GET /api/v1/displays/main` | `permitAll()` | 200 노출 중인 섹션 목록 · `Cache-Control: max-age=60, public` | — |
+| `GET /api/v1/displays/main` | `permitAll()` | 200 노출 중인 섹션 목록 · `Cache-Control: max-age=60, public` | 400 `PRODUCT_009` |
 | `POST /api/v1/admin/displays/preview` | `CATALOG_MANAGE` | 200 현재 노출 가능한 초안 · 고객 메인과 같은 JSON · `Cache-Control: no-store` | 400 `PRODUCT_047~054` · `DISPLAY_001~002` · 검증 `PRODUCT_140~168` · `DISPLAY_101~102` · 503 `PRODUCT_055` |
 | `GET /api/v1/admin/displays/sections` | `CATALOG_READ` | 200 전체 섹션(비노출 · 기간 밖 포함, 배열 순서 = 노출 순서, `liveStatus` 파생) | — |
 | `GET /api/v1/admin/displays/sections/{sectionId}` | `CATALOG_READ` | 200 | 404 `PRODUCT_046` |
@@ -1295,9 +1306,9 @@ apply는 기존 #216의 완전한 행·칸 검증과 캡처한 템플릿·표 re
 
 | 경로 | 권한 | 성공 | 주요 오류 |
 |------|------|------|-----------|
-| `GET /api/v1/looks?page=&size=` | `permitAll()` | 200 `SliceResponse` `{contents:[{lookId, title, image, products}], hasNext}` — 보이는 룩, 노출 순서. page/size 기본 0/20, size 1~100 · `Cache-Control: max-age=60, public` | 400 `PRODUCT_101` · `PRODUCT_102` · `PRODUCT_198` |
-| `GET /api/v1/looks/{lookId}` | `permitAll()` | 200 `{lookId, title, description, image, products}` · 같은 캐시 | 404 `LOOK_001`(없음 · 숨김 · 플래그 꺼짐) · 400 `LOOK_118` · `PRODUCT_198`(숫자 아님) |
-| `GET /api/v1/products/{productId}/looks` | `permitAll()` | 200 `{looks:[...목록 항목과 같은 모양]}` — 상품이 든 보이는 룩 전체, 노출 순서 · 같은 캐시 | 404 `PRODUCT_001`(없거나 숨긴 상품, 플래그보다 먼저) · 400 `PRODUCT_198`(숫자 아님) |
+| `GET /api/v1/looks?page=&size=` | `permitAll()` | 200 `SliceResponse` `{contents:[{lookId, title, image, products}], hasNext}` — 보이는 룩, 노출 순서. page/size 기본 0/20, size 1~100 · `Cache-Control: max-age=60, public` | 400 `PRODUCT_009` · `PRODUCT_101` · `PRODUCT_102` · `PRODUCT_198` |
+| `GET /api/v1/looks/{lookId}` | `permitAll()` | 200 `{lookId, title, description, image, products}` · 같은 캐시 | 404 `LOOK_001`(없음 · 숨김 · 플래그 꺼짐) · 400 `PRODUCT_009` · `LOOK_118` · `PRODUCT_198`(숫자 아님) |
+| `GET /api/v1/products/{productId}/looks` | `permitAll()` | 200 `{looks:[...목록 항목과 같은 모양]}` — 상품이 든 보이는 룩 전체, 노출 순서 · 같은 캐시 | 404 `PRODUCT_001`(없거나 숨긴 상품 또는 선택 통화 미판매, 플래그보다 먼저) · 400 `PRODUCT_009` · `PRODUCT_198`(숫자 아님) |
 | `GET /api/v1/admin/looks` | `CATALOG_READ` | 200 전체(숨김 포함, 최대 100개, 배열 순서 = 노출 순서) `{looks:[...]}` | — |
 | `GET /api/v1/admin/looks/{lookId}` | `CATALOG_READ` | 200 | 404 `LOOK_001` · 400 `LOOK_118` |
 | `POST /api/v1/admin/looks` | `CATALOG_MANAGE` | 201 — 순서는 마지막 + 1 | 400 `LOOK_003~005` · `LOOK_009` · `LOOK_101~117` · 409 `LOOK_002` · `LOOK_008` · 503 `LOOK_006` |
@@ -1318,8 +1329,7 @@ apply는 기존 #216의 완전한 행·칸 검증과 캡처한 템플릿·표 re
   - `products` 는 상품 목록 항목(`GET /api/v1/products`)과 같은 카드 · 같은 계산(`ProductListProcessor.summarizeVisible`)이다 — `LookProductCardParityTest` 가 JSON 을 비교한다.
     숨긴 · 삭제 상품은 빠지고, 판매 종료 · 품절은 `saleStatus` 로 남는다. **상품이 모두 빠져도 룩은 남는다(`products: []`)** — 그때 FE 는 "함께 담기" 를 숨긴다.
   - 정렬은 `display_order` 오름차순 → 아이디 오름차순으로 **어드민 목록과 같다** — 어드민이 본 배열 순서가 고객 순서다.
-  - 읽기는 잠그지 않는다. 룩 행을 읽은 뒤 아이템을 읽기 전에 삭제가 커밋되어 아이템이 비면 그 룩은 목록에서 빠지고(한 쪽이 size 보다 작을 수 있다) 상세는 404 `LOOK_001` 이다.
-    상품별 룩도 같다 — 상품 확인 · 룩 · 아이템을 각각 다른 문장으로 읽고 응답은 공유 캐시(60초)에 담기므로, 어드민 변경 · 상품 숨김이 최대 캐시 시간 수준 늦게 보일 수 있다.
+  - 읽기 전용 `REPEATABLE_READ` 트랜잭션에서 룩·아이템·카드를 같은 시점으로 읽는다. 공유 캐시로 인해 어드민 변경·상품 숨김이 최대 캐시 시간 수준 늦게 보일 수 있다.
   - `Cache-Control: max-age=60, public` — 메인 전시(§2-9)와 같은 판단이다. 어드민 변경 · 상품 숨김이 최대 1분 늦게 보인다.
 - **이미지 주소**는 메인 전시와 같은 규칙(`MediaUrlPolicy`, §2-9)이다 — 공개 주소 밖은 400 `LOOK_005`(메시지에 공개 주소를 싣지 않는다), 공개 주소가 없으면 이미지가 필수라
   모든 쓰기가 503 `LOOK_006` 이다.
@@ -1420,7 +1430,7 @@ Idempotency-Key 는 없다(같은 시작 시각의 재전송은 유니크 키가
 #20 A의 [USD 고정 가격 정책](usd-pricing-guide.md)은 상품×통화 기본가·정가 + SKU×통화 추가금이며 환산은 하지 않는다.
 이 API 는 기준통화만 다룬다. 추가 통화는 아래 "상품 추가 통화 가격"(#20 B2) 이 따로 편집하며, 이 API 는 추가 통화 행을 지우거나 바꾸지 않는다.
 고객 상품 상세의 명시 통화와 nullable SKU 는 C1 로 구현됐다(§2-7 "고객 상품 상세 명시 통화" — 미지원 통화 400 `PRODUCT_009` · 그 통화 가격 없는 상품 404 `PRODUCT_001`).
-고객 상품 목록의 명시 통화는 C2a 로 구현됐다(§2-7 "고객 상품 목록 명시 통화"). 전시 · 룩(C2b)과 internal 명시 통화(D)는 아직 목표다. 위 기존 API와 통화 없는 internal의 금액 필수 계약은 바뀌지 않는다.
+고객 상품 목록과 전시 · 룩의 명시 통화는 C2a · C2b로 구현됐다(§2-7). internal 명시 통화(D)는 후속 범위다. 위 기존 API와 통화 없는 internal의 금액 필수 계약은 바뀌지 않는다.
 숨김 상품도 편집할 수 있으며 없거나 삭제된 상품은 404 `PRODUCT_001`이다. 오래된 버전은 값이 같아도 409 `PRODUCT_010`이다.
 조회 시 이미 오래된 버전이면 동일 가격이어도 거절한다. 현재 버전으로 동일한 가격을 보내면 저장을 생략하고 버전을 유지한다(동일 요청도 버전을 올리는 카테고리 교체와 다름). 실제 가격 쓰기 경합은 409 `PRODUCT_010`이며 실제 변경 시 상품 버전이 증가한다.
 200 응답은 기존 편집용 상세 스냅숏이며 식별자는 문자열이다. 목록·고객 상세·internal SKU 조회는 변경된 판매가를 즉시 사용한다.
@@ -1483,8 +1493,8 @@ Idempotency-Key 는 없다(같은 시작 시각의 재전송은 유니크 키가
   깨진 JSON · 소수 · 모르는 통화 키 `PRODUCT_100`. 같은 통화 · SKU 키 중복은 JSON 객체라 표현할 수 없고 파서는 마지막 값을 쓴다.
 - **트랜잭션** — 외부 I/O 없는 단일 TX(5초)다. 상품 버전 CAS 가 모든 가격 쓰기보다 먼저이고, 기준통화 포함(`002`)은 CAS 전에, 소속(`003`) · 0개(`004`) ·
   규칙(`005`)은 CAS 뒤에 판정해 버전까지 전체 롤백한다. 기준통화 행이 빠진 이행 전 상품은 `LEGACY` 에서 같은 TX 로 보완하고 `PRICE_BOOK` 에서는 500 으로 거절한다.
-- **기존 API 불변** — 어드민 상세 · `PUT /pricing` · `PUT /skus` · 옵션 · SKU 추가 · 고객 상세(통화 미지정) · 고객 목록 · internal 응답은 추가 통화가 있어도 바뀌지 않으며, 추가 통화 행을 지우지 않는다.
-  추가 통화 행은 고객 상세 · 목록의 명시 통화 요청(`?currency=`, C1 · C2a, §2-7)으로만 보인다 — 통화를 안 보낸 요청에는 보이지 않는다.
+- **기존 API 호환** — 어드민 상세 · `PUT /pricing` · `PUT /skus` · 옵션 · SKU 추가와 internal은 기존 계약을 사용한다. 고객 상세 · 목록 · 전시 · 룩도 통화 생략 시 기존 기준통화 응답을 사용한다.
+  추가 통화 행을 표시하는 고객 요청은 `?currency=`를 지정한 상세 · 목록 · 전시 · 룩(C1 · C2a · C2b, §2-7)이다.
   **예외 하나(플래그와 무관)**: 추가 통화 행이 있는 상품에서 그 통화 추가금 0 인 마지막 판매중 SKU 를 `PUT /skus` 로 판매 중지하거나 옵션 은퇴로 멈추면
   그 통화의 "판매중 지원 SKU 중 추가금 0" 조건이 깨져 400 `SKU_ADMIN_004` 다(같은 요청이 추가 통화 없는 상품에서는 200). 규칙은 유지한다 —
   먼저 이 PATCH 로 그 통화 가격을 고치거나(다른 판매중 SKU 추가금을 0 으로) `"<통화>": null` 로 통화를 지운 뒤 다시 보낸다.
