@@ -1,3 +1,4 @@
+import type { Currency } from '@cf/api-client';
 import { cx, type InstagramLink } from '@cf/ui';
 import type { HomeBlock } from '@/lib/display/home-sections';
 import { DetailSection } from './DetailSection';
@@ -12,6 +13,7 @@ export function HomeSections({
   sections,
   instagram = null,
   fetchLocale,
+  currency,
 }: {
   sections: HomeBlock[];
   /** 브랜드 인스타그램(content.instagram) — 첫 panel 스토리(06 Our Story) 아래에 한 번 둔다 */
@@ -21,6 +23,7 @@ export function HomeSections({
    * 서버 액션(메인 미리보기)은 root params 를 읽을 수 없어 언어를 넘기고 토큰 없이 부른다
    */
   fetchLocale?: string;
+  currency?: Currency;
 }) {
   const panelId = sections.find(
     (section) => section.type === 'STORY' && section.layout === 'panel',
@@ -42,7 +45,11 @@ export function HomeSections({
           case 'PRODUCT_PICK':
             return (
               <Reveal key={section.id}>
-                <ProductPickSection section={section} fetchLocale={fetchLocale} />
+                <ProductPickSection
+                  section={section}
+                  fetchLocale={fetchLocale}
+                  currency={currency}
+                />
               </Reveal>
             );
           case 'STORY':
@@ -57,7 +64,7 @@ export function HomeSections({
           case 'LOOK':
             return (
               <Reveal key={section.id}>
-                <LookSection section={section} fetchLocale={fetchLocale} />
+                <LookSection section={section} fetchLocale={fetchLocale} currency={currency} />
               </Reveal>
             );
           case 'DETAIL':

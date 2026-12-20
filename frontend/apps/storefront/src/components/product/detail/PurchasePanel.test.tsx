@@ -105,6 +105,23 @@ describe('PurchasePanel (첫 렌더)', () => {
     expect(html).toMatch(/<button(?![^>]*disabled="")[^>]*>장바구니 담기<\/button>/);
   });
 
+  it('조회 전용일 때 판매 중인 SKU도 담을 수 없고 모바일 구매 진입을 막는다', () => {
+    const html = renderToStaticMarkup(
+      <PurchasePanel
+        product={product({
+          optionGroups: [],
+          skus: [{ ...sku('only', [], 0), soldInCurrency: true }],
+        })}
+        browseOnly
+      />,
+    );
+    expect(html).toContain('129,000원');
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>장바구니 담기<\/button>/);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>구매하기<\/button>/);
+    expect(sheet(html)).toMatch(/^<dialog[^>]* inert=""[^>]*>/);
+    expect(sheet(html)).not.toMatch(/^<dialog[^>]* open=/);
+  });
+
   it('맞춤 제작이면 제작 기간 · 안내 · 입력 항목(단위 · 필수 · 도움말)을 그린다', () => {
     const html = render({
       customOrder: {

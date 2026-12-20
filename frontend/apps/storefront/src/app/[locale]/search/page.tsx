@@ -2,7 +2,9 @@ import type { SliceResponse } from '@cf/api-client';
 import { Button, FieldError } from '@cf/ui';
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import { CatalogCurrencySelector } from '@/components/product/CatalogCurrencySelector';
 import { ProductGrid } from '@/components/product/ProductGrid';
+import { getCatalogCurrencyPreference } from '@/lib/catalog/currency-preference';
 import { productsApiPath, type ProductListQuery } from '@/lib/catalog/shop-query';
 import type { ProductListItem } from '@/lib/catalog/types';
 import { getI18n } from '@/lib/i18n/server';
@@ -16,8 +18,11 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function SearchPage({ searchParams }: PageProps<'/[locale]/search'>) {
-  const { href, dict } = await getI18n();
-  const { keyword: value } = await searchParams;
+  const [{ keyword: value }, { href, dict }, preference] = await Promise.all([
+    searchParams,
+    getI18n(),
+    getCatalogCurrencyPreference(),
+  ]);
   const raw = (Array.isArray(value) ? value[0] : value) ?? '';
   const keyword = raw.trim();
   // API는 공백을 제거하기 전의 길이를 검증한다.
@@ -26,15 +31,19 @@ export default async function SearchPage({ searchParams }: PageProps<'/[locale]/
   let results: ReactNode = null;
 
   if (keyword && !tooLong) {
-    const query: ProductListQuery = { keyword, categoryId: null, sort: 'NEWEST' };
-    const initial = await serverFetch<SliceResponse<ProductListItem>>(
-      productsApiPath(query, 0),
-      undefined,
-      { anonymous: true },
-    ).catch(() => null);
+    const query: ProductListQuery = {
+      keyword,
+      categoryId: null,
+      sort: 'NEWEST',
+      currency: preference.currency,
+    };
+    const listPath = productsApiPath(query, 0);
+    const initial = await serverFetch<SliceResponse<ProductListItem>>(listPath, undefined, {
+      anonymous: true,
+    }).catch(() => null);
     if (initial) {
       results = initial.contents.length ? (
-        <ProductGrid key={keyword} query={query} initial={initial} />
+        <ProductGrid key={listPath} query={query} initial={initial} />
       ) : (
         <p className="py-24 text-center text-sm text-muted-fg">{labels.empty}</p>
       );
@@ -54,6 +63,11 @@ export default async function SearchPage({ searchParams }: PageProps<'/[locale]/
   return (
     <main className="mx-auto max-w-screen-xl px-4 pt-10 pb-24 lg:px-8 lg:pt-14">
       <h1 className="mb-8 text-center font-serif text-3xl lg:mb-12 lg:text-4xl">{labels.title}</h1>
+      <CatalogCurrencySelector
+        preference={preference}
+        labels={dict.catalogCurrency}
+        className="mx-auto mb-6 max-w-xl"
+      />
 
       <form
         key={raw}

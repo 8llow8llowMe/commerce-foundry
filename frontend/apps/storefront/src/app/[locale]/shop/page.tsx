@@ -1,9 +1,11 @@
 import { ApiError, type SliceResponse } from '@cf/api-client';
 import { cx } from '@cf/ui';
 import type { Metadata } from 'next';
+import { CatalogCurrencySelector } from '@/components/product/CatalogCurrencySelector';
 import { ProductGrid } from '@/components/product/ProductGrid';
 import { ShopFilters } from '@/components/product/ShopFilters';
 import { shopFilterCategories } from '@/lib/catalog/category-availability';
+import { getCatalogCurrencyPreference } from '@/lib/catalog/currency-preference';
 import { loadUnavailableCategoryIds } from '@/lib/catalog/load-category-availability';
 import { categoryTrail, parseShopQuery, productsApiPath, shopHref } from '@/lib/catalog/shop-query';
 import type { CategoryTreeResponse, ProductListItem } from '@/lib/catalog/types';
@@ -16,14 +18,19 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function ShopPage({ searchParams }: PageProps<'/[locale]/shop'>) {
-  const query = parseShopQuery(await searchParams);
-  const { href, dict, locale } = await getI18n();
+  const [rawQuery, { href, dict, locale }, preference] = await Promise.all([
+    searchParams,
+    getI18n(),
+    getCatalogCurrencyPreference(),
+  ]);
+  const query = { ...parseShopQuery(rawQuery), currency: preference.currency };
+  const listPath = productsApiPath(query, 0);
 
   // 카테고리를 못 받아도 상품 목록은 보여 준다(필터 줄만 빠진다)
   const [[categoriesResult, productsResult], unavailable] = await Promise.all([
     Promise.allSettled([
       serverFetch<CategoryTreeResponse>('/api/v1/categories'),
-      serverFetch<SliceResponse<ProductListItem>>(productsApiPath(query, 0)),
+      serverFetch<SliceResponse<ProductListItem>>(listPath),
     ]),
     loadUnavailableCategoryIds(locale),
   ]);
@@ -44,6 +51,11 @@ export default async function ShopPage({ searchParams }: PageProps<'/[locale]/sh
         {current?.name ?? 'Shop'}
       </h1>
 
+      <CatalogCurrencySelector
+        preference={preference}
+        labels={dict.catalogCurrency}
+        className="mb-6"
+      />
       <ShopFilters
         categories={shopFilterCategories(categories, query.categoryId, unavailable)}
         query={query}
@@ -53,7 +65,7 @@ export default async function ShopPage({ searchParams }: PageProps<'/[locale]/sh
       <div className="mt-8 lg:mt-10">
         {productsResult.status === 'fulfilled' ? (
           // 쿼리가 바뀌면 불러온 페이지 · 스크롤 상태를 버리고 새로 시작한다
-          <ProductGrid key={shopHref(query)} query={query} initial={productsResult.value} />
+          <ProductGrid key={listPath} query={query} initial={productsResult.value} />
         ) : (
           <div className="flex flex-col items-center gap-4 py-24 text-center">
             <p className="text-sm text-muted-fg">

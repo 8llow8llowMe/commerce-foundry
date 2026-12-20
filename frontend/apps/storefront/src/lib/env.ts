@@ -1,3 +1,5 @@
+import type { Currency } from '@cf/api-client';
+
 /** 서버 전용. 브라우저는 게이트웨이를 직접 부르지 않는다. */
 export const gatewayUrl = process.env.GATEWAY_URL ?? 'http://localhost:8000';
 
@@ -48,6 +50,15 @@ export const visitAnalyticsEnabled = isFlagOn(process.env.VISIT_ANALYTICS_ENABLE
 export function publicPageRendererEnabled(): boolean {
   return isFlagOn(process.env.STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED);
 }
+
+/** 서버 런타임 설정. 상품 서비스와 같은 허용 목록을 설정하며, 비어 있거나 유효하지 않으면 기본값만 사용한다. */
+export function storeSelectableCurrencies(): Currency[] {
+  const values = (process.env.STORE_SELECTABLE_CURRENCIES ?? '').split(',').map((v) => v.trim());
+  if (!values.every((v) => v === 'KRW' || v === 'USD')) return [];
+  return [...new Set(values)];
+}
+
+export const secureCatalogCurrencyCookie = process.env.NODE_ENV === 'production';
 
 /** 서버 런타임 플래그. 회원 고객 상담 위젯의 기본값은 꺼짐이다. */
 export const supportWidgetEnabled = isFlagOn(process.env.STOREFRONT_SUPPORT_WIDGET_ENABLED);

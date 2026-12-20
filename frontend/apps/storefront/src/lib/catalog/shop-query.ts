@@ -1,3 +1,4 @@
+import type { Currency } from '@cf/api-client';
 import type { CategoryItem } from './types';
 
 /** BE `ProductSortType`. 같은 값이면 상품 id 내림차순으로 끊는다 */
@@ -13,7 +14,7 @@ export type ShopQuery = {
   sort: ProductSortType;
 };
 
-export type ProductListQuery = ShopQuery & { keyword?: string };
+export type ProductListQuery = ShopQuery & { keyword?: string; currency?: Currency };
 
 type RawSearchParams = Record<string, string | string[] | undefined>;
 
@@ -50,7 +51,13 @@ export function productsApiPath(
   params.set('sortType', query.sort);
   params.set('page', String(page));
   params.set('size', String(size));
-  return `/api/v1/products?${params.toString()}`;
+  return catalogCurrencyPath(`/api/v1/products?${params.toString()}`, query.currency);
+}
+
+/** 기존 쿼리 문자열은 그대로 두고, 명시 통화만 공개 상품 조회 URL 에 붙인다. */
+export function catalogCurrencyPath(path: string, currency?: Currency): string {
+  if (!currency) return path;
+  return `${path}${path.includes('?') ? '&' : '?'}currency=${currency}`;
 }
 
 /** 최상위부터 해당 카테고리까지의 경로. 없으면 빈 배열 */

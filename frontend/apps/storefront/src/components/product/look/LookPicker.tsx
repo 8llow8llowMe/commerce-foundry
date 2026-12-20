@@ -30,11 +30,13 @@ export function LookPicker({
   products,
   currentProductId,
   floatingAction = false,
+  browseOnly = false,
 }: {
   products: LookProduct[];
   /** 상품 상세에서 지금 보는 상품 */
   currentProductId?: string;
   floatingAction?: boolean;
+  browseOnly?: boolean;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(false);
@@ -72,7 +74,7 @@ export function LookPicker({
       : lines.length === 0
         ? t.pickItems
         : t.ready;
-  const canAdd = incomplete.length === 0 && lines.length > 0;
+  const canAdd = !browseOnly && incomplete.length === 0 && lines.length > 0;
   const addAll = () => {
     if (!canAdd) return;
     void cart.add(lines.map((line) => ({ ...line, customOptions: [], maxQuantity: null })));
@@ -94,7 +96,7 @@ export function LookPicker({
                 id={checkboxId}
                 type="checkbox"
                 checked={included}
-                disabled={!pickable}
+                disabled={browseOnly || !pickable}
                 onChange={(event) =>
                   update(product.productId, (pick) => ({
                     ...pick,
@@ -148,7 +150,7 @@ export function LookPicker({
                   )}
                 </div>
 
-                {product.customOrder && product.saleStatus.code === 'ON_SALE' ? (
+                {!browseOnly && product.customOrder && product.saleStatus.code === 'ON_SALE' ? (
                   <p className="text-xs text-muted-fg">
                     {t.customOrder}{' '}
                     {!current && (
@@ -208,12 +210,12 @@ export function LookPicker({
           onClick={addAll}
           variant="secondary"
           className="h-12 w-full"
-          aria-describedby={noticeId}
+          aria-describedby={browseOnly ? undefined : noticeId}
         >
           {cart.pending ? dict.product.purchase.adding : t.addAll}
-          {!cart.pending && lines.length > 0 && ` (${lines.length})`}
+          {!browseOnly && !cart.pending && lines.length > 0 && ` (${lines.length})`}
         </Button>
-        <CartActionNotice id={noticeId} result={cart.result} notice={notice} />
+        {!browseOnly && <CartActionNotice id={noticeId} result={cart.result} notice={notice} />}
       </div>
     </div>
   );

@@ -1,6 +1,8 @@
+import type { Currency } from '@cf/api-client';
 import { serverFetch } from '@/lib/server-api';
 import type { LookProduct } from './look-cart';
 import { normalizeLookSlice, normalizeProductLooks } from './product-looks';
+import { catalogCurrencyPath } from './shop-query';
 import type { ProductDetail, ProductLook } from './types';
 
 /** 상세 SHOP THE LOOK 에 보여 줄 최대 룩 수 */
@@ -29,19 +31,20 @@ export function toLookProduct(detail: ProductDetail): LookProduct {
  */
 export async function fetchLookProducts(
   productIds: string[],
-  locale?: string,
+  { locale, currency }: { locale?: string; currency?: Currency } = {},
 ): Promise<Map<string, LookProduct>> {
   const unique = [...new Set(productIds)];
   const results = await Promise.allSettled(
-    unique.map((id) =>
-      locale
+    unique.map((id) => {
+      const path = catalogCurrencyPath(`/api/v1/products/${id}`, currency);
+      return locale
         ? serverFetch<ProductDetail>(
-            `/api/v1/products/${id}`,
+            path,
             { headers: { 'accept-language': locale } },
             { anonymous: true },
           )
-        : serverFetch<ProductDetail>(`/api/v1/products/${id}`),
-    ),
+        : serverFetch<ProductDetail>(path);
+    }),
   );
   const products = new Map<string, LookProduct>();
   for (const result of results) {
@@ -64,10 +67,10 @@ export const LOOKS_REVALIDATE_SEC = 60;
  * 메인 Shop the Look 의 대신 쓸 룩 — 노출 순서 첫 룩 중 대표 이미지가 있는 것(BE #62). 목록은 공개 · 사용자 무관이라
  * 토큰 없이 60초 캐시한다. 실패하거나 룩이 없으면(기능 꺼짐 포함) null — 화면은 브랜드 설정의 LOOK 을 그린다.
  */
-export async function fetchMainLook(): Promise<ProductLook | null> {
+export async function fetchMainLook(currency?: Currency): Promise<ProductLook | null> {
   try {
     const body = await serverFetch<unknown>(
-      `${LOOKS_PATH}?page=0&size=${MAIN_LOOK_CANDIDATES}`,
+      catalogCurrencyPath(`${LOOKS_PATH}?page=0&size=${MAIN_LOOK_CANDIDATES}`, currency),
       { cache: 'force-cache', next: { revalidate: LOOKS_REVALIDATE_SEC } },
       { anonymous: true },
     );
@@ -81,9 +84,14 @@ export async function fetchMainLook(): Promise<ProductLook | null> {
  * 이 상품이 들어간 보이는 룩(BE #62), 노출 순서로 4개까지. 룩은 덧붙이는 영역이라 실패하거나(404 · 장애)
  * 응답 모양이 어긋나도 빈 목록 · 쓸 수 있는 룩만으로 둔다 — 상품 상세가 깨지지 않게 한다.
  */
-export async function fetchProductLooks(productId: string): Promise<ProductLook[]> {
+export async function fetchProductLooks(
+  productId: string,
+  currency?: Currency,
+): Promise<ProductLook[]> {
   try {
-    const body = await serverFetch<unknown>(`/api/v1/products/${productId}/looks`);
+    const body = await serverFetch<unknown>(
+      catalogCurrencyPath(`/api/v1/products/${productId}/looks`, currency),
+    );
     return normalizeProductLooks(body).slice(0, PRODUCT_LOOKS_LIMIT);
   } catch {
     return [];

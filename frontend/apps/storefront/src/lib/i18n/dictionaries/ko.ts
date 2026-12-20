@@ -6,6 +6,13 @@ import type { CancelReason, ReturnReason } from '@/lib/orders/history';
 
 export const ko = {
   languageName: '한국어',
+  catalogCurrency: {
+    label: '표시 통화',
+    default: '스토어 기본값',
+    apply: '적용',
+    browseOnly: '선택한 통화는 조회 전용입니다. 구매하려면 스토어 기본값을 선택해 주세요.',
+    unavailable: '이 상품은 선택한 통화로 판매하지 않습니다.',
+  },
   support: {
     quickTopics: '빠른 문의',
     delivery: '배송',

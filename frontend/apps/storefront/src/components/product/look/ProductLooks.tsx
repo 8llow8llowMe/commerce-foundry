@@ -1,3 +1,4 @@
+import type { Currency } from '@cf/api-client';
 import { cx } from '@cf/ui';
 import { fetchLookProducts, fetchProductLooks } from '@/lib/catalog/look-products';
 import type { LookImage as LookImageData } from '@/lib/catalog/types';
@@ -31,12 +32,19 @@ function LookImage({ image, title }: { image: LookImageData | null; title: strin
  * 룩 하나면 화보 | 구성품 두 칸, 여럿이면 PC 3열 · 모바일 가로 스와이프(72vw)로 늘어놓는다.
  * 제목 · 설명 · 대체 텍스트는 평문이라 텍스트 노드로만 그리고, 설명의 개행은 white-space 로 살린다.
  */
-export async function ProductLooks({ productId }: { productId: string }) {
-  const looks = await fetchProductLooks(productId);
+export async function ProductLooks({
+  productId,
+  currency,
+}: {
+  productId: string;
+  currency?: Currency;
+}) {
+  const looks = await fetchProductLooks(productId, currency);
   if (looks.length === 0) return null;
 
   const details = await fetchLookProducts(
     looks.flatMap((look) => look.products.map((product) => product.productId)),
+    { currency },
   );
   const visible = looks
     .map((look) => ({
@@ -82,7 +90,12 @@ export async function ProductLooks({ productId }: { productId: string }) {
                 )}
               </div>
               {look.picks.length > 0 && (
-                <LookPicker products={look.picks} currentProductId={productId} />
+                <LookPicker
+                  key={currency ?? 'default'}
+                  products={look.picks}
+                  currentProductId={productId}
+                  browseOnly={currency !== undefined}
+                />
               )}
             </div>
           </li>

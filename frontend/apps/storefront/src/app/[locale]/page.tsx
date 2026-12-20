@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import { HomeSections } from '@/components/home/HomeSections';
+import { CatalogCurrencySelector } from '@/components/product/CatalogCurrencySelector';
+import { getCatalogCurrencyPreference } from '@/lib/catalog/currency-preference';
 import { loadHomeBlocks } from '@/lib/display/load-home';
 import { getI18n, localeAlternates } from '@/lib/i18n/server';
 
@@ -11,10 +13,23 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function HomePage() {
-  const [sections, { content }] = await Promise.all([loadHomeBlocks(), getI18n()]);
+  const [preference, { content, dict }] = await Promise.all([
+    getCatalogCurrencyPreference(),
+    getI18n(),
+  ]);
+  const sections = await loadHomeBlocks(preference.currency);
   return (
     <main>
-      <HomeSections sections={sections} instagram={content.instagram} />
+      <CatalogCurrencySelector
+        preference={preference}
+        labels={dict.catalogCurrency}
+        className="mx-auto max-w-screen-xl px-4 py-4 lg:px-8"
+      />
+      <HomeSections
+        sections={sections}
+        instagram={content.instagram}
+        currency={preference.currency}
+      />
     </main>
   );
 }
