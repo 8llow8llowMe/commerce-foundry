@@ -46,10 +46,12 @@ const QUANTITY_CAP = 99;
 export function PurchasePanel({
   product,
   delivery = null,
+  browseOnly = false,
 }: {
   product: PurchaseProduct;
   /** 가격 아래 배송 안내(프리오더 발송 예정 + 배송비). 대표 한 줄은 하단 구매 바에도 보인다 */
   delivery?: DeliveryNote | null;
+  browseOnly?: boolean;
 }) {
   const groups = product.optionGroups;
   const dict = useDictionary();
@@ -122,6 +124,7 @@ export function PurchasePanel({
   const headline = delivery ? deliveryHeadline(delivery) : null;
   const options = productOnSale ? optionSummary(groups, product.skus, selection) : [];
   const openPurchase = () => {
+    if (browseOnly) return;
     if (purchaseTarget(product) === 'panel') return goToPanel();
     sheetRef.current?.showModal();
     setSheetOpen(true);
@@ -142,7 +145,12 @@ export function PurchasePanel({
     ) ?? false;
   // 그 통화로 팔지 않는 SKU(가격 null, #20 C3)는 담지 않는다. 통화 미지정 응답에서는 언제나 판다
   const skuSold = sku !== null && isSoldInCurrency(sku);
-  const canAdd = productOnSale && skuSold && sku.saleStatus.code === 'ON_SALE' && !missingRequired;
+  const canAdd =
+    !browseOnly &&
+    productOnSale &&
+    skuSold &&
+    sku.saleStatus.code === 'ON_SALE' &&
+    !missingRequired;
   const someOptionsNotSold = productOnSale && groups.length > 0 && hasNotSoldSkus(product.skus);
 
   const notice = !productOnSale
@@ -221,7 +229,7 @@ export function PurchasePanel({
       disabled={!canAdd || cart.pending || cart.coolingDown}
       onClick={addToCart}
       className="h-12 w-full"
-      aria-describedby={describedBy}
+      aria-describedby={browseOnly ? undefined : describedBy}
     >
       {cart.pending ? t.adding : t.addToCart}
     </Button>
@@ -262,7 +270,7 @@ export function PurchasePanel({
           </p>
         )}
 
-      {product.customOrder && (
+      {!browseOnly && product.customOrder && (
         <CustomOrderFields
           customOrder={product.customOrder}
           values={customValues}
@@ -274,9 +282,9 @@ export function PurchasePanel({
       )}
 
       <div ref={ctaRef} className="flex flex-col gap-3 pt-4">
-        {quantityField(quantityLabelId)}
+        {!browseOnly && quantityField(quantityLabelId)}
         {addButton(noticeId)}
-        <CartActionNotice id={noticeId} result={cart.result} notice={notice} />
+        {!browseOnly && <CartActionNotice id={noticeId} result={cart.result} notice={notice} />}
       </div>
 
       {/* 모바일 하단 고정 구매 바 — 패널의 담기 버튼이 보이면 숨긴다 */}
@@ -290,7 +298,7 @@ export function PurchasePanel({
         <div className="min-w-0 flex-1 text-sm">
           <ProductPrice price={price} className="gap-x-2" />
           {/* 사이즈 등 옵션도 첫 화면에서 보이게 한 줄로 요약한다 — 누르면 구매하기와 같은 곳을 연다(#60, 375px) */}
-          {options.length > 0 && (
+          {!browseOnly && options.length > 0 && (
             <button
               type="button"
               tabIndex={panelInView ? -1 : undefined}
@@ -320,6 +328,7 @@ export function PurchasePanel({
         <Button
           className="h-11 shrink-0 px-6"
           tabIndex={panelInView ? -1 : undefined}
+          disabled={browseOnly}
           onClick={openPurchase}
         >
           {productOnSale ? t.buy : product.saleStatus.name}
@@ -330,6 +339,7 @@ export function PurchasePanel({
           dialog 자신은 여백 없이 두고 안쪽 wrapper 가 여백을 갖는다 — dialog 를 직접 누른 것만 배경 클릭이다 */}
       <dialog
         ref={sheetRef}
+        inert={browseOnly || undefined}
         aria-labelledby={sheetTitleId}
         onClick={(event) => {
           if (event.target === event.currentTarget) event.currentTarget.close();

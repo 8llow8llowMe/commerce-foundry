@@ -1,46 +1,53 @@
-import { ApiError } from '@cf/api-client';
+import { ApiError, type Currency } from '@cf/api-client';
 import { sanitizeProductHtml } from '@cf/sanitize';
 import type { Metadata } from 'next';
 import { VisitAnalyticsProductView } from '@/components/analytics/VisitAnalytics';
 import { Link } from '@/components/i18n/Link';
 import { notFound } from 'next/navigation';
 import { cache, Suspense } from 'react';
+import { CatalogCurrencySelector } from '@/components/product/CatalogCurrencySelector';
 import { ProductContentBlocks } from '@/components/product/detail/ProductContentBlocks';
 import { ProductGallery } from '@/components/product/detail/ProductGallery';
 import { ProductInfoAccordion } from '@/components/product/detail/ProductInfoAccordion';
 import { PurchasePanel, type PurchaseProduct } from '@/components/product/detail/PurchasePanel';
 import { RestockAlerts } from '@/components/product/detail/RestockAlerts';
 import { ProductLooks } from '@/components/product/look/ProductLooks';
+import { getCatalogCurrencyPreference } from '@/lib/catalog/currency-preference';
 import { deliveryNote } from '@/lib/catalog/delivery-note';
 import { loadShippingNotice } from '@/lib/catalog/load-shipping-notice';
 import { loadSizeChart } from '@/lib/catalog/load-size-chart';
 import { preorderNote } from '@/lib/catalog/preorder';
 import { PRODUCT_HTML_CLASS } from '@/lib/catalog/product-html';
 import { productJsonLd } from '@/lib/catalog/product-jsonld';
-import { shopHref } from '@/lib/catalog/shop-query';
+import { catalogCurrencyPath, shopHref } from '@/lib/catalog/shop-query';
 import type { ProductDetail } from '@/lib/catalog/types';
 import { visitAnalyticsEnabled } from '@/lib/env';
 import { getI18n, localeAlternates } from '@/lib/i18n/server';
 import { serverFetch } from '@/lib/server-api';
 
 /**
- * 상품 하나. 없는 상품 · 숨긴 상품(404 PRODUCT_001)과 숫자가 아닌 id(BE 는 400)는 null → not-found.
- * generateMetadata 와 페이지가 같은 요청 안에서 한 번만 부르도록 cache 로 묶는다.
+ * 상품 하나. 404 PRODUCT_001(선택 통화 미판매 포함)과 숫자가 아닌 id 는 null.
+ * generateMetadata 와 페이지가 같은 상품과 통화를 한 번만 부르도록 요청 안에서 cache 로 묶는다.
  */
-const getProduct = cache(async (productId: string): Promise<ProductDetail | null> => {
-  if (!/^\d{1,19}$/.test(productId)) return null;
-  try {
-    return await serverFetch<ProductDetail>(`/api/v1/products/${productId}`);
-  } catch (cause) {
-    if (cause instanceof ApiError && cause.kind === 'notFound') return null;
-    throw cause;
-  }
-});
+const getProduct = cache(
+  async (productId: string, currency: Currency | undefined): Promise<ProductDetail | null> => {
+    if (!/^\d{1,19}$/.test(productId)) return null;
+    try {
+      return await serverFetch<ProductDetail>(
+        catalogCurrencyPath(`/api/v1/products/${productId}`, currency),
+      );
+    } catch (cause) {
+      if (cause instanceof ApiError && cause.kind === 'notFound') return null;
+      throw cause;
+    }
+  },
+);
 
 export async function generateMetadata({
   params,
 }: PageProps<'/[locale]/products/[productId]'>): Promise<Metadata> {
-  const product = await getProduct((await params).productId).catch(() => null);
+  const [{ productId }, { currency }] = await Promise.all([params, getCatalogCurrencyPreference()]);
+  const product = await getProduct(productId, currency).catch(() => null);
   if (!product) return {};
   const description = product.summary ?? undefined;
   return {
@@ -65,18 +72,30 @@ export async function generateMetadata({
 }
 
 export default async function ProductPage({ params }: PageProps<'/[locale]/products/[productId]'>) {
-  const { productId } = await params;
-  const { href, dict, content, locale } = await getI18n();
+  const [{ productId }, { href, dict, content, locale }, preference] = await Promise.all([
+    params,
+    getI18n(),
+    getCatalogCurrencyPreference(),
+  ]);
+  const { currency } = preference;
+  const currencySelector = (
+    <CatalogCurrencySelector preference={preference} labels={dict.catalogCurrency} />
+  );
   // 상품과 함께 읽는다 — 실패해도 null 이라 상품 화면을 막지 않는다(사이즈표도 같다, #218)
   const shippingNotice = loadShippingNotice();
   const sizeChartLoad = loadSizeChart(productId);
 
   let product: ProductDetail | null;
+  let unavailableInCurrency = false;
   try {
-    product = await getProduct(productId);
+    product = await getProduct(productId, currency);
+    // 같은 404 를 쓰는 숨김·없는 상품과 미판매 상품을 구분한다. 기본 통화 응답은 노출하지 않는다.
+    if (!product && currency)
+      unavailableInCurrency = (await getProduct(productId, undefined)) !== null;
   } catch {
     return (
       <main className="mx-auto flex max-w-xl flex-col items-center gap-4 px-4 py-24 text-center">
+        {currencySelector}
         <p className="text-sm text-muted-fg">{dict.product.loadFailed}</p>
         {/* 같은 URL 이라 문서를 새로 받는다 */}
         <a href={href(`/products/${productId}`)} className="text-sm underline underline-offset-4">
@@ -85,11 +104,20 @@ export default async function ProductPage({ params }: PageProps<'/[locale]/produ
       </main>
     );
   }
+  if (unavailableInCurrency) {
+    return (
+      <main className="mx-auto flex max-w-xl flex-col items-center gap-4 px-4 py-24 text-center">
+        {currencySelector}
+        <h1 className="font-serif text-lg">{dict.catalogCurrency.unavailable}</h1>
+      </main>
+    );
+  }
   if (!product) notFound();
 
   // 클라이언트 컴포넌트에는 필요한 것만 넘긴다(원문 HTML · 갤러리는 서버에서만 쓴다)
   const { descriptionHtml, images, categoryPath, contentBlocks, ...purchase } = product;
   const purchaseProduct: PurchaseProduct = purchase;
+  const currencyKey = `${product.productId}:${currency ?? 'default'}`;
   const [shipping, sizeChart] = await Promise.all([shippingNotice, sizeChartLoad]);
   // 프리오더 발송 예정일은 서버에서 문구로 만든다 — 올해 여부(연도 표시)를 서버 시계 하나로 정한다
   const delivery = deliveryNote(
@@ -135,8 +163,14 @@ export default async function ProductPage({ params }: PageProps<'/[locale]/produ
           {product.summary && (
             <p className="hidden text-sm text-muted-fg lg:block">{product.summary}</p>
           )}
-          <PurchasePanel product={purchaseProduct} delivery={delivery} />
-          <RestockAlerts product={purchaseProduct} />
+          {currencySelector}
+          <PurchasePanel
+            key={currencyKey}
+            product={purchaseProduct}
+            delivery={delivery}
+            browseOnly={currency !== undefined}
+          />
+          {!currency && <RestockAlerts product={purchaseProduct} />}
           {product.summary && <p className="text-sm text-muted-fg lg:hidden">{product.summary}</p>}
           <ProductInfoAccordion
             info={content.productInfo}
@@ -152,8 +186,8 @@ export default async function ProductPage({ params }: PageProps<'/[locale]/produ
       <ProductContentBlocks blocks={contentBlocks} labels={dict.product.contentBlocks} />
 
       {/* 룩은 덧붙이는 영역이라 구매 정보를 기다리게 하지 않는다 */}
-      <Suspense fallback={null}>
-        <ProductLooks productId={product.productId} />
+      <Suspense key={currencyKey} fallback={null}>
+        <ProductLooks productId={product.productId} currency={currency} />
       </Suspense>
 
       {descriptionHtml && (
@@ -175,11 +209,13 @@ export default async function ProductPage({ params }: PageProps<'/[locale]/produ
       {/* 방문 분석 — 수집을 켰고(런타임 플래그) 동의했을 때만 이 조회를 한 번 보낸다(#227) */}
       <VisitAnalyticsProductView enabled={visitAnalyticsEnabled} productId={product.productId} />
 
-      <script
-        type="application/ld+json"
-        // productJsonLd 가 < 를 이스케이프한다
-        dangerouslySetInnerHTML={{ __html: productJsonLd(product) }}
-      />
+      {!currency && (
+        <script
+          type="application/ld+json"
+          // productJsonLd 가 < 를 이스케이프한다
+          dangerouslySetInnerHTML={{ __html: productJsonLd(product) }}
+        />
+      )}
     </main>
   );
 }

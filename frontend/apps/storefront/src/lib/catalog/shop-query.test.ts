@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { categoryTrail, parseShopQuery, productsApiPath, shopHref } from './shop-query';
+import {
+  catalogCurrencyPath,
+  categoryTrail,
+  parseShopQuery,
+  productsApiPath,
+  shopHref,
+} from './shop-query';
 import type { CategoryItem } from './types';
 
 const node = (categoryId: string, children: CategoryItem[] = []): CategoryItem => ({
@@ -56,6 +62,25 @@ describe('productsApiPath', () => {
       '/api/v1/products?sortType=NEWEST&page=0&size=4',
     );
   });
+
+  it('명시 통화를 검색어·필터·정렬·페이지와 함께 보낸다', () => {
+    expect(
+      productsApiPath(
+        { keyword: 'a & b', categoryId: '7', sort: 'PRICE_DESC', currency: 'USD' },
+        2,
+      ),
+    ).toBe(
+      '/api/v1/products?keyword=a+%26+b&categoryId=7&sortType=PRICE_DESC&page=2&size=24&currency=USD',
+    );
+  });
+});
+
+it('상품 상세·전시 경로는 명시 통화가 있을 때만 바뀐다', () => {
+  expect(catalogCurrencyPath('/api/v1/products/7')).toBe('/api/v1/products/7');
+  expect(catalogCurrencyPath('/api/v1/products/7', 'KRW')).toBe('/api/v1/products/7?currency=KRW');
+  expect(catalogCurrencyPath('/api/v1/looks?page=0&size=5', 'USD')).toBe(
+    '/api/v1/looks?page=0&size=5&currency=USD',
+  );
 });
 
 it('상품명 검색어를 한 번만 인코딩하고 목록 조건 및 페이지와 함께 보낸다', () => {

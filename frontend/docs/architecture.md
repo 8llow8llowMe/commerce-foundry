@@ -307,18 +307,20 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
 SHOP의 선택지에서 해당 진입점을 숨긴다. 국제 배송을 안내하는 영문 화면과 시장 판정 실패·ID 누락에는 기존 공개 규칙을 적용한다.
 SHOP의 직접 링크는 기존 URL로 상품을 조회하고 선택 경로·제목·정렬을 유지한다.
 
-### 가격 통화 — 그 통화로 팔지 않는 SKU (#20 C3-1)
+### 카탈로그 표시 통화 (#20 C3)
 
-언어는 가격 통화를 바꾸지 않는다. 상품 상세의 명시 통화(`?currency=`, BE C1 — `backend/docs/api-design-guide.md` "고객 상품 상세 명시 통화")
-응답에서는 그 통화로 팔지 않는 SKU 의 `salePrice` · `additionalPrice` 가 `null` 이고 `soldInCurrency: false` 다. 스토어프론트는 아직 `currency` 를 보내지 않아
-지금 응답에는 `soldInCurrency` 가 없고 가격이 늘 있다 — 화면 · 동작은 그대로다(통화 읽기 · 선택 UI · 구매 차단은 C3-2 · C3-3).
+홈 · 상품 목록 · 검색 · 상세에서 표시 통화를 고를 수 있다. 서버의 `STORE_SELECTABLE_CURRENCIES`에서 허용한 KRW · USD만 노출한다. 설정이 비어 있으면 선택기를 숨기고 기본 조회를 사용한다. 가격 서비스의 선택 통화 설정과 같은 허용 값을 쓴다. 배포 환경에서 이 값을 스토어프론트 컨테이너에 전달하는 구성은 별도 적용 대상이다.
+
+- 선택은 `cf_catalog_currency` 호스트 범위 쿠키에 저장한다. 같은 호스트의 카탈로그 경로와 언어 전환에서 유지하며, 언어는 계속 URL · 호스트와 `Accept-Language`로 정한다. 스토어 기본값을 고르면 쿠키를 만료한다.
+- 선택 통화는 상품 목록 · 검색의 첫 페이지와 후속 페이지, 상세, 메인 전시, 전시의 대체 룩과 상품별 룩·구성품 요청 URL에 `currency`로 싣는다. 미지정 요청은 쿼리를 생략한다. 전시·대체 룩의 공개 데이터 캐시는 해당 URL과 언어로 분리하며, 가격을 다른 통화로 채우거나 환산하지 않는다.
+- 명시 통화는 조회 전용이다. 상세 담기, 모바일 구매 진입, 룩 함께 담기를 막는다. 기존 상품 카드는 상세 이동 링크를 제공한다. 구매 가능한 기존 기본 가격 화면으로 전환하려면 스토어 기본값을 선택한다.
+- 상품 상세의 명시 통화 응답에서 그 통화로 팔지 않는 SKU의 `salePrice` · `additionalPrice`는 `null`, `soldInCurrency`는 `false`다. 명시 통화로 볼 수 없는 상품에는 통화를 다시 고를 수 있는 경로를 제공한다.
 
 - 타입: `ProductSku.salePrice` · `additionalPrice` 는 `Money | null`, `soldInCurrency?: boolean`. 판정은 `isSoldInCurrency`(`lib/catalog/option-selection.ts`) 한 곳 —
   `soldInCurrency === false` 이거나 가격이 `null` 이면 팔지 않는다.
 - 옵션 상태 우선순위(`optionValueState`): 그 통화로 파는 SKU 의 판매중 → `available`, 품절 → `soldOut`, 남은 것이 판매 종료가 아닌 미지원 SKU 면 `notSold`, 그 밖은 `unavailable`.
   `notSold` 만 남은 값은 라디오를 막고 "(이 통화로 판매하지 않음)" 을 붙인다(품절 · 선택 불가와 다른 문구). 상품이 판매중이고 `notSold` 로 보일 SKU(미지원이면서 판매 종료가 아닌 것 —
-  `hasNotSoldSkus` 는 `optionValueState` 와 같은 판정을 쓴다)가 있으면 옵션 아래에 "일부 옵션은 선택한 통화로 판매하지 않습니다." 한 줄. 고른 SKU 가 미지원이면 담기 안내는
-  "선택한 옵션은 이 통화로 판매하지 않습니다."(`product.purchase.optionNotSold`)다.
+  `hasNotSoldSkus`는 `optionValueState`와 같은 판정을 쓴다)가 있으면 옵션 아래에 "일부 옵션은 선택한 통화로 판매하지 않습니다."라고 표시한다.
 - 가격이 `null` 인 SKU 는 담지 않고(상세 담기 · Shop the Look 줄 · 비회원 장바구니 줄 모두), 표시가 · 가격 범위(`~`) · 추가금 줄에 쓰지 않는다. 다른 통화 값으로 채우거나 환산하지 않는다.
 
 ## 6. 장바구니 (#26)

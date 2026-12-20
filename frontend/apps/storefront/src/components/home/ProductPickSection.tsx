@@ -1,4 +1,4 @@
-import type { SliceResponse } from '@cf/api-client';
+import type { Currency, SliceResponse } from '@cf/api-client';
 import type { ProductPickSection as ProductPickSectionData } from '@cf/ui';
 import { Link } from '@/components/i18n/Link';
 import { ProductCard } from '@/components/product/ProductCard';
@@ -12,9 +12,10 @@ import { SectionHeading, sectionLabel } from './SectionHeading';
 async function fetchPickProducts(
   section: ProductPickSectionData,
   fetchLocale: string | undefined,
+  currency?: Currency,
 ): Promise<ProductListItem[]> {
   const path = productsApiPath(
-    { categoryId: section.source.categoryId, sort: 'NEWEST' },
+    { categoryId: section.source.categoryId, sort: 'NEWEST', currency },
     0,
     section.source.limit,
   );
@@ -37,17 +38,19 @@ async function fetchPickProducts(
 export async function ProductPickSection({
   section,
   fetchLocale,
+  currency,
 }: {
   section: ProductPickSectionData | DisplayProductPickSection;
   /** 요청 언어(root params)를 읽을 수 없는 서버 액션(메인 미리보기)에서 설정 상품 픽을 부를 언어 */
   fetchLocale?: string;
+  currency?: Currency;
 }) {
   let products: ProductListItem[];
   if ('products' in section) {
     products = section.products;
   } else {
     try {
-      products = await fetchPickProducts(section, fetchLocale);
+      products = await fetchPickProducts(section, fetchLocale, currency);
     } catch {
       return null;
     }

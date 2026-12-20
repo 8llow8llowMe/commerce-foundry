@@ -89,6 +89,17 @@ describe('LookPicker (첫 렌더)', () => {
     expect(html).toContain('고른 상품을 한 번에 담을 수 있습니다.');
   });
 
+  it('조회 전용일 때 구성품의 가격은 표시하고 함께 담기와 구성 선택을 막는다', () => {
+    const plain = product('1', {
+      optionGroups: [],
+      skus: [{ ...product('1').skus[0]!, optionValueIds: [], soldInCurrency: true }],
+    });
+    const html = renderToStaticMarkup(<LookPicker products={[plain]} browseOnly />);
+    expect(html).toContain('89,000원');
+    expect(checkbox(html, 0)).toContain('disabled=""');
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>함께 담기<\/button>/);
+  });
+
   it('지금 보는 상품은 표시하고 자기 자신으로 가는 링크는 두지 않는다', () => {
     const html = render([product('1'), product('2')], '1');
     expect(html).toContain(

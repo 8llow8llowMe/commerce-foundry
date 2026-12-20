@@ -4,6 +4,14 @@ import type { Dictionary } from './ko';
 // 앱 UI 문구(영문). ko.ts 와 같은 키를 모두 채운다.
 export const en: Dictionary = {
   languageName: 'English',
+  catalogCurrency: {
+    label: 'Display currency',
+    default: 'Store default',
+    apply: 'Apply',
+    browseOnly:
+      'Purchases are unavailable with an explicitly selected currency. Choose Store default to buy.',
+    unavailable: 'This product is unavailable in the selected currency.',
+  },
   support: {
     quickTopics: 'Quick questions',
     delivery: 'Delivery',

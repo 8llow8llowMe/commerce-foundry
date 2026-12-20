@@ -1,3 +1,4 @@
+import type { Currency } from '@cf/api-client';
 import type { LookSection as LookSectionData } from '@cf/ui';
 import { Link } from '@/components/i18n/Link';
 import { LookPicker } from '@/components/product/look/LookPicker';
@@ -15,12 +16,14 @@ import { SectionHeading, sectionLabel } from './SectionHeading';
 export async function LookSection({
   section,
   fetchLocale,
+  currency,
 }: {
   section: LookSectionData;
   /** 요청 언어(root params)를 읽을 수 없는 서버 액션(메인 미리보기)에서 구성품을 부를 언어 */
   fetchLocale?: string;
+  currency?: Currency;
 }) {
-  const found = await fetchLookProducts(section.productIds, fetchLocale);
+  const found = await fetchLookProducts(section.productIds, { locale: fetchLocale, currency });
   const products = section.productIds.flatMap((id) => found.get(id) ?? []);
   const headingId = `${section.id}-title`;
 
@@ -43,7 +46,14 @@ export async function LookSection({
           </p>
         )}
 
-        {products.length > 0 && <LookPicker products={products} floatingAction />}
+        {products.length > 0 && (
+          <LookPicker
+            key={currency ?? 'default'}
+            products={products}
+            floatingAction
+            browseOnly={currency !== undefined}
+          />
+        )}
 
         {section.link && (
           <Link
