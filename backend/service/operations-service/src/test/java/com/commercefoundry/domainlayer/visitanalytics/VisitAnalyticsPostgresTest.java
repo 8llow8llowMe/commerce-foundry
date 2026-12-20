@@ -9,11 +9,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.commercefoundry.domainlayer.visitanalytics.adapter.in.scheduler.VisitAnalyticsRetentionScheduler;
+import com.commercefoundry.domainlayer.visitanalytics.application.command.RecordPageViewCommand;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Countries;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Country;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Day;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.PageSummary;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Product;
+import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Referrer;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Summary;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitCountry;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
@@ -191,6 +193,34 @@ class VisitAnalyticsPostgresTest {
             .isEqualTo(new Summary(2L, 2L, null, List.of(new PageSummary(VisitPage.HOME, 2L, 2L, null))));
         assertThat(reporting.summary(decemberEnd, januaryStart))
             .isEqualTo(new Summary(3L, 3L, null, List.of(new PageSummary(VisitPage.HOME, 3L, 3L, null))));
+    }
+
+    @Test
+    void topReferrersCountLandingsByHostAcrossTheSeoulMonthBoundary() {
+        var monthBoundary = Instant.parse("2026-12-31T15:00:00Z");
+        var decemberEnd = LocalDate.of(2026, 12, 31);
+        var januaryStart = LocalDate.of(2027, 1, 1);
+        var januaryEnd = LocalDate.of(2027, 1, 31);
+        var beforeBoundary = new VisitAnalyticsProcessor(adapter, Clock.fixed(monthBoundary.minusNanos(1), ZoneOffset.UTC));
+        var atBoundary = new VisitAnalyticsProcessor(adapter, Clock.fixed(monthBoundary, ZoneOffset.UTC));
+        var reporting = new VisitAnalyticsProcessor(adapter, Clock.fixed(Instant.parse("2027-01-31T14:59:59Z"), ZoneOffset.UTC));
+
+        String sharedHost = "shared.example";
+        String decemberHost = "december.example";
+        String januaryHost = "january.example";
+        for (String host : List.of(sharedHost, sharedHost, decemberHost)) {
+            beforeBoundary.recordPageView(new RecordPageViewCommand(UUID.randomUUID(), VisitPage.HOME, true, host, null, null));
+        }
+        for (String host : List.of(sharedHost, januaryHost, januaryHost)) {
+            atBoundary.recordPageView(new RecordPageViewCommand(UUID.randomUUID(), VisitPage.HOME, true, host, null, null));
+        }
+
+        assertThat(reporting.topReferrers(decemberEnd.withDayOfMonth(1), decemberEnd))
+            .containsExactlyInAnyOrder(new Referrer(sharedHost, 2L), new Referrer(decemberHost, 1L));
+        assertThat(reporting.topReferrers(januaryStart, januaryEnd))
+            .containsExactlyInAnyOrder(new Referrer(sharedHost, 1L), new Referrer(januaryHost, 2L));
+        assertThat(reporting.topReferrers(decemberEnd, januaryStart))
+            .containsExactlyInAnyOrder(new Referrer(sharedHost, 3L), new Referrer(decemberHost, 1L), new Referrer(januaryHost, 2L));
     }
 
     @Test
