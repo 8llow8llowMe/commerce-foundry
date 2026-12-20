@@ -116,6 +116,58 @@ class VisitCountryAdminReadPostgresTest {
     }
 
     @Test
+    void readsSeoulMonthEndAndStartSeparatelyAndCombinesBothDates() throws Exception {
+        LocalDate monthEnd = LocalDate.of(2026, 11, 30);
+        LocalDate monthStart = monthEnd.plusDays(1);
+        country(monthEnd.minusDays(1), "KR", 400);
+        country(monthEnd, "KR", 12);
+        country(monthEnd, "", 3);
+        country(monthStart, "KR", 7);
+        country(monthStart, "JP", 9);
+        country(monthStart, "", 5);
+        country(monthStart.plusDays(1), "JP", 500);
+        jdbc.update("""
+            insert into operations.visit_page_daily (visit_day, page, view_count, landing_count)
+            values (?, 'HOME', 61, 40), (?, 'HOME', 55, 35)
+            """, monthEnd, monthStart);
+
+        countries(monthEnd, monthEnd, MemberRole.ADMIN)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.totalVisits").value(15))
+            .andExpect(jsonPath("$.dataBody.rows.length()").value(2))
+            .andExpect(jsonPath("$.dataBody.rows[0].countryCode").value("KR"))
+            .andExpect(jsonPath("$.dataBody.rows[0].visits").value(12))
+            .andExpect(jsonPath("$.dataBody.rows[1].countryCode").value(nullValue()))
+            .andExpect(jsonPath("$.dataBody.rows[1].visits").value(3));
+
+        countries(monthStart, monthStart, MemberRole.ADMIN)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.totalVisits").value(21))
+            .andExpect(jsonPath("$.dataBody.rows.length()").value(3))
+            .andExpect(jsonPath("$.dataBody.rows[0].countryCode").value("JP"))
+            .andExpect(jsonPath("$.dataBody.rows[0].visits").value(9))
+            .andExpect(jsonPath("$.dataBody.rows[1].countryCode").value("KR"))
+            .andExpect(jsonPath("$.dataBody.rows[1].visits").value(7))
+            .andExpect(jsonPath("$.dataBody.rows[2].countryCode").value(nullValue()))
+            .andExpect(jsonPath("$.dataBody.rows[2].visits").value(5));
+
+        countries(monthEnd, monthStart, MemberRole.ADMIN)
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.totalVisits").value(36))
+            .andExpect(jsonPath("$.dataBody.rows.length()").value(3))
+            .andExpect(jsonPath("$.dataBody.rows[0].countryCode").value("KR"))
+            .andExpect(jsonPath("$.dataBody.rows[0].visits").value(19))
+            .andExpect(jsonPath("$.dataBody.rows[1].countryCode").value("JP"))
+            .andExpect(jsonPath("$.dataBody.rows[1].visits").value(9))
+            .andExpect(jsonPath("$.dataBody.rows[2].countryCode").value(nullValue()))
+            .andExpect(jsonPath("$.dataBody.rows[2].visits").value(8));
+
+        mvc.perform(read("/summary", monthEnd, monthStart).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.visits").value(75));
+    }
+
+    @Test
     void returnsEveryStoredCountryAndDistinguishesUnknownFromEmpty() throws Exception {
         countries(TODAY, TODAY, MemberRole.ADMIN)
             .andExpect(status().isOk())
