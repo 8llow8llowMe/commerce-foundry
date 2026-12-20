@@ -2,8 +2,8 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
-import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsTime;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor.RecontactCandidate;
+import com.commercefoundry.domainlayer.conversation.application.support.ConversationMetricsTimestamp;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontactCounts;
 import java.time.Duration;
 import java.time.Instant;
@@ -46,13 +46,13 @@ public class ConversationRecontactObservationProcessor {
     public ConversationRecontactCounts read(Instant from, Instant to, Instant asOf, int observationDays,
                                             Function<Set<Long>, Map<Long, Instant>> guestObservationUntil) {
         if (from == null || to == null || asOf == null || observationDays <= 0
-            || ConversationMetricsTime.outsideTimestampRange(from) || ConversationMetricsTime.outsideTimestampRange(to)
-            || ConversationMetricsTime.outsideTimestampRange(asOf)
+            || ConversationMetricsTimestamp.outsideTimestampRange(from) || ConversationMetricsTimestamp.outsideTimestampRange(to)
+            || ConversationMetricsTimestamp.outsideTimestampRange(asOf)
             || !from.isBefore(to) || Duration.between(from, to).compareTo(MAX_WINDOW) > 0) {
             throw new ConversationMetricsException(ConversationMetricsErrorCode.INVALID_WINDOW);
         }
-        return observe(ConversationMetricsTime.ceilToMicros(from), ConversationMetricsTime.ceilToMicros(to), ConversationMetricsTime.ceilToMicros(asOf), asOf,
-            observationDays, guestObservationUntil);
+        return observe(ConversationMetricsTimestamp.ceilToMicros(from), ConversationMetricsTimestamp.ceilToMicros(to),
+            ConversationMetricsTimestamp.ceilToMicros(asOf), asOf, observationDays, guestObservationUntil);
     }
 
     /** 호출자가 연 읽기 스냅숏 안에서 관측한다 — 다른 일별 품질 관측과 같은 스냅숏을 써야 할 때. 경계는 저장 단위(마이크로초)로 맞춘 값이어야 한다. */
