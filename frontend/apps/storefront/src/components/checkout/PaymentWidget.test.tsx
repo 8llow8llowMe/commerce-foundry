@@ -2,6 +2,8 @@
 import { StrictMode, act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {} from 'vitest/jsdom';
+import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import type { PaymentPrepared, PaymentResponse, SuccessReturn } from '@/lib/checkout/payment';
 import {
   PAYMENT_CONFIRM_PATH,
@@ -10,6 +12,7 @@ import {
   POLL_DELAYS_SEC,
   readFailReturn,
 } from '@/lib/checkout/payment';
+import { en } from '@/lib/i18n/dictionaries/en';
 import { ko } from '@/lib/i18n/dictionaries/ko';
 import { PaymentFailed } from './PaymentFailed';
 import { PaymentResult } from './PaymentResult';
@@ -124,6 +127,58 @@ function button(label: string) {
 function requestMethod(init?: RequestInit) {
   return init?.method ?? 'GET';
 }
+
+describe.each([
+  { locale: 'ko', prefix: '', dict: ko, displayedAmount: '73,123원' },
+  { locale: 'en', prefix: '/en', dict: en, displayedAmount: '₩73,123' },
+] as const)('domestic payment currency ($locale)', ({ locale, prefix, dict, displayedAmount }) => {
+  it.each(['default', 'USD'] as const)(
+    'uses the prepared KRW amount with catalog preference %s',
+    async (preference) => {
+      const { cookieJar } = jsdom;
+      const url = window.location.href;
+      const { widgets, sdkInstance } = widgetFixture();
+      const serverPayment: PaymentPrepared = {
+        ...prepared,
+        amount: { amount: 73123, currency: 'KRW' },
+      };
+
+      try {
+        // Catalog preference is stored as HttpOnly and never passed to PaymentView.
+        if (preference === 'USD') {
+          cookieJar.setCookieSync('cf_catalog_currency=USD; Path=/; HttpOnly; SameSite=Lax', url);
+        }
+        expect(cookieJar.getCookieStringSync(url)).toBe(
+          preference === 'USD' ? 'cf_catalog_currency=USD' : '',
+        );
+        expect(document.cookie).not.toContain('cf_catalog_currency');
+        fetchMock.mockResolvedValueOnce(reply(serverPayment));
+        sdk.load.mockResolvedValue(sdkInstance);
+
+        await render(
+          <LocaleProvider locale={locale} prefix={prefix} dict={dict}>
+            <PaymentView orderId={serverPayment.orderId} clientKey={syntheticKey} />
+          </LocaleProvider>,
+        );
+
+        const amount = [...container.querySelectorAll('dt')].find(
+          (term) => term.textContent === dict.payment.amount,
+        );
+        expect(amount?.nextElementSibling?.textContent).toBe(displayedAmount);
+        expect(button(dict.payment.pay).disabled).toBe(false);
+        expect(widgets.setAmount.mock.calls).toEqual([[{ currency: 'KRW', value: 73123 }]]);
+        expect(widgets.requestPayment).not.toHaveBeenCalled();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const [path, request] = fetchMock.mock.calls[0]!;
+        expect(path).toBe(PAYMENTS_PATH);
+        expect(requestMethod(request)).toBe('POST');
+        expect(JSON.parse(String(request?.body))).toEqual({ orderId: serverPayment.orderId });
+      } finally {
+        cookieJar.setCookieSync('cf_catalog_currency=; Path=/; HttpOnly; Max-Age=0', url);
+      }
+    },
+  );
+});
 
 describe('domestic payment synthetic component audit', () => {
   it('passes server preparation to the widget, locks duplicate clicks, and lets the same order retry after SDK cancel', async () => {
