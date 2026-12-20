@@ -53,12 +53,19 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -67,15 +74,14 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * PostgreSQL 17 — 스냅숏 DDL 을 init script 로 적용하고 {@code ddl-auto=validate} 로 엔티티와 대조한다. 유니크 키 위반의 409 변환과 NOWAIT 잠금은 여기서만 본다.
  * Docker 없는 로컬은 건너뛰고 CI 에서는 실패한다 ({@link EnabledWithDockerOrOnCi}). 제약 위반은 시험 하나에 하나만 낸다 — PostgreSQL 은 첫 오류 뒤 트랜잭션을 중단한다.
  */
-@Testcontainers
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(SettlementTestPostgres.RESOURCE_LOCK)
 @EnabledWithDockerOrOnCi
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {"spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=payment"})
@@ -84,15 +90,24 @@ class SettlementPersistencePostgresTest extends SettlementPersistenceContract {
     /** NOWAIT 가 듣지 않아 잠금을 기다리면 시험이 끝없이 매달리지 않고 이 시간에 끊긴다. */
     private static final int LOCK_ATTEMPT_TIMEOUT_SECONDS = 5;
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/payment-schema.sql");
+    static final PostgreSQLContainer POSTGRES = SettlementTestPostgres.instance();
 
     @Autowired PlatformTransactionManager transactionManager;
     @Autowired SnowflakeIdGenerator ids;
     @Autowired SettlementDayRepository dayRepository;
     @Autowired PgSettlementItemRepository itemRepository;
     @Autowired SettlementMismatchCustomRepository mismatchRepository;
+
+    @BeforeAll
+    static void checkBeforeClass(@Autowired DataSource dataSource) {
+        SettlementTestPostgres.assertEmpty(new JdbcTemplate(dataSource));
+    }
+
+    @AfterAll
+    static void checkAfterClass(@Autowired DataSource dataSource) {
+        SettlementTestPostgres.assertEmpty(new JdbcTemplate(dataSource));
+    }
 
     @Test
     @DisplayName("합성 USD 센트는 저장하되 KRW 요약과 부분취소 불일치 금액에서 제외한다")
@@ -374,7 +389,8 @@ class SettlementPersistencePostgresTest extends SettlementPersistenceContract {
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         TransactionTemplate lockAttempt = new TransactionTemplate(transactionManager);
         lockAttempt.setTimeout(LOCK_ATTEMPT_TIMEOUT_SECONDS);
-        transaction.executeWithoutResult(status -> dayPort.save(SettlementDay.claimed(61L, SOLD_DATE, CurrencyCode.KRW, RUN, NOW)));
+        long fixtureId = 61L;
+        transaction.executeWithoutResult(status -> dayPort.save(SettlementDay.claimed(fixtureId, SOLD_DATE, CurrencyCode.KRW, RUN, NOW)));
         try (Connection blocker = dataSource.getConnection()) {
             blocker.setAutoCommit(false);
             try (var statement = blocker.createStatement()) {
@@ -389,7 +405,10 @@ class SettlementPersistencePostgresTest extends SettlementPersistenceContract {
                 blocker.rollback();
             }
         } finally {
-            transaction.executeWithoutResult(status -> em.getEntityManager().createQuery("delete from SettlementDayEntity").executeUpdate());
+            transaction.executeWithoutResult(status -> em.getEntityManager()
+                .createQuery("delete from SettlementDayEntity d where d.id = :id")
+                .setParameter("id", fixtureId)
+                .executeUpdate());
         }
     }
 
@@ -399,13 +418,13 @@ class SettlementPersistencePostgresTest extends SettlementPersistenceContract {
     void manualFieldsAndResolutionChecksHoldInDatabase() throws Exception {
         // 별도 연결(자동 커밋) — 거절된 문장은 아무것도 남기지 않고, 앞 문장의 실패가 뒤 문장의 트랜잭션을 중단시키지도 않는다
         try (Connection connection = dataSource.getConnection(); var statement = connection.createStatement()) {
-            for (String[] invalid : new String[][] {{"'MANUAL'", "null", "'확인함'"}, {"'MANUAL'", "9001", "null"}, {"'AUTO_CLEARED'", "9001", "null"},
-                {"'AUTO_CLEARED'", "null", "'확인함'"}}) {
-                assertThatThrownBy(() -> statement.executeUpdate(insertResolvedMismatch(invalid[0], invalid[1], invalid[2])))
-                    .as("%s", String.join(" / ", invalid)).hasMessageContaining("ck_settlement_mismatch_manual_fields");
-            }
-            assertThatThrownBy(() -> statement.executeUpdate(insertResolvedMismatch("'OTHER'", "null", "null"))).hasMessageContaining("violates check constraint");
             try {
+                for (String[] invalid : new String[][] {{"'MANUAL'", "null", "'확인함'"}, {"'MANUAL'", "9001", "null"}, {"'AUTO_CLEARED'", "9001", "null"},
+                    {"'AUTO_CLEARED'", "null", "'확인함'"}}) {
+                    assertThatThrownBy(() -> statement.executeUpdate(insertResolvedMismatch(invalid[0], invalid[1], invalid[2])))
+                        .as("%s", String.join(" / ", invalid)).hasMessageContaining("ck_settlement_mismatch_manual_fields");
+                }
+                assertThatThrownBy(() -> statement.executeUpdate(insertResolvedMismatch("'OTHER'", "null", "null"))).hasMessageContaining("violates check constraint");
                 assertThat(statement.executeUpdate(insertResolvedMismatch("'MANUAL'", "9001", "'확인함'"))).as("MANUAL 은 enum check 를 통과한다").isEqualTo(1);
                 assertThat(statement.executeUpdate(insertResolvedMismatch("'AUTO_CLEARED'", "null", "null").replace("900001", "900002").replace("tgen_check_0001",
                     "tgen_check_0002"))).isEqualTo(1);

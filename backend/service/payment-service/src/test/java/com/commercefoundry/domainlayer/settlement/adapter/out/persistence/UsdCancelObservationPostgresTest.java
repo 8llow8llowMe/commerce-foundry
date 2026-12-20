@@ -87,8 +87,12 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -103,8 +107,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -122,7 +124,8 @@ import tools.jackson.databind.node.ObjectNode;
     QuerydslConfigurer.class, SettlementMismatchCustomRepositoryImpl.class, SettlementAdminQueryAdapter.class, SettlementAdminQueryProcessor.class,
     SettlementAdminFacade.class, SettlementAdminPresenter.class, SettlementAdminAuditProcessor.class, SettlementMismatchResolveProcessor.class,
     SettlementMismatchResolutionRepositoryAdapter.class})
-@Testcontainers
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(SettlementTestPostgres.RESOURCE_LOCK)
 @EnabledWithDockerOrOnCi
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class UsdCancelObservationPostgresTest {
@@ -138,8 +141,8 @@ class UsdCancelObservationPostgresTest {
     private static final String KRW_KEY = "fixture-krw-payment";
     private static final String KRW_PG_ONLY_KEY = "fixture-krw-pg-only";
 
-    @Container @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/payment-schema.sql");
+    @ServiceConnection
+    static final PostgreSQLContainer POSTGRES = SettlementTestPostgres.instance();
 
     @MockitoBean TossSettlementsClient source;
     @MockitoBean Clock clock;
@@ -158,6 +161,11 @@ class UsdCancelObservationPostgresTest {
     @Autowired DataSource dataSource;
     private JdbcTemplate jdbc;
 
+    @BeforeAll
+    static void checkBeforeClass(@Autowired DataSource dataSource) {
+        SettlementTestPostgres.assertEmpty(new JdbcTemplate(dataSource));
+    }
+
     @BeforeEach
     void setUp() {
         jdbc = new JdbcTemplate(dataSource);
@@ -166,10 +174,17 @@ class UsdCancelObservationPostgresTest {
 
     @AfterEach
     void clean() {
-        // Facade가 일부러 호출자 TX를 끊으므로 이 컨테이너에서 커밋한 합성 행을 정리한다.
-        for (String table : List.of("settlement_mismatch", "pg_settlement_item", "settlement_day", "payment_cancel", "payment")) {
-            jdbc.update("delete from payment." + table);
-        }
+        // Facade가 호출자 트랜잭션을 끊으므로 합성 매출일과 결제 ID의 커밋 행만 별도로 정리한다.
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            for (String table : List.of("settlement_mismatch", "pg_settlement_item", "settlement_day")) {
+                jdbc.update("delete from payment." + table + " where sold_date in (?, ?)", SOLD_DATE, SOLD_DATE.plusDays(1));
+            }
+            jdbc.update("delete from payment.payment_cancel where payment_id in (?, ?, ?, ?)",
+                USD_PAYMENT, USD_WITHOUT_ITEMS, KRW_PAYMENT, KRW_PG_ONLY_PAYMENT);
+            jdbc.update("delete from payment.payment where id in (?, ?, ?, ?)",
+                USD_PAYMENT, USD_WITHOUT_ITEMS, KRW_PAYMENT, KRW_PG_ONLY_PAYMENT);
+        });
+        SettlementTestPostgres.assertEmpty(jdbc);
     }
 
     @Test
