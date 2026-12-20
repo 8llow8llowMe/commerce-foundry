@@ -12,7 +12,9 @@ import com.commercefoundry.domainlayer.visitanalytics.adapter.in.scheduler.Visit
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Countries;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Country;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Day;
+import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.PageSummary;
 import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Product;
+import com.commercefoundry.domainlayer.visitanalytics.application.info.VisitAnalyticsInfos.Summary;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitCountry;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitPage;
 import com.commercefoundry.domainlayer.visitanalytics.application.model.VisitUtm;
@@ -170,6 +172,25 @@ class VisitAnalyticsPostgresTest {
             select event_id, visit_day from operations.visit_event_receipt where event_id in (?, ?)
             """, (rs, rowNum) -> Map.entry(rs.getObject("event_id", UUID.class), rs.getObject("visit_day", LocalDate.class)), originalEventId, newEventId))
             .containsExactlyInAnyOrder(Map.entry(originalEventId, previousMonthEnd), Map.entry(newEventId, newMonthStart));
+    }
+
+    @Test
+    void pageSummaryCountsEachDailyLandingOnlyInTheRequestedMonth() {
+        var decemberEnd = LocalDate.of(2026, 12, 31);
+        var januaryStart = LocalDate.of(2027, 1, 1);
+        var januaryEnd = LocalDate.of(2027, 1, 31);
+        var reporting = new VisitAnalyticsProcessor(adapter, Clock.fixed(Instant.parse("2027-01-31T14:59:59Z"), ZoneOffset.UTC));
+
+        adapter.recordPageView(UUID.randomUUID(), decemberEnd, VisitPage.HOME, true, null, null, null);
+        adapter.recordPageView(UUID.randomUUID(), januaryStart, VisitPage.HOME, true, null, null, null);
+        adapter.recordPageView(UUID.randomUUID(), januaryStart, VisitPage.HOME, true, null, null, null);
+
+        assertThat(reporting.summary(decemberEnd.withDayOfMonth(1), decemberEnd))
+            .isEqualTo(new Summary(1L, 1L, null, List.of(new PageSummary(VisitPage.HOME, 1L, 1L, null))));
+        assertThat(reporting.summary(januaryStart, januaryEnd))
+            .isEqualTo(new Summary(2L, 2L, null, List.of(new PageSummary(VisitPage.HOME, 2L, 2L, null))));
+        assertThat(reporting.summary(decemberEnd, januaryStart))
+            .isEqualTo(new Summary(3L, 3L, null, List.of(new PageSummary(VisitPage.HOME, 3L, 3L, null))));
     }
 
     @Test
