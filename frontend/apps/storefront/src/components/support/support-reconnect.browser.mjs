@@ -112,7 +112,7 @@ function detailResponse(page, member) {
 async function verifyReconnect(
   locale,
   { support: labels, customerCare, header, auth },
-  { readRetry = false, onlineRecovery } = {},
+  { readRetry = false, onlineRecovery, ticketRetry = false } = {},
 ) {
   const a = {
     id: '401',
@@ -167,7 +167,7 @@ async function verifyReconnect(
     return { started, release: () => latch.resolve(), settled: settled.promise };
   }
 
-  async function replyToRead(url, res, body) {
+  async function replyToRest(url, res, body) {
     const path = url.pathname + url.search;
     const held = heldReads.get(path);
     if (!held) return reply(res, body);
@@ -229,13 +229,14 @@ async function verifyReconnect(
     const detail = api + '/' + member.id;
     if (req.method === 'POST' && url.pathname === detail + '/stream-tickets') {
       ticketRequests += 1;
+      if (ticketRetry && ticketRequests === 1) return reply(res, null, 503);
       const ticket = randomBytes(32).toString('base64url');
       tickets.set(ticket, member);
-      return reply(res, { ticket, path: stream, expiresInSeconds: 60 });
+      return replyToRest(url, res, { ticket, path: stream, expiresInSeconds: 60 });
     }
     if (req.method === 'GET' && url.pathname === detail) {
       detailReads.push(member.id);
-      return replyToRead(url, res, summary(member));
+      return replyToRest(url, res, summary(member));
     }
     if (req.method === 'GET' && url.pathname === detail + '/messages') {
       const cursor = Number(url.searchParams.get('cursor') ?? -1);
@@ -246,7 +247,7 @@ async function verifyReconnect(
       reads.push([member.id, cursor]);
       const messages = member.history.filter(({ seq }) => seq > cursor).slice(0, 1);
       const nextCursor = messages.at(-1)?.seq ?? cursor;
-      return replyToRead(url, res, {
+      return replyToRest(url, res, {
         messages,
         hasNext: nextCursor < lastSeq,
         nextCursor,
@@ -368,11 +369,12 @@ async function verifyReconnect(
     await authPage.getByRole('button', { name: header.openMenu, exact: true }).click();
 
     addMessage(a, 'First synthetic inquiry', 'CUSTOMER');
+    if (ticketRetry) addMessage(a, 'Second synthetic inquiry', 'CUSTOMER');
     addMessage(b, 'Second member inquiry', 'CUSTOMER');
     const page = await context.newPage();
     page.setDefaultTimeout(timeout);
     await page.clock.install();
-    if (readRetry || onlineRecovery) {
+    if (readRetry || onlineRecovery || ticketRetry) {
       await page.exposeFunction('recordSupportSocketEvent', (type) => {
         events.emit('browser-socket-' + type);
       });
@@ -441,6 +443,82 @@ async function verifyReconnect(
       }
       assert.equal(await rows.count(), history.length);
     };
+
+    if (ticketRetry) {
+      const ticketPath = api + '/' + a.id + '/stream-tickets';
+      const ticketResponse = () =>
+        page.waitForResponse(
+          (response) =>
+            response.url() === origin + ticketPath && response.request().method() === 'POST',
+        );
+      let socketAttempts = 0;
+      page.on('websocket', () => {
+        socketAttempts += 1;
+      });
+      await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 3000));
+
+      const initialHistory = a.history.slice();
+      const cursor = initialHistory.at(-1).seq;
+      const failedTicket = ticketResponse();
+      await entry.press('Enter');
+      assert.equal((await failedTicket).status(), 503);
+      await assertAccessibleStatus(labels.realtimePolling);
+      await assertAccessibleStatus(labels.waiting);
+      await assertHistory(initialHistory);
+      assert.equal(ticketRequests, 1);
+      assert.equal(socketAttempts, 0);
+      assert.equal(subscriptions.length, 0);
+
+      // 티켓 재시도 응답을 보류해 발급에 성공하기 전에는 소켓이 열리지 않는지 확인한다.
+      const heldTicket = holdRestRead(ticketPath, 200);
+      const recoveredTicket = ticketResponse();
+      await page.clock.runFor(1500);
+      await heldTicket.started;
+      const reply = addMessage(a, 'Agent reply while the stream ticket was unavailable');
+      statuses.set(a.id, 'HUMAN_ACTIVE');
+      assert.equal(ticketRequests, 2);
+      assert.equal(socketAttempts, 0);
+      assert.equal(subscriptions.length, 0);
+      assert.equal(await agentNotice.count(), 0);
+      await assertHistory(initialHistory);
+
+      const subscription = waitFor('subscribe');
+      const snapshot = waitFor('browser-socket-snapshot');
+      const snapshotRead = readResponse(page, a, cursor);
+      heldTicket.release();
+      assert.equal((await recoveredTicket).status(), 200);
+      const [socket] = await subscription;
+      await snapshot;
+      assert.equal(socketAttempts, 1);
+      assert.deepEqual(
+        subscriptions.map(([id, afterSeq]) => [id, afterSeq]),
+        [[a.id, cursor]],
+      );
+      await page.clock.runFor(100);
+      assert.equal((await snapshotRead).status(), 200);
+      await assertHistory(a.history);
+      await assertAccessibleStatus(labels.connected);
+      await assertAccessibleStatus(labels.newAgentReply);
+      await status(labels.realtimePolling).waitFor({ state: 'hidden' });
+
+      const announcedReply = await agentNotice.elementHandle();
+      const replayed = waitFor('browser-socket-message.created');
+      const replayRead = readResponse(page, a, reply.seq);
+      notify(socket, reply);
+      await replayed;
+      await page.clock.runFor(100);
+      const confirmedReplay = await replayRead;
+      assert.equal(confirmedReplay.status(), 200);
+      await confirmedReplay.finished();
+      await assertHistory(a.history);
+      assert.equal(await agentNotice.count(), 1);
+      assert.ok(await agentNotice.evaluate((node, original) => node === original, announcedReply));
+      await announcedReply.dispose();
+      assert.equal(ticketRequests, 2);
+      assert.equal(socketAttempts, 1);
+      assert.equal(subscriptions.length, 1);
+      return;
+    }
 
     const first = waitFor('subscribe');
     const beforeClose = holdRead(a, 1);
@@ -1083,5 +1161,10 @@ for (const [locale, dictionary] of Object.entries({ ko, en })) {
     locale + ' 온라인 복귀 첫 상세 조회가 503이면 성공한 이력만으로 답장과 연결을 갱신하지 않는다',
     { timeout: 60_000 },
     () => verifyReconnect(locale, dictionary, { onlineRecovery: 'detail-failure' }),
+  );
+  test(
+    locale + ' 첫 스트림 티켓 요청이 503이면 재시도 성공 후 기존 커서로 한 번만 구독한다',
+    { timeout: 60_000 },
+    () => verifyReconnect(locale, dictionary, { ticketRetry: true }),
   );
 }
