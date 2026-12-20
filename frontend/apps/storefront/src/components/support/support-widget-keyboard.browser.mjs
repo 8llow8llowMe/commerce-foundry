@@ -332,6 +332,21 @@ const gateway = createServer(async (req, res) => {
       }),
       status: member.status ?? conversation.status,
     });
+    const { handoffRetry } = member;
+    if (req.method === 'POST' && url.pathname === handoffRetry?.path) {
+      const { attempts, first, retry, initialStatus, recoveredStatus } = handoffRetry;
+      attempts.push(member.status);
+      assert.equal(member.status, initialStatus);
+      if (attempts.length === 1) {
+        first.arrived.resolve();
+        await first.release.promise;
+        return respond(res, null, 503);
+      }
+      retry.arrived.resolve();
+      await retry.release.promise;
+      member.status = recoveredStatus;
+      return respond(res, current());
+    }
     switch (`${req.method} ${url.pathname}`) {
       case `POST ${conversations}`:
         const locale = member.shipment?.locale ?? assistanceEntry?.guide.locale;
@@ -352,20 +367,6 @@ const gateway = createServer(async (req, res) => {
         }
         return respond(res, current());
       case `POST ${memberDetail}/handoff`:
-        if (member.handoffRetry) {
-          const { attempts, first, retry } = member.handoffRetry;
-          attempts.push(member.status);
-          assert.equal(member.status, 'AI_ACTIVE');
-          if (attempts.length === 1) {
-            first.arrived.resolve();
-            await first.release.promise;
-            return respond(res, null, 503);
-          }
-          retry.arrived.resolve();
-          await retry.release.promise;
-          member.status = 'WAITING_AGENT';
-          return respond(res, current());
-        }
         if (member.handoff) {
           member.handoff.requests += 1;
           member.handoff.submission.arrived.resolve();
@@ -521,16 +522,28 @@ async function tabTo(page, target, key, dialog) {
   assert.ok(await isFocused(target), `${key} 키로 ${target}에 도달하지 못했습니다.`);
 }
 
-for (const [locale, labels] of Object.entries(cases)) {
+function testHandoffRetry(locale, labels, cancel) {
   test(
-    `${locale} 상담원 연결 POST 503 뒤 이력과 초안을 보존하고 수동 재시도 한 번으로 대기한다`,
+    cancel
+      ? `${locale} 상담원 연결 취소 POST 503 뒤 대기·이력·초안을 보존하고 수동 재시도 한 번으로 대기를 해제한다`
+      : `${locale} 상담원 연결 POST 503 뒤 이력과 초안을 보존하고 수동 재시도 한 번으로 대기한다`,
     { timeout: 60_000 },
     async () => {
-      const token = `synthetic-handoff-retry-${locale}`;
+      const token = `synthetic-handoff-${cancel ? 'cancel' : 'request'}-retry-${locale}`;
+      const initialStatus = cancel ? 'WAITING_AGENT' : 'AI_ACTIVE';
+      const recoveredStatus = cancel ? 'AI_ACTIVE' : 'WAITING_AGENT';
+      const handoffPath = detail + (cancel ? '/handoff/cancel' : '/handoff');
       const initialRows = labels.rows.filter(([authorType]) => authorType !== 'AGENT');
-      const handoffRetry = { first: latch(), retry: latch(), attempts: [] };
+      const handoffRetry = {
+        path: handoffPath,
+        initialStatus,
+        recoveredStatus,
+        first: latch(),
+        retry: latch(),
+        attempts: [],
+      };
       const member = {
-        status: 'AI_ACTIVE',
+        status: initialStatus,
         history: initialRows.map(([authorType, , content], index) => ({
           seq: index + 1,
           authorType,
@@ -557,7 +570,6 @@ for (const [locale, labels] of Object.entries(cases)) {
         const { keyboard } = page;
         const { requestAgent, waiting } = shipmentLabels[locale];
         const copy = handoffLabels[locale];
-        const handoffPath = detail + '/handoff';
         const handoffResponse = () =>
           page.waitForResponse(
             (response) =>
@@ -572,11 +584,21 @@ for (const [locale, labels] of Object.entries(cases)) {
 
         const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
         const entry = page.getByRole('button', { name: labels.entry, exact: true });
-        const action = dialog.getByRole('button', { name: requestAgent, exact: true });
+        const action = dialog.getByRole('button', {
+          name: cancel ? copy.cancel : requestAgent,
+          exact: true,
+        });
+        const nextAction = dialog.getByRole('button', {
+          name: cancel ? requestAgent : copy.cancel,
+          exact: true,
+        });
         const input = dialog.getByRole('textbox', { name: labels.input, exact: true });
         const alert = dialog.getByRole('alert');
-        const requesting = dialog.getByRole('status').getByText(copy.requesting, { exact: true });
+        const pending = dialog
+          .getByRole('status')
+          .getByText(cancel ? copy.cancelling : copy.requesting, { exact: true });
         const waitingStatus = dialog.getByRole('status').getByText(waiting, { exact: true });
+        const initialWaitingState = cancel ? 'visible' : 'hidden';
         const rows = dialog
           .getByRole('list', { name: labels.history, exact: true })
           .getByRole('listitem');
@@ -595,6 +617,7 @@ for (const [locale, labels] of Object.entries(cases)) {
         await tabTo(page, entry, 'Tab');
         await keyboard.press('Enter');
         await input.waitFor();
+        await waitingStatus.waitFor({ state: initialWaitingState });
         await tabTo(page, input, 'Tab', dialog);
         await keyboard.insertText(labels.draft);
         await assertDraftAndHistory();
@@ -602,44 +625,50 @@ for (const [locale, labels] of Object.entries(cases)) {
         await tabTo(page, action, 'Shift+Tab', dialog);
         const failed = handoffResponse();
         await keyboard.press('Enter');
-        await waitForFixture(handoffRetry.first.arrived, '첫 상담원 연결 요청 도착 시간 초과');
-        await requesting.waitFor();
+        await waitForFixture(handoffRetry.first.arrived, '첫 상담원 연결 POST 도착 시간 초과');
+        await pending.waitFor();
         assert.ok(await action.isDisabled());
         assert.equal(await waitingStatus.count(), 0);
-        assert.equal(member.status, 'AI_ACTIVE');
+        assert.equal(member.status, initialStatus);
         handoffRetry.first.release.resolve();
         assert.equal((await failed).status(), 503);
         await alert.getByText(labels.error, { exact: true }).waitFor();
-        await requesting.waitFor({ state: 'hidden' });
+        await pending.waitFor({ state: 'hidden' });
+        await waitingStatus.waitFor({ state: initialWaitingState });
         assert.ok(await action.isEnabled());
 
         // 브라우저 타이머를 진행해도 고객이 다시 누르기 전에는 요청이 늘지 않는다.
         await page.clock.runFor(30_000);
-        assert.equal(member.status, 'AI_ACTIVE');
-        assert.equal(await waitingStatus.count(), 0);
+        assert.equal(member.status, initialStatus);
+        assert.equal(await waitingStatus.count(), Number(cancel));
         assert.ok(await action.isEnabled());
         assert.ok(await input.isEditable());
         await assertDraftAndHistory();
-        assert.deepEqual(handoffRetry.attempts, ['AI_ACTIVE']);
+        assert.deepEqual(handoffRetry.attempts, [initialStatus]);
         assert.deepEqual(posts, [conversations, handoffPath]);
 
         await tabTo(page, action, 'Tab', dialog);
         const recovered = handoffResponse();
         await keyboard.press('Enter');
         await waitForFixture(handoffRetry.retry.arrived, '수동 상담원 연결 재시도 도착 시간 초과');
-        await requesting.waitFor();
+        await pending.waitFor();
+        assert.ok(await action.isDisabled());
+        assert.equal(await nextAction.count(), 0);
         assert.equal(await waitingStatus.count(), 0);
-        assert.equal(member.status, 'AI_ACTIVE');
+        assert.equal(member.status, initialStatus);
+        assert.deepEqual(posts, [conversations, handoffPath, handoffPath]);
         handoffRetry.retry.release.resolve();
         const success = await recovered;
         assert.equal(success.status(), 200);
-        assert.equal((await success.json()).dataBody.status, 'WAITING_AGENT');
-        await waitingStatus.waitFor();
+        assert.equal((await success.json()).dataBody.status, recoveredStatus);
+        await nextAction.waitFor();
+        await waitingStatus.waitFor({ state: cancel ? 'hidden' : 'visible' });
         await alert.waitFor({ state: 'hidden' });
-        assert.ok(await dialog.getByRole('button', { name: copy.cancel, exact: true }).isEnabled());
+        assert.ok(await nextAction.isEnabled());
+        assert.equal(await action.count(), 0);
         await assertDraftAndHistory();
         await page.clock.runFor(30_000);
-        assert.deepEqual(handoffRetry.attempts, ['AI_ACTIVE', 'AI_ACTIVE']);
+        assert.deepEqual(handoffRetry.attempts, [initialStatus, initialStatus]);
         assert.deepEqual(posts, [conversations, handoffPath, handoffPath]);
       } finally {
         handoffRetry.first.release.resolve();
@@ -649,6 +678,11 @@ for (const [locale, labels] of Object.entries(cases)) {
       }
     },
   );
+}
+
+for (const [locale, labels] of Object.entries(cases)) {
+  testHandoffRetry(locale, labels, false);
+  testHandoffRetry(locale, labels, true);
   test(
     `${locale} 상담원 요청·상태 확인·확인 불가를 알리고 새로고침 뒤 대기를 표시한다`,
     { timeout: 60_000 },
