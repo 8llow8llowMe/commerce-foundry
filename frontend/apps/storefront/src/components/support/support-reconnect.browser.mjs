@@ -102,6 +102,13 @@ function readResponse(page, member, cursor) {
   });
 }
 
+function detailResponse(page, member) {
+  return page.waitForResponse((response) => {
+    const { pathname, search } = new URL(response.url());
+    return response.request().method() === 'GET' && pathname === api + '/' + member.id && !search;
+  });
+}
+
 async function verifyReconnect(
   locale,
   { support: labels, customerCare, header, auth },
@@ -135,7 +142,7 @@ async function verifyReconnect(
   const authCalls = [];
   let signedInMember = a;
   const websocket = new WebSocketServer({ noServer: true });
-  let heldRead;
+  const heldReads = new Map();
   let closeBeforeSnapshot = false;
   let ticketRequests = 0;
   let origin;
@@ -147,12 +154,30 @@ async function verifyReconnect(
   }
 
   function holdRead(member, cursor, status = 200, headers) {
+    return holdRestRead(api + '/' + member.id + '/messages?cursor=' + cursor, status, headers);
+  }
+
+  function holdRestRead(path, status, headers) {
     const latch = Promise.withResolvers();
-    const started = waitFor('held-read');
+    const started = waitFor('held-read:' + path);
     const settled = Promise.withResolvers();
-    heldRead = { member, cursor, latch, status, headers, settled };
+    assert.ok(!heldReads.has(path));
+    heldReads.set(path, { latch, status, headers, settled });
     pending.add(latch);
     return { started, release: () => latch.resolve(), settled: settled.promise };
+  }
+
+  async function replyToRead(url, res, body) {
+    const path = url.pathname + url.search;
+    const held = heldReads.get(path);
+    if (!held) return reply(res, body);
+
+    heldReads.delete(path);
+    events.emit('held-read:' + path);
+    await held.latch.promise;
+    pending.delete(held.latch);
+    reply(res, held.status === 200 ? body : null, held.status, held.headers);
+    held.settled.resolve();
   }
 
   const summary = (member) => ({
@@ -210,7 +235,7 @@ async function verifyReconnect(
     }
     if (req.method === 'GET' && url.pathname === detail) {
       detailReads.push(member.id);
-      return reply(res, summary(member));
+      return replyToRead(url, res, summary(member));
     }
     if (req.method === 'GET' && url.pathname === detail + '/messages') {
       const cursor = Number(url.searchParams.get('cursor') ?? -1);
@@ -221,18 +246,12 @@ async function verifyReconnect(
       reads.push([member.id, cursor]);
       const messages = member.history.filter(({ seq }) => seq > cursor).slice(0, 1);
       const nextCursor = messages.at(-1)?.seq ?? cursor;
-      const body = { messages, hasNext: nextCursor < lastSeq, nextCursor, lastSeq };
-      if (heldRead?.member === member && heldRead.cursor === cursor) {
-        const { latch, status, headers, settled } = heldRead;
-        heldRead = undefined;
-        events.emit('held-read');
-        await latch.promise;
-        pending.delete(latch);
-        reply(res, status === 200 ? body : null, status, headers);
-        settled.resolve();
-        return;
-      }
-      return reply(res, body);
+      return replyToRead(url, res, {
+        messages,
+        hasNext: nextCursor < lastSeq,
+        nextCursor,
+        lastSeq,
+      });
     }
     return reply(res, null, 404);
   });
@@ -570,29 +589,15 @@ async function verifyReconnect(
       statuses.set(a.id, 'HUMAN_ACTIVE');
       const detailOffset = detailReads.length;
       const readOffset = reads.length;
-      const firstReadFails = onlineRecovery === 'read-failure';
-      let recoveryRead = holdRead(a, 1, firstReadFails ? 503 : 200);
+      const firstHistoryFails = onlineRecovery === 'read-failure';
+      const firstDetailFails = onlineRecovery === 'detail-failure';
+      const firstReadFails = firstHistoryFails || firstDetailFails;
+      const heldDetail = firstDetailFails ? holdRestRead(api + '/' + a.id, 503) : undefined;
+      const firstDetailResponse = firstDetailFails ? detailResponse(page, a) : undefined;
+      let recoveryRead = holdRead(a, 1, firstHistoryFails ? 503 : 200);
       const firstResponse = readResponse(page, a, 1);
-      await page.evaluate(() => window.dispatchEvent(new Event('online')));
-      await page.clock.runFor(1);
-      await recoveryRead.started;
-      await assertAccessibleStatus(labels.realtimeUnavailable);
-      await assertAccessibleStatus(labels.waiting);
-      await assertHistory(initialHistory);
-      assert.equal(await agentNotice.count(), 0);
-      assert.equal(ticketRequests, 5);
 
-      if (firstReadFails) {
-        recoveryRead.release();
-        const failure = await firstResponse;
-        assert.equal(failure.status(), 503);
-        await failure.finished();
-
-        // 자동 재조회 응답을 보류해 실패 직후와 복구 전 사이에 이력과 구독이 바뀌었는지 확인한다.
-        recoveryRead = holdRead(a, 1);
-        await page.clock.resume();
-        await recoveryRead.started;
-        await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 3000));
+      const assertPendingRecovery = async () => {
         await assertAccessibleStatus(labels.realtimeUnavailable);
         await assertAccessibleStatus(labels.waiting);
         await assertHistory(initialHistory);
@@ -600,6 +605,48 @@ async function verifyReconnect(
         assert.equal(await aiNotice.count(), 0);
         assert.equal(ticketRequests, 5);
         assert.equal(subscriptions.length, 5);
+      };
+
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await page.clock.runFor(1);
+      await recoveryRead.started;
+      if (heldDetail) await heldDetail.started;
+      await assertPendingRecovery();
+
+      if (firstReadFails) {
+        recoveryRead.release();
+        const initialResponse = await firstResponse;
+        assert.equal(initialResponse.status(), firstHistoryFails ? 503 : 200);
+        await initialResponse.finished();
+
+        let retryDetail;
+        if (heldDetail) {
+          // 상세 오류로 이력 요청이 취소되기 전에 새 답장이 담긴 200을 브라우저에서 받는다.
+          const { dataBody } = await initialResponse.json();
+          assert.deepEqual(dataBody.messages, [reply]);
+          assert.equal(dataBody.nextCursor, reply.seq);
+          await assertPendingRecovery();
+
+          heldDetail.release();
+          const failure = await firstDetailResponse;
+          assert.equal(failure.status(), 503);
+          await failure.finished();
+          retryDetail = detailResponse(page, a);
+        }
+
+        // 자동 재조회 응답을 보류해 실패 직후와 복구 전 사이에 이력과 구독이 바뀌었는지 확인한다.
+        recoveryRead = holdRead(a, 1);
+        await page.clock.resume();
+        await recoveryRead.started;
+        await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 3000));
+        if (retryDetail) {
+          const recoveredDetail = await retryDetail;
+          assert.equal(recoveredDetail.status(), 200);
+          const { dataBody } = await recoveredDetail.json();
+          assert.equal(dataBody.id, a.id);
+          assert.equal(dataBody.status, 'HUMAN_ACTIVE');
+        }
+        await assertPendingRecovery();
         assert.deepEqual(reads.slice(readOffset), [
           [a.id, 1],
           [a.id, 1],
@@ -1031,5 +1078,10 @@ for (const [locale, dictionary] of Object.entries({ ko, en })) {
     locale + ' 온라인 복귀 첫 조회가 503이면 기존 커서를 보존하고 재조회 후 다시 구독한다',
     { timeout: 60_000 },
     () => verifyReconnect(locale, dictionary, { onlineRecovery: 'read-failure' }),
+  );
+  test(
+    locale + ' 온라인 복귀 첫 상세 조회가 503이면 성공한 이력만으로 답장과 연결을 갱신하지 않는다',
+    { timeout: 60_000 },
+    () => verifyReconnect(locale, dictionary, { onlineRecovery: 'detail-failure' }),
   );
 }
