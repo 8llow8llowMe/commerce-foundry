@@ -8,12 +8,26 @@ import { randomBytes } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { cp } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
-import { createRequire } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
-import { en } from '../../lib/i18n/dictionaries/en.ts';
-import { ko } from '../../lib/i18n/dictionaries/ko.ts';
+
+// Next가 사전에 사용하는 앱 경로 별칭을 Node 테스트에서도 해석한다.
+const dictionaryImports = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    const resolved =
+      specifier === '@/lib/i18n/global-error-copy'
+        ? new URL('../../lib/i18n/global-error-copy.ts', import.meta.url).href
+        : specifier;
+    return nextResolve(resolved, context);
+  },
+});
+const [{ en }, { ko }] = await Promise.all([
+  import('../../lib/i18n/dictionaries/en.ts'),
+  import('../../lib/i18n/dictionaries/ko.ts'),
+]);
+dictionaryImports.deregister();
 
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright-core');
@@ -91,7 +105,7 @@ function readResponse(page, member, cursor) {
 async function verifyReconnect(
   locale,
   { support: labels, customerCare, header, auth },
-  { readRetry = false } = {},
+  { readRetry = false, onlineRecovery = false } = {},
 ) {
   const a = {
     id: '401',
@@ -122,6 +136,8 @@ async function verifyReconnect(
   let signedInMember = a;
   const websocket = new WebSocketServer({ noServer: true });
   let heldRead;
+  let closeBeforeSnapshot = false;
+  let ticketRequests = 0;
   let origin;
   let next;
   let browser;
@@ -187,6 +203,7 @@ async function verifyReconnect(
     if (!member) return reply(res, null, 404);
     const detail = api + '/' + member.id;
     if (req.method === 'POST' && url.pathname === detail + '/stream-tickets') {
+      ticketRequests += 1;
       const ticket = randomBytes(32).toString('base64url');
       tickets.set(ticket, member);
       return reply(res, { ticket, path: stream, expiresInSeconds: 60 });
@@ -251,6 +268,11 @@ async function verifyReconnect(
         }
         if (frame.type !== 'subscribe') return ws.close(1003);
         subscriptions.push([member.id, frame.afterSeq, ticket]);
+        if (closeBeforeSnapshot) {
+          ws.close(1012);
+          events.emit('subscribe', ws);
+          return;
+        }
         const available = member.history.filter(({ seq }) => seq > frame.afterSeq);
         ws.send(
           JSON.stringify({
@@ -331,7 +353,7 @@ async function verifyReconnect(
     const page = await context.newPage();
     page.setDefaultTimeout(timeout);
     await page.clock.install();
-    if (readRetry) {
+    if (readRetry || onlineRecovery) {
       await page.exposeFunction('recordSupportSocketEvent', (type) => {
         events.emit('browser-socket-' + type);
       });
@@ -516,6 +538,75 @@ async function verifyReconnect(
         detailPath,
         historyPath + '1',
         historyPath + '2',
+      ]);
+      return;
+    }
+
+    if (onlineRecovery) {
+      beforeClose.release();
+      await status(labels.reconnecting).waitFor({ state: 'hidden' });
+      await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 3000));
+
+      closeBeforeSnapshot = true;
+      const initialClose = waitFor('browser-socket-close');
+      old.close(1012);
+      await initialClose;
+      // 스냅숏을 받기 전에 닫히면 브라우저의 재시도 횟수가 초기화되지 않는다.
+      for (const delay of [1500, 3000, 6000, 12_000]) {
+        const subscription = waitFor('subscribe');
+        const closed = waitFor('browser-socket-close');
+        await page.clock.runFor(delay);
+        await subscription;
+        await closed;
+      }
+      await assertAccessibleStatus(labels.realtimeUnavailable);
+      await page.clock.runFor(30_000);
+      assert.equal(ticketRequests, 5);
+      assert.equal(subscriptions.length, 5);
+
+      closeBeforeSnapshot = false;
+      const initialHistory = a.history.slice();
+      addMessage(a, 'Agent reply recovered on network return');
+      statuses.set(a.id, 'HUMAN_ACTIVE');
+      const detailOffset = detailReads.length;
+      const readOffset = reads.length;
+      const recoveryRead = holdRead(a, 1);
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await page.clock.runFor(1);
+      await recoveryRead.started;
+      await assertAccessibleStatus(labels.realtimeUnavailable);
+      await assertAccessibleStatus(labels.waiting);
+      await assertHistory(initialHistory);
+      assert.equal(await agentNotice.count(), 0);
+      assert.equal(ticketRequests, 5);
+
+      const snapshotRead = holdRead(a, 2);
+      const subscription = waitFor('subscribe');
+      const snapshot = waitFor('browser-socket-snapshot');
+      recoveryRead.release();
+      await subscription;
+      await snapshot;
+      assert.equal(ticketRequests, 6);
+      assert.deepEqual(
+        subscriptions.map(([id, cursor]) => [id, cursor]),
+        [...Array.from({ length: 5 }, () => [a.id, 1]), [a.id, 2]],
+      );
+      assert.equal(new Set(subscriptions.map(([, , ticket]) => ticket)).size, 6);
+      await page.clock.runFor(100);
+      await snapshotRead.started;
+      await assertAccessibleStatus(labels.reconnecting);
+
+      snapshotRead.release();
+      await status(labels.reconnecting).waitFor({ state: 'hidden' });
+      assert.equal(await status(labels.realtimeUnavailable).count(), 0);
+      await assertAccessibleStatus(labels.connected);
+      await assertAccessibleStatus(labels.newAgentReply);
+      assert.equal(await agentNotice.count(), 1);
+      await assertHistory(a.history);
+      assert.deepEqual(detailReads.slice(detailOffset), [a.id, a.id]);
+      assert.deepEqual(reads.slice(readOffset), [
+        [a.id, 1],
+        [a.id, 2],
       ]);
       return;
     }
@@ -880,5 +971,10 @@ for (const [locale, dictionary] of Object.entries({ ko, en })) {
     locale + ' 재접속 상담 조회가 Retry-After 이후 기존 커서에서 복구된다',
     { timeout: 60_000 },
     () => verifyReconnect(locale, dictionary, { readRetry: true }),
+  );
+  test(
+    locale + ' 재접속 한도 소진 뒤 온라인 복귀에서 상담 이력과 연결 안내를 복구한다',
+    { timeout: 60_000 },
+    () => verifyReconnect(locale, dictionary, { onlineRecovery: true }),
   );
 }
