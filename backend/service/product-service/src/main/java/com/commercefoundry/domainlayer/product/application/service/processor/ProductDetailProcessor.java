@@ -98,6 +98,15 @@ public class ProductDetailProcessor {
         return productRepositoryPort.findVisibleById(productId).orElseThrow(() -> new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT));
     }
 
+    /** 상품별 룩의 기준 상품 확인. 명시 통화는 카드와 같은 판매 조건으로 확인한다. */
+    public void requireVisibleProduct(long productId, CurrencyCode currency) {
+        if (currency == null) {
+            getVisibleProduct(productId);
+        } else if (productRepositoryPort.findVisibleListRowsByIdsSoldIn(List.of(productId), currency).isEmpty()) {
+            throw new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT);
+        }
+    }
+
     /**
      * @param categoryPath 대표 카테고리 경로 중 메뉴에서 닿는 부분 — 처음 숨긴 카테고리에서 끊긴다 ({@code CategoryProcessor#visiblePathOf} — Facade 가 넘긴다, #164).
      *                     대표 카테고리가 없는 데이터 오류 · 최상위가 숨김이면 빈 목록

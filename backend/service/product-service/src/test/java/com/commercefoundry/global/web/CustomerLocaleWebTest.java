@@ -58,19 +58,19 @@ class CustomerLocaleWebTest {
     @DisplayName("다섯 조회 모두 요청 언어로 유스케이스를 부르고 Vary: Accept-Language 를 싣는다")
     void choosesLocaleAndVaries(String acceptLanguage, String expectedLanguage) {
         AtomicReference<Locale> seen = new AtomicReference<>();
-        given(displays.getMain()).willAnswer(call -> {
+        given(displays.getMain(null)).willAnswer(call -> {
             seen.set(LocaleContextHolder.getLocale());
             return DisplayMainResponse.builder().sections(List.of()).build();
         });
-        given(looks.getLooks(anyInt(), anyInt())).willAnswer(call -> {
+        given(looks.getLooks(anyInt(), anyInt(), isNull())).willAnswer(call -> {
             seen.set(LocaleContextHolder.getLocale());
             return com.commercefoundry.persistence.dto.SliceResponse.of(new SliceImpl<>(List.of()));
         });
-        given(looks.getLook(anyLong())).willAnswer(call -> {
+        given(looks.getLook(anyLong(), isNull())).willAnswer(call -> {
             seen.set(LocaleContextHolder.getLocale());
             return LookDetailResponse.builder().lookId("1").products(List.of()).build();
         });
-        given(looks.getLooksOfProduct(anyLong())).willAnswer(call -> {
+        given(looks.getLooksOfProduct(anyLong(), isNull())).willAnswer(call -> {
             seen.set(LocaleContextHolder.getLocale());
             return ProductLookListResponse.builder().looks(List.of()).build();
         });

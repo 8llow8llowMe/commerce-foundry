@@ -47,7 +47,7 @@ class DisplayWebControllerTest {
     @Test
     @DisplayName("익명이면 200 — 섹션 유형은 metadata, 아이템 유형 · 미디어 종류는 문자열, 아이디는 String 이고 Cache-Control 은 max-age=60, public 이다")
     void anonymousGetsMain() {
-        given(displayWebUseCase.getMain()).willReturn(response());
+        given(displayWebUseCase.getMain(null)).willReturn(response());
 
         MvcTestResult result = mvc.get().uri(PATH).exchange();
 
@@ -73,7 +73,7 @@ class DisplayWebControllerTest {
     @Test
     @DisplayName("회원 토큰이 있어도 같은 응답이다")
     void memberGetsSameMain() {
-        given(displayWebUseCase.getMain()).willReturn(response());
+        given(displayWebUseCase.getMain(null)).willReturn(response());
 
         MvcTestResult result = mvc.get().uri(PATH)
             .header(HttpHeaders.AUTHORIZATION, "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.CUSTOMER).tokenValue())

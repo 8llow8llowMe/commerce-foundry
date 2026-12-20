@@ -29,7 +29,7 @@ import org.springframework.stereotype.Component;
  *   <li><b>기능 플래그</b>({@code store.features.looks}) — 꺼지면 데이터는 그대로 두고 응답에서만 숨긴다: 목록은 빈 쪽, 상세는 404 {@code LOOK_001},
  *       상품별 룩은 빈 목록. 꺼져 있으면 저장소를 읽지 않는다.</li>
  *   <li><b>숨긴 룩</b>({@code visible=false})은 목록에 없고, 상세는 존재를 드러내지 않게 없는 룩과 같은 404 {@code LOOK_001} 이다.</li>
- *   <li><b>읽는 사이 삭제</b> — 룩 행을 읽은 뒤 아이템을 읽기 전에 삭제가 커밋되어 아이템이 비면 목록에서 빼고({@link LookContent#assemble}) 상세는 404 다.</li>
+ *   <li><b>아이템 없는 룩</b> — 읽은 아이템이 없으면 목록에서 빼고({@link LookContent#assemble}) 상세는 404 다.</li>
  * </ul>
  * 상품 카드는 이 컨텍스트가 읽지 않는다 — Facade 가 상품 컨텍스트 Processor 로 받은 {@link ProductSummary} 를 인자로 넘긴다 (H8).
  */
@@ -40,7 +40,7 @@ public class LookWebProcessor {
     private final LookRepositoryPort lookRepositoryPort;
     private final StoreProperties storeProperties;
 
-    /** 보이는 룩 한 쪽과 아이템(룩 1번 · 아이템 1번). 플래그가 꺼지면 쿼리 없이 빈 쪽이다. 읽는 사이 지워진 룩이 빠지면 한 쪽이 size 보다 작을 수 있다. */
+    /** 보이는 룩 한 쪽과 아이템(룩 1번 · 아이템 1번). 플래그가 꺼지면 쿼리 없이 빈 쪽이다. 아이템 없는 룩이 빠지면 한 쪽이 size 보다 작을 수 있다. */
     public Slice<LookContent> getVisibleSlice(int page, int size) {
         if (!isExposed()) {
             return new SliceImpl<>(List.of(), PageRequest.of(page, size), false);
@@ -49,7 +49,7 @@ public class LookWebProcessor {
         return new SliceImpl<>(withItems(looks.getContent()), looks.getPageable(), looks.hasNext());
     }
 
-    /** 보이는 룩 하나. 플래그 꺼짐 · 없는 룩 · 숨긴 룩 · 읽는 사이 삭제는 모두 404 {@code LOOK_001} 이다. */
+    /** 보이는 룩 하나. 플래그 꺼짐 · 없는 룩 · 숨긴 룩 · 아이템 없는 룩은 모두 404 {@code LOOK_001} 이다. */
     public LookContent getVisibleContent(long lookId) {
         if (!isExposed()) {
             throw new LookException(LookErrorCode.NOT_FOUND_LOOK);
@@ -57,7 +57,7 @@ public class LookWebProcessor {
         Look look = lookRepositoryPort.findById(lookId)
             .filter(Look::visible)
             .orElseThrow(() -> new LookException(LookErrorCode.NOT_FOUND_LOOK));
-        // 읽는 사이 삭제되어 아이템이 비면 assemble 이 룩을 뺀다 — 목록과 같은 규칙(domain 한 곳)으로 404 다
+        // 아이템이 비면 assemble 이 룩을 뺀다. 목록과 같은 규칙으로 404 를 반환한다.
         return LookContent.assemble(List.of(look), lookRepositoryPort.findItemsByLookIds(List.of(lookId))).stream()
             .findFirst()
             .orElseThrow(() -> new LookException(LookErrorCode.NOT_FOUND_LOOK));
@@ -71,7 +71,7 @@ public class LookWebProcessor {
         return withItems(lookRepositoryPort.findVisibleByProductId(productId));
     }
 
-    /** 메인 전시의 참조 룩 — 플래그 · 숨김 · 읽는 사이 삭제를 다른 고객 조회와 같은 곳에서 판정한다. */
+    /** 메인 전시의 참조 룩 — 플래그 · 숨김 · 아이템 유무를 다른 고객 조회와 같은 곳에서 판정한다. */
     public Map<Long, LookContent> getVisibleContentsByIds(Collection<Long> lookIds) {
         if (lookIds.isEmpty() || !isExposed()) {
             return Map.of();

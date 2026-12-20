@@ -49,7 +49,7 @@ class LookWebControllerTest {
     @Test
     @DisplayName("목록은 익명 200 — slice(contents · hasNext), 아이디 String, 상품 카드 · 공유 캐시 헤더. 기본 page=0 · size=20")
     void list() {
-        given(lookWebUseCase.getLooks(0, 20)).willReturn(new SliceResponse<>(List.of(summary()), true));
+        given(lookWebUseCase.getLooks(0, 20, null)).willReturn(new SliceResponse<>(List.of(summary()), true));
 
         MvcTestResult result = mvc.get().uri("/api/v1/looks").exchange();
 
@@ -61,14 +61,14 @@ class LookWebControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].products[0].productId").isEqualTo("700");
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].products[0].saleStatus.code").isEqualTo("SOLD_OUT");
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0]").asMap().doesNotContainKeys("description", "displayOrder", "visible");
-        verify(lookWebUseCase).getLooks(0, 20);
+        verify(lookWebUseCase).getLooks(0, 20, null);
     }
 
     @ParameterizedTest(name = "{0} → {1}")
     @CsvSource({"page=-1, PRODUCT_101", "size=0, PRODUCT_102", "size=101, PRODUCT_102", "page=abc, PRODUCT_198"})
     @DisplayName("page · size 검증은 서비스 공용 코드다")
     void pagingValidation(String query, String code) {
-        MvcTestResult result = mvc.get().uri("/api/v1/looks?" + query).exchange();
+        MvcTestResult result = mvc.get().uri("/api/v1/looks?" + query).param("currency", "usd").exchange();
 
         assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
@@ -78,7 +78,7 @@ class LookWebControllerTest {
     @Test
     @DisplayName("상세는 익명 200 · 설명 포함 · 공유 캐시 헤더다")
     void detail() {
-        given(lookWebUseCase.getLook(5L)).willReturn(LookDetailResponse.builder()
+        given(lookWebUseCase.getLook(5L, null)).willReturn(LookDetailResponse.builder()
             .lookId("5").title("가을 룩").description("첫 줄\n둘째 줄").image(image()).products(List.of()).build());
 
         MvcTestResult result = mvc.get().uri("/api/v1/looks/5").exchange();
@@ -92,7 +92,7 @@ class LookWebControllerTest {
     @Test
     @DisplayName("없거나 숨긴 룩(플래그 꺼짐 포함)은 404 · LOOK_001 봉투다")
     void notFound() {
-        given(lookWebUseCase.getLook(9L)).willThrow(new LookException(LookErrorCode.NOT_FOUND_LOOK));
+        given(lookWebUseCase.getLook(9L, null)).willThrow(new LookException(LookErrorCode.NOT_FOUND_LOOK));
 
         MvcTestResult result = mvc.get().uri("/api/v1/looks/9").exchange();
 

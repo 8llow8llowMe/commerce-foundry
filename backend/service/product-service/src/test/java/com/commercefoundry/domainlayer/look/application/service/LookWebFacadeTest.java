@@ -1,16 +1,22 @@
 package com.commercefoundry.domainlayer.look.application.service;
 
 import static com.commercefoundry.shared.commerce.CurrencyCode.KRW;
+import static com.commercefoundry.shared.commerce.CurrencyCode.USD;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.look.adapter.in.web.dto.response.LookDetailResponse;
 import com.commercefoundry.domainlayer.look.adapter.in.web.dto.response.ProductLookListResponse;
@@ -24,11 +30,12 @@ import com.commercefoundry.domainlayer.product.application.exception.ProductErro
 import com.commercefoundry.domainlayer.product.application.exception.ProductException;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductDetailProcessor;
 import com.commercefoundry.domainlayer.product.application.service.processor.ProductListProcessor;
+import com.commercefoundry.domainlayer.product.application.service.processor.StoreCurrencyProcessor;
 import com.commercefoundry.domainlayer.product.domain.model.ProductSummary;
 import com.commercefoundry.domainlayer.product.domain.model.SaleAvailability;
-import com.commercefoundry.domainlayer.product.support.ProductFixtures;
 import com.commercefoundry.global.properties.StoreProperties;
 import com.commercefoundry.persistence.dto.SliceResponse;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import java.util.List;
 import java.util.Map;
@@ -56,13 +63,13 @@ class LookWebFacadeTest {
     void listReadsProductsOnce() {
         given(port.findVisibleSlice(0, 20)).willReturn(new SliceImpl<>(List.of(look(1L), look(2L)), PageRequest.of(0, 20), true));
         given(port.findItemsByLookIds(anyCollection())).willReturn(List.of(new LookItem(11L, 1L, 100L, 0), new LookItem(12L, 1L, 200L, 1), new LookItem(21L, 2L, 100L, 0)));
-        given(productListProcessor.summarizeVisible(anyCollection(), org.mockito.ArgumentMatchers.any())).willReturn(Map.of(100L, summary(100L)));
+        given(productListProcessor.summarizeVisible(anyCollection(), any(), eq(USD))).willReturn(Map.of(100L, summary(100L)));
 
-        SliceResponse<?> response = facade(true).getLooks(0, 20);
+        SliceResponse<?> response = facade(true, USD).getLooks(0, 20, "USD");
 
         assertThat(response.hasNext()).isTrue();
         assertThat(response.contents()).hasSize(2);
-        verify(productListProcessor, times(1)).summarizeVisible(org.mockito.ArgumentMatchers.eq(Set.of(100L, 200L)), org.mockito.ArgumentMatchers.any());
+        verify(productListProcessor, times(1)).summarizeVisible(eq(Set.of(100L, 200L)), any(), eq(USD));
     }
 
     @Test
@@ -70,22 +77,22 @@ class LookWebFacadeTest {
     void detail() {
         given(port.findById(1L)).willReturn(Optional.of(look(1L)));
         given(port.findItemsByLookIds(List.of(1L))).willReturn(List.of(new LookItem(11L, 1L, 200L, 0), new LookItem(12L, 1L, 100L, 1)));
-        given(productListProcessor.summarizeVisible(anyCollection(), org.mockito.ArgumentMatchers.any())).willReturn(Map.of(100L, summary(100L)));
+        given(productListProcessor.summarizeVisible(anyCollection(), any(), isNull())).willReturn(Map.of(100L, summary(100L)));
 
-        LookDetailResponse response = facade(true).getLook(1L);
+        LookDetailResponse response = facade(true).getLook(1L, null);
 
         assertThat(response.lookId()).isEqualTo("1");
         assertThat(response.products()).singleElement().satisfies(product -> assertThat(product.productId()).isEqualTo("100"));
-        verify(productListProcessor).summarizeVisible(org.mockito.ArgumentMatchers.eq(List.of(200L, 100L)), org.mockito.ArgumentMatchers.any());
+        verify(productListProcessor).summarizeVisible(eq(List.of(200L, 100L)), any(), isNull());
     }
 
     @Test
     @DisplayName("상품별 룩 — 없거나 숨긴 상품은 플래그와 무관하게 먼저 404 PRODUCT_001 이고 룩을 읽지 않는다")
     void hiddenProductFirst() {
-        given(productDetailProcessor.getVisibleProduct(9L)).willThrow(new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT));
+        willThrow(new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT)).given(productDetailProcessor).requireVisibleProduct(9L, USD);
 
         for (boolean flag : List.of(true, false)) {
-            assertThatThrownBy(() -> facade(flag).getLooksOfProduct(9L))
+            assertThatThrownBy(() -> facade(flag, USD).getLooksOfProduct(9L, "USD"))
                 .isInstanceOf(ProductException.class)
                 .satisfies(exception -> assertThat(((ProductException) exception).getErrorCode()).isEqualTo(ProductErrorCode.NOT_FOUND_PRODUCT));
         }
@@ -95,25 +102,39 @@ class LookWebFacadeTest {
     @Test
     @DisplayName("상품별 룩 — 상품 확인 → 룩 조회 순서이고, 플래그가 꺼지면 상품만 확인하고 빈 looks 다")
     void looksOfProduct() {
-        given(productDetailProcessor.getVisibleProduct(700L)).willReturn(ProductFixtures.product(700L));
         given(port.findVisibleByProductId(700L)).willReturn(List.of(look(3L)));
         given(port.findItemsByLookIds(anyCollection())).willReturn(List.of(new LookItem(31L, 3L, 700L, 0)));
-        given(productListProcessor.summarizeVisible(anyCollection(), org.mockito.ArgumentMatchers.any())).willReturn(Map.of(700L, summary(700L)));
+        given(productListProcessor.summarizeVisible(anyCollection(), any(), isNull())).willReturn(Map.of(700L, summary(700L)));
 
-        ProductLookListResponse on = facade(true).getLooksOfProduct(700L);
-        ProductLookListResponse off = facade(false).getLooksOfProduct(700L);
+        ProductLookListResponse on = facade(true).getLooksOfProduct(700L, null);
+        ProductLookListResponse off = facade(false).getLooksOfProduct(700L, null);
 
         assertThat(on.looks()).singleElement().satisfies(look -> assertThat(look.lookId()).isEqualTo("3"));
         assertThat(off.looks()).isEmpty();
         InOrder order = inOrder(productDetailProcessor, port);
-        order.verify(productDetailProcessor).getVisibleProduct(700L);
+        order.verify(productDetailProcessor).requireVisibleProduct(700L, null);
         order.verify(port).findVisibleByProductId(700L);
         verify(port, times(1)).findVisibleByProductId(700L);
     }
 
-    private LookWebFacade facade(boolean looks) {
-        LookWebProcessor processor = new LookWebProcessor(port, new StoreProperties(new StoreProperties.Features(false, false, false, looks)));
-        return new LookWebFacade(processor, productListProcessor, productDetailProcessor, new LookWebPresenter());
+    @Test
+    void rejectsExplicitCurrencyWhenDisabledBeforeReadingLooksOrProducts() {
+        LookWebFacade facade = facade(false);
+        assertUnsupportedCurrency(() -> facade.getLooks(0, 20, "USD"));
+        assertUnsupportedCurrency(() -> facade.getLook(1L, "USD"));
+        assertUnsupportedCurrency(() -> facade.getLooksOfProduct(700L, "USD"));
+        verifyNoInteractions(port, productListProcessor, productDetailProcessor);
+    }
+
+    private void assertUnsupportedCurrency(org.assertj.core.api.ThrowableAssert.ThrowingCallable action) {
+        assertThatThrownBy(action)
+            .isInstanceOfSatisfying(ProductException.class, error -> assertThat(error.getErrorCode()).isEqualTo(ProductErrorCode.CURRENCY_UNSUPPORTED));
+    }
+
+    private LookWebFacade facade(boolean looks, CurrencyCode... currencies) {
+        StoreProperties store = new StoreProperties(new StoreProperties.Features(false, false, false, looks), List.of(currencies));
+        return new LookWebFacade(new LookWebProcessor(port, store), productListProcessor, productDetailProcessor,
+            new LookWebPresenter(), new StoreCurrencyProcessor(store));
     }
 
     private static Look look(long id) {

@@ -37,7 +37,7 @@ class ProductLookWebControllerTest {
     @Test
     @DisplayName("숨기거나 없는 상품은 404 · PRODUCT_001 봉투다")
     void hiddenProduct() {
-        given(lookWebUseCase.getLooksOfProduct(9L)).willThrow(new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT));
+        given(lookWebUseCase.getLooksOfProduct(9L, null)).willThrow(new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT));
 
         MvcTestResult result = mvc.get().uri("/api/v1/products/9/looks").exchange();
 
@@ -49,7 +49,7 @@ class ProductLookWebControllerTest {
     @Test
     @DisplayName("룩이 없으면(또는 룩 기능이 꺼지면) 익명 200 · looks 빈 배열 · 공유 캐시 헤더다")
     void emptyList() {
-        given(lookWebUseCase.getLooksOfProduct(7L)).willReturn(ProductLookListResponse.builder().looks(List.of()).build());
+        given(lookWebUseCase.getLooksOfProduct(7L, null)).willReturn(ProductLookListResponse.builder().looks(List.of()).build());
 
         MvcTestResult result = mvc.get().uri("/api/v1/products/7/looks").exchange();
 
