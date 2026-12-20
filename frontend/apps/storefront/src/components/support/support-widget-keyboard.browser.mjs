@@ -26,6 +26,7 @@ assert.ok(
 const origin = `http://${storefrontHost}:${port}`;
 const supportPrefix = '/api/v1/support/';
 const conversations = supportPrefix + 'conversations';
+const faqPath = supportPrefix + 'faqs';
 const loginPath = '/api/v1/auth/login';
 const logoutPath = '/api/v1/auth/logout';
 const guidePath = '/api/v1/store/customer-care-guides';
@@ -57,6 +58,7 @@ const cases = {
     error: '요청을 완료하지 못했습니다. 잠시 후 다시 시도해 주세요.',
     receipt: '메시지가 접수되었습니다.',
     history: '상담 대화',
+    faqEmpty: '이 언어로 게시된 자주 묻는 질문이 아직 없습니다.',
     rows: [
       ['CUSTOMER', '나', '합성 문의입니다.'],
       ['AGENT', '상담원', '합성 답변입니다.'],
@@ -77,6 +79,7 @@ const cases = {
     error: 'The request could not be completed. Try again shortly.',
     receipt: 'Your message was received.',
     history: 'Support conversation',
+    faqEmpty: 'There are no published FAQs in this language yet.',
     rows: [
       ['CUSTOMER', 'You', 'Synthetic inquiry.'],
       ['AGENT', 'Support agent', 'Synthetic reply.'],
@@ -247,6 +250,13 @@ const gateway = createServer(async (req, res) => {
     if (!req.url?.startsWith('/api/v1/')) return respond(res, null, 404);
     const url = new URL(req.url, origin);
     if (url.pathname === '/api/v1/store/profile') return respond(res, profile);
+    if (req.method === 'GET' && url.pathname === faqPath) {
+      assert.match(url.searchParams.get('locale') ?? '', /^(KO|EN)$/);
+      assert.equal(req.headers.authorization, undefined);
+      assert.equal(req.headers.cookie, undefined);
+      assert.equal(req.headers['x-support-guest-token'], undefined);
+      return respond(res, { contents: [], page: 0, size: 10, totalElements: 0, totalPages: 0 });
+    }
     if (publicGuide && req.method === 'GET' && url.pathname === guidePath) {
       assert.equal(req.headers.authorization, undefined);
       assert.equal(req.headers.cookie, undefined);
@@ -1424,6 +1434,7 @@ for (const [locale, copy] of Object.entries(assistanceLabels)) {
       const history = dialog.getByRole('list', { name: labels.history, exact: true });
 
       assert.equal((await page.goto(careUrl)).status(), 200);
+      await page.getByText(labels.faqEmpty, { exact: true }).waitFor();
       await other.waitFor();
       await search.fill(copy.query);
       await other.waitFor({ state: 'hidden' });
@@ -1440,6 +1451,7 @@ for (const [locale, copy] of Object.entries(assistanceLabels)) {
       await page.getByRole('button', { name: copy.signIn, exact: true }).click();
       await page.waitForURL(careUrl + '#' + copy.id);
       await entry.waitFor();
+      await page.getByText(labels.faqEmpty, { exact: true }).waitFor();
       await page.waitForFunction((id) => {
         const target = document.activeElement;
         if (target?.id !== id) return false;
@@ -1728,6 +1740,7 @@ test('다른 탭 로그인 전후 상담 표시와 대기·이력 격리', { tim
       assert.equal((await response.json()).dataBody, null);
       await openPage.waitForURL(careUrl);
       await openPage.getByRole('button', { name: labels.entry, exact: true }).waitFor();
+      await openPage.getByText(labels.faqEmpty, { exact: true }).waitFor();
       await assertSessionCookies(openPage, account);
     }
 
@@ -1753,6 +1766,7 @@ test('다른 탭 로그인 전후 상담 표시와 대기·이력 격리', { tim
 
     assert.equal((await page.goto(careUrl)).status(), 200);
     await page.getByRole('heading', { name: labels.care, exact: true }).waitFor();
+    await page.getByText(labels.faqEmpty, { exact: true }).waitFor();
     assert.equal(await entry.count(), 0);
     assert.equal(await dialogInDom.count(), 0);
     await assertSessionCookies(page);
