@@ -33,7 +33,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Convers
 import com.commercefoundry.domainlayer.conversation.application.port.out.FaqDecisionPort;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationAgentFirstResponseFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationAiMessageInternalFacade;
-import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationTestSupport;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationFaqTurnFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationInternalFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMessageInternalFacade;
@@ -114,13 +114,13 @@ import org.springframework.transaction.support.TransactionTemplate;
     ConversationWebFacade.class, ConversationWebPresenter.class, FaqDecisionProcessor.class, ConversationFaqTurnFacade.class,
     KnowledgeRepositoryAdapter.class, KnowledgeMapperImpl.class, KnowledgeProcessor.class, KnowledgeSearchFacade.class,
     ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationAgentFirstResponseFacade.class,
-    ConversationDailyQualityObservationFacade.class, ConversationRecontactObservationProcessor.class,
+    ConversationDailyQualityObservationTestSupport.class, ConversationRecontactObservationProcessor.class,
     MessagePersistenceContract.Config.class})
 abstract class MessagePersistenceContract {
     protected static final String KEY = "12345678-1234-1234-1234-123456789abc";
     protected static final String NEXT_KEY = "12345678-1234-1234-1234-123456789abd";
     protected static final Instant NOW = Instant.parse("2026-11-03T00:00:00Z");
-    @Autowired ConversationDailyQualityObservationFacade dailyQuality;
+    @Autowired ConversationDailyQualityObservationTestSupport dailyQuality;
     @Autowired ConversationInternalUseCase conversations;
     @Autowired ConversationMessageInternalUseCase messages;
     @Autowired ConversationAiMessageInternalUseCase aiMessages;

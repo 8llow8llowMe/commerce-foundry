@@ -675,8 +675,8 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 `ConversationRecontactObservationProcessor.read(from, to, asOf, observationDays, guestObservationUntil)`는 support 내부 Java 조회 계약이다.
 [어드민 일별 지표](#어드민-일별-지표-조회) Facade가 관측이 끝난 날마다 부르며, 호출자가 `N`에 해당하는 양의 `observationDays`를 제공한다.
-같은 판정 로직을 [일별 품질 관측 대조](#support-일별-품질-관측-대조)는 자기 스냅숏 안에서 `observeInSnapshot`(`MANDATORY`)으로 쓴다.
-비회원 세션의 만료·폐기 시각은 guestsession 컨텍스트 소유라 호출한 Facade가 `GuestSessionProcessor::observationUntil`(읽기 전용 `MANDATORY`)을 함수로 넘기고,
+같은 판정 로직을 [일별 품질 관측 대조](#support-일별-품질-관측-대조) 회귀 테스트는 하나의 읽기 스냅숏 안에서 `observeInSnapshot`(`MANDATORY`)으로 쓴다.
+비회원 세션의 만료·폐기 시각은 guestsession 컨텍스트 소유라 호출자가 `GuestSessionProcessor::observationUntil`(읽기 전용 `MANDATORY`)을 함수로 넘기고,
 Processor는 그 호출 안에서 배치마다 함수를 같은 트랜잭션으로 부르고 저장하지 않는다. 시간 입력은 위 UTC 시각 범위와 최대 31 × 24시간의 조회 기간을 따르며,
 벗어나면 400 `SUPPORT_123`이다. 첫 종료가 `[from, to)`에 있고 `asOf` 전에 고객 메시지가 관측되었으며 관측 창 끝이 `asOf` 이하인 대화를 검사한다.
 
@@ -690,9 +690,9 @@ Processor는 그 호출 안에서 배치마다 함수를 같은 트랜잭션으�
 
 ### support 일별 품질 관측 대조
 
-`ConversationDailyQualityObservationFacade.read(metricDate, asOf, observationDays)`는 기존 상담 건수, 첫 상담원·AI 응답, 재문의 관측을 하나의 PostgreSQL 읽기 스냅숏에서 대조하는 내부 Java 조회다. 같은 서울 날짜 구간에서 접수 건수와 첫 응답은 첫 고객 메시지에, 종료 건수와 재문의율은 첫 `RESOLVED` 또는 `CLOSED` 전이에 각각 귀속한다. 재문의율은 주어진 양의 관측 일수 동안 소유자를 확인할 수 있는 최초 종료만 분모에 넣고, 첫 응답 평균은 경과를 측정할 수 있는 접수만 표본으로 쓴다. 분모나 표본이 없을 때 해당 값은 미산출이다.
+PostgreSQL 회귀 테스트는 `ConversationDailyQualityObservationTestSupport.read(metricDate, asOf, observationDays)`로 상담 건수, 첫 상담원·AI 응답, 재문의 관측을 하나의 읽기 스냅숏에서 대조한다. 같은 서울 날짜 구간에서 접수 건수와 첫 응답은 첫 고객 메시지에, 종료 건수와 재문의율은 첫 `RESOLVED` 또는 `CLOSED` 전이에 각각 귀속한다. 재문의율은 주어진 양의 관측 일수 동안 소유자를 확인할 수 있는 최초 종료만 분모에 넣고, 첫 응답 평균은 경과를 측정할 수 있는 접수만 표본으로 쓴다. 분모나 표본이 없을 때 해당 값은 미산출이다.
 
-결과의 `asOf`는 호출자가 요청한 원래 시각이다. 저장된 시각의 배타 비교에 쓰는 마이크로초 경계는 올림하고, 재문의 관측 창이 끝났는지는 원래 시각까지의 경과로 판정한다. 결과는 집계값과 관측 입력만 포함한다. 공개 HTTP 응답과 일별 저장·운영 스케줄 연동은 후속 범위다.
+대조 결과의 `asOf`는 테스트가 넘긴 원래 시각이다. 저장된 시각의 배타 비교에 쓰는 마이크로초 경계는 올림하고, 재문의 관측 창이 끝났는지는 원래 시각까지의 경과로 판정한다. 결과는 집계값과 관측 입력만 포함한다.
 
 #### 첫 AI 답변의 저장 근거
 
