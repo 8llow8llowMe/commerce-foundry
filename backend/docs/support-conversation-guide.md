@@ -723,11 +723,23 @@ Processor는 그 호출 안에서 배치마다 함수를 같은 트랜잭션으�
 
 재시도는 같은 `metricDate`와 `asOf`를 보낸다. 같은 날짜와 컷오프의 재집계, 최초 성공 비용 관측 유지, 더 최신 컷오프 보호는 위 저장 계약을 따른다. 기존 서비스 토큰 조회 `GET /internal/v1/support/metrics`는 요청 범위의 원천 이벤트를 계속 읽는다.
 
-#### 플래너 연결 준비
+#### operations 일별 재집계 스케줄 (#1783)
 
-#212 플래너는 서울 로컬 슬롯에서 UTC 실행 예약 시각과 슬롯 중복 방지 키를 만들고, 설정된 payload를 그대로 등록한다. 같은 키의 작업 행이 보존된 동안에는 완료된 슬롯도 다시 등록하지 않는다. 재시도는 실행 예약 시각을 갱신하고 등록한 payload를 유지한다. 합성 검증에서는 별도로 고정한 서울 기준일과 `asOf`를 넣어 월경계 슬롯의 등록, 재시도, 완료 뒤 중복 방지를 대조한다. 동일 날짜에 대한 재집계의 교체·최신 시각 보호는 support 저장 계약이 담당한다.
+`SUPPORT_DAILY_QUALITY_REBUILD`는 기본적으로 꺼져 있다. 다음 예시는 운영 활성화 승인 후에 적용할 설정이며, 이 변경에서 실제 운영 설정을 적용하지 않는다.
 
-플래너와 재집계 명령의 연동은 후속 범위다. 실제 연결 시 최초 계획 슬롯에서 기준일과 `asOf`를 정해 시도 간 보존한다. `JobExecution`이 노출하는 시각은 현재 시도의 시작 시각이다. 스케줄 시각, 놓친 날짜의 보충 방식, 같은 날짜를 새로 재집계할 때의 등록 기준은 운영 활성화 전에 확정한다. #212의 catch-up은 설정 기간 안에서 가장 최근 슬롯 한 건을 선택한다.
+```properties
+operations.jobs.planner.enabled=true
+operations.support-quality.schedule.enabled=true
+operations.support-quality.schedule.daily-at=00:05
+```
+
+스케줄은 매일 `Asia/Seoul` 시각을 기준으로 한다. 기본 슬롯은 00:05다. 2026-12-01 00:05 서울 슬롯은 `metricDate=2026-11-30`과 `asOf=2026-11-30T15:05:00Z`를 등록 시점에 고정한다. 늦은 주기나 재시도에서도 워커는 처음 저장한 두 값을 보낸다. #212 플래너의 실행 주기와 catch-up 설정을 사용해, 지연 기동 시에는 catch-up 내의 최신 슬롯 한 건만 검토한다. 여러 누락일을 일괄 보충하지 않는다.
+
+플래너 락 안에서 서울 기준일별로 등록한다. 같은 기준일의 작업 행이 보존되는 동안에는 종료됐거나 슬롯 시각을 변경한 뒤에도 다시 등록하지 않는다. 플래너가 켜져 있으면 `operations.jobs.planner.schedules`에 이 종류가 있을 때 기동을 중단한다. 등록하지 않는 워커 인스턴스는 `operations.jobs.planner.enabled=false`로 둘 수 있다. 워커에서도 작업을 실행하려면 `operations.support-quality.schedule.enabled=true`가 필요하다.
+
+워커는 support 서비스 토큰으로 위 재집계 명령을 호출한다. 200의 공통 성공 봉투와 명시적인 `dataBody: null`을 확인한다. 전송 장애·5xx는 작업 엔진의 기본 한도와 백오프로 재시도한다. 4xx와 잘못된 응답은 고정 오류 코드로 종료한다. 공통 작업 조회 API의 진입 권한은 `REPORT_READ`이며 이 종류의 조회 권한은 `CS_READ`다.
+
+Feign 기본 제한은 연결 2초, 읽기 3초다. 활성화 검토 시 승인된 개발 환경에서 비용 원장 호출과 스냅숏 저장을 포함한 재집계 시간을 확인한다. 측정 결과 조정이 필요하면 이 호출에만 적용되는 `spring.cloud.openfeign.client.config.supportDailyQualityRebuildClient.read-timeout`을 사용한다.
 
 ### 어드민 일별 지표 조회
 
@@ -762,7 +774,7 @@ Processor는 그 호출 안에서 배치마다 함수를 같은 트랜잭션으�
 
 `failureCount`는 분자, `eligibleCallCount`는 분모이며 `failureRate`는 이관률과 같이 0~1 비율을 소수 넷째 자리로 반올림(HALF_UP)한다. `pendingCount` · `notSentCount` · `abandonedCount`는 분자·분모 밖의 별도 건수다. `provisional`은 `pendingCount > 0`이며, 정산 대기가 남아 다음 조회에서 분자·분모가 바뀔 수 있음을 뜻한다. 원장 정리 뒤에는 같은 날짜의 값이 줄어들 수 있다. 호출 원장 보존 기간(`ai.usage.retention.days`, 기본 400일)이 지난 날짜는 모든 건수가 0인 `NO_ELIGIBLE_CALLS`로 보이며 "호출 없음"과 구분하지 않는다 — 구분이 필요해지면 별도 상태를 후속으로 둔다. support는 비용 조회와 다른 서킷(`operations-ai-failure-read`, 비용은 `operations-ai-usage-read` — 둘 다 `application.yml`에 작은 창으로 명시)을 써서 한쪽 엔드포인트의 장애나 배포 순서가 다른 칸을 막지 않게 한다. 조회 실패는 요청 실패가 아니며 응답은 200이다.
 
-각 날짜의 `recontact`는 [재문의율](#상담-품질-지표)이다. 일별 스냅숏 재집계는 운영에서 부르는 곳이 없으므로 `aiResponse`와 같이 조회 시점에 관측하고 저장하지 않는다.
+각 날짜의 `recontact`는 [재문의율](#상담-품질-지표)이다. `aiResponse`와 같이 어드민 조회 시점에 관측한다. 일별 스냅숏은 이 값을 저장하지 않는다.
 귀속일은 원 대화의 첫 종료 시각의 서울 날짜이며 날짜마다 [그 날 서울 자정, 다음 자정)에 첫 종료한 대화를 [재문의 관측](#support-재문의-관측-읽기)으로 읽는다.
 컷오프는 요청을 처리한 시각을 마이크로초로 절사한 값(`aiResponse.observedAt`과 같다)이다. 설정은 [결정](#재문의-기간과-자동-해결률-결정-472)을 따른다.
 
