@@ -90,10 +90,12 @@ public class RepeatedCancellationSourceInternalResponseSupport {
             require(memberId > previous);
             previous = memberId;
             var count = row.path("canceledOrderCount");
-            require(count.isIntegralNumber() && count.canConvertToInt() && count.intValue() >= minOrders);
+            require(count.isIntegralNumber() && count.canConvertToLong());
+            long canceledOrderCount = count.longValue();
+            require(canceledOrderCount >= minOrders);
             Instant lastRequestedAt = instant(row.path("lastRequestedAt"));
             require(!lastRequestedAt.isBefore(fromInclusive) && lastRequestedAt.isBefore(cutoffExclusive));
-            members.add(new RepeatedCancellationMember(memberId, count.intValue(), lastRequestedAt));
+            members.add(new RepeatedCancellationMember(memberId, canceledOrderCount, lastRequestedAt));
         }
         return new RepeatedCancellationMemberPage(members, truncated);
     }
