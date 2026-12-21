@@ -106,6 +106,7 @@ abstract class ProductDraftGenerationGatePersistenceTestSupport {
             assertThat(entities.findAll()).filteredOn(row -> row.getGenerationNo() == 1).hasSize(3);
         } finally {
             pool.shutdownNow();
+            pool.close();
         }
     }
 

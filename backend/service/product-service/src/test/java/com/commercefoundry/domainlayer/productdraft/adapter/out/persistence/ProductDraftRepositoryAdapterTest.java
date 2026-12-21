@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.productdraft.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.productdraft.ProductDraftTestPostgres;
 import com.commercefoundry.domainlayer.productdraft.adapter.out.persistence.entity.ProductDraftEntity;
 import com.commercefoundry.domainlayer.productdraft.application.port.out.ProductDraftRepositoryPort;
 import com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraft;
@@ -17,17 +18,22 @@ import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Instant;
 import java.util.List;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.jpa.test.autoconfigure.TestEntityManager;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -38,6 +44,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @DataJpaTest
 @Testcontainers
 @EnabledWithDockerOrOnCi
+@ResourceLock(ProductDraftTestPostgres.RESOURCE_LOCK)
+@Execution(ExecutionMode.SAME_THREAD)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
@@ -51,15 +59,20 @@ class ProductDraftRepositoryAdapterTest {
     private static final Instant EXPIRES_AT = Instant.parse("2026-11-08T03:00:00Z");
     private static final String HASH = "f".repeat(64);
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/product-schema.sql");
+    static final PostgreSQLContainer POSTGRES = ProductDraftTestPostgres.container();
 
     @Autowired
     private TestEntityManager entityManager;
 
     @Autowired
     private ProductDraftRepositoryPort port;
+
+    @BeforeAll
+    @AfterAll
+    static void verifyNoCommittedFixtures(@Autowired JdbcTemplate jdbc) {
+        ProductDraftTestPostgres.assertNoCommittedFixtures(jdbc);
+    }
 
     private static ProductDraft draft(long id) {
         return draft(id, false);
