@@ -46,6 +46,7 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.Assistan
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Cursor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMember;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMemberPage;
@@ -618,20 +619,24 @@ class AssistantFindingScanH2Test {
 
     /**
      * payment {@code unknown-candidates} 계약 흉내: 승인 요청 시작 시각 {@code [from, cutoff)} 안을 시각 · 결제 아이디 오름차순으로 limit 개, 더 있으면 잘림.
-     * 커서는 없다. 상태 필터는 원천 몫이라 넣은 결제는 모두 UNKNOWN 으로 본다.
+     * 커서가 있으면 그 뒤부터 읽는다. 상태 필터는 원천 몫이라 넣은 결제는 모두 UNKNOWN 으로 본다.
      */
     static final class FakePayments implements PaymentUnknownSourcePort {
 
         private final Map<Long, PaymentUnknownCandidate> payments = new TreeMap<>();
         final List<Instant[]> requests = new CopyOnWriteArrayList<>();
         final List<Integer> limits = new CopyOnWriteArrayList<>();
+        final List<Cursor> cursors = new CopyOnWriteArrayList<>();
         volatile boolean failing;
+        volatile boolean ignoresCursor;
 
         void reset() {
             payments.clear();
             requests.clear();
             limits.clear();
+            cursors.clear();
             failing = false;
+            ignoresCursor = false;
         }
 
         void put(long paymentId, Instant approvalStartedAt, PaymentUnknownCandidate.Reason reason) {
@@ -643,18 +648,20 @@ class AssistantFindingScanH2Test {
         }
 
         @Override
-        public PaymentUnknownCandidatePage readCandidates(Instant fromInclusive, Instant cutoffExclusive, int limit) {
+        public PaymentUnknownCandidatePage readCandidates(Instant fromInclusive, Instant cutoffExclusive, int limit, Cursor after) {
             requests.add(new Instant[] {fromInclusive, cutoffExclusive});
             limits.add(limit);
+            cursors.add(after);
             if (failing) {
                 throw new PaymentUnknownSourceException(PaymentUnknownSourceException.Reason.UNAVAILABLE);
             }
             var matching = payments.values().stream()
                 .filter(payment -> !payment.approvalStartedAt().isBefore(fromInclusive) && payment.approvalStartedAt().isBefore(cutoffExclusive))
+                .filter(payment -> after == null || ignoresCursor || payment.cursor().isAfter(after))
                 .sorted(Comparator.comparing(PaymentUnknownCandidate::approvalStartedAt).thenComparingLong(PaymentUnknownCandidate::paymentId))
                 .toList();
             var page = matching.subList(0, Math.min(limit, matching.size()));
-            return new PaymentUnknownCandidatePage(page, page.isEmpty() ? null : page.getLast().approvalStartedAt(), matching.size() > page.size());
+            return new PaymentUnknownCandidatePage(page, matching.size() > page.size());
         }
     }
 

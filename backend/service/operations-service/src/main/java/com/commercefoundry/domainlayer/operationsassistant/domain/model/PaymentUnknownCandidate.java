@@ -23,6 +23,34 @@ public record PaymentUnknownCandidate(long paymentId, Instant approvalStartedAt,
         Objects.requireNonNull(unknownReason, "unknownReason");
     }
 
+    public Cursor cursor() {
+        return new Cursor(approvalStartedAt, paymentId);
+    }
+
+    /** 한 스캔 안에서만 쓰는 다음 쪽의 제외 경계. */
+    public record Cursor(Instant approvalStartedAt, long paymentId) {
+
+        public Cursor {
+            if (approvalStartedAt == null || approvalStartedAt.isBefore(Instant.EPOCH) || approvalStartedAt.getNano() % 1_000 != 0 || paymentId <= 0) {
+                throw new IllegalArgumentException("결제 후보 커서가 올바르지 않습니다.");
+            }
+        }
+
+        public boolean isInWindow(Instant fromInclusive, Instant cutoffExclusive) {
+            return !approvalStartedAt.isBefore(fromInclusive) && approvalStartedAt.isBefore(cutoffExclusive);
+        }
+
+        public boolean isAfter(Cursor previous) {
+            return approvalStartedAt.isAfter(previous.approvalStartedAt)
+                || approvalStartedAt.equals(previous.approvalStartedAt) && paymentId > previous.paymentId;
+        }
+
+        @Override
+        public String toString() {
+            return "Cursor[approvalStartedAt=" + approvalStartedAt + "]";
+        }
+    }
+
     /** 결제 아이디(PG 주문번호와 같은 값)를 내지 않는다 — 실수로 로그 · 단언 메시지에 찍혀도 새지 않게. */
     @Override
     public String toString() {

@@ -18,6 +18,8 @@ public interface PaymentUnknownSourceClient {
     ResponseEntity<String> readCandidates(
         @RequestParam("fromInclusive") String fromInclusive,
         @RequestParam("cutoffExclusive") String cutoffExclusive,
-        @RequestParam("limit") int limit
+        @RequestParam("limit") int limit,
+        @RequestParam(value = "afterApprovalStartedAt", required = false) String afterApprovalStartedAt,
+        @RequestParam(value = "afterPaymentId", required = false) String afterPaymentId
     );
 }

@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.operationsassistant.adapter.out.client.s
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException.Reason;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Cursor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
 import feign.FeignException;
 import feign.codec.DecodeException;
@@ -12,7 +13,6 @@ import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
@@ -29,7 +29,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 4xx 는 서킷 실패로 세지 않는다(yml {@code ignore-exceptions}). 응답 해석은 서킷 밖에서 한다 — 대상이 정상 응답한 비정상 본문이 서킷을 열지 않게.
  * 실패는 원인 · 원격 본문 · 결제 아이디 없이 {@link PaymentUnknownSourceException} 이고, 이 클래스는 로그를 남기지 않는다(결제 아이디는 PG 주문번호와 같은 값).
  * 받는 것: 성공 봉투, 상한 이하 행, 잘림이면 정확히 상한 개, 정규형 양의 long 문자열 결제 아이디, 계약의 일곱 사유, 요청 범위 안 · 마이크로초 승인 요청 시작 시각,
- * 시각 · 결제 아이디 엄격한 오름차순(중복 없음). 모르는 사유는 계약 위반이다(사유가 늘면 operations 가 먼저 판정을 정한다). 모르는 필드는 무시한다.
+ * 요청 커서 뒤의 시각 · 결제 아이디 엄격한 오름차순(중복 없음). 모르는 사유는 계약 위반이다(사유가 늘면 operations 가 먼저 판정을 정한다). 모르는 필드는 무시한다.
  */
 @Component
 @RequiredArgsConstructor
@@ -42,7 +42,7 @@ public class PaymentUnknownSourceInternalResponseSupport {
 
     private final CircuitBreakerRegistry registry;
 
-    public PaymentUnknownCandidatePage read(Supplier<ResponseEntity<String>> request, Instant fromInclusive, Instant cutoffExclusive, int limit) {
+    public PaymentUnknownCandidatePage read(Supplier<ResponseEntity<String>> request, Instant fromInclusive, Instant cutoffExclusive, int limit, Cursor after) {
         ResponseEntity<String> response;
         try {
             response = registry.circuitBreaker(CIRCUIT).executeSupplier(request);
@@ -57,14 +57,16 @@ public class PaymentUnknownSourceInternalResponseSupport {
             throw new PaymentUnknownSourceException(Reason.UNAVAILABLE);
         }
         try {
-            return page(response, fromInclusive, cutoffExclusive, limit);
+            var page = page(response, limit);
+            page.validate(fromInclusive, cutoffExclusive, limit, after);
+            return page;
         } catch (JacksonException | IllegalArgumentException | DateTimeException exception) {
             // 해석 예외 메시지에는 결제 아이디 원문이 섞일 수 있다(NumberFormatException 등) — 원인을 싣지 않는다.
             throw new PaymentUnknownSourceException(Reason.INVALID_RESPONSE);
         }
     }
 
-    private static PaymentUnknownCandidatePage page(ResponseEntity<String> response, Instant fromInclusive, Instant cutoffExclusive, int limit) {
+    private static PaymentUnknownCandidatePage page(ResponseEntity<String> response, int limit) {
         require(response != null && response.getStatusCode().value() == 200 && response.getBody() != null);
         JsonNode envelope = JSON.readTree(response.getBody());
         require(envelope != null && envelope.isObject());
@@ -76,25 +78,18 @@ public class PaymentUnknownSourceInternalResponseSupport {
 
         var rows = body.path("candidates");
         boolean truncated = requiredBoolean(body.path("truncated"));
-        require(rows.isArray() && rows.size() <= limit && (!truncated || rows.size() == limit));
+        require(rows.isArray() && rows.size() <= limit);
 
         var candidates = new ArrayList<PaymentUnknownCandidate>(rows.size());
-        var seen = new HashSet<Long>();
-        PaymentUnknownCandidate previous = null;
         for (JsonNode row : rows) {
             require(row.isObject());
             long paymentId = id(row.path("paymentId"));
             Instant startedAt = instant(row.path("approvalStartedAt"));
-            require(!startedAt.isBefore(fromInclusive) && startedAt.isBefore(cutoffExclusive) && seen.add(paymentId));
             require(row.path("unknownReason").isString());
             var reason = PaymentUnknownCandidate.Reason.valueOf(row.path("unknownReason").stringValue());
-            if (previous != null) {
-                require(startedAt.isAfter(previous.approvalStartedAt()) || startedAt.equals(previous.approvalStartedAt()) && paymentId > previous.paymentId());
-            }
-            previous = new PaymentUnknownCandidate(paymentId, startedAt, reason);
-            candidates.add(previous);
+            candidates.add(new PaymentUnknownCandidate(paymentId, startedAt, reason));
         }
-        return new PaymentUnknownCandidatePage(candidates, previous == null ? null : previous.approvalStartedAt(), truncated);
+        return new PaymentUnknownCandidatePage(candidates, truncated);
     }
 
     private static Reason reasonForStatus(int status) {
@@ -120,9 +115,7 @@ public class PaymentUnknownSourceInternalResponseSupport {
 
     private static Instant instant(JsonNode value) {
         require(value.isString());
-        Instant instant = OffsetDateTime.parse(value.stringValue()).toInstant();
-        require(!instant.isBefore(Instant.EPOCH) && instant.getNano() % 1_000 == 0);
-        return instant;
+        return OffsetDateTime.parse(value.stringValue()).toInstant();
     }
 
     private static boolean requiredBoolean(JsonNode value) {

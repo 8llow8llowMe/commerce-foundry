@@ -66,21 +66,23 @@ PG 재조회·수동 처리·결제 복구 API를 추가하지 않는다.
 ## 결과 미확정 결제 후보 (#224 P3-1)
 
 `GET /internal/v1/payment-observations/unknown-candidates?fromInclusive=&cutoffExclusive=&limit=`는 결과 미확정(UNKNOWN) 결제를 하나씩 읽는 읽기 전용 API다.
-`SERVICE_operations-service`만 허용하고(`@Hidden`), 공통 봉투의 200과 `Cache-Control: no-store`를 쓴다. 세 인자는 모두 필수다.
+`SERVICE_operations-service`만 허용하고(`@Hidden`), 공통 봉투의 200과 `Cache-Control: no-store`를 쓴다. 첫 쪽에는 필수 인자 세 개를 보내고, 이어지는 쪽에는 같은 범위와 선택적 순회 위치를 보낸다.
 위의 일곱 버킷(건수 · 최소시각)과 달리 결제 아이디를 내지만, 결제키 · 금액 · 통화 · 주문/회원 아이디 · 실패 코드 · 사유 원문 · PG 응답은 내지 않는다.
-**주의: 결제 아이디 문자열은 PG 주문번호(`pg_order_id`, 토스 `orderId`)와 같은 값이다**(`Payment` 가 아이디로 PG 주문번호를 만든다). 소비자는 이 값을 어드민 화면의 식별자로만 쓰고,
+**주의: 결제 아이디 문자열은 PG 주문번호(`pg_order_id`, 토스 `orderId`)와 같은 값이다**(`Payment` 가 아이디로 PG 주문번호를 만든다). 소비자는 이 값을 내부 연속 조회와 어드민 화면 식별에 쓰고,
 로그 · 알림 제목 · 외부 AI 입력 · 이슈 · 공개 채널에 원문으로 싣지 않는다(건수로만 드러낸다). 366일보다 오래 남은 UNKNOWN 은 이 목록 창 밖이지만 위 `anomalies` 의 `unknownCount` · `unknownOldestAt` 에는 남는다.
 
 | 인자 | 규칙 |
 |------|------|
 | `fromInclusive` · `cutoffExclusive` | 마지막 승인 요청 시작 시각(`approval_started_at`) 구간 [from, cutoff). ISO-8601 Instant, 마이크로초 정밀도(나노초 자리가 있으면 400). 1970-01-01Z ≤ from < cutoff ≤ 서버 현재 시각, 기간 최대 366일. 소비자는 cutoff 를 `관측 시각 − 기준 시간`처럼 자기 현재 시각보다 앞당겨 보낸다(시계 차로 400 이 나지 않게) |
 | `limit` | 반환 상한 1~50 |
+| `afterApprovalStartedAt` · `afterPaymentId` | 둘 다 생략하거나 둘 다 보낸다. 시각은 조회 구간 안의 마이크로초 정밀도 ISO-8601 Instant, 결제 ID는 양의 long이다. 이 두 값으로 지정한 순회 위치는 결과에서 제외한다. |
 
 응답 `dataBody`는 `{candidates: [{paymentId(문자열), approvalStartedAt, unknownReason}], truncated}`다.
 
 - 후보는 `status = UNKNOWN` 전부다. 수동 검토(`MANUAL_REVIEW`)를 포함하고 PG를 가리지 않는다(복구 스캔과 다르다). 재조회로 확정된 DONE · FAILED 계열은 `unknown_reason` 이력이 남아 있어도 빠진다.
-- 정렬은 `(approvalStartedAt, paymentId)` 오름차순이다. `limit + 1`건을 읽어 넘치면 `truncated = true`이고 넘친 한 건은 싣지 않는다. 커서는 없다 —
-  이어 읽으려면 호출자가 마지막 시각을 다음 `fromInclusive`로 두고 `paymentId`로 중복을 걸러야 한다(같은 마이크로초에 상한을 넘게 몰리면 그 구간은 `truncated`로 남는다).
+- 정렬은 `(approvalStartedAt, paymentId)` 오름차순이다. `limit + 1`건을 읽어 넘치면 `truncated = true`이고 넘친 한 건은 싣지 않는다.
+  이어 읽을 때는 `fromInclusive` · `cutoffExclusive`를 유지하고 마지막 반환 후보의 시각과 ID를 함께 보낸다. 이보다 늦은 시각 또는 같은 시각의 더 큰 ID를 읽는다.
+  순회 위치를 생략하면 기존 계약대로 구간의 첫 쪽을 반환한다.
 - `approvalStartedAt`은 마지막 승인 요청 시작 시각이며 UNKNOWN 진입 시각이나 체류시간이 아니다. 얼마나 지나야 "정체"인지 · 누구에게 알릴지는 호출자가 정한다.
 - `unknownReason`은 고정 코드 `TIMEOUT` · `SERVER_ERROR` · `ALREADY_PROCESSED` · `CONTRACT` · `APPROVAL_MISMATCH` · `STALE_IN_PROGRESS` · `MANUAL_REVIEW` 중 하나다.
   결제 내부 `PaymentUnknownReason`과 같은 이름이지만 계약 목록은 paymentobservation `PaymentUnknownCandidateInfo.Reason`이 정한다. 매핑 switch에 default가 없어
@@ -93,9 +95,9 @@ PG 재조회·수동 처리·결제 복구 API를 추가하지 않는다.
 
 | 상황 | 응답 |
 |------|------|
-| 시각 · 상한 형식 오류 | 400 `PAYMENT_198` (서비스 공용, 인자 이름을 `fieldErrors`로) |
+| 시각 · ID · 상한 형식 오류 | 400 `PAYMENT_198` (서비스 공용, 인자 이름을 `fieldErrors`로) |
 | 인자 누락 | 400 `PAYMENT_199` (서비스 공용) |
-| 범위 · 정밀도 · 기간 · 미래 컷오프 · 상한 오류 | 400 `PAYMENT_OBSERVATION_101` — DB를 읽지 않는다 |
+| 범위 · 정밀도 · 기간 · 미래 컷오프 · 상한 · 순회 위치 계약 오류 | 400 `PAYMENT_OBSERVATION_101` — DB를 읽지 않는다 |
 | DB · 트랜잭션 시작 · 질의 timeout · 커밋 실패, 사유 누락 행 | 503 `PAYMENT_OBSERVATION_001` (원인 없음, WARN에는 코드와 예외 타입만) |
 
 바인딩 오류는 인자 해석 단계라 `@PreAuthorize`보다 먼저다(허용되지 않은 서비스도 형식 오류면 400). 범위 검증은 Facade라 인가 뒤다(403이 먼저).
@@ -103,11 +105,11 @@ PG 재조회·수동 처리·결제 복구 API를 추가하지 않는다.
 
 계층은 `anomalies`와 같다. paymentobservation Facade가 계약 검증(`PaymentUnknownCandidateQuery` · Clock)과 503 번역 · 고정 코드 매핑을 하고,
 payment `PaymentUnknownCandidateProcessor`(readOnly 트랜잭션 2초)가 `PaymentUnknownCandidatePort`로 정적 JPQL 한 문장(`PaymentUnknownCandidateRepository`, `Limit`, 질의 timeout 2000ms)을 읽어
-payment domain `PaymentUnknownCandidates`만 돌려준다. 질의는 `status = UNKNOWN and approval_started_at >= ? and < ? order by approval_started_at, id`로
-기존 인덱스 `idx_payment_status_approval_started_at_id`의 순서 그대로다. 상태 전이 · PG 호출 · outbox · 쓰기 · 새 엔티티 · DDL · Vault 키는 없고 FE 계약 영향도 없다.
+payment domain `PaymentUnknownCandidates`만 돌려준다. 첫 쪽과 다음 쪽 모두 `UNKNOWN`과 고정 창으로 제한하고, 다음 쪽은 마지막 시각과 ID보다 뒤의 후보만 읽는다.
+정렬은 기존 인덱스 `idx_payment_status_approval_started_at_id`의 순서 그대로다. 상태 전이 · PG 호출 · outbox · 쓰기 · 새 엔티티 · DDL · Vault 키는 없고 FE 계약 영향도 없다.
 실행 계획은 운영 규모 데이터로 확인하지 않았다(인덱스 선택을 보장하지 않는다). 요청마다 독립된 읽기라 두 요청 사이에 확정 · 수동 검토 전환이 끼면 결과가 달라진다.
 
-시험: H2 · PostgreSQL 공통 질의 계약(`PaymentUnknownCandidateQueryContract` — 빈 범위 · 시작 포함 · 컷오프 제외 · 모든 사유 · 동률 아이디 정렬 · 다른 상태와 사유 이력 제외 · 한 문장 · 상한 · 잘림),
+시험: H2 · PostgreSQL 공통 질의 계약(`PaymentUnknownCandidateQueryContract` — 빈 범위 · 시작 포함 · 컷오프 제외 · 모든 사유 · 동률 아이디 정렬 · 같은 시각 50건 초과 연속 조회 · 다른 상태와 사유 이력 제외 · 한 문장 · 상한 · 잘림),
 Processor · 어댑터 단위(한 건 더 읽기 · 방어 검사 · 사유 누락 실패), Facade 단위(범위 경계 · 고정 코드 매핑 · 실패 번역 · 로그 sentinel),
 웹(`PaymentUnknownCandidateWebTest` — 실제 JWT 체인 · 호출자 제한 · 검사 순서 · 필드 한정 · 문자열 아이디 · no-store · 오류 코드 · 원문 비노출).
 operations 소비(PAYMENT_UNKNOWN_STUCK 탐지)는 #224 P3-1 PR-C다.

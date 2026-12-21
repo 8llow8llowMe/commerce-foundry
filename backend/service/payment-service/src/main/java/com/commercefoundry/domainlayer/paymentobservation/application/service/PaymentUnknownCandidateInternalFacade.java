@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.paymentobservation.application.service;
 
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentUnknownCandidateProcessor;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownCandidates;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownCandidates.Cursor;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownReason;
 import com.commercefoundry.domainlayer.paymentobservation.adapter.in.internal.dto.response.PaymentUnknownCandidateResponse;
 import com.commercefoundry.domainlayer.paymentobservation.adapter.in.internal.presenter.PaymentUnknownCandidateInternalPresenter;
@@ -32,12 +33,18 @@ public class PaymentUnknownCandidateInternalFacade implements PaymentUnknownCand
     private final Clock clock;
 
     @Override
-    public PaymentUnknownCandidateResponse findUnknownCandidates(Instant fromInclusive, Instant cutoffExclusive, int limit) {
-        var query = validatedQuery(fromInclusive, cutoffExclusive, limit);
+    public PaymentUnknownCandidateResponse findUnknownCandidates(
+        Instant fromInclusive, Instant cutoffExclusive, int limit, Instant afterApprovalStartedAt, Long afterPaymentId, boolean emptyCursorParameter
+    ) {
+        if (emptyCursorParameter) {
+            throw new PaymentObservationException(PaymentObservationErrorCode.UNKNOWN_CANDIDATE_QUERY_INVALID);
+        }
+        var query = validatedQuery(fromInclusive, cutoffExclusive, limit, afterApprovalStartedAt, afterPaymentId);
+        var after = query.afterPaymentId() == null ? null : new Cursor(query.afterApprovalStartedAt(), query.afterPaymentId());
         PaymentUnknownCandidates candidates;
         // 시작 · 커밋 실패까지 번역하려고 Processor 프록시 호출 전체를 트랜잭션 밖에서 감싼다. 원인은 싣지 않는다(원문 · 행 값 비노출).
         try {
-            candidates = processor.findUnknownCandidates(query.fromInclusive(), query.cutoffExclusive(), query.limit());
+            candidates = processor.findUnknownCandidates(query.fromInclusive(), query.cutoffExclusive(), query.limit(), after);
         } catch (DataAccessException | TransactionException exception) {
             var errorCode = PaymentObservationErrorCode.OBSERVATION_UNAVAILABLE;
             log.warn("payment unknown candidate query failed. code={}, causeType={}", errorCode.getCode(), exception.getClass().getSimpleName());
@@ -48,10 +55,12 @@ public class PaymentUnknownCandidateInternalFacade implements PaymentUnknownCand
             .toList(), candidates.truncated()));
     }
 
-    private PaymentUnknownCandidateQuery validatedQuery(Instant fromInclusive, Instant cutoffExclusive, int limit) {
+    private PaymentUnknownCandidateQuery validatedQuery(
+        Instant fromInclusive, Instant cutoffExclusive, int limit, Instant afterApprovalStartedAt, Long afterPaymentId
+    ) {
         PaymentUnknownCandidateQuery query;
         try {
-            query = new PaymentUnknownCandidateQuery(fromInclusive, cutoffExclusive, limit);
+            query = new PaymentUnknownCandidateQuery(fromInclusive, cutoffExclusive, limit, afterApprovalStartedAt, afterPaymentId);
         } catch (IllegalArgumentException invalid) {
             throw new PaymentObservationException(PaymentObservationErrorCode.UNKNOWN_CANDIDATE_QUERY_INVALID);
         }

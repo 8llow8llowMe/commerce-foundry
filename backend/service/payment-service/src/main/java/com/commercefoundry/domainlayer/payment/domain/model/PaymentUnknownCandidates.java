@@ -19,4 +19,23 @@ public record PaymentUnknownCandidates(List<Candidate> candidates, boolean trunc
 
     public record Candidate(long paymentId, Instant approvalStartedAt, PaymentUnknownReason reason) {
     }
+
+    /** 다음 쪽의 제외 경계. */
+    public record Cursor(Instant approvalStartedAt, long paymentId) {
+
+        public Cursor {
+            if (approvalStartedAt == null || approvalStartedAt.getNano() % 1_000 != 0 || paymentId <= 0) {
+                throw new IllegalArgumentException("결제 후보 커서가 올바르지 않습니다.");
+            }
+        }
+
+        public boolean isInWindow(Instant fromInclusive, Instant cutoffExclusive) {
+            return !approvalStartedAt.isBefore(fromInclusive) && approvalStartedAt.isBefore(cutoffExclusive);
+        }
+
+        @Override
+        public String toString() {
+            return "Cursor[approvalStartedAt=" + approvalStartedAt + "]";
+        }
+    }
 }

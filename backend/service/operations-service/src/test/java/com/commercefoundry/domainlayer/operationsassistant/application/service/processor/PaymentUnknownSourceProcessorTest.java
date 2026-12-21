@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.PaymentUnknownSourcePort;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Cursor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
 import java.time.Clock;
 import java.time.Duration;
@@ -28,28 +29,34 @@ class PaymentUnknownSourceProcessorTest {
 
     @Test
     void aRequestInsideTheContractIsForwardedUnchanged() {
-        var page = new PaymentUnknownCandidatePage(List.of(), null, false);
-        when(port.readCandidates(CUTOFF, NOW, 1)).thenReturn(page);
-        when(port.readCandidates(FROM, CUTOFF, 50)).thenReturn(page);
+        var page = new PaymentUnknownCandidatePage(List.of(), false);
+        var after = new Cursor(FROM, Long.MAX_VALUE);
+        when(port.readCandidates(CUTOFF, NOW, 1, null)).thenReturn(page);
+        when(port.readCandidates(FROM, CUTOFF, 50, null)).thenReturn(page);
+        when(port.readCandidates(FROM, CUTOFF, 50, after)).thenReturn(page);
 
         // 366일 창 그대로 받는다.
-        assertThat(processor.readCandidates(FROM, CUTOFF, 50)).isSameAs(page);
+        assertThat(processor.readCandidates(FROM, CUTOFF, 50, null)).isSameAs(page);
         // 컷오프가 정확히 지금이어도 된다(원천은 현재 시각 이하를 받는다).
-        assertThat(processor.readCandidates(CUTOFF, NOW, 1)).isSameAs(page);
-        verify(port).readCandidates(FROM, CUTOFF, 50);
+        assertThat(processor.readCandidates(CUTOFF, NOW, 1, null)).isSameAs(page);
+        verify(port).readCandidates(FROM, CUTOFF, 50, null);
+        assertThat(processor.readCandidates(FROM, CUTOFF, 50, after)).isSameAs(page);
+        verify(port).readCandidates(FROM, CUTOFF, 50, after);
     }
 
     @Test
     void requestsOutsideTheContractNeverReachPayment() {
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(null, CUTOFF, 50));
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM, null, 50));
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(CUTOFF, CUTOFF, 50));
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM.minusNanos(1_000), CUTOFF, 50));
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM.plusNanos(1), CUTOFF, 50));
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(Instant.EPOCH.minusSeconds(1), Instant.EPOCH.plusSeconds(1), 50));
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM, CUTOFF, 0));
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM, CUTOFF, 51));
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM.plusSeconds(120), NOW.plusSeconds(1), 50));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM, CUTOFF, 50, new Cursor(FROM.minusNanos(1_000), 1)));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM, CUTOFF, 50, new Cursor(CUTOFF, 1)));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(null, CUTOFF, 50, null));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM, null, 50, null));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(CUTOFF, CUTOFF, 50, null));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM.minusNanos(1_000), CUTOFF, 50, null));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM.plusNanos(1), CUTOFF, 50, null));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(Instant.EPOCH.minusSeconds(1), Instant.EPOCH.plusSeconds(1), 50, null));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM, CUTOFF, 0, null));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM, CUTOFF, 51, null));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readCandidates(FROM.plusSeconds(120), NOW.plusSeconds(1), 50, null));
         verifyNoInteractions(port);
     }
 }

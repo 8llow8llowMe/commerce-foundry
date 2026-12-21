@@ -12,6 +12,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.commercefoundry.domainlayer.payment.application.port.out.PaymentUnknownCandidatePort;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownCandidates.Candidate;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownCandidates.Cursor;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownReason;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.principal.MemberRole;
@@ -55,7 +56,7 @@ class PaymentUnknownCandidateWebTest {
         Instant cutoff = now().minus(Duration.ofHours(1));
         Instant from = cutoff.minus(Duration.ofDays(90));
         Instant first = from.plusNanos(1_000);
-        when(port.findUnknownCandidates(from, cutoff, 3)).thenReturn(List.of(
+        when(port.findUnknownCandidates(from, cutoff, 3, null)).thenReturn(List.of(
             new Candidate(9_200_000_000_000_000_001L, first, PaymentUnknownReason.MANUAL_REVIEW),
             new Candidate(9_200_000_000_000_000_002L, first, PaymentUnknownReason.TIMEOUT),
             new Candidate(9_200_000_000_000_000_003L, first.plusSeconds(1), PaymentUnknownReason.CONTRACT)));
@@ -85,12 +86,60 @@ class PaymentUnknownCandidateWebTest {
     void emptyResultIsSuccessWithEmptyListAndBoundaryParametersAreAccepted() throws Exception {
         Instant cutoff = now();
         Instant from = cutoff.minus(Duration.ofDays(366));
-        when(port.findUnknownCandidates(from, cutoff, 51)).thenReturn(List.of());
+        when(port.findUnknownCandidates(from, cutoff, 51, null)).thenReturn(List.of());
         String json = mvc.perform(operations(from, cutoff, "50")).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         JsonNode body = JSON.readTree(json).get("dataBody");
         assertThat(body.get("candidates").isArray()).isTrue();
         assertThat(body.get("candidates").size()).isZero();
         assertThat(body.get("truncated").asBoolean()).isFalse();
+    }
+
+    @Test
+    void aCursorAtTheInclusiveStartUsesTheSameResponseAndLimitPlusOne() throws Exception {
+        Instant cutoff = now().minus(Duration.ofHours(1));
+        Instant from = cutoff.minus(Duration.ofDays(1));
+        long afterId = 9_200_000_000_000_000_001L;
+        when(port.findUnknownCandidates(from, cutoff, 2, new Cursor(from, afterId)))
+            .thenReturn(List.of(new Candidate(afterId + 1, from, PaymentUnknownReason.TIMEOUT)));
+
+        var response = mvc.perform(operations(from, cutoff, "1")
+            .param("afterApprovalStartedAt", from.toString()).param("afterPaymentId", Long.toString(afterId)))
+            .andExpect(status().isOk()).andReturn().getResponse();
+
+        assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+        JsonNode body = JSON.readTree(response.getContentAsString()).get("dataBody");
+        assertThat(fields(body)).containsExactlyInAnyOrder("candidates", "truncated");
+        assertThat(body.get("truncated").asBoolean()).isFalse();
+        assertThat(body.get("candidates").get(0).get("paymentId").asString()).isEqualTo(Long.toString(afterId + 1));
+    }
+
+    @Test
+    void cursorPairAndRangeErrorsUseTheExistingQueryErrorWithoutQuerying() throws Exception {
+        Instant cutoff = now().minus(Duration.ofHours(1));
+        Instant from = cutoff.minus(Duration.ofDays(1));
+        assertFailure(mvc.perform(operations(from, cutoff, "10").param("afterApprovalStartedAt", from.toString()))
+            .andReturn().getResponse(), 400, "PAYMENT_OBSERVATION_101");
+        assertFailure(mvc.perform(operations(from, cutoff, "10").param("afterPaymentId", "1"))
+            .andReturn().getResponse(), 400, "PAYMENT_OBSERVATION_101");
+        assertFailure(mvc.perform(operations(from, cutoff, "10").param("afterApprovalStartedAt", ""))
+            .andReturn().getResponse(), 400, "PAYMENT_OBSERVATION_101");
+        assertFailure(mvc.perform(operations(from, cutoff, "10").param("afterPaymentId", ""))
+            .andReturn().getResponse(), 400, "PAYMENT_OBSERVATION_101");
+        assertFailure(mvc.perform(operations(from, cutoff, "10").param("afterApprovalStartedAt", "").param("afterPaymentId", ""))
+            .andReturn().getResponse(), 400, "PAYMENT_OBSERVATION_101");
+        for (var outside : List.of(from.minusNanos(1_000), cutoff, from.plusNanos(1))) {
+            assertFailure(mvc.perform(operations(from, cutoff, "10").param("afterApprovalStartedAt", outside.toString()).param("afterPaymentId", "1"))
+                .andReturn().getResponse(), 400, "PAYMENT_OBSERVATION_101");
+        }
+        for (var invalidId : List.of("0", "-1")) {
+            assertFailure(mvc.perform(operations(from, cutoff, "10").param("afterApprovalStartedAt", from.toString()).param("afterPaymentId", invalidId))
+                .andReturn().getResponse(), 400, "PAYMENT_OBSERVATION_101");
+        }
+        assertFailure(mvc.perform(operations(from, cutoff, "10").param("afterApprovalStartedAt", from.toString()).param("afterPaymentId", "not-a-long"))
+            .andReturn().getResponse(), 400, "PAYMENT_198");
+        assertFailure(mvc.perform(operations(from, cutoff, "10").param("afterApprovalStartedAt", "not-a-time").param("afterPaymentId", "1"))
+            .andReturn().getResponse(), 400, "PAYMENT_198");
+        verify(port, never()).findUnknownCandidates(any(), any(), anyInt(), any());
     }
 
     @Test
@@ -105,7 +154,7 @@ class PaymentUnknownCandidateWebTest {
         assertFailure(mvc.perform(operations(from.plusNanos(1), cutoff, "10")).andReturn().getResponse(), 400, "PAYMENT_OBSERVATION_101");
         assertFailure(mvc.perform(operations(from, cutoff, "0")).andReturn().getResponse(), 400, "PAYMENT_OBSERVATION_101");
         assertFailure(mvc.perform(operations(from, cutoff, "51")).andReturn().getResponse(), 400, "PAYMENT_OBSERVATION_101");
-        verify(port, never()).findUnknownCandidates(any(), any(), anyInt());
+        verify(port, never()).findUnknownCandidates(any(), any(), anyInt(), any());
     }
 
     @Test
@@ -120,7 +169,7 @@ class PaymentUnknownCandidateWebTest {
             .header("Authorization", token)).andReturn().getResponse(), 400, "PAYMENT_199");
         assertFailure(mvc.perform(get(PATH).param("fromInclusive", cutoff.minusSeconds(60).toString()).param("cutoffExclusive", cutoff.toString())
             .header("Authorization", token)).andReturn().getResponse(), 400, "PAYMENT_199");
-        verify(port, never()).findUnknownCandidates(any(), any(), anyInt());
+        verify(port, never()).findUnknownCandidates(any(), any(), anyInt(), any());
     }
 
     @Test
@@ -144,7 +193,9 @@ class PaymentUnknownCandidateWebTest {
             .andReturn().getResponse(), 400, "PAYMENT_198");
         assertEnvelope(mvc.perform(request(cutoff, from, "10").header("Authorization", bearer("order-service", "payment-service")))
             .andReturn().getResponse(), SecurityErrorCode.FORBIDDEN);
-        verify(port, never()).findUnknownCandidates(any(), any(), anyInt());
+        assertEnvelope(mvc.perform(request(from, cutoff, "10").param("afterApprovalStartedAt", "").param("afterPaymentId", "")
+            .header("Authorization", bearer("order-service", "payment-service"))).andReturn().getResponse(), SecurityErrorCode.FORBIDDEN);
+        verify(port, never()).findUnknownCandidates(any(), any(), anyInt(), any());
     }
 
     @Test
@@ -152,7 +203,7 @@ class PaymentUnknownCandidateWebTest {
         String sentinel = "sentinel-private-payment-key-order-SQL";
         Instant cutoff = now().minus(Duration.ofHours(1));
         Instant from = cutoff.minus(Duration.ofDays(1));
-        when(port.findUnknownCandidates(from, cutoff, 11)).thenThrow(new DataAccessResourceFailureException(sentinel));
+        when(port.findUnknownCandidates(from, cutoff, 11, null)).thenThrow(new DataAccessResourceFailureException(sentinel));
         var response = mvc.perform(operations(from, cutoff, "10")).andExpect(status().isServiceUnavailable()).andReturn().getResponse();
         assertThat(response.getContentAsString()).contains("PAYMENT_OBSERVATION_001").doesNotContain(sentinel);
         assertThat(output.getAll()).contains("PAYMENT_OBSERVATION_001", "DataAccessResourceFailureException").doesNotContain(sentinel);

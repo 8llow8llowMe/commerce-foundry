@@ -1079,18 +1079,20 @@ order 원천(`GET /internal/v1/orders/overdue-fulfillment-candidates`)은 이미
 auth 수신자 API 도 부르지 않는다. 게이트는 공통 `OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED`(스케줄러) 와 종류 게이트 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED`
 (기본 `false`, 비밀 아님) 둘 다 켜야 돈다. 다른 종류 게이트와 독립이고, 한 종류의 원천 장애는 다른 종류를 막지 않는다.
 
-순서: ① payment 결과 미확정 후보 API(`GET /internal/v1/payment-observations/unknown-candidates`, PR #1785, operations 서비스 토큰만 허용)를 모든 payment 인스턴스에 배포 →
+순서: ① `afterApprovalStartedAt` · `afterPaymentId`를 지원하는 payment 결과 미확정 후보 API(`GET /internal/v1/payment-observations/unknown-candidates`, operations 서비스 토큰만 허용)를 모든 payment 인스턴스에 배포 →
 ② P1-2 운영 DDL 이 끝나 있는지 확인(위 절) → ③ 새 operations 를 모든 인스턴스에 배포(게이트 OFF 그대로) →
 ④ **운영자가** operations 프로세스에 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동 →
 ⑤ 첫 주기 로그 `assistant_finding_scan_recorded type=PAYMENT_UNKNOWN_STUCK ... alerts=0` 과 스캔 행(`type = 'PAYMENT_UNKNOWN_STUCK'`)의 `last_scan_at` · `incomplete_reason` 을 확인한다.
 켜는 것은 운영자가 한다 — 이 PR 은 값을 바꾸지 않는다.
 
-①이 빠지면 주기마다 404 로 `assistant_finding_scan_failed type=PAYMENT_UNKNOWN_STUCK reason=source source_reason=REQUEST_REJECTED` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고
-결과는 바뀌지 않는다. 락은 `operations-assistant-finding-scan-payment-unknown-stuck`, 서킷은 `payment-unknown-candidates`(결제 이상 알림의 `payment-service` 와 분리),
+API 가 없으면 404 `REQUEST_REJECTED`, 이전 payment 가 순회 위치를 무시하고 이미 지난 후보를 반환하면 `INVALID_RESPONSE` 로 기록한다.
+두 경우 모두 스캔 행 `SOURCE_UNAVAILABLE` 을 남기고 탐지 결과를 보존한다. 버전 롤백은 operations 를 먼저 되돌린 뒤 payment 를 되돌린다. 이전 operations 는 새 payment 에 기존 인자로 계속 조회할 수 있다.
+락은 `operations-assistant-finding-scan-payment-unknown-stuck`, 서킷은 `payment-unknown-candidates`(결제 이상 알림의 `payment-service` 와 분리),
 타임아웃은 Feign default(연결 2초 · 읽기 3초)다. 나머지 키(`operations.assistant.findings.payment-unknown-stuck.*` — 1h · 90d)는 application.yml 기본값을 쓰고 범위는
-[operations-assistant.md](operations-assistant.md) "결제 UNKNOWN 장기 체류" 표를 따른다. 롤백은 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED=false` 재기동(어드민 탐지 결과 목록에서
+[operations-assistant.md](operations-assistant.md) "결제 UNKNOWN 장기 체류" 표를 따른다. 기능을 끄려면 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED=false` 로 재기동한다(어드민 탐지 결과 목록에서
 결제 결과 미확정의 OPEN 목록이 비어 보인다)이며 탐지 결과 행은 남겨도 무해하다. 이 종류의 결과 행 `source_id` 는 결제 아이디(PG 주문번호와 같은 값)라 운영 DB 조회 결과를
-이슈 · 공개 채널에 붙이지 않는다. 새 Vault 비밀은 없다. FE 는 기존 탐지 결과 목록 API 에 새 `type` 코드가 보이고(ADMIN · OWNER), 링크는 기존 콘솔 경로 `/payments` 다.
+이슈 · 공개 채널에 붙이지 않는다. 연속 조회의 `afterPaymentId` 도 같은 값이므로 이 경로의 요청 쿼리 문자열 · Feign 요청 원문 · SQL 바인딩 값 로깅은 끈 상태로 둔다.
+어드민 탐지 결과 목록의 종류는 `PAYMENT_UNKNOWN_STUCK` 이고, ADMIN · OWNER 에게 기존 `/admin/payments?status=UNKNOWN` 링크가 표시된다.
 
 ### 운영 비서 반복 취소 회원 탐지 활성화 (#224 P3-2)
 

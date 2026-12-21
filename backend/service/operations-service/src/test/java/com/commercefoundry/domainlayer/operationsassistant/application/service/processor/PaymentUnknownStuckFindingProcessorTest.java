@@ -1,6 +1,5 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service.processor;
 
-import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Reason.MANUAL_REVIEW;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Reason.SERVER_ERROR;
@@ -11,13 +10,13 @@ import static org.assertj.core.api.Assertions.assertThatNullPointerException;
 
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding.Severity;
-import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingFilteredWalk;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation.Item;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingScan;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingSourceWalk;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Cursor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import java.time.Clock;
@@ -34,7 +33,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * 결제 결과 미확정 장기 체류 탐지 규칙 (#224 P3-1 PR-C) — 수동 검토 즉시 CRITICAL, 기준 시간 경계, 순회 창, 알림 없음,
- * 원천 순회(같은 시각 몰림 정지 · 쪽 겹침 중복 제거 · 잘린 관측의 coveredUntil).
+ * 원천 순회(같은 시각 연속 조회 · 시각이 바뀐 결제의 첫 관측 우선 · 잘린 관측의 coveredUntil).
  */
 class PaymentUnknownStuckFindingProcessorTest {
 
@@ -55,22 +54,20 @@ class PaymentUnknownStuckFindingProcessorTest {
     }
 
     private static PaymentUnknownCandidatePage page(boolean truncated, PaymentUnknownCandidate... candidates) {
-        var rows = List.of(candidates);
-        return new PaymentUnknownCandidatePage(rows, rows.isEmpty() ? null : rows.getLast().approvalStartedAt(), truncated);
+        return new PaymentUnknownCandidatePage(List.of(candidates), truncated);
     }
 
     /** 한 쪽(잘리지 않음)을 반영한 관측. */
     private static AssistantFindingObservation observe(PaymentUnknownStuckFindingProcessor processor, PaymentUnknownCandidate... candidates) {
         var walk = processor.startWalk();
-        assertThat(processor.accept(walk, page(false, candidates))).isFalse();
-        return walk.observation();
+        assertThat(walk.accept(page(false, candidates))).isFalse();
+        return processor.observation(walk);
     }
 
     @Test
     void theWindowIsNinetyDaysOfApprovalStartsEndingOneMinuteBeforeTheObservation() {
         var walk = defaults().startWalk();
 
-        assertThat(walk.type()).isEqualTo(PAYMENT_UNKNOWN_STUCK);
         assertThat(walk.observedAt()).isEqualTo(NOW);
         // 창 끝은 기준 시간(1시간)이 아니라 시계 여유 1분만 앞당긴다 — 수동 검토는 기준 없이 바로 보이고, 기준 전 행도 커서로 읽는다.
         assertThat(walk.windowEnd()).isEqualTo(NOW.minus(Duration.ofMinutes(1)));
@@ -134,51 +131,53 @@ class PaymentUnknownStuckFindingProcessorTest {
     }
 
     @Test
-    void aWalkOfAnotherTypeIsRejected() {
-        var other = AssistantFindingFilteredWalk.start(OVERDUE_FULFILLMENT, NOW, Duration.ofMinutes(1), Duration.ofDays(1), 50, 10);
+    void aPageThatRepeatsTheRequestedCursorIsRejectedWithoutAdvancingTheWalk() {
+        var walk = defaults().startWalk();
+        var rows = LongStream.rangeClosed(1, 50).mapToObj(offset -> candidate(offset, Duration.ofHours(3), TIMEOUT))
+            .toArray(PaymentUnknownCandidate[]::new);
+        assertThat(walk.accept(page(true, rows))).isTrue();
+        var after = walk.after();
 
-        assertThatIllegalArgumentException().isThrownBy(() -> defaults().accept(other, page(false)));
+        assertThatIllegalArgumentException().isThrownBy(() -> walk.accept(page(true, rows)));
+        assertThat(walk.after()).isEqualTo(after);
+        assertThat(walk.pages()).isEqualTo(1);
     }
 
     @Test
-    void overlappingPagesAreDeduplicatedByPaymentIdAndNotYetDueRowsStillMoveTheCursor() {
-        var source = new FakePayments(
-            candidate(1, Duration.ofHours(5), TIMEOUT),
-            candidate(2, Duration.ofHours(4), TIMEOUT),
-            candidate(3, Duration.ofHours(4), MANUAL_REVIEW),
-            candidate(4, Duration.ofMinutes(10), SERVER_ERROR),
-            candidate(5, Duration.ofMinutes(5), MANUAL_REVIEW));
-
-        var observation = source.walk(defaults(), 2);
-
-        // 쪽 [1,2](잘림) → 4시간 전부터 [2,3] 한 시각 쪽(2 는 겹침) → 확인 조회 [4시간 전, +1µs) 끝 → [4,5]. 원천 아이디마다 처음 본 행만 남고,
-        // 기준 전(10분)인 4 는 커서로만 쓰여 항목이 아니다.
-        assertThat(observation.items()).extracting(Item::sourceId).containsExactly(PAYMENT_ID + 1, PAYMENT_ID + 2, PAYMENT_ID + 3, PAYMENT_ID + 5);
-        assertThat(observation.complete()).isTrue();
-        var end = NOW.minus(Duration.ofMinutes(1));
-        var fourHoursAgo = NOW.minus(Duration.ofHours(4));
-        assertThat(source.requests).containsExactly(
-            new Instant[] {end.minus(Duration.ofDays(90)), end},
-            new Instant[] {fourHoursAgo, end},
-            new Instant[] {fourHoursAgo, fourHoursAgo.plusNanos(1_000)},
-            new Instant[] {fourHoursAgo.plusNanos(1_000), end});
-    }
-
-    @Test
-    void moreThanAPageAtOneInstantStopsWithNoProgressAndKeepsTheResolvedRangeBeforeIt() {
-        var crowded = Duration.ofHours(3);
+    void anIdThatMovesIntoALaterPageKeepsItsFirstObservationAndNotYetDueRowsMoveTheCursor() {
+        var waiting = Duration.ofMinutes(10);
         var rows = new ArrayList<PaymentUnknownCandidate>();
-        rows.add(candidate(0, Duration.ofHours(6), TIMEOUT));
-        LongStream.rangeClosed(1, 3).forEach(offset -> rows.add(candidate(offset, crowded, TIMEOUT)));
-        rows.add(candidate(9, Duration.ofHours(2), MANUAL_REVIEW));
+        rows.add(candidate(0, Duration.ofHours(5), TIMEOUT));
+        LongStream.rangeClosed(1, 49).forEach(offset -> rows.add(candidate(offset, waiting, SERVER_ERROR)));
+        rows.add(candidate(1, Duration.ofMinutes(5), MANUAL_REVIEW));
+        rows.add(candidate(50, Duration.ofMinutes(5), MANUAL_REVIEW));
         var source = new FakePayments(rows.toArray(PaymentUnknownCandidate[]::new));
 
-        var observation = source.walk(defaults(), 2);
+        var observation = source.walk(defaults());
 
-        // [0, c1] (잘림) → from = c 에서 [c1, c2] 한 시각 쪽 → 확인 조회 [c, c + 1µs) 도 잘림 → NO_PROGRESS. 그 뒤(수동 검토)는 읽지 못했다.
-        assertThat(observation.incompleteReason()).isEqualTo(AssistantFindingSourceWalk.NO_PROGRESS);
-        assertThat(observation.coveredUntil()).as("멈춘 시각의 묶음은 쪽 경계에서 잘렸을 수 있어 구간에 넣지 않는다").isEqualTo(NOW.minus(crowded));
-        assertThat(observation.items()).extracting(Item::sourceId).containsExactly(PAYMENT_ID, PAYMENT_ID + 1, PAYMENT_ID + 2);
+        assertThat(observation.items()).extracting(Item::sourceId).containsExactly(PAYMENT_ID, PAYMENT_ID + 50);
+        assertThat(observation.complete()).isTrue();
+        var end = NOW.minus(Duration.ofMinutes(1));
+        assertThat(source.requests).containsExactly(
+            new Request(end.minus(Duration.ofDays(90)), end, null),
+            new Request(end.minus(Duration.ofDays(90)), end, new Cursor(NOW.minus(waiting), PAYMENT_ID + 49)));
+    }
+
+    @Test
+    void moreThanAPageAtOneInstantContinuesAndCoversTheWholeWindow() {
+        var crowded = Duration.ofHours(3);
+        var rows = new ArrayList<PaymentUnknownCandidate>();
+        LongStream.rangeClosed(1, 51).forEach(offset -> rows.add(candidate(offset, crowded, TIMEOUT)));
+        rows.add(candidate(0, Duration.ofHours(2), MANUAL_REVIEW));
+        var source = new FakePayments(rows.toArray(PaymentUnknownCandidate[]::new));
+
+        var observation = source.walk(defaults());
+
+        assertThat(source.requests).hasSize(2);
+        assertThat(observation.complete()).isTrue();
+        assertThat(observation.coveredUntil()).isEqualTo(observation.windowEnd());
+        assertThat(observation.items()).hasSize(52);
+        assertThat(observation.items().getLast().sourceId()).isEqualTo(PAYMENT_ID);
     }
 
     @Test
@@ -187,42 +186,45 @@ class PaymentUnknownStuckFindingProcessorTest {
             .toArray(PaymentUnknownCandidate[]::new);
         var source = new FakePayments(rows);
 
-        var observation = source.walk(defaults(), PaymentUnknownStuckFindingProcessor.PAGE_SIZE);
+        var observation = source.walk(defaults());
 
         assertThat(source.requests).hasSize(PaymentUnknownStuckFindingProcessor.MAX_PAGES);
         assertThat(observation.incompleteReason()).isEqualTo(AssistantFindingSourceWalk.MAX_PAGES);
-        // 쪽마다 앞 쪽 마지막 한 건이 겹쳐 새로 본 결제는 50 + 49 × 9 = 491건이다. coveredUntil 은 마지막 쪽 마지막 시각(제외)이다.
-        assertThat(observation.items()).hasSize(491);
-        assertThat(observation.coveredUntil()).isEqualTo(rows[490].approvalStartedAt());
+        assertThat(observation.items()).hasSize(500);
+        assertThat(observation.coveredUntil()).isEqualTo(rows[499].approvalStartedAt());
     }
 
-    /** payment {@code unknown-candidates} 계약 흉내: {@code [from, cutoff)} 안을 시각 · 결제 아이디 오름차순으로 limit 개, 더 있으면 잘림. 커서 없음. */
+    /** payment {@code unknown-candidates} 계약 흉내: 고정 창에서 커서보다 뒤의 행을 시각 · 결제 아이디 오름차순으로 읽는다. */
     private static final class FakePayments {
 
         private final List<PaymentUnknownCandidate> rows;
-        final List<Instant[]> requests = new ArrayList<>();
+        final List<Request> requests = new ArrayList<>();
 
         FakePayments(PaymentUnknownCandidate... rows) {
             this.rows = List.of(rows);
         }
 
-        AssistantFindingObservation walk(PaymentUnknownStuckFindingProcessor processor, int limit) {
+        AssistantFindingObservation walk(PaymentUnknownStuckFindingProcessor processor) {
             var walk = processor.startWalk();
             boolean more;
             do {
-                more = processor.accept(walk, read(walk.nextFrom(), walk.nextCutoff(), Math.min(limit, walk.pageSize())));
+                more = walk.accept(read(walk.windowStart(), walk.windowEnd(), walk.pageSize(), walk.after()));
             } while (more);
-            return walk.observation();
+            return processor.observation(walk);
         }
 
-        PaymentUnknownCandidatePage read(Instant from, Instant cutoff, int limit) {
-            requests.add(new Instant[] {from, cutoff});
+        PaymentUnknownCandidatePage read(Instant from, Instant cutoff, int limit, Cursor after) {
+            requests.add(new Request(from, cutoff, after));
             var matching = rows.stream()
                 .filter(row -> !row.approvalStartedAt().isBefore(from) && row.approvalStartedAt().isBefore(cutoff))
+                .filter(row -> after == null || row.cursor().isAfter(after))
                 .sorted(Comparator.comparing(PaymentUnknownCandidate::approvalStartedAt).thenComparingLong(PaymentUnknownCandidate::paymentId))
                 .toList();
             var page = matching.subList(0, Math.min(limit, matching.size()));
-            return new PaymentUnknownCandidatePage(page, page.isEmpty() ? null : page.getLast().approvalStartedAt(), matching.size() > page.size());
+            return new PaymentUnknownCandidatePage(page, matching.size() > page.size());
         }
+    }
+
+    private record Request(Instant from, Instant cutoff, Cursor after) {
     }
 }
