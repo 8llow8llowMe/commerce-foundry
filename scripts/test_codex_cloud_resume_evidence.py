@@ -8,10 +8,11 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from codex_cloud_session import inspect_resume_events
-from codex_cloud_task_state import CloudTaskLedger
+from codex_cloud_task_state import CloudTaskLedger, _observe_worker_receipt
 from codex_team import Team
 
 
@@ -37,6 +38,9 @@ def saved_stdout(*events):
 
 def message(text, *, item_id="item_0", **data):
     return {"type": "item.completed", "item": {"id": item_id, "type": "agent_message", "text": text, **data}}
+
+
+VALID_RECEIPT = saved_stdout(OPEN, START, message(f"{RECEIPT}\nprivate response body"), COMPLETED)
 
 
 class ResumeEventTests(unittest.TestCase):
@@ -169,17 +173,30 @@ class ResumeEvidenceCLITests(unittest.TestCase):
             team.join("S2", str(uuid4()), self.root)
             ledger = CloudTaskLedger(team, self.supervisor)
             ledger.reserve(ATTEMPT, 42, "S1", BASE, branch="fix/be/42-example", environment="test-env")
-            self.recorded = ledger.observe(ATTEMPT, "UNKNOWN", thread_id=THREAD)
+            with patch("codex_cloud_task_state.time.time", return_value=1.0):
+                self.recorded = ledger.observe(ATTEMPT, "UNKNOWN", thread_id=THREAD)
 
     def cli(self, data, *, thread=None, attempt=ATTEMPT, db_path=None):
         self.events_path.write_bytes(data)
+        return self.run_cli("inspect-resume", attempt, "--events-file", str(self.events_path),
+                            thread=thread, db_path=db_path)
+
+    def run_cli(self, *args, thread=None, db_path=None):
         return subprocess.run(
-            [sys.executable, "-B", "-X", "utf8", str(SCRIPT), "inspect-resume", attempt,
-             "--events-file", str(self.events_path)],
+            [sys.executable, "-B", "-X", "utf8", str(SCRIPT), *args],
             env={**os.environ, "CODEX_TEAM_DB": str(db_path or self.db_path),
                  "CODEX_THREAD_ID": self.supervisor if thread is None else thread},
             encoding="utf-8", capture_output=True, timeout=15, check=False,
         )
+
+    def accept(self, data=VALID_RECEIPT, *, attempt=ATTEMPT, **kwargs):
+        if data is not None:
+            self.events_path.write_bytes(data)
+        return self.run_cli("observe", attempt, "ACCEPTED", "--events-file", str(self.events_path), **kwargs)
+
+    def record(self):
+        with closing(Team(self.db_path, readonly=True)) as team:
+            return dict(team.db.execute("SELECT * FROM cloud_task_attempts WHERE attempt=?", (ATTEMPT,)).fetchone())
 
     def test_report_is_fixed_and_ledger_and_conflicts_survive_reopen(self):
         before = self.db_path.read_bytes()
@@ -243,9 +260,10 @@ class ResumeEvidenceCLITests(unittest.TestCase):
         before = self.db_path.read_bytes()
         for attempt in (ATTEMPT, "interactive-no-id", "legacy-task", "unknown"):
             with self.subTest(attempt=attempt):
-                result = self.cli(valid, attempt=attempt)
-                self.assertEqual((1, ""), (result.returncode, result.stdout))
-                self.assertIn("활성 대화형", result.stderr)
+                for run in (self.cli, self.accept):
+                    result = run(valid, attempt=attempt)
+                    self.assertEqual((1, ""), (result.returncode, result.stdout))
+                    self.assertIn("활성 대화형", result.stderr)
         self.assertEqual(before, self.db_path.read_bytes())
 
     def test_missing_ledger_or_db_is_never_created(self):
@@ -256,7 +274,199 @@ class ResumeEvidenceCLITests(unittest.TestCase):
         before = other_db.read_bytes()
         for path in (other_db, missing_db):
             with self.subTest(path=path):
-                result = self.cli(saved_stdout(OPEN, START, COMPLETED), db_path=path)
-                self.assertEqual((1, ""), (result.returncode, result.stdout))
+                for run in (self.cli, self.accept):
+                    result = run(VALID_RECEIPT, db_path=path)
+                    self.assertEqual((1, ""), (result.returncode, result.stdout))
         self.assertEqual(before, other_db.read_bytes())
         self.assertFalse(missing_db.exists())
+
+    def test_receipt_records_only_acceptance_and_survives_reopen_and_takeover(self):
+        result = self.accept()
+        self.assertEqual((0, ""), (result.returncode, result.stderr))
+        self.assertEqual({"state": "ACCEPTED", "recorded": True}, json.loads(result.stdout))
+        accepted = self.record()
+        self.assertGreater(accepted["observed_at"], self.recorded["observed_at"])
+        self.assertEqual({**self.recorded, "state": "ACCEPTED", "last_confirmed_state": "ACCEPTED",
+                          "observed_at": accepted["observed_at"]}, accepted)
+
+        successor = str(uuid4())
+        with closing(Team(self.db_path)) as reopened:
+            reopened.join("supervisor", successor, self.root, takeover=True)
+            ledger = CloudTaskLedger(reopened, successor)
+            for issue, slot in ((42, "S2"), (43, "S1")):
+                with self.assertRaisesRegex(ValueError, "활성 Cloud 시도"):
+                    ledger.reserve("cf-conflict", issue, slot, BASE)
+                with self.assertRaisesRegex(ValueError, "활성 Cloud 배정"):
+                    reopened.send("supervisor", successor, slot, "중복", f"#{issue}/retry")
+            with self.assertRaisesRegex(ValueError, "미생성"):
+                ledger.release_unsubmitted(ATTEMPT, "synthetic no creation")
+
+        denied = self.accept(thread=self.supervisor)
+        self.assertEqual((1, ""), (denied.returncode, denied.stdout))
+        before = self.db_path.read_bytes()
+        for _ in range(2):
+            replay = self.accept(thread=successor)
+            self.assertEqual((0, ""), (replay.returncode, replay.stderr))
+            self.assertEqual({"state": "ACCEPTED", "recorded": False}, json.loads(replay.stdout))
+        self.assertEqual(accepted, self.record())
+        self.assertEqual(before, self.db_path.read_bytes())
+
+    def test_manual_observation_returns_full_row_and_existing_acceptance_is_preserved(self):
+        manual = self.run_cli("observe", ATTEMPT, "ACCEPTED", "--thread-id", THREAD)
+        self.assertEqual((0, ""), (manual.returncode, manual.stderr))
+        self.assertEqual(json.dumps(self.record(), ensure_ascii=False, indent=2) + "\n", manual.stdout)
+        manual_row = self.record()
+        self.assertEqual(("ACCEPTED", "ACCEPTED"), (manual_row["state"], manual_row["last_confirmed_state"]))
+        replay = self.accept()
+        self.assertEqual(0, replay.returncode, replay.stderr)
+        self.assertEqual({"state": "ACCEPTED", "recorded": False}, json.loads(replay.stdout))
+        self.assertEqual(manual_row, self.record())
+
+    def test_replay_preserves_unknown_recorded_after_acceptance(self):
+        first = self.accept()
+        self.assertEqual(0, first.returncode, first.stderr)
+        self.assertEqual({"state": "ACCEPTED", "recorded": True}, json.loads(first.stdout))
+        result = self.run_cli("observe", ATTEMPT, "UNKNOWN")
+        self.assertEqual(0, result.returncode, result.stderr)
+        unknown = self.record()
+        self.assertEqual(("UNKNOWN", "ACCEPTED"), (unknown["state"], unknown["last_confirmed_state"]))
+        before = self.db_path.read_bytes()
+        receipt = self.accept(None)
+        self.assertEqual(0, receipt.returncode, receipt.stderr)
+        self.assertEqual({"state": "UNKNOWN", "recorded": False}, json.loads(receipt.stdout))
+        self.assertEqual(unknown, self.record())
+        self.assertEqual(before, self.db_path.read_bytes())
+
+    def test_unsuccessful_evidence_never_updates_ledger_or_discloses_content(self):
+        before = self.db_path.read_bytes()
+        for data in (None, b"malformed\n", VALID_RECEIPT[:-1], saved_stdout(OPEN, START, COMPLETED),
+                     saved_stdout(OPEN, START, message(RECEIPT), FAILED),
+                     saved_stdout(OPEN, START, message(RECEIPT, phase="partial_answer"), COMPLETED),
+                     saved_stdout({**OPEN, "thread_id": OTHER_THREAD}, START, message(RECEIPT), COMPLETED),
+                     saved_stdout(OPEN, START, message(WRONG_RECEIPT), COMPLETED)):
+            with self.subTest(data=data):
+                result = self.accept(data)
+                self.assertEqual((1, ""), (result.returncode, result.stdout))
+                self.assertIn("오류", result.stderr)
+                for withheld in (THREAD, OTHER_THREAD, ATTEMPT, str(self.events_path), "private", "input_tokens"):
+                    self.assertNotIn(withheld, result.stderr)
+                self.assertEqual(before, self.db_path.read_bytes())
+
+    def test_events_flags_are_rejected_before_opening_database(self):
+        missing = self.root / "missing" / "db.sqlite"
+        flags = ([(state,) for state in ("UNKNOWN", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")]
+                 + [("ACCEPTED", "--task-id", "task-42"), ("ACCEPTED", "--thread-id", THREAD)])
+        for args in flags:
+            with self.subTest(args=args):
+                result = self.run_cli("observe", ATTEMPT, *args, "--events-file", str(self.events_path), db_path=missing)
+                self.assertEqual((2, ""), (result.returncode, result.stdout))
+                self.assertIn("--events-file", result.stderr)
+        self.assertFalse(missing.parent.exists())
+
+    def test_running_or_previously_running_receipts_are_rejected(self):
+        for state in ("RUNNING", "UNKNOWN"):
+            with self.subTest(state=state):
+                observed = self.run_cli("observe", ATTEMPT, state)
+                self.assertEqual(0, observed.returncode, observed.stderr)
+                before = self.db_path.read_bytes()
+                result = self.accept()
+                self.assertEqual((1, ""), (result.returncode, result.stdout))
+                self.assertEqual("RUNNING", self.record()["last_confirmed_state"])
+                self.assertEqual(before, self.db_path.read_bytes())
+
+    def test_existing_database_open_leaves_older_schema_untouched(self):
+        old_db = self.root / "old-team.sqlite"
+        with closing(Team(old_db)) as team:
+            team.join("supervisor", self.supervisor, self.root)
+            team.db.executescript("""DROP TABLE messages;
+                DROP TABLE auto_rebase_attempts;
+                CREATE TABLE cloud_task_attempts (
+                    attempt TEXT PRIMARY KEY, issue INTEGER NOT NULL, slot TEXT NOT NULL,
+                    base_sha TEXT NOT NULL, task_id TEXT UNIQUE, state TEXT NOT NULL,
+                    reserved_at REAL NOT NULL, observed_at REAL, last_confirmed_state TEXT);""")
+        before = old_db.read_bytes()
+        result = self.accept(db_path=old_db)
+        self.assertEqual((1, ""), (result.returncode, result.stdout))
+        self.assertIn("장부가 없습니다", result.stderr)
+        self.assertEqual(before, old_db.read_bytes())
+
+        with closing(Team(self.db_path, existing=True)) as team:
+            team.db.executescript("DROP TABLE messages; DROP TABLE auto_rebase_attempts; DROP INDEX cloud_task_thread;")
+            schema = "SELECT type, name, sql FROM sqlite_master ORDER BY name"
+            before = [tuple(row) for row in team.db.execute(schema)]
+        result = self.accept()
+        self.assertEqual(0, result.returncode, result.stderr)
+        with closing(Team(self.db_path, readonly=True)) as team:
+            self.assertEqual(before, [tuple(row) for row in team.db.execute(schema)])
+
+    def accept_during(self, concurrent_change):
+        self.events_path.write_bytes(VALID_RECEIPT)
+
+        def parse_then_change(*args):
+            result = inspect_resume_events(*args)
+            concurrent_change()
+            return result
+
+        with closing(Team(self.db_path, existing=True)) as team, \
+                patch.object(Path, "open", autospec=True, side_effect=Path.open) as open_file, \
+                patch("codex_cloud_task_state.inspect_resume_events", side_effect=parse_then_change) as parser:
+            try:
+                return _observe_worker_receipt(team, self.supervisor, ATTEMPT, self.events_path)
+            finally:
+                parser.assert_called_once()
+                open_file.assert_called_once_with(self.events_path, "rb")
+
+    def assert_stale_observation_is_preserved(self, state, error):
+        def observe_concurrently():
+            with closing(Team(self.db_path)) as other:
+                ledger = CloudTaskLedger(other, self.supervisor)
+                with patch("codex_cloud_task_state.time.time", return_value=self.recorded["observed_at"] + 1):
+                    expected.update(ledger.observe(ATTEMPT, state))
+
+        expected = {}
+        with self.assertRaisesRegex(ValueError, error):
+            self.accept_during(observe_concurrently)
+        self.assertEqual(expected, self.record())
+
+    def test_newer_unknown_observation_wins_over_stale_receipt(self):
+        self.assert_stale_observation_is_preserved("UNKNOWN", "장부가 변경")
+
+    def test_concurrent_running_observation_wins_over_stale_receipt(self):
+        self.assert_stale_observation_is_preserved("RUNNING", "장부가 변경")
+
+    def test_concurrent_terminal_observation_wins_over_stale_receipt(self):
+        self.assert_stale_observation_is_preserved("SUCCEEDED", "활성 대화형")
+
+    def test_concurrent_identical_receipts_record_once(self):
+        def accept_concurrently():
+            result = self.accept(None)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual({"state": "ACCEPTED", "recorded": True}, json.loads(result.stdout))
+            accepted.update(self.record())
+
+        accepted = {}
+        self.assertEqual({"state": "ACCEPTED", "recorded": False}, self.accept_during(accept_concurrently))
+        self.assertEqual(accepted, self.record())
+
+    def test_supervisor_takeover_and_return_invalidates_snapshot(self):
+        def retake():
+            with closing(Team(self.db_path)) as other:
+                other.join("supervisor", str(uuid4()), self.root, takeover=True)
+                other.join("supervisor", self.supervisor, self.root, takeover=True)
+
+        with self.assertRaisesRegex(ValueError, "감독 등록이 변경"):
+            self.accept_during(retake)
+        self.assertEqual(self.recorded, self.record())
+
+    def test_concurrent_change_to_accepted_assignment_identity_is_rejected(self):
+        def accept_other_context():
+            with closing(Team(self.db_path, existing=True)) as other, other.transaction():
+                other.db.execute("""UPDATE cloud_task_attempts SET base_sha=?, state='ACCEPTED',
+                    last_confirmed_state='ACCEPTED', observed_at=? WHERE attempt=?""",
+                    ("b" * 40, self.recorded["observed_at"] + 1, ATTEMPT))
+            expected.update(self.record())
+
+        expected = {}
+        with self.assertRaisesRegex(ValueError, "장부가 변경"):
+            self.accept_during(accept_other_context)
+        self.assertEqual(expected, self.record())

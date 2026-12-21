@@ -45,7 +45,24 @@ python -B -X utf8 scripts/codex_cloud_task_state.py inspect-resume cf-123-a --ev
 
 검사는 0.175.0~0.179.0의 이벤트 구조를 기준으로 한다. 0.175.0처럼 phase 없이 텍스트만 있는 완료 메시지도 정확한 수신 표식 문구가 있으면 인정한다. phase가 `partial_answer`로 명시된 메시지는 제외한다. 작업자 메시지 외 항목은 종류와 ID를 확인하며 세부 내용은 수신 근거로 사용하지 않는다. 최상위 `error` 이벤트에는 재시도 여부가 보존되지 않는다. `error` 뒤에 `turn.completed`가 함께 나온 경우 감독이 기존 세션의 근거를 직접 확인한다. [0.175.0 이벤트 정의](https://github.com/openai/codex/blob/rust-v0.175.0/codex-rs/exec/src/exec_events.rs) · [0.179.0 이벤트 정의](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/exec/src/exec_events.rs#L9-L139)
 
-`inspect-resume`은 저장된 파일과 장부를 읽는다. 활성 이슈·슬롯은 점유를 유지한다. 감독은 등록된 작업자의 해당 배정 키 `started` 보고를 대조한 뒤에만 운영상의 `WAITING`에서 `RUNNING`을 기록한다. 구현 결과는 실제 결과와 검증 근거로 확인한다. 슬롯을 해제하려면 기존 실행의 종료 또는 미생성을 별도로 확인하고 장부에 기록한다. [보고 표식](codex-supervisor-inbox.md#cloud-작업-알림)
+`inspect-resume`은 저장된 파일과 장부를 읽는다. 활성 이슈·슬롯은 점유를 유지한다.
+
+### 확인한 작업자 수신을 장부에 기록
+
+1. 등록된 감독이 활성 대화형 배정의 전체 세션 UUID를 확인한다. 아직 수신을 확인하기 전에는 기존 `observe … UNKNOWN --thread-id`로 UUID를 연결한다.
+2. 감독이 승인된 재개 호출 한 건에서 직접 저장한 stdout JSONL을 사용한다. 다음 명령은 현재 배정과 성공한 턴의 정확한 수신 표식 `worker_receipt: true`를 대조한 뒤 `ACCEPTED`를 기록한다.
+
+```powershell
+python -B -X utf8 scripts/codex_cloud_task_state.py observe cf-123-a UNKNOWN --thread-id <SESSION_UUID>
+python -B -X utf8 scripts/codex_cloud_task_state.py inspect-resume cf-123-a --events-file <저장한-stdout.jsonl>
+python -B -X utf8 scripts/codex_cloud_task_state.py observe cf-123-a ACCEPTED --events-file <저장한-stdout.jsonl>
+```
+
+`recorded`가 `true`이면 처음으로 수신을 확인해 장부의 `UNKNOWN`을 `ACCEPTED`로 기록했다. `observed_at`은 감독이 로컬 장부에 기록한 시각이다. 같은 배정이 이미 `ACCEPTED`이면 `recorded`가 `false`이고 기존 상태와 시각을 유지한다. 이전에 `ACCEPTED`를 확인한 뒤 현재 상태가 `UNKNOWN`이면 저장한 증거를 다시 읽어도 `state`가 `UNKNOWN`, `recorded`가 `false`로 유지된다. 감독이 현재 상태를 다시 확인한 경우 기존 수동 `observe`를 사용한다.
+
+현재 기록이 `RUNNING`이거나 이전에 `RUNNING`을 확인한 배정과 종료된 배정은 거절한다. 파일을 검증하는 동안 감독 등록 또는 같은 배정의 장부 기록이 바뀌면 다시 확인한다. 수신 표식이 없거나 증거가 일치하지 않아도 장부와 이슈·슬롯 점유를 유지한다.
+
+`ACCEPTED`에는 기존 수동 관측과 파일로 확인한 수신이 함께 집계된다. 수신은 해당 턴의 과거 사실이다. 현재의 작업 진행 상황과 세션 상태는 별도로 확인한다. 감독은 등록된 작업자의 해당 배정 키 `started` 보고를 대조한 뒤에만 운영상의 `WAITING`에서 `RUNNING`을 기록한다. 구현 결과는 실제 결과와 검증 근거로 확인한다. 슬롯을 해제하려면 기존 실행의 종료 또는 미생성을 별도로 확인하고 장부에 기록한다. [보고 표식](codex-supervisor-inbox.md#cloud-작업-알림)
 
 ## 감독 인수와 재개
 

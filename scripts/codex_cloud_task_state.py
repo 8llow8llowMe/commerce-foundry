@@ -165,22 +165,65 @@ class CloudTaskLedger:
             return [dict(row) for row in rows]
 
 
-def recorded_active_session(team, supervisor, attempt):
+def _active_session_row(db, attempt):
+    columns = {row["name"] for row in db.execute("PRAGMA table_info(cloud_task_attempts)")}
+    if not {"branch", "thread_id"} <= columns:
+        raise ValueError("대화형 Cloud 배정 장부가 없습니다")
+    row = db.execute(f"""SELECT * FROM cloud_task_attempts
+        WHERE attempt=? AND {ACTIVE_CLOUD_SQL} AND branch IS NOT NULL AND branch!=''""",
+        (attempt,)).fetchone()
+    thread_id = row["thread_id"] if row else None
+    if not isinstance(thread_id, str) or not SESSION_ID.fullmatch(thread_id):
+        raise ValueError("전체 세션 UUID가 기록된 활성 대화형 Cloud 배정을 지정하세요")
+    return dict(row)
+
+
+def _resume_snapshot(team, supervisor, attempt):
     if not KEY.fullmatch(attempt):
         raise ValueError("Cloud 배정 키를 확인하세요")
     with team.db:
         team.db.execute("BEGIN")
-        team.actor(SUPERVISOR, supervisor)
-        columns = {row["name"] for row in team.db.execute("PRAGMA table_info(cloud_task_attempts)")}
-        if not {"branch", "thread_id"} <= columns:
-            raise ValueError("대화형 Cloud 배정 장부가 없습니다")
-        row = team.db.execute(f"""SELECT thread_id FROM cloud_task_attempts
-            WHERE attempt=? AND {ACTIVE_CLOUD_SQL} AND branch IS NOT NULL AND branch!=''""",
-            (attempt,)).fetchone()
-        thread_id = row["thread_id"] if row else None
-        if not isinstance(thread_id, str) or not SESSION_ID.fullmatch(thread_id):
-            raise ValueError("전체 세션 UUID가 기록된 활성 대화형 Cloud 배정을 지정하세요")
-        return thread_id
+        actor = team.actor(SUPERVISOR, supervisor)
+        return actor["generation"], _active_session_row(team.db, attempt)
+
+
+def _read_resume_evidence(events_file, thread_id, attempt):
+    try:
+        with events_file.open("rb") as stream:
+            return inspect_resume_events(stream, thread_id, attempt)
+    except OSError:
+        raise ValueError("저장한 Cloud JSONL 파일을 읽을 수 없습니다") from None
+
+
+def _observe_worker_receipt(team, supervisor, attempt, events_file):
+    generation, snapshot = _resume_snapshot(team, supervisor, attempt)
+    state, confirmed = snapshot["state"], snapshot["last_confirmed_state"]
+    if (snapshot["task_id"] is not None
+            or (state, confirmed) not in (("UNKNOWN", None), ("UNKNOWN", "ACCEPTED"), ("ACCEPTED", "ACCEPTED"))):
+        raise ValueError("Cloud 수신은 응답 불명 또는 이미 접수된 대화형 배정에만 기록할 수 있습니다")
+
+    evidence = _read_resume_evidence(events_file, snapshot["thread_id"], attempt)
+    if not evidence["worker_receipt"]:
+        raise ValueError("성공한 Cloud 턴에서 작업자 수신 확인을 찾을 수 없습니다")
+
+    with team.transaction():
+        if team.actor(SUPERVISOR, supervisor)["generation"] != generation:
+            raise ValueError("Cloud 수신 확인 중 감독 등록이 변경되었습니다")
+        current = _active_session_row(team.db, attempt)
+        # The same assignment may have been accepted by a concurrent writer.
+        accepted = {**snapshot, "state": "ACCEPTED", "last_confirmed_state": "ACCEPTED",
+                    "observed_at": current["observed_at"]}
+        if current == accepted:
+            return {"state": "ACCEPTED", "recorded": False}
+        if current != snapshot:
+            raise ValueError("Cloud 수신 확인 중 배정 장부가 변경되었습니다")
+        if confirmed == "ACCEPTED":
+            # A saved capture can replay the prior receipt after a newer UNKNOWN observation.
+            return {"state": "UNKNOWN", "recorded": False}
+        team.db.execute("""UPDATE cloud_task_attempts
+            SET state='ACCEPTED', last_confirmed_state='ACCEPTED', observed_at=? WHERE attempt=?""",
+            (time.time(), attempt))
+    return {"state": "ACCEPTED", "recorded": True}
 
 
 def main():
@@ -197,6 +240,7 @@ def main():
     identifier = observe.add_mutually_exclusive_group()
     identifier.add_argument("--task-id")
     identifier.add_argument("--thread-id")
+    identifier.add_argument("--events-file", type=Path, help="ACCEPTED를 확인할 저장된 Cloud 재개 stdout JSONL")
     launch = sub.add_parser("launch", help="전용 브랜치의 작업을 대화형 Codex Cloud에 배정")
     launch.add_argument("attempt")
     launch.add_argument("--issue", required=True, type=int)
@@ -219,18 +263,23 @@ def main():
     listing = sub.add_parser("list", help="기록한 배정 시도 조회")
     listing.add_argument("--attempt")
     args = parser.parse_args()
+    receipt_observation = args.command == "observe" and args.events_file is not None
+    if receipt_observation and args.state != "ACCEPTED":
+        observe.error("--events-file은 ACCEPTED 상태에만 사용할 수 있습니다")
     thread = os.environ.get("CODEX_THREAD_ID")
     if not thread:
         parser.error("등록된 감독의 CODEX_THREAD_ID가 필요합니다")
 
     if args.command == "inspect-resume":
         with closing(Team(state_path(), readonly=True)) as team:
-            thread_id = recorded_active_session(team, thread, args.attempt)
-        try:
-            with args.events_file.open("rb") as stream:
-                result = inspect_resume_events(stream, thread_id, args.attempt)
-        except OSError:
-            raise ValueError("저장한 Cloud JSONL 파일을 읽을 수 없습니다") from None
+            _, snapshot = _resume_snapshot(team, thread, args.attempt)
+        result = _read_resume_evidence(args.events_file, snapshot["thread_id"], args.attempt)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
+
+    if receipt_observation:
+        with closing(Team(state_path(), existing=True)) as team:
+            result = _observe_worker_receipt(team, thread, args.attempt, args.events_file)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
 
