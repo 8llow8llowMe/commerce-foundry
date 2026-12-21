@@ -990,6 +990,35 @@ export const ko = {
       conflict: '다른 곳에서 회원 정보가 바뀌어 새로 불러왔습니다. 확인 후 다시 저장해 주세요.',
       failed: '저장하지 못했습니다. 잠시 후 다시 시도해 주세요.',
     },
+    withdrawal: {
+      title: '회원 탈퇴 가능 여부',
+      description: '확인하는 시점의 회원 탈퇴 가능 여부를 보여 드립니다.',
+      check: '탈퇴 가능 여부 확인',
+      retry: '다시 시도',
+      loading: '탈퇴 가능 여부를 확인하고 있습니다.',
+      eligible: '현재 회원 탈퇴가 가능한 상태입니다.',
+      blocked: '다음 사유로 현재 회원 탈퇴가 어렵습니다.',
+      unavailable: '지금은 탈퇴 가능 여부를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.',
+      blockerCount: '{reason} ({count}건)',
+      blockers: {
+        ORDER_IN_PROGRESS: {
+          name: '진행 중인 주문',
+          description: '아직 완료되지 않은 주문이 있습니다.',
+        },
+        ORDER_AWAITING_PURCHASE_CONFIRMATION: {
+          name: '구매 확정 전 주문',
+          description: '배송이 완료되었지만 아직 구매 확정하지 않은 주문이 있습니다.',
+        },
+        CLAIM_IN_PROGRESS: {
+          name: '처리 중인 취소 · 반품',
+          description: '접수되었거나 승인되어 아직 처리가 끝나지 않은 취소 · 반품 요청이 있습니다.',
+        },
+        REFUND_UNRESOLVED: {
+          name: '확인이 필요한 환불',
+          description: '아직 처리되지 않아 확인이 필요한 환불이 있습니다.',
+        },
+      },
+    },
     address: {
       title: '배송지 관리',
       /** {count}: 저장한 수, {max}: 상한 */

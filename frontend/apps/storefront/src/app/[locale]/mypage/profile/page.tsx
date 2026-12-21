@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { AccountShell } from '@/components/account/AccountShell';
 import { ProfileForm } from '@/components/account/ProfileForm';
+import { WithdrawalPreview } from '@/components/account/WithdrawalPreview';
 import { requireSession } from '@/lib/auth/require-session';
 import { getI18n } from '@/lib/i18n/server';
 
@@ -16,6 +17,7 @@ export default async function ProfilePage() {
   return (
     <AccountShell title={dict.account.profile.title} back={dict.account.back}>
       <ProfileForm />
+      <WithdrawalPreview />
     </AccountShell>
   );
 }

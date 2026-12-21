@@ -955,6 +955,35 @@ export const en: Dictionary = {
         'Your profile was changed elsewhere, so we reloaded it. Please review and save again.',
       failed: 'We couldn’t save your changes. Please try again shortly.',
     },
+    withdrawal: {
+      title: 'Account closure eligibility',
+      description: 'This check reflects your account status at the time of the request.',
+      check: 'Check eligibility',
+      retry: 'Try again',
+      loading: 'Checking account closure eligibility.',
+      eligible: 'Your account is currently eligible for closure.',
+      blocked: 'The following issues currently prevent account closure.',
+      unavailable: 'We couldn’t check your eligibility right now. Please try again shortly.',
+      blockerCount: '{reason} ({count})',
+      blockers: {
+        ORDER_IN_PROGRESS: {
+          name: 'Orders in progress',
+          description: 'Some orders are still being processed.',
+        },
+        ORDER_AWAITING_PURCHASE_CONFIRMATION: {
+          name: 'Orders awaiting purchase confirmation',
+          description: 'Some delivered orders are still awaiting your purchase confirmation.',
+        },
+        CLAIM_IN_PROGRESS: {
+          name: 'Cancellation or return requests in progress',
+          description: 'Some cancellation or return requests are still being processed.',
+        },
+        REFUND_UNRESOLVED: {
+          name: 'Refunds requiring review',
+          description: 'Some refunds are still unresolved and require review.',
+        },
+      },
+    },
     address: {
       title: 'Address book',
       count: '{count} / {max}',
