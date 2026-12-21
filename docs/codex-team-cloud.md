@@ -31,6 +31,18 @@
 - 같은 팀 SQLite에서 Local 미완료 배정과 Cloud 활성 배정은 같은 슬롯 또는 이슈를 동시에 점유할 수 없다. Local 이슈는 `42`, `#42`, `42/복구`처럼 작업 키의 숫자 접두사로 식별한다. 번호를 해석할 수 없는 작업 키는 슬롯 점유만 확인한다. Cloud 응답 불명도 점유를 유지한다.
 - GitHub PR이나 댓글을 보지 못한 주기는 조회 범위와 마지막 확인 시각을 표시한다. Cloud 세션 종료, 빈 목록, 감독 재시작만으로 작업 성공·실패 또는 슬롯 비어 있음을 추정하지 않는다.
 
+### 현행 CLI의 관측 범위
+
+Windows 정식 0.174.0에서 대화형 Cloud 시작·후속·기존 세션 재개를 검증했다. 당시의 `codex cloud`·`codex apply`는 별도 Task 경로였다. 0.175.0부터 공식 CLI는 구형 Task 명령을 제거하고 `exec`의 Cloud 실행·재개와 JSONL을 제공한다. [0.174.0 실측](codex-cloud-poc.md#정식-cli-01740-후속-검증) · [0.175.0 릴리스](https://github.com/openai/codex/releases/tag/rust-v0.175.0)
+
+| 관측 표면 | 확인 범위 |
+| --- | --- |
+| 대화형 목록 | Windows 0.178.0의 `codex agents --cloud --no-daemon`에서는 일치하는 배정 키·작업자 응답·원격 브랜치가 있는 일부 세션도 `Ready`로 표시됐다. 이 CLI에서 `Ready`는 목록이 유휴(`Idle`)로 표시한 상태다. 수신·진행·완료 상태는 장부와 기존 대화의 근거로 판정한다. 감독이 읽은 목록에서는 제목이 잘릴 수 있었고 전체 세션 식별자는 표시되지 않았다. [목록 실측](codex-cloud-poc.md#2026-12-16-기존-세션-목록의-읽기-검증) · [0.178.0 릴리스](https://github.com/openai/codex/releases/tag/rust-v0.178.0) · [목록 상태 표시](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/tui/src/app/agents_overview_view.rs#L83-L105) |
+| 열린 대화와 저장 모델 | 감독은 Windows 0.179.0의 숨긴 콘솔에서 공식 TUI의 `/status`로 `Server Cloud`와 GPT-6.2 Sol `high`를 확인했다. 기존 세션을 비대화형으로 재개했을 때는 그 세션에 저장된 모델을 사용했다. 0.179.0의 Cloud 재개는 저장된 환경과 모델을 사용하며 시작용 `--env`와 모델 덮어쓰기를 거부한다. 열린 대화에서 확인한 모델·추론 수준은 해당 세션의 관측으로 기록한다. [0.179.0 릴리스](https://github.com/openai/codex/releases/tag/rust-v0.179.0) · [Cloud 옵션 검증](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/utils/cli/src/cloud_options.rs#L62-L82) |
+| 비대화형 JSONL | `codex exec resume --cloud --json`은 전체 세션 UUID를 받아 기존 세션에 새 턴을 보낸다. 0.179.0의 구현은 세션을 다시 연 뒤 식별자를 담은 `thread.started`를 출력하고 그 다음 턴을 요청한다. `turn.started`, `turn.completed`, `turn.failed`는 해당 호출의 턴 관측이다. 배정 전문 수신은 작업자 응답의 끝 표식으로, 구현 완료는 실제 결과·게시 HEAD·검증으로 확인한다. [Cloud 재개 인수](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/exec/src/remote.rs#L157-L181) · [Cloud exec 구현](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/exec/src/remote.rs#L245-L324) · [JSONL 이벤트 정의](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/exec/src/exec_events.rs#L9-L58) |
+
+현재 배정에서 다시 실행한 검증은 [공식 Linux 배포본의 버전·도움말 확인](codex-team-cloud-runbook.md#현재-설치본의-읽기-전용-확인)이다. 위 Windows 기록은 감독 관측이며, 이번 확인에서 WSL의 실제 Cloud 실행과 계정 한도는 관측하지 않았다.
+
 ## 권한과 운영 중지
 
 공식 실행 환경에서 필요한 권한만 사용한다. 운영 비밀과 다른 워크트리를 전달 범위에 포함하지 않는다. 검토된 결과의 적용, PR 게시, 머지, 새 배정은 각각 승인 범위와 담당 역할대로 수행한다.
