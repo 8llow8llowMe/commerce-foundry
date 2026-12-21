@@ -158,7 +158,7 @@ class CsMessageFeedbackAdminControllerTest {
         conversationWithLastSeq(6);
         assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?size=0", null, MemberRole.STAFF), 400, "SUPPORT_115");
         assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?size=101", null, MemberRole.STAFF), 400, "SUPPORT_115");
-        assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?size=many", null, MemberRole.STAFF), 400, "SUPPORT_100");
+        assertMalformedParameter(exchange(HttpMethod.GET, AI_ANSWERS + "?size=many", null, MemberRole.STAFF), "SUPPORT_100", "size");
         assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?cursor=-1", null, MemberRole.STAFF), 400, "SUPPORT_114");
         assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?cursor=7", null, MemberRole.STAFF), 400, "SUPPORT_114");
         assertError(exchange(HttpMethod.GET, AI_ANSWERS + "?cursor=next", null, MemberRole.STAFF), 400, "SUPPORT_100");
@@ -229,6 +229,8 @@ class CsMessageFeedbackAdminControllerTest {
             400, "SUPPORT_126");
         assertError(exchange(HttpMethod.POST, "/api/v1/admin/support/conversations/0/messages/201/feedback", WRONG_ANSWER, MemberRole.MANAGER),
             400, "SUPPORT_116");
+        assertMalformedParameter(exchange(HttpMethod.POST, "/api/v1/admin/support/conversations/101/messages/x/feedback", WRONG_ANSWER, MemberRole.MANAGER),
+            "SUPPORT_100", "messageId");
         assertError(exchange(HttpMethod.POST, CREATE, "{\"reason\":", MemberRole.MANAGER), 400, "SUPPORT_100");
         assertError(exchange(HttpMethod.POST, CREATE, "{\"reason\":{}}", MemberRole.MANAGER), 400, "SUPPORT_100");
         verifyNoInteractions(feedbacks);
@@ -264,11 +266,12 @@ class CsMessageFeedbackAdminControllerTest {
         assertError(exchange(HttpMethod.GET, LIST + "?from=2026-01-01&to=2026-04-04", null, MemberRole.STAFF), 400, "SUPPORT_127");
         assertError(exchange(HttpMethod.GET, LIST + PERIOD + "&size=0", null, MemberRole.STAFF), 400, "SUPPORT_128");
         assertError(exchange(HttpMethod.GET, LIST + PERIOD + "&size=101", null, MemberRole.STAFF), 400, "SUPPORT_128");
-        assertError(exchange(HttpMethod.GET, LIST + PERIOD + "&size=many", null, MemberRole.STAFF), 400, "SUPPORT_128");
+        assertMalformedParameter(exchange(HttpMethod.GET, LIST + PERIOD + "&size=many", null, MemberRole.STAFF), "SUPPORT_128", "size");
         assertError(exchange(HttpMethod.GET, LIST + PERIOD + "&cursor=broken", null, MemberRole.STAFF), 400, "SUPPORT_129");
         String otherPeriod = new CsMessageFeedbackImprovementCursor(Instant.parse("2026-12-05T00:00:00Z"), 5).encode();
         assertError(exchange(HttpMethod.GET, LIST + PERIOD + "&cursor=" + otherPeriod, null, MemberRole.STAFF), 400, "SUPPORT_129");
         assertError(exchange(HttpMethod.GET, SUMMARY + "?to=2026-12-02", null, MemberRole.STAFF), 400, "SUPPORT_127");
+        assertMalformedParameter(exchange(HttpMethod.GET, SUMMARY + "?from=bad&to=2026-12-02", null, MemberRole.STAFF), "SUPPORT_127", "from");
         assertError(exchange(HttpMethod.GET, SUMMARY + "?from=2026-12-03&to=2026-12-02", null, MemberRole.STAFF), 400, "SUPPORT_127");
         verifyNoInteractions(messages);
     }
@@ -342,5 +345,16 @@ class CsMessageFeedbackAdminControllerTest {
         assertThat(result).hasStatus(status).hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
         assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
+    }
+
+    private static void assertMalformedParameter(MvcTestResult result, String code, String field) {
+        assertError(result, 400, code);
+        String message = "%s 파라미터 형식이 올바르지 않습니다.".formatted(field);
+        var body = assertThat(result).bodyJson();
+        body.extractingPath("$.dataHeader.success").isEqualTo(false);
+        body.extractingPath("$.dataHeader.resultMessage").isEqualTo(message);
+        body.extractingPath("$.dataHeader.fieldErrors").asArray().hasSize(1);
+        body.extractingPath("$.dataHeader.fieldErrors[0]").asMap().containsOnlyKeys("code", "field", "message")
+            .containsEntry("code", code).containsEntry("field", field).containsEntry("message", message);
     }
 }

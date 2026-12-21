@@ -3,12 +3,14 @@ package com.commercefoundry.domainlayer.conversation.adapter.in.admin.exception;
 import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode.INVALID_FEEDBACK_PAGE_SIZE;
 import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode.INVALID_FEEDBACK_PERIOD;
 import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode.INVALID_REQUEST;
+import static com.commercefoundry.domainlayer.conversation.application.exception.ConversationValidationMessage.FEEDBACK_PAGE_SIZE;
 
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.common.exception.ValidationErrorSupport;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.controller.CsMessageFeedbackAdminController;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
+import jakarta.validation.constraints.Min;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -22,16 +24,13 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 
 /**
  * 운영자 AI 답변 피드백 어드민 API(#472)의 도메인 · 검증 오류를 {@code Response.fail} 봉투로 바꾼다. 성공처럼 오류도 {@code no-store} 다.
- * 날짜 파라미터의 형식 오류 · 누락은 기간 코드 {@code SUPPORT_127}, 크기 형식 오류는 {@code SUPPORT_128} 로 필드별 코드를 맞춘다.
+ * 날짜 파라미터의 형식 오류 · 누락은 기간 코드 {@code SUPPORT_127}, 개선 목록의 크기 형식 오류는 {@code SUPPORT_128} 이다.
  * 대화의 AI 답변 목록은 어드민 메시지 목록과 같은 코드다 — 형식 오류 {@code SUPPORT_100}, 범위 오류는 Processor 의 {@code SUPPORT_114} · {@code SUPPORT_115}.
  * {@code @PreAuthorize} 거부는 security-core 의 advice 가 받는다.
  */
 @RestControllerAdvice(assignableTypes = CsMessageFeedbackAdminController.class)
 @ConditionalOnProperty(prefix = "support.ai-feedback", name = "enabled", havingValue = "true")
 public class CsMessageFeedbackAdminExceptionHandler {
-
-    /** {@link CsMessageFeedbackAdminController#aiAnswers} 의 메서드 이름 — 이름을 바꾸면 컨트롤러 시험의 형식 오류 코드가 깨진다. */
-    static final String AI_ANSWERS_HANDLER = "aiAnswers";
 
     @ExceptionHandler(ConversationException.class)
     public ResponseEntity<Response<Void>> conversation(ConversationException exception) {
@@ -64,11 +63,14 @@ public class CsMessageFeedbackAdminExceptionHandler {
         return noStore(ValidationErrorSupport.toResponse(exception, INVALID_REQUEST.getCode()));
     }
 
-    /** 대화의 AI 답변 목록의 cursor · size 형식 오류는 어드민 메시지 목록과 같은 SUPPORT_100 이다 — 기간 API 의 size 코드(SUPPORT_128)를 쓰지 않는다. */
+    /** 페이지 크기의 형식 오류는 파라미터에 선언된 개선 목록의 크기 제약을 확인한다. */
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<Response<Void>> mismatch(MethodArgumentTypeMismatchException exception) {
-        boolean aiAnswers = AI_ANSWERS_HANDLER.equals(exception.getParameter().getExecutable().getName());
-        return noStore(ValidationErrorSupport.toResponse(exception, aiAnswers ? INVALID_REQUEST.getCode() : codeOf(exception.getName())));
+        String parameter = exception.getName();
+        Min minimum = exception.getParameter().getParameterAnnotation(Min.class);
+        String code = "size".equals(parameter) && minimum != null && FEEDBACK_PAGE_SIZE.equals(minimum.message())
+            ? INVALID_FEEDBACK_PAGE_SIZE.getCode() : codeOf(parameter);
+        return noStore(ValidationErrorSupport.toResponse(exception, code));
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)
@@ -79,7 +81,6 @@ public class CsMessageFeedbackAdminExceptionHandler {
     private static String codeOf(String parameter) {
         return switch (parameter) {
             case "from", "to" -> INVALID_FEEDBACK_PERIOD.getCode();
-            case "size" -> INVALID_FEEDBACK_PAGE_SIZE.getCode();
             default -> INVALID_REQUEST.getCode();
         };
     }
