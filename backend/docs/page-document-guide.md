@@ -116,8 +116,13 @@ Gateway는 아래 메서드·경로 조합을 product-service에 전달한다. �
 |---|---|
 | `group` | 비어 있지 않은 `children` 블록 배열 |
 | `text` | `runs` 배열 1~32개. 각 항목은 최대 2,048 UTF-16 단위의 `text`와 `marks` 배열(`bold`, `italic`, 중복 금지)을 가진다 |
+| `spacer` | 높이 문자열 `size` (`sm` → `h-4`, `md` → `h-8`, `lg` → `h-12`) |
 | `product` | 양수 Long의 십진 문자열 `productId` |
 | `look` | 양수 Long의 십진 문자열 `lookId` |
+
+`spacer`는 두 스키마 버전에서 최상위와 그룹 하위에 둘 수 있다. `type`, `desktopSpan`, `mobileSpan`, `size`만 받으며,
+허용된 문자열과 정확히 일치하지 않는 `size`나 추가 필드는 400 `PAGE_DOCUMENT_104`다.
+편집에서 `spacer`를 사용하기 전에 이를 지원하는 API, 관리자 편집기, 스토어프론트 렌더러를 배포한다.
 
 필드 누락·추가, 중복 JSON 키, 뒤따르는 JSON 값, 범위 밖 크기와 미지원 버전을 거부한다.
 제목과 텍스트에는 꺾쇠, Unicode 제어·서식 문자, 쌍이 없는 surrogate를 허용하지 않는다.
@@ -128,7 +133,7 @@ HTML, 스크립트, 사용자 URL·스타일 필드는 저장 구조에 없다. 
 [관리형 미디어 계약](../../frontend/docs/page-builder-managed-media-contract.md)에서 승인된 이미지 블록을 담는다(2026-12-16 승인, 영상 제외).
 스키마 1 원문은 일괄 변환하지 않고 그대로 읽고 저장한다. 스키마 1에서 `image` 타입은 계속 거절한다.
 
-- 루트 `schemaVersion: 2`와 `blocks`, 크기·블록 수·깊이·칸 수 규칙은 스키마 1과 같다. 스키마 1의 네 블록 타입을 모두 허용한다.
+- 루트 `schemaVersion: 2`와 `blocks`, 크기·블록 수·깊이·칸 수 규칙은 스키마 1과 같다. 스키마 1의 블록 타입을 모두 허용한다.
 - `image` 블록은 아래 두 형태만 허용한다. 그룹 안에도 둘 수 있고 전체 블록 60개에 포함한다(2026-12-16 결정).
 
   | 형태 | 필드 |

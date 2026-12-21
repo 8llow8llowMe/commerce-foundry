@@ -1,3 +1,4 @@
+import { isPageDocumentSpacerSize, type PageDocumentSpacerSize } from '@cf/ui';
 import { isPageAssetId } from '@/lib/page-document/image-path';
 
 const MAX_DOCUMENT_BYTES = 65_536;
@@ -20,6 +21,7 @@ export type PageDocumentBlock = Span &
     | { type: 'text'; runs: TextRun[] }
     | { type: 'product'; productId: string }
     | { type: 'look'; lookId: string }
+    | { type: 'spacer'; size: PageDocumentSpacerSize }
     | ImageBlock
   );
 
@@ -138,6 +140,10 @@ export function readPageDocumentBlocks(documentJson: string): PageDocumentBlock[
           : null;
       case 'look':
         return isReferenceId(value.lookId) ? { ...spans, type, lookId: value.lookId } : null;
+      case 'spacer':
+        return Object.keys(value).length === 4 && isPageDocumentSpacerSize(value.size)
+          ? { ...spans, type, size: value.size }
+          : null;
       case 'image': {
         if (schemaVersion !== 2) return null;
         const image = readImage(value);

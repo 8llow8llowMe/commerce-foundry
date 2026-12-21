@@ -1,4 +1,10 @@
-import { Button, Checkbox, cx } from '@cf/ui';
+import {
+  Button,
+  Checkbox,
+  cx,
+  isPageDocumentSpacerSize,
+  type PageDocumentSpacerSize,
+} from '@cf/ui';
 import {
   useId,
   useLayoutEffect,
@@ -40,21 +46,30 @@ const BLOCK_TYPES = {
   product: '상품 참조',
   look: '룩 참조',
   group: '그룹',
+  spacer: '여백',
   image: '이미지',
 } satisfies Record<Block['type'], string>;
 
-export function BlockSpanFields({
+const SPACER_SIZE_LABELS = {
+  sm: '작게',
+  md: '보통',
+  lg: '크게',
+} satisfies Record<PageDocumentSpacerSize, string>;
+
+export function BlockLayoutFields({
   block,
   label,
   descriptionId,
   disabled,
   onSpanChange,
+  onSpacerSizeChange,
 }: {
   block: Block;
   label: string;
   descriptionId: string;
   disabled: boolean;
   onSpanChange: (field: SpanField, value: number) => void;
+  onSpacerSizeChange: (size: PageDocumentSpacerSize) => void;
 }) {
   return (
     <div className="flex flex-wrap items-center gap-3">
@@ -77,6 +92,28 @@ export function BlockSpanFields({
           </select>
         </label>
       ))}
+      {block.type === 'spacer' && (
+        <label className="flex items-center gap-2 text-sm">
+          여백 크기
+          <select
+            aria-label="여백 크기"
+            aria-describedby={descriptionId}
+            className="h-11 border border-border bg-bg px-2"
+            value={block.size}
+            disabled={disabled}
+            onChange={(event) => {
+              const size = event.currentTarget.value;
+              if (isPageDocumentSpacerSize(size)) onSpacerSizeChange(size);
+            }}
+          >
+            {Object.entries(SPACER_SIZE_LABELS).map(([size, sizeLabel]) => (
+              <option key={size} value={size}>
+                {sizeLabel}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
     </div>
   );
 }
@@ -221,6 +258,7 @@ type GroupLayoutProps = {
   /** 하위 블록 삭제. `label`은 알림용 하위 블록 이름이다. 잠기거나 지울 수 없어 그대로면 `false` */
   onDelete: (path: BlockPath, label: string) => boolean;
   onSpanChange: (path: BlockPath, field: SpanField, span: number) => void;
+  onSpacerSizeChange: (path: BlockPath, size: PageDocumentSpacerSize) => void;
   onTextChange: (path: BlockPath, run: number, text: string) => void;
   onMarkChange: (path: BlockPath, run: number, mark: TextMark, checked: boolean) => void;
   onReferenceChange: (path: BlockPath, referenceId: string) => void;
@@ -312,12 +350,13 @@ export function GroupLayoutFields({
                   }}
                 />
               </div>
-              <BlockSpanFields
+              <BlockLayoutFields
                 block={block}
                 label={childLabel}
                 descriptionId={childId}
                 disabled={disabled}
                 onSpanChange={(field, span) => props.onSpanChange(childPath, field, span)}
+                onSpacerSizeChange={(size) => props.onSpacerSizeChange(childPath, size)}
               />
               {block.type === 'text' && (
                 <TextRunFields

@@ -92,6 +92,39 @@ describe('PageDocumentGrid', () => {
     expect(html).not.toMatch(/<(img|iframe|script)|injected-(class|style)|unknown child|\/ignored/);
   });
 
+  it.each([1, 2])('스키마 %d의 올바른 여백만 문서 순서와 지정 높이로 그린다', (schemaVersion) => {
+    const spacer = { type: 'spacer', desktopSpan: 4, mobileSpan: 9, size: 'md' };
+    const blocks = [
+      textBlock('첫 문구'),
+      spacer,
+      { ...spacer, style: { height: '17px' } },
+      group([
+        { ...spacer, size: 'sm' },
+        { ...spacer, size: 'constructor' },
+        textBlock('그룹 문구'),
+      ]),
+      { ...spacer, size: 'lg' },
+    ];
+    const markup = renderToStaticMarkup(
+      <PageDocumentGrid documentJson={JSON.stringify({ schemaVersion, blocks })} />,
+    );
+
+    expect(Array.from(markup.matchAll(/data-block-type="([^"]+)"/g), (match) => match[1])).toEqual([
+      'text',
+      'spacer',
+      'group',
+      'spacer',
+      'text',
+      'spacer',
+    ]);
+    expect(Array.from(markup.matchAll(/aria-hidden="true" class="(h-\d+)"/g), (m) => m[1])).toEqual(
+      ['h-8', 'h-4', 'h-12'],
+    );
+    expect(markup).toContain('style="--desktop-span:4;--mobile-span:9"');
+    expect(markup).toContain('그룹 문구');
+    expect(markup).not.toContain('17px');
+  });
+
   it('문장부호를 단어로 세지 않고 두 단어 이상인 연속 구절만 기울인다', () => {
     const html = render([
       textBlock('단어 · !', ['bold', 'italic']),

@@ -432,6 +432,39 @@ class PageDocumentAdminFlowTest {
     }
 
     @Test
+    void savesPublishesAndRestoresSpacersInSchemaOne() throws Exception {
+        String url = PAGES + "/" + create();
+        String styledSpacer = """
+            {"schemaVersion":1,"blocks":[{"type":"spacer","desktopSpan":12,"mobileSpan":12,"size":"md","style":{"height":"8rem"}}]}
+            """;
+        String invalidEdit = JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "간격", "documentJson", styledSpacer));
+        error(send(put(url), invalidEdit, MemberRole.ADMIN), 400, "PAGE_DOCUMENT_104");
+
+        String document = """
+            {"schemaVersion":1,"blocks":[
+              {"type":"spacer","desktopSpan":12,"mobileSpan":12,"size":"md"},
+              {"type":"group","desktopSpan":6,"mobileSpan":12,"children":[
+                {"type":"spacer","desktopSpan":12,"mobileSpan":6,"size":"lg"}]}]}
+            """;
+        String edit = JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "간격", "documentJson", document));
+        var saved = data(send(put(url), edit, MemberRole.ADMIN), 200);
+        assertThat(saved.get("version").intValue()).isEqualTo(2);
+        assertThat(saved.get("schemaVersion").intValue()).isOne();
+        assertThat(saved.get("documentJson").stringValue()).isEqualTo(document);
+        assertThat(data(send(get(url), null, MemberRole.ADMIN), 200)).isEqualTo(saved);
+        assertThat(data(send(get(url + "/versions/2"), null, MemberRole.ADMIN), 200)).isEqualTo(saved);
+        assertPublicDocumentNotFound();
+
+        data(send(post(url + "/publication"), condition(2), MemberRole.ADMIN), 200);
+        assertPublishedDocument(document);
+        data(send(put(url), saveBody(2, "미게시 초안"), MemberRole.ADMIN), 200);
+        var restored = data(send(post(url + "/publications/2/restoration"), condition(3), MemberRole.ADMIN), 200);
+        assertThat(restored.get("version").intValue()).isEqualTo(4);
+        assertThat(restored.get("documentJson").stringValue()).isEqualTo(document);
+        assertPublishedDocument(document);
+    }
+
+    @Test
     void rejectsInvalidPublicSlugsWithThePageEnvelope() throws Exception {
         for (String slug : List.of("UPPER", "two--parts", "a".repeat(81))) {
             var response = send(get("/api/v1/pages/{slug}", slug), null, null);

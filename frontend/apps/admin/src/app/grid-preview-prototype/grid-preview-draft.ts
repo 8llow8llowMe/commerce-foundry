@@ -1,4 +1,5 @@
 import { ApiError, apiFetch, type PageResponse } from '@cf/api-client';
+import { isPageDocumentSpacerSize } from '@cf/ui';
 import {
   MAX_BLOCK_DEPTH,
   REFERENCE_NAMES,
@@ -327,6 +328,8 @@ function contentProblem(block: Block): string | null {
       return referenceProblem(block.type, referenceIdOf(block))
         ? `${REFERENCE_NAMES[block.type]} ID 입력 오류를 수정한 뒤 초안을 저장해 주세요.`
         : null;
+    case 'spacer':
+      return isPageDocumentSpacerSize(block.size) ? null : '올바른 여백 크기를 골라 주세요.';
     case 'image':
       // 판독한 이미지는 이미 맞다. 편집(FE-2)으로 생긴 미완성 블록만 여기서 걸린다
       if (!isAssetId(block.assetId)) return '이미지를 올린 뒤 초안을 저장해 주세요.';
@@ -524,6 +527,15 @@ export function decodeDocument(text: string): PageDocument | null {
             return null;
           }
           blocks.push({ type, ...layout, lookId: block.lookId });
+          break;
+        case 'spacer':
+          if (
+            !hasFields(block, 'type', 'desktopSpan', 'mobileSpan', 'size') ||
+            !isPageDocumentSpacerSize(block.size)
+          ) {
+            return null;
+          }
+          blocks.push({ type, ...layout, size: block.size });
           break;
         case 'image': {
           const image = schemaVersion === 2 ? decodeImageBlock(block, layout) : null;

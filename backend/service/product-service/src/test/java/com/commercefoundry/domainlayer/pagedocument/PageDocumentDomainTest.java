@@ -96,6 +96,57 @@ class PageDocumentDomainTest {
         assertThat(draft.assetIds()).isEmpty();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"sm", "md", "lg"})
+    void acceptsSpacerAtTopLevelAndInGroupsInBothSchemas(String size) {
+        String spacer = block("spacer", "\"size\":\"" + size + "\"");
+        String blocks = spacer + "," + group(spacer);
+        String v1 = document(blocks);
+        String v2 = documentV2(blocks);
+
+        var first = PageDraft.parse("Example", v1, false);
+        assertThat(first.schemaVersion()).isOne();
+        assertThat(first.documentJson()).isEqualTo(v1);
+        var second = PageDraft.parse("Example", v2, true);
+        assertThat(second.schemaVersion()).isEqualTo(2);
+        assertThat(second.documentJson()).isEqualTo(v2);
+        assertThat(second.productIds()).isEmpty();
+        assertThat(second.lookIds()).isEmpty();
+        assertThat(second.assetIds()).isEmpty();
+        failsWith(() -> PageDraft.parse("Example", v2, false), Reason.SCHEMA_VERSION);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"xl\"", "\"SM\"", "\" sm\"", "\"lg \"", "\"\"", "null", "8", "true", "{}", "[\"md\"]"})
+    void rejectsInvalidSpacerSizesInBothSchemas(String size) {
+        String spacer = block("spacer", "\"size\":" + size);
+        failsWith(() -> PageDraft.parse("Example", document(spacer), false), Reason.DOCUMENT_STRUCTURE);
+        failsWith(() -> PageDraft.parse("Example", documentV2(group(spacer)), true), Reason.DOCUMENT_STRUCTURE);
+    }
+
+    @Test
+    void spacerRequiresExactFieldsAndSharesTheBlockAndDepthLimits() {
+        String spacer = block("spacer", "\"size\":\"md\"");
+        for (String invalid : new String[] {
+            "{\"type\":\"spacer\",\"desktopSpan\":1,\"mobileSpan\":12}",
+            block("spacer", "\"size\":\"md\",\"style\":{\"height\":\"8rem\"}"),
+            block("spacer", "\"size\":\"md\",\"children\":[" + TEXT + "]"),
+            spacer.replace("\"desktopSpan\":1", "\"desktopSpan\":0"),
+            spacer.replace("\"mobileSpan\":12", "\"mobileSpan\":13"),
+            spacer.replace("\"desktopSpan\":1", "\"desktopSpan\":1.0")
+        }) {
+            failsWith(() -> PageDraft.parse("Example", document(invalid), false), Reason.DOCUMENT_STRUCTURE);
+        }
+
+        String fourthLevel = group(group(group(spacer)));
+        assertThat(PageDraft.parse("Example", document(fourthLevel), false).schemaVersion()).isOne();
+        failsWith(() -> PageDraft.parse("Example", document(group(fourthLevel)), false), Reason.DOCUMENT_STRUCTURE);
+
+        String sixty = group((spacer + ",").repeat(58) + spacer);
+        assertThat(PageDraft.parse("Example", document(sixty), false).schemaVersion()).isOne();
+        failsWith(() -> PageDraft.parse("Example", document(sixty + "," + spacer), false), Reason.DOCUMENT_STRUCTURE);
+    }
+
     @Test
     void schemaTwoAcceptsDecorativeImagesAtTopLevelAndInsideGroupsAndCollectsAssetIds() {
         var product = block("product", "\"productId\":\"7\"");

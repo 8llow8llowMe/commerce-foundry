@@ -1,8 +1,8 @@
-import { Button, cx } from '@cf/ui';
+import { Button, cx, type PageDocumentSpacerSize } from '@cf/ui';
 import { useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { useId } from 'react';
-import { BlockSpanFields, DeleteBlockButton } from '@/app/grid-preview-prototype/GridBlockFields';
+import { BlockLayoutFields, DeleteBlockButton } from '@/app/grid-preview-prototype/GridBlockFields';
 import type { EditorBlock, SpanField } from '@/app/grid-preview-prototype/grid-preview-model';
 
 type Direction = 'up' | 'down';
@@ -16,6 +16,7 @@ type SortableBlockRowProps = {
   spanLocked: boolean;
   onMove: (direction: Direction) => void;
   onSpanChange: (field: SpanField, value: number) => void;
+  onSpacerSizeChange: (size: PageDocumentSpacerSize) => void;
   /** 끌기·편집 잠금 중에는 막는다(칸 수와 같은 잠금) */
   deleteLocked: boolean;
   onDelete: () => void;
@@ -31,6 +32,7 @@ export function SortableBlockRow({
   spanLocked,
   onMove,
   onSpanChange,
+  onSpacerSizeChange,
   deleteLocked,
   onDelete,
 }: SortableBlockRowProps) {
@@ -100,12 +102,13 @@ export function SortableBlockRow({
       <span id={positionId} className="sr-only">
         {position}번째 블록, 전체 {total}개
       </span>
-      <BlockSpanFields
+      <BlockLayoutFields
         block={item.block}
         label={item.label}
         descriptionId={positionId}
         disabled={spanLocked}
         onSpanChange={onSpanChange}
+        onSpacerSizeChange={onSpacerSizeChange}
       />
       <DeleteBlockButton
         label={item.label}

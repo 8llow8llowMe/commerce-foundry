@@ -38,7 +38,7 @@ async function loadPublishedDocument(slug: string): Promise<string> {
   return body.documentJson;
 }
 
-// 공백만 있는 텍스트도 본문에 그리지만 색인 가능한 콘텐츠로 보지 않는다. 장식 이미지만 있는 문서도 색인하지 않는다.
+// 공백만 있는 텍스트, 여백, 장식 이미지는 색인 가능한 콘텐츠로 보지 않는다.
 function hasIndexableContent(
   blocks: PageDocumentBlock[],
   references: Awaited<ReturnType<typeof loadCatalogReferences>>,
@@ -55,6 +55,8 @@ function hasIndexableContent(
         return references.looksById.has(block.lookId);
       case 'image':
         return !block.decorative;
+      case 'spacer':
+        return false;
     }
   });
 }
