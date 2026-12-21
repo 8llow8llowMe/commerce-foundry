@@ -13,7 +13,7 @@ import java.util.Objects;
  * @param canceledOrderCount 범위 안에서 결제 후 취소를 <b>접수</b>한 서로 다른 주문 수(거절 · 진행 중 포함 — 취소 완료 수가 아니다)
  * @param lastRequestedAt 그 회원의 범위 안 취소 클레임 접수 시각의 최댓값(마이크로초 정밀도)
  */
-public record RepeatedCancellationMember(long memberId, int canceledOrderCount, Instant lastRequestedAt) {
+public record RepeatedCancellationMember(long memberId, long canceledOrderCount, Instant lastRequestedAt) {
 
     public RepeatedCancellationMember {
         if (memberId <= 0) {

@@ -44,7 +44,7 @@ class RepeatedCancellationFindingProcessorTest {
         return processor(null, null, null);
     }
 
-    private static RepeatedCancellationMember member(long offset, int count, Duration ago) {
+    private static RepeatedCancellationMember member(long offset, long count, Duration ago) {
         return new RepeatedCancellationMember(MEMBER + offset, count, NOW.minus(ago));
     }
 
@@ -85,7 +85,7 @@ class RepeatedCancellationFindingProcessorTest {
         var processor = defaults();
         var walk = processor.startWalk();
 
-        assertThat(processor.accept(walk, page(false, member(0, 3, Duration.ofHours(2)), member(5, 12, Duration.ofDays(29))))).isFalse();
+        assertThat(processor.accept(walk, page(false, member(0, 3, Duration.ofHours(2)), member(5, Long.MAX_VALUE, Duration.ofDays(29))))).isFalse();
 
         var observation = walk.observation();
         assertThat(observation.complete()).isTrue();

@@ -73,6 +73,16 @@ class RepeatedCancellationSourceClientAdapterTest {
         verify(client).readMembers(FROM.toString(), CUTOFF.toString(), 3, 0L, 50);
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = {Integer.MAX_VALUE + 1L, 9_007_199_254_740_993L, Long.MAX_VALUE})
+    void readsLongCancellationCountsExactly(long canceledOrderCount) {
+        reply(page(false, row(NEXT_MEMBER, canceledOrderCount, AT)));
+
+        var page = adapter.readMembers(FROM, CUTOFF, 3, 0L, 50);
+
+        assertThat(page.members()).singleElement().satisfies(member -> assertThat(member.canceledOrderCount()).isEqualTo(canceledOrderCount));
+    }
+
     @Test
     void anEmptyPageAFullTruncatedPageAndTheEdgesOfTheWindowAreValid() {
         reply(page(false));
@@ -108,11 +118,12 @@ class RepeatedCancellationSourceClientAdapterTest {
             envelope("{\"members\":[{\"memberId\":" + MEMBER + ",\"canceledOrderCount\":3,\"lastRequestedAt\":\"" + AT + "\"}],\"truncated\":false}"),
             // 중복 · 내림차순 · 커서 이하
             page(false, ok, ok), page(false, row(NEXT_MEMBER, 3, AT), row(MEMBER, 3, AT)),
-            // 하한 미만 · 정수 아님 · 문자열 · 빠짐
-            page(false, row(MEMBER, 2, AT)),
-            envelope("{\"members\":[{\"memberId\":\"" + MEMBER + "\",\"canceledOrderCount\":3.0,\"lastRequestedAt\":\"" + AT + "\"}],\"truncated\":false}"),
-            envelope("{\"members\":[{\"memberId\":\"" + MEMBER + "\",\"canceledOrderCount\":\"3\",\"lastRequestedAt\":\"" + AT + "\"}],\"truncated\":false}"),
-            envelope("{\"members\":[{\"memberId\":\"" + MEMBER + "\",\"canceledOrderCount\":99999999999,\"lastRequestedAt\":\"" + AT + "\"}],\"truncated\":false}"),
+            // 하한 미만 · 정수 아님 · 문자열 · long 범위 초과 · 빠짐
+            page(false, row(MEMBER, 2, AT)), page(false, row(MEMBER, -3, AT)),
+            page(false, row(MEMBER, "3.0", AT)), page(false, row(MEMBER, "3.5", AT)), page(false, row(MEMBER, "true", AT)),
+            page(false, row(MEMBER, "\"3\"", AT)), page(false, row(MEMBER, "9223372036854775808", AT)),
+            // 2^64 + 3을 범위 확인 없이 long으로 변환하면 하한인 3이 된다.
+            page(false, row(MEMBER, "18446744073709551619", AT)),
             envelope("{\"members\":[{\"memberId\":\"" + MEMBER + "\",\"lastRequestedAt\":\"" + AT + "\"}],\"truncated\":false}"),
             // 시각: 창 밖 · 나노초 · 빠짐
             page(false, row(MEMBER, 3, FROM.minusNanos(1_000))), page(false, row(MEMBER, 3, CUTOFF)), page(false, row(MEMBER, 3, AT.plusNanos(1))),
@@ -223,7 +234,11 @@ class RepeatedCancellationSourceClientAdapterTest {
     }
 
     private static String row(String memberId, long canceledOrderCount, Instant lastRequestedAt) {
-        return "{\"memberId\":\"" + memberId + "\",\"canceledOrderCount\":" + canceledOrderCount + ",\"lastRequestedAt\":\"" + lastRequestedAt + "\"}";
+        return row(memberId, Long.toString(canceledOrderCount), lastRequestedAt);
+    }
+
+    private static String row(String memberId, String countJson, Instant lastRequestedAt) {
+        return "{\"memberId\":\"" + memberId + "\",\"canceledOrderCount\":" + countJson + ",\"lastRequestedAt\":\"" + lastRequestedAt + "\"}";
     }
 
     private static Request request() {
