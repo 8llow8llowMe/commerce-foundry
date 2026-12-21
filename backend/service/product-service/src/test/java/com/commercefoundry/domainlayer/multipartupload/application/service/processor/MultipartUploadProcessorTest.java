@@ -199,6 +199,63 @@ class MultipartUploadProcessorTest {
         verify(storage, times(3)).create(anyString(), anyString());
     }
 
+    @Test
+    void uploadedPartsListsOnlyReusablePartsInNumberOrderEvenWhenIssuanceIsOff() {
+        var session = create(1, "video/mp4", 5 * PART_SIZE + 50);
+        UUID id = session.sessionId();
+        var key = sessions.values.get(id).objectKey();
+        for (int number : List.of(1, 2, 3, 4, 6)) {
+            processor.issuePart(1, id, number, CHECKSUM);
+        }
+        processor = configuredProcessor(true, false, 3, 20 * 1024 * MIB);
+        when(storage.listParts(key, "upload-id")).thenReturn(List.of(
+            new Part(6, 50, "last", CHECKSUM),
+            new Part(3, PART_SIZE, "wrong-checksum", OTHER_CHECKSUM),
+            new Part(1, PART_SIZE, "\"first\"", CHECKSUM),
+            new Part(2, PART_SIZE - 1, "wrong-size", CHECKSUM),
+            new Part(4, PART_SIZE, "\"\"", CHECKSUM),
+            new Part(5, PART_SIZE, "never-issued", CHECKSUM),
+            new Part(7, 50, "out-of-range", CHECKSUM)));
+
+        assertThat(processor.uploadedParts(1, id)).containsExactly(
+            new MultipartUploadInfo.UploadedPart(1, PART_SIZE, "\"first\"", CHECKSUM),
+            new MultipartUploadInfo.UploadedPart(6, 50, "last", CHECKSUM));
+    }
+
+    @Test
+    void uploadedPartsRejectsDisabledForeignMissingAndExpiredSessionsBeforeStorageLookup() {
+        var session = create(1, "image/png", 50);
+        UUID id = session.sessionId();
+        expect(NOT_FOUND, () -> processor.uploadedParts(2, id));
+        expect(NOT_FOUND, () -> processor.uploadedParts(1, UUID.randomUUID()));
+        now = session.expiresAt();
+        expect(STATE, () -> processor.uploadedParts(1, id));
+        processor = configuredProcessor(false, false, 3, 20 * 1024 * MIB);
+        expect(DISABLED, () -> processor.uploadedParts(1, id));
+        verify(storage, never()).listParts(anyString(), anyString());
+    }
+
+    @Test
+    void uploadedPartsReportsStorageFailureWhileSessionIsStillActive() {
+        var session = create(1, "image/png", 50);
+        var key = sessions.values.get(session.sessionId()).objectKey();
+        when(storage.listParts(key, "upload-id")).thenThrow(new MultipartUploadException(STORAGE));
+
+        expect(STORAGE, () -> processor.uploadedParts(1, session.sessionId()));
+    }
+
+    @Test
+    void uploadedPartsRechecksExpiryAfterStorageLookup() {
+        var session = create(1, "image/png", 50);
+        var key = sessions.values.get(session.sessionId()).objectKey();
+        when(storage.listParts(key, "upload-id")).thenAnswer(invocation -> {
+            now = session.expiresAt();
+            return List.of();
+        });
+
+        expect(STATE, () -> processor.uploadedParts(1, session.sessionId()));
+    }
+
     private MultipartUploadProcessor configuredProcessor(boolean enabled, boolean issueEnabled, int ownerSessions, long environmentMax) {
         var properties = new MultipartUploadProperties(enabled, issueEnabled, null, null, null, null, null, null,
             800 * MIB, 1024 * MIB, PART_SIZE, Duration.ofMinutes(10), Duration.ofHours(24), ownerSessions, 3 * 1024 * MIB, environmentMax, 2);

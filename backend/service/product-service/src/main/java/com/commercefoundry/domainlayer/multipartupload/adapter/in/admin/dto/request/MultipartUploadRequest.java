@@ -55,7 +55,7 @@ public final class MultipartUploadRequest {
 
         @Schema(description = "저장소 조각 PUT 응답의 ETag")
         @NotBlank(message = MultipartUploadValidationMessage.ETAG)
-        @Size(max = 128, message = MultipartUploadValidationMessage.ETAG)
+        @Size(max = MultipartUploadPartCommand.MAX_ETAG_LENGTH, message = MultipartUploadValidationMessage.ETAG)
         String etag
     ) {
     }

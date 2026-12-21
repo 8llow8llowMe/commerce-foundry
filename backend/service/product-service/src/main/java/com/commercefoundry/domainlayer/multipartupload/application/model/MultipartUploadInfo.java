@@ -15,6 +15,9 @@ public record MultipartUploadInfo(
             session.getContentLength(), session.getPartSize(), session.partCount(), session.getExpiresAt());
     }
 
+    public record UploadedPart(int partNumber, long contentLength, String etag, String checksumSha256) {
+    }
+
     public record PartTicket(int partNumber, long contentLength, String method, String uploadUrl, Map<String, String> headers, Instant expiresAt) {
         @Override
         public String toString() {

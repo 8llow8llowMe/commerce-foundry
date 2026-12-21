@@ -133,7 +133,7 @@ class MultipartUploadRoundTripTest {
     }
 
     @Test
-    void twoSignedPartsCompleteAndReplayWhileTheObjectStaysPrivate() throws Exception {
+    void twoSignedPartsResumeAndCompleteWhileTheObjectStaysPrivate() throws Exception {
         byte[] first = new byte[PART_BYTES];
         Arrays.fill(first, (byte) 0x21);
         byte[] last = {0x09, 0x10, 0x22, 0x31};
@@ -154,7 +154,24 @@ class MultipartUploadRoundTripTest {
         assertThat(data(replayCreate).path("status").asString()).isEqualTo("UPLOADING");
 
         try (HttpClient http = httpClient(); S3Client storage = inspector()) {
-            String firstEtag = putPart(http, sessionPath, 1, first);
+            var empty = exchange(HttpMethod.GET, sessionPath + "/parts", null, OWNER, MemberRole.ADMIN);
+            assertThat(empty).hasStatusOk();
+            assertThat(data(empty).path("parts").isArray()).isTrue();
+            assertThat(data(empty).path("parts").size()).isZero();
+            String originalEtag = putPart(http, sessionPath, 1, first);
+            var resumed = exchange(HttpMethod.GET, sessionPath + "/parts", null, OWNER, MemberRole.ADMIN);
+            assertThat(resumed).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+            var parts = data(resumed).path("parts");
+            assertThat(parts.size()).isEqualTo(1);
+            var uploaded = parts.path(0);
+            assertThat(uploaded.size()).isEqualTo(4);
+            assertThat(uploaded.path("partNumber").asInt()).isEqualTo(1);
+            assertThat(uploaded.path("contentLength").asLong()).isEqualTo(first.length);
+            String firstChecksum = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(first));
+            assertThat(uploaded.path("checksumSha256").asString()).isEqualTo(firstChecksum);
+            String firstEtag = uploaded.path("etag").asString();
+            assertThat(firstEtag.replace("\"", "")).isEqualTo(originalEtag.replace("\"", ""));
+
             String lastEtag = putPart(http, sessionPath, 2, last);
             String completion = JSON.writeValueAsString(Map.of("parts", List.of(
                 Map.of("partNumber", 2, "etag", lastEtag), Map.of("partNumber", 1, "etag", firstEtag))));
@@ -162,6 +179,9 @@ class MultipartUploadRoundTripTest {
             assertThat(completed).hasStatusOk();
             assertThat(data(completed).path("status").asString()).isEqualTo("UPLOADED");
             assertThat(data(completed).path("publicUrl").isMissingNode()).isTrue();
+            var closedParts = exchange(HttpMethod.GET, sessionPath + "/parts", null, OWNER, MemberRole.ADMIN);
+            assertThat(closedParts).hasStatus(HttpStatus.CONFLICT);
+            assertThat(body(closedParts).at("/dataHeader/resultCode").asString()).isEqualTo("MULTIPART_UPLOAD_007");
             var replay = exchange(HttpMethod.POST, sessionPath + "/complete", completion, OWNER, MemberRole.ADMIN);
             assertThat(replay).hasStatusOk();
             assertThat(data(replay)).isEqualTo(data(completed));
@@ -197,6 +217,9 @@ class MultipartUploadRoundTripTest {
         var otherAdmin = exchange(HttpMethod.GET, sessionPath, null, differentOwner, MemberRole.ADMIN);
         assertThat(otherAdmin).hasStatus(HttpStatus.NOT_FOUND);
         assertThat(body(otherAdmin).at("/dataHeader/resultCode").asString()).isEqualTo("MULTIPART_UPLOAD_002");
+        var otherAdminParts = exchange(HttpMethod.GET, sessionPath + "/parts", null, differentOwner, MemberRole.ADMIN);
+        assertThat(otherAdminParts).hasStatus(HttpStatus.NOT_FOUND);
+        assertThat(body(otherAdminParts).at("/dataHeader/resultCode").asString()).isEqualTo("MULTIPART_UPLOAD_002");
 
         String checksum = Base64.getEncoder().encodeToString(new byte[32]);
         String partPayload = JSON.writeValueAsString(Map.of("checksumSha256", checksum));

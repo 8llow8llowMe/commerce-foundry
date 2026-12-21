@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.multipartupload.application.service.processor;
 
+import static com.commercefoundry.domainlayer.multipartupload.application.command.MultipartUploadPartCommand.MAX_ETAG_LENGTH;
 import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.CHECKSUM;
 import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.DISABLED;
 import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.IDEMPOTENCY_KEY;
@@ -11,6 +12,7 @@ import static com.commercefoundry.domainlayer.multipartupload.application.except
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CANCELING;
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CREATING;
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADED;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADING;
 
 import com.commercefoundry.domainlayer.multipartupload.application.command.MultipartUploadPartCommand;
 import com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadException;
@@ -22,6 +24,7 @@ import com.commercefoundry.global.properties.MultipartUploadProperties;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Set;
@@ -74,6 +77,37 @@ public class MultipartUploadProcessor {
     public MultipartUploadInfo get(long owner, UUID sessionId) {
         requireEnabled();
         return MultipartUploadInfo.from(transactions.find(owner, sessionId));
+    }
+
+    public List<MultipartUploadInfo.UploadedPart> uploadedParts(long owner, UUID sessionId) {
+        requireEnabled();
+        var session = transactions.find(owner, sessionId);
+        requireResumable(session);
+
+        List<Part> stored;
+        try {
+            stored = storage.listParts(session.objectKey(), session.getUploadId());
+        } catch (MultipartUploadException exception) {
+            if (exception.getErrorCode() == STORAGE) {
+                // 완료·취소와 경합해 저장소의 업로드가 제거됐다면 현재 세션 상태 오류를 우선한다.
+                requireResumable(transactions.find(owner, sessionId));
+            }
+            throw exception;
+        }
+
+        var current = transactions.find(owner, sessionId);
+        requireResumable(current);
+        return stored.stream()
+            .filter(part -> isReusable(current, part))
+            .sorted(Comparator.comparingInt(Part::number))
+            .map(part -> new MultipartUploadInfo.UploadedPart(part.number(), part.size(), part.etag(), part.checksumSha256()))
+            .toList();
+    }
+
+    private void requireResumable(MultipartUploadSession session) {
+        if (session.getStatus() != UPLOADING || session.expired(clock.instant())) {
+            throw new MultipartUploadException(STATE);
+        }
     }
 
     public MultipartUploadInfo.PartTicket issuePart(long owner, UUID sessionId, int number, String checksum) {
@@ -231,15 +265,24 @@ public class MultipartUploadProcessor {
         for (int index = 0; index < count; index++) {
             int number = index + 1;
             Part part = stored.get(index);
-            String checksum = session.pinnedPart(number).checksum();
             String expectedEtag = etags.get(number);
-            if (part.number() != number || part.size() != session.partLength(number)
-                || checksum == null || !checksum.equals(part.checksumSha256())
+            if (part.number() != number || !matchesPinnedPart(session, part)
                 || expectedEtag == null || expectedEtag.isBlank() || !expectedEtag.equals(normalizeEtag(part.etag()))) {
                 return false;
             }
         }
         return true;
+    }
+
+    private static boolean isReusable(MultipartUploadSession session, Part part) {
+        String etag = normalizeEtag(part.etag());
+        return part.number() >= 1 && part.number() <= session.partCount() && matchesPinnedPart(session, part)
+            && etag != null && !etag.isBlank() && part.etag().length() <= MAX_ETAG_LENGTH;
+    }
+
+    private static boolean matchesPinnedPart(MultipartUploadSession session, Part part) {
+        String checksum = session.pinnedPart(part.number()).checksum();
+        return part.size() == session.partLength(part.number()) && checksum != null && checksum.equals(part.checksumSha256());
     }
 
     private static String normalizeEtag(String etag) {
