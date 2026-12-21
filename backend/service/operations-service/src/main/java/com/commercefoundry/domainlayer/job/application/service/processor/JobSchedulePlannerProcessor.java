@@ -56,6 +56,11 @@ public class JobSchedulePlannerProcessor {
         return jobPlannerLockPort.runLocked(() -> registerDue(now)).orElse(0);
     }
 
+    /** 기능 스케줄이 입력을 고정할 때 공통 catch-up 안의 최신 슬롯 시각을 구한다. */
+    public Optional<Instant> latestScheduledAt(JobProperties.Planner.Schedule schedule, Instant now) {
+        return JobScheduleSlots.latest(schedule, now, planner.catchUp()).map(JobScheduleSlot::scheduledAt);
+    }
+
     /**
      * 시스템 트리거가 확정한 키로 종료된 작업까지 확인해 한 번만 등록한다.
      * 등록 트랜잭션이 락 안에서 커밋되도록 호출자 트랜잭션을 허용하지 않는다.
