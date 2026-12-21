@@ -1,5 +1,6 @@
-"""Launch and resume interactive Codex Cloud sessions using the public CLI."""
+"""Use the public Codex Cloud CLI and inspect saved Cloud resume events."""
 
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -15,6 +16,17 @@ ENV_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 ASSIGNMENT_KEY = re.compile(r"[A-Za-z0-9_-]{1,160}")
 SLOT = re.compile(r"S[1-9][0-9]*")
+RECEIPT_PREFIX = "배정 전문 수신 확인: "
+ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
+# Union of ThreadItemDetails variants from the supported exec JSONL versions.
+ITEM_TYPES = {
+    "agent_message", "reasoning", "command_execution", "file_change", "mcp_tool_call", "tool_call",
+    "function_call_output", "hook_prompt", "sub_agent_activity", "collab_tool_call", "web_search",
+    "todo_list", "error",
+}
+USAGE_FIELDS = {
+    "input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens",
+}
 
 
 def check_cli(*subcommand, options):
@@ -76,7 +88,9 @@ def launch_args(args):
         "체크아웃한 뒤 HEAD가 정확한 기준 SHA일 때만 구현하세요. 초기 브랜치가 Cloud 작업용 "
         "이름이고 전용 로컬 ref가 없다면 원격 ref와 SHA를 확인한 뒤 같은 SHA에서 전용 브랜치를 만드세요. "
         "전용 브랜치를 확인할 수 없거나 SHA가 다르면 다른 브랜치를 변경하지 말고 차단 사유를 보고하세요. "
-        "AGENTS.md와 아래 배정 전문을 따르세요. 끝에 있는 배정 키까지 확인한 뒤 작업을 시작하세요.\n\n"
+        "AGENTS.md와 아래 배정 전문을 따르세요. 끝에 있는 배정 키까지 확인한 뒤 작업을 시작하세요. "
+        "전문을 확인했다는 응답의 첫 비어 있지 않은 줄에 다음 한 줄을 그대로 적으세요.\n"
+        f"{RECEIPT_PREFIX}{args.attempt}\n\n"
         f"{body}\n\n배정 전문 수신 표식: {args.attempt}"
     )
     command = [executable, "--no-daemon", "--cloud"]
@@ -91,6 +105,112 @@ def resume_args(thread_id):
         raise ValueError("대화형 Cloud 세션의 전체 ID가 필요합니다")
     executable = check_cli("resume", options=("--cloud", "--no-daemon"))
     return [executable, "resume", "--no-daemon", "--cloud", thread_id]
+
+
+def _unique_json_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate JSON fields")
+    return fields
+
+
+def _reject_json_constant(_constant):
+    raise ValueError("invalid JSON constant")
+
+
+def _resume_events(stream):
+    for number, line in enumerate(stream, 1):
+        if not line.endswith(b"\n"):
+            raise ValueError("Cloud JSONL의 마지막 줄에 개행이 필요합니다")
+        try:
+            encoding = "utf-8-sig" if number == 1 else "utf-8"
+            event = json.loads(line.decode(encoding), object_pairs_hook=_unique_json_fields,
+                               parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
+            raise ValueError(f"Cloud JSONL의 {number}번째 줄이 올바르지 않습니다") from None
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            raise ValueError(f"Cloud JSONL의 {number}번째 줄에 이벤트 종류가 필요합니다")
+        yield event
+
+
+def _worker_receipt(text, attempt):
+    first_line = None
+    for line in text.replace("\r\n", "\n").split("\n"):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if first_line is None:
+            first_line = line
+        if stripped.startswith(RECEIPT_PREFIX.rstrip()):
+            key = stripped.removeprefix(RECEIPT_PREFIX)
+            if not ASSIGNMENT_KEY.fullmatch(key):
+                raise ValueError("Cloud 작업자 수신 표식의 배정 키 형식이 올바르지 않습니다")
+            if key != attempt:
+                raise ValueError("Cloud 작업자 수신 표식의 배정 키가 장부와 일치하지 않습니다")
+    return first_line == f"{RECEIPT_PREFIX}{attempt}"
+
+
+def inspect_resume_events(stream, thread_id, attempt):
+    """Read one saved stdout stream for a known Cloud thread and assignment."""
+    events = _resume_events(stream)
+    opened = next(events, {})
+    observed_id = opened.get("thread_id")
+    if (opened.get("type") != "thread.started" or opened.keys() != {"type", "thread_id"}
+            or not isinstance(observed_id, str) or not SESSION_ID.fullmatch(observed_id)
+            or observed_id.lower() != thread_id.lower()):
+        raise ValueError("첫 Cloud 이벤트에서 장부의 세션 UUID를 확인할 수 없습니다")
+    if next(events, None) != {"type": "turn.started"}:
+        raise ValueError("Cloud 세션 재개 뒤에 턴 접수 이벤트가 필요합니다")
+
+    outcome = None
+    stream_error = False
+    worker_receipt = False
+    items = {}
+    for event in events:
+        kind = event["type"]
+        if outcome is not None:
+            raise ValueError("Cloud 턴 종료 뒤에 다른 이벤트가 있습니다")
+        if kind == "turn.completed" and event.keys() == {"type", "usage"}:
+            usage = event["usage"]
+            if (stream_error or not isinstance(usage, dict) or usage.keys() != USAGE_FIELDS
+                    or any(type(value) is not int or not 0 <= value < 2**63 for value in usage.values())):
+                raise ValueError("Cloud 턴 완료 이벤트가 스트림과 일치하지 않습니다")
+            outcome = "completed"
+        elif kind == "turn.failed" and event.keys() == {"type", "error"}:
+            error = event["error"]
+            if (not isinstance(error, dict) or error.keys() != {"message"}
+                    or not isinstance(error["message"], str)):
+                raise ValueError("Cloud 턴 실패 이벤트가 올바르지 않습니다")
+            outcome = "failed"
+        elif kind == "error" and event.keys() == {"type", "message"} and isinstance(event["message"], str):
+            stream_error = True
+        elif kind in ITEM_EVENTS and event.keys() == {"type", "item"}:
+            item = event["item"]
+            if not isinstance(item, dict):
+                raise ValueError("Cloud 턴의 항목 이벤트가 올바르지 않습니다")
+            item_id, item_type = item.get("id"), item.get("type")
+            if (not isinstance(item_id, str) or not item_id
+                    or not isinstance(item_type, str) or item_type not in ITEM_TYPES):
+                raise ValueError("Cloud 턴의 항목 ID 또는 종류가 올바르지 않습니다")
+            previous_type, previously_completed = items.get(item_id, (item_type, False))
+            if previous_type != item_type or previously_completed:
+                raise ValueError("Cloud 턴에서 같은 항목의 종류 또는 순서가 충돌합니다")
+            completed = kind == "item.completed"
+            items[item_id] = (item_type, completed)
+            if item_type == "agent_message":
+                text, phase = item.get("text"), item.get("phase")
+                if (item.keys() - {"type", "id", "text", "phase"} or not isinstance(text, str)
+                        or phase not in (None, "commentary", "partial_answer", "final_answer")):
+                    raise ValueError("Cloud 작업자 메시지 항목이 올바르지 않습니다")
+                if completed and phase != "partial_answer" and _worker_receipt(text, attempt):
+                    worker_receipt = True
+        else:
+            raise ValueError("Cloud 턴 이벤트의 종류 또는 순서가 올바르지 않습니다")
+
+    if outcome is None:
+        raise ValueError("Cloud 턴 종료 이벤트가 필요합니다")
+    return {"session_reopened": True, "turn_accepted": True, "turn_outcome": outcome,
+            "worker_receipt": outcome == "completed" and worker_receipt}
 
 
 def run_session(command):

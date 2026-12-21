@@ -7,6 +7,7 @@ import argparse
 from contextlib import closing
 import json
 import os
+from pathlib import Path
 import sqlite3
 import sys
 import time
@@ -15,7 +16,7 @@ from codex_team import SUPERVISOR, Team, state_path
 from codex_team_assignments import ACTIVE_CLOUD_SQL, local_assignment_conflicts
 from codex_cloud_session import (
     ASSIGNMENT_KEY as KEY, ENV_ID, PROJECT_DEFAULT, SESSION_ID, SHA, SLOT,
-    launch_args, resume_args, run_session,
+    inspect_resume_events, launch_args, resume_args, run_session,
 )
 
 
@@ -164,6 +165,24 @@ class CloudTaskLedger:
             return [dict(row) for row in rows]
 
 
+def recorded_active_session(team, supervisor, attempt):
+    if not KEY.fullmatch(attempt):
+        raise ValueError("Cloud 배정 키를 확인하세요")
+    with team.db:
+        team.db.execute("BEGIN")
+        team.actor(SUPERVISOR, supervisor)
+        columns = {row["name"] for row in team.db.execute("PRAGMA table_info(cloud_task_attempts)")}
+        if not {"branch", "thread_id"} <= columns:
+            raise ValueError("대화형 Cloud 배정 장부가 없습니다")
+        row = team.db.execute(f"""SELECT thread_id FROM cloud_task_attempts
+            WHERE attempt=? AND {ACTIVE_CLOUD_SQL} AND branch IS NOT NULL AND branch!=''""",
+            (attempt,)).fetchone()
+        thread_id = row["thread_id"] if row else None
+        if not isinstance(thread_id, str) or not SESSION_ID.fullmatch(thread_id):
+            raise ValueError("전체 세션 UUID가 기록된 활성 대화형 Cloud 배정을 지정하세요")
+        return thread_id
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -191,6 +210,9 @@ def main():
     launch.add_argument("--message-file", required=True)
     resume = sub.add_parser("resume", help="기록된 Cloud 세션을 전체 ID로 재개")
     resume.add_argument("attempt")
+    inspect_resume = sub.add_parser("inspect-resume", help="저장한 Cloud 재개 stdout JSONL 관측 확인")
+    inspect_resume.add_argument("attempt")
+    inspect_resume.add_argument("--events-file", type=Path, required=True)
     release = sub.add_parser("release-unsubmitted", help="공식 기록의 Task 미생성을 확인하고 예약 해제")
     release.add_argument("attempt")
     release.add_argument("--evidence", required=True, help="미생성을 확인한 근거의 요약 또는 참조")
@@ -200,6 +222,17 @@ def main():
     thread = os.environ.get("CODEX_THREAD_ID")
     if not thread:
         parser.error("등록된 감독의 CODEX_THREAD_ID가 필요합니다")
+
+    if args.command == "inspect-resume":
+        with closing(Team(state_path(), readonly=True)) as team:
+            thread_id = recorded_active_session(team, thread, args.attempt)
+        try:
+            with args.events_file.open("rb") as stream:
+                result = inspect_resume_events(stream, thread_id, args.attempt)
+        except OSError:
+            raise ValueError("저장한 Cloud JSONL 파일을 읽을 수 없습니다") from None
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return 0
 
     with closing(Team(state_path())) as team:
         ledger = CloudTaskLedger(team, thread)
