@@ -193,13 +193,24 @@ abstract class CsMessageFeedbackAdminFlowPersistenceContract {
         assertThat(first.hasNext()).isTrue();
         assertThat(first.nextCursor()).isEqualTo(4);
         // 본인 피드백만 붙는다 — 두 번째 답변의 다른 운영자 피드백은 내지 않는다
-        assertThat(first.answers().getFirst().myFeedback()).satisfies(feedback -> {
+        var myFeedback = first.answers().getFirst().myFeedback();
+        assertThat(myFeedback).satisfies(feedback -> {
             assertThat(feedback.feedbackId()).isEqualTo(mine.feedbackId());
             assertThat(feedback.reason().code()).isEqualTo("WRONG_ANSWER");
             assertThat(feedback.memo()).isEqualTo("기간 안내 오류");
             assertThat(feedback.createdAt()).isEqualTo(mine.createdAt());
         });
         assertThat(first.answers().getLast().myFeedback()).isNull();
+
+        LocalDate feedbackDay = LocalDate.ofInstant(mine.createdAt(), SEOUL);
+        var improvements = useCase.readImprovements(feedbackDay, feedbackDay.plusDays(1), 10, null);
+        assertThat(improvements.items()).filteredOn(item -> item.feedbackId().equals(myFeedback.feedbackId())).singleElement().satisfies(item -> {
+            assertThat(item.conversationId()).isEqualTo(mine.conversationId());
+            assertThat(item.messageId()).isEqualTo(mine.messageId());
+            assertThat(item.reason()).isEqualTo(myFeedback.reason());
+            assertThat(item.memo()).isEqualTo(myFeedback.memo());
+            assertThat(item.createdAt()).isEqualTo(myFeedback.createdAt());
+        });
 
         // 고객(5) · 상담원(6) 메시지는 건너뛰고 마지막 AI(7)에서 끝난다
         var second = useCase.readAiAnswers(CONVERSATION, REVIEWER, first.nextCursor(), 2);

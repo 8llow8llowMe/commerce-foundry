@@ -76,7 +76,7 @@ public class CsMessageFeedbackProcessor {
         }
     }
 
-    private static CsMessageFeedbackImprovementInfo toInfo(CsMessageFeedbackQueryResult row) {
+    static CsMessageFeedbackImprovementInfo toInfo(CsMessageFeedbackQueryResult row) {
         var feedback = row.feedback();
         return new CsMessageFeedbackImprovementInfo(feedback.id(), feedback.conversationId(), feedback.messageId(), feedback.reason(),
             feedback.maskedMemo(), row.createdAt());

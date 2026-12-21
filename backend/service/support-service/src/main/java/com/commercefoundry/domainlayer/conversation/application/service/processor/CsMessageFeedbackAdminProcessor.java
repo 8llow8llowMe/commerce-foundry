@@ -134,7 +134,7 @@ public class CsMessageFeedbackAdminProcessor {
         List<Long> messageIds = page.stream().map(row -> row.message().id()).toList();
         Map<Long, CsMessageFeedbackImprovementInfo> mine = feedbacks.findByMessageIdsAndReviewerMemberId(messageIds, reviewerMemberId).stream()
             .filter(row -> row.feedback().conversationId() == conversationId)
-            .collect(Collectors.toMap(row -> row.feedback().messageId(), CsMessageFeedbackAdminProcessor::toFeedbackInfo, (first, second) -> first));
+            .collect(Collectors.toMap(row -> row.feedback().messageId(), CsMessageFeedbackProcessor::toInfo, (first, second) -> first));
         var answers = page.stream().map(row -> {
             Message message = row.message();
             return new CsMessageFeedbackAiAnswerInfo(message.id(), message.seq(), message.sourceCustomerMessageId(), message.content(), row.createdAt(),
@@ -178,12 +178,6 @@ public class CsMessageFeedbackAdminProcessor {
         var feedback = row.feedback();
         return new CsMessageFeedbackRegistrationInfo(feedback.id(), feedback.conversationId(), feedback.messageId(), feedback.reason(),
             feedback.maskedMemo(), row.createdAt(), created);
-    }
-
-    private static CsMessageFeedbackImprovementInfo toFeedbackInfo(CsMessageFeedbackQueryResult row) {
-        var feedback = row.feedback();
-        return new CsMessageFeedbackImprovementInfo(feedback.id(), feedback.conversationId(), feedback.messageId(), feedback.reason(), feedback.maskedMemo(),
-            row.createdAt());
     }
 
     private static ConversationException invalidMemo() {
