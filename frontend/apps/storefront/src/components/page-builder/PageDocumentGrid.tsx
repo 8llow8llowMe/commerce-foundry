@@ -1,9 +1,20 @@
-import { cx, PageDocumentSpacer, PageDocumentText, type HomeMediaSlot, type Locale } from '@cf/ui';
+import {
+  cx,
+  PageDocumentHero,
+  PageDocumentSpacer,
+  PageDocumentText,
+  type HomeMediaSlot,
+  type Locale,
+} from '@cf/ui';
 import type { CSSProperties, ReactNode } from 'react';
 import { ProductCard } from '@/components/product/ProductCard';
 import type { ProductListItem } from '@/lib/catalog/types';
 import { pageImageSrc } from '@/lib/page-document/image-path';
-import { readPageDocumentBlocks, type PageDocumentBlock } from './page-document-grid';
+import {
+  readPageDocumentBlocks,
+  type PageDocumentBlock,
+  type PageDocumentImageContent,
+} from './page-document-grid';
 import styles from './page-document-grid.module.css';
 import { PageDocumentImage } from './PageDocumentImage';
 import { PageDocumentLookMedia } from './PageDocumentLookMedia';
@@ -13,7 +24,7 @@ type ReferencePreviews = {
   looksById?: ReadonlyMap<string, HomeMediaSlot>;
   /** 게시 페이지 slug. 이미지 주소를 만든다 — 없으면(단독 미리보기) 이미지 블록을 그리지 않는다 */
   slug?: string;
-  /** 의미 있는 이미지의 대체 텍스트 언어. 없으면 이미지 블록을 그리지 않는다 */
+  /** 히어로 제목과 이미지 대체 텍스트 언어. 없으면 이미지를 그리지 않는다 */
   locale?: Locale;
 };
 
@@ -84,6 +95,14 @@ function renderContent(block: PageDocumentBlock, previews: RenderState): ReactNo
       return <PageDocumentText runs={block.runs} />;
     case 'spacer':
       return <PageDocumentSpacer size={block.size} />;
+    case 'hero':
+      return (
+        <PageDocumentHero
+          title={block.title}
+          locale={previews.locale}
+          media={block.image && renderPageImage(block.image, previews)}
+        />
+      );
     case 'product': {
       const product = previews.productsById?.get(block.productId);
       return product?.productId === block.productId ? <ProductCard product={product} /> : null;
@@ -92,19 +111,18 @@ function renderContent(block: PageDocumentBlock, previews: RenderState): ReactNo
       const look = previews.looksById?.get(block.lookId);
       return look ? <PageDocumentLookMedia slot={look} /> : null;
     }
-    case 'image': {
-      const { slug, locale } = previews;
-      const src = slug && locale ? pageImageSrc(slug, block.assetId) : null;
-      if (!src || !locale) return null;
-      const eager = !previews.imageSeen;
-      previews.imageSeen = true;
-      return (
-        <PageDocumentImage
-          src={src}
-          alt={block.decorative ? null : block.alt[locale]}
-          eager={eager}
-        />
-      );
-    }
+    case 'image':
+      return renderPageImage(block, previews);
   }
+}
+
+function renderPageImage(image: PageDocumentImageContent, previews: RenderState) {
+  const { slug, locale } = previews;
+  const src = slug && locale ? pageImageSrc(slug, image.assetId) : null;
+  if (!src || !locale) return null;
+  const eager = !previews.imageSeen;
+  previews.imageSeen = true;
+  return (
+    <PageDocumentImage src={src} alt={image.decorative ? null : image.alt[locale]} eager={eager} />
+  );
 }

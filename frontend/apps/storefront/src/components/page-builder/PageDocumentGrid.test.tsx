@@ -238,6 +238,85 @@ describe('PageDocumentGrid', () => {
     expect(html).not.toContain('61번째 블록');
   });
 
+  describe('히어로 블록', () => {
+    const hero = {
+      type: 'hero',
+      desktopSpan: 6,
+      mobileSpan: 12,
+      title: { ko: '국문 히어로', en: 'English hero' },
+    };
+    const heroImage = {
+      assetId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+      decorative: false,
+      alt: { ko: '국문 사진', en: 'English photograph' },
+    };
+    const renderHero = (schemaVersion: number, blocks: unknown[], slug = 'sample-page') =>
+      renderToStaticMarkup(
+        <PageDocumentGrid
+          documentJson={JSON.stringify({ schemaVersion, blocks })}
+          slug={slug}
+          locale="en"
+        />,
+      );
+
+    it.each([1, 2])('스키마 %d의 텍스트 히어로에 배치와 언어를 적용한다', (schemaVersion) => {
+      const html = renderHero(schemaVersion, [
+        hero,
+        group([{ ...hero, title: { ko: '국문 기본 제목' } }]),
+      ]);
+      expect(html).toContain('style="--desktop-span:6;--mobile-span:12"');
+      expect(html).toMatch(/<h2 lang="en"[^>]*>English hero<\/h2>/);
+      expect(html).toMatch(/<h2 lang="ko"[^>]*>국문 기본 제목<\/h2>/);
+      expect(html).not.toContain('국문 히어로');
+      expect(html).not.toContain('<img');
+    });
+
+    it('구조와 참조가 잘못된 히어로만 생략한다', () => {
+      const invalid = [
+        { ...hero, title: { en: 'English only' } },
+        { ...hero, title: { ko: '국문', en: ' ' } },
+        { ...hero, title: { ko: '가'.repeat(101) } },
+        { ...hero, desktopSpan: 0 },
+        { ...hero, style: { color: 'red' } },
+        { ...hero, image: { ...heroImage, assetId: '../unapproved' } },
+        { ...hero, image: { ...heroImage, src: 'https://example.test/image.png' } },
+        { ...hero, image: { ...heroImage, decorative: true } },
+        { ...hero, image: { ...heroImage, alt: { ...heroImage.alt, fr: 'inconnu' } } },
+        ...[' ', 'English photograph ', '<foto>', 'a\u200B', '\u2800', 'a'.repeat(161)].map(
+          (en) => ({ ...hero, image: { ...heroImage, alt: { ...heroImage.alt, en } } }),
+        ),
+      ];
+      const leading = textBlock('앞 문구');
+      const trailing = textBlock('뒤 문구');
+      const html = renderHero(2, [leading, ...invalid, trailing]);
+      expect(html).toMatch(/앞 문구.*뒤 문구/);
+      expect(html).not.toMatch(/data-block-type="hero"|<img/);
+      expect(renderHero(1, [leading, { ...hero, image: heroImage }, trailing])).toBe(html);
+    });
+
+    it('히어로와 일반 이미지는 같은 출처 경로와 우선순위 예산을 공유한다', () => {
+      const standalone = {
+        type: 'image',
+        ...spans,
+        assetId: '7c9e6679-7425-40de-944b-e07fc1f90ae7',
+        decorative: true,
+      };
+      const heroWithImage = { ...hero, image: heroImage };
+      const html = renderHero(2, [hero, group([heroWithImage, standalone])]);
+      const images = Array.from(html.matchAll(/<img\b[^>]*>/g), ([tag]) => tag);
+      expect(images).toHaveLength(2);
+      expect(images[0]).toContain(`src="/api/v1/pages/sample-page/assets/${heroImage.assetId}"`);
+      expect(images[0]).toContain('alt="English photograph"');
+      expect(images[0]).toContain('loading="eager"');
+      expect(images[0]).toContain('fetchPriority="high"');
+      expect(images[1]).toContain('loading="lazy"');
+      expect(images[1]).not.toContain('fetchPriority');
+      const withoutSlug = renderHero(2, [heroWithImage], '../not-a-slug');
+      expect(withoutSlug).toContain('English hero');
+      expect(withoutSlug).not.toContain('<img');
+    });
+  });
+
   describe('스키마 2 이미지 블록', () => {
     const slug = 'sample-page';
     const assetA = '0f8fad5b-d9cb-469f-a165-70867728950e';

@@ -2427,6 +2427,125 @@ it('플래그가 켜진 실제 페이지 경로는 이미지 추가와 편집을
   expect(hasButton('이미지 추가')).toBe(true);
 });
 
+it('히어로를 추가하고 제목·스팬을 저장한 뒤 스키마 1로 다시 연다', async () => {
+  const fetchImpl = vi.fn(createSyntheticDraftFetch([]));
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  await click('블록 추가');
+  await click('히어로 추가');
+  expect(button('초안 저장').disabled).toBe(true);
+
+  await fillReference('히어로 국문 제목', '봄 기획전');
+  await fillReference('히어로 영문 제목', '<b>Spring</b>');
+  expect(button('초안 저장').disabled).toBe(true);
+  expect(referenceField('히어로 영문 제목').getAttribute('aria-invalid')).toBe('true');
+  await fillReference('히어로 영문 제목', 'Spring collection');
+  expect(renderedDocument().blocks[0].title.en).toBe('Spring collection');
+  const heroHeading = () => host.querySelector('[data-block-type="hero"] h2');
+  expect(heroHeading()?.textContent).toBe('봄 기획전');
+  await click('영문');
+  expect(heroHeading()?.textContent).toBe('Spring collection');
+  expect(heroHeading()?.getAttribute('lang')).toBe('en');
+  await fillReference('히어로 영문 제목', '  ');
+  expect(button('초안 저장').disabled).toBe(true);
+  await fillReference('히어로 영문 제목', '\ufeff');
+  expect(button('초안 저장').disabled).toBe(true);
+  await fillReference('히어로 영문 제목', '');
+  expect(heroHeading()?.textContent).toBe('봄 기획전');
+  expect(heroHeading()?.getAttribute('lang')).toBe('ko');
+  await changeSpan('8', '히어로 PC 칸 수');
+  const expected = {
+    schemaVersion: 1,
+    blocks: [{ type: 'hero', desktopSpan: 8, mobileSpan: 12, title: { ko: '봄 기획전' } }],
+  };
+  await click('초안 저장');
+  await render(null);
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+
+  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+  expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body)).documentJson).toBe(
+    JSON.stringify(expected),
+  );
+  expect(renderedDocument()).toEqual(expected);
+  expect(referenceField('히어로 영문 제목').value).toBe('');
+  expect(host.querySelector('[data-block-type="hero"] h2')?.textContent).toBe('봄 기획전');
+  expect(host.querySelector('[aria-label="히어로 이미지"]')).toBeNull();
+});
+
+it('히어로에 선택한 관리 이미지는 원본 블록을 지워도 저장과 재조회 후 유지된다', async () => {
+  stubObjectUrls();
+  const image = { assetId: MEANINGFUL_ASSET, decorative: false, alt: IMAGE_ALT } as const;
+  const saved: PageDocument = {
+    schemaVersion: 2,
+    blocks: [
+      IMAGE_DOCUMENT.blocks[0]!,
+      IMAGE_DOCUMENT.blocks[2]!,
+      {
+        type: 'hero',
+        desktopSpan: 12,
+        mobileSpan: 12,
+        title: { ko: '봄 기획전', en: 'Spring collection' },
+        image,
+      },
+    ],
+  };
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(imageDraft(1)))
+    .mockResolvedValueOnce(ok(imageDraft(2, saved)))
+    .mockResolvedValueOnce(ok(imageDraft(2, saved)));
+  const { fetchImpl, assetPaths, uploadPaths } = withUploads(documentRequests);
+  await render(imageEditor(fetchImpl));
+  await click('블록 추가');
+  await click('히어로 추가');
+  await fillReference('히어로 국문 제목', '봄 기획전');
+  await fillReference('히어로 영문 제목', 'Spring collection');
+
+  const picker = () => host.querySelector<HTMLSelectElement>('select[aria-label="히어로 이미지"]');
+  expect(Array.from(picker()!.options, ({ value }) => value)).toEqual([
+    '',
+    MEANINGFUL_ASSET,
+    DECORATIVE_ASSET,
+  ]);
+  await act(async () => {
+    const select = picker()!;
+    select.value = MEANINGFUL_ASSET;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await click('이미지 삭제');
+  expect(picker()?.value).toBe(MEANINGFUL_ASSET);
+  expect(previewImages('[data-block-type="hero"]')[0]?.[1]).toBe(IMAGE_ALT.ko);
+  expect(assetPaths.filter((path) => path.endsWith(MEANINGFUL_ASSET))).toHaveLength(1);
+  expect(renderedDocument()).toEqual(saved);
+
+  await click('초안 저장');
+  await render(null);
+  await render(imageEditor(fetchImpl));
+  expect(JSON.parse(String(documentRequests.mock.calls[1]?.[1]?.body)).documentJson).toBe(
+    JSON.stringify(saved),
+  );
+  expect(picker()?.value).toBe(MEANINGFUL_ASSET);
+  expect(previewImages('[data-block-type="hero"]')[0]?.[1]).toBe(IMAGE_ALT.ko);
+  await click('영문');
+  expect(previewImages('[data-block-type="hero"]')[0]?.[1]).toBe(IMAGE_ALT.en);
+  await click('국문');
+  expect(uploadPaths).toEqual([]);
+
+  await click('블록 추가');
+  await click('히어로 추가');
+  const second = host.querySelector<HTMLSelectElement>('select[aria-label="히어로 2 이미지"]')!;
+  expect(Array.from(second.options, ({ value }) => value)).toContain(MEANINGFUL_ASSET);
+  await act(async () => {
+    second.value = MEANINGFUL_ASSET;
+    second.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(renderedDocument().blocks.at(-1).image).toEqual(image);
+
+  await render(liveEditor(fetchImpl));
+  expect(picker()).toBeNull();
+  expect(referenceField('히어로 국문 제목').readOnly).toBe(false);
+  expect(previewImages('[data-block-type="hero"]')[0]?.[1]).toBe(IMAGE_ALT.ko);
+});
+
 it('스키마 1 초안에 이미지를 올려 추가하고 대체 텍스트를 채워 스키마 2로 저장한다', async () => {
   stubObjectUrls();
   let finishConfirm!: () => void;

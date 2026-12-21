@@ -27,6 +27,13 @@ export { cx } from './cx';
 export { FieldError, type FieldErrorProps } from './FieldError';
 export { FooterChannelIcon, type FooterChannelType } from './FooterChannelIcon';
 export {
+  isPageDocumentHeroHeading,
+  PageDocumentHero,
+  pageDocumentHeroTitleLimit,
+  readPageDocumentHeroTitle,
+  type PageDocumentHeroTitle,
+} from './PageDocumentHero';
+export {
   isPageDocumentSpacerSize,
   PageDocumentSpacer,
   type PageDocumentSpacerSize,

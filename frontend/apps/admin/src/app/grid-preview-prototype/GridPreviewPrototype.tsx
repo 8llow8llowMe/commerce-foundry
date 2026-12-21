@@ -1,6 +1,6 @@
 'use client';
 
-import { Button, cx, type PageDocumentSpacerSize } from '@cf/ui';
+import { Button, cx, type Locale, type PageDocumentSpacerSize } from '@cf/ui';
 import {
   closestCenter,
   DndContext,
@@ -39,6 +39,7 @@ import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
 import {
   DRAFT_PAGE_ID,
   fitsDraftAddLimits,
+  heroImageOptions,
   isAssetId,
   referenceProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
@@ -55,6 +56,8 @@ import {
   reorderBlocks,
   toDocument,
   updateBlockSpan,
+  updateHeroImage,
+  updateHeroTitle,
   updateImageAlt,
   updateImageAsset,
   updateImageDecorative,
@@ -65,12 +68,14 @@ import {
   type AddableBlockType,
   type Block,
   type EditorBlock,
+  type HeroBlock,
   type ImageAlt,
   type ImageAltLocale,
   type ImageBlock,
   type SpanField,
   type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+import { HeroBlockFields } from '@/app/grid-preview-prototype/HeroBlockFields';
 import { createPageImagePreviewStore } from '@/app/grid-preview-prototype/page-image-preview';
 import {
   PageImageBlockFields,
@@ -90,6 +95,11 @@ const PRESETS = [
   { label: '1440 px', width: 1440, layout: 'desktop' },
   { label: '768 px', width: 768, layout: 'desktop' },
   { label: '390 px', width: 390, layout: 'mobile' },
+] as const;
+
+const PREVIEW_LANGUAGES = [
+  { locale: 'ko', label: '국문' },
+  { locale: 'en', label: '영문' },
 ] as const;
 
 const DRAG_INSTRUCTIONS =
@@ -112,6 +122,10 @@ function deletedMessage(label: string, block: Block) {
   return descendants > 0
     ? `‘${label}’ 블록을 하위 블록 ${descendants}개와 함께 삭제했습니다.`
     : `‘${label}’ 블록을 삭제했습니다.`;
+}
+
+function hasHero(block: Block): boolean {
+  return block.type === 'hero' || (block.type === 'group' && block.children.some(hasHero));
 }
 
 export function GridPreviewPrototype() {
@@ -170,6 +184,10 @@ export function GridDraftEditor({
     canEditImages,
   );
   const items = view.kind === 'unopened' ? EMPTY_ITEMS : view.items;
+  const heroImages = useMemo(
+    () => (canEditImages && schemaVersion === 2 ? heroImageOptions(items) : null),
+    [canEditImages, items, schemaVersion],
+  );
   // 이미지 미리보기는 실제 페이지에서만 부른다. 편집기가 사라지면 진행 중 요청과 Blob URL을 모두 해제한다
   const [imageStore] = useState(() => createPageImagePreviewStore({ fetchImpl }));
   useEffect(() => () => imageStore.dispose(), [imageStore]);
@@ -195,6 +213,7 @@ export function GridDraftEditor({
   const [isDragging, setIsDragging] = useState(false);
   const fieldsLocked = editLocked || isDragging;
   const [preview, setPreview] = useState<(typeof PRESETS)[number]>(PRESETS[0]);
+  const [previewLocale, setPreviewLocale] = useState<Locale>('ko');
   const [announcement, setAnnouncement] = useState('');
   /** 같은 문구가 이어지면(같은 자리의 하위 블록을 연달아 지울 때) 끝에 공백 하나를 번갈아 붙여 상태 영역이 다시 읽게 한다 */
   const announce = (message: string) =>
@@ -438,6 +457,27 @@ export function GridDraftEditor({
     );
   }
 
+  function heroFields(key: string, label: string, block: HeroBlock, path?: readonly number[]) {
+    return (
+      <HeroBlockFields
+        key={key}
+        label={label}
+        block={block}
+        disabled={fieldsLocked}
+        images={heroImages}
+        onTitleChange={(locale, title) => {
+          if (!fieldsLocked)
+            editItems((current) => updateHeroTitle(current, key, locale, title, path));
+        }}
+        onImageChange={(image) => {
+          if (!fieldsLocked && heroImages) {
+            editItems((current) => updateHeroImage(current, key, image, path));
+          }
+        }}
+      />
+    );
+  }
+
   if (publicationPageId && view.kind === 'unopened' && view.denied) {
     return <AccessNotice denied={view.denied} />;
   }
@@ -634,6 +674,7 @@ export function GridDraftEditor({
                   changeMark(key, index, mark, checked, path)
                 }
                 onReferenceChange={(path, referenceId) => changeReference(key, referenceId, path)}
+                renderHero={(path, childLabel, child) => heroFields(key, childLabel, child, path)}
                 imageUpload={imageUpload}
                 renderImage={
                   imageUpload
@@ -648,6 +689,8 @@ export function GridDraftEditor({
               ) : (
                 <ImageBlockFields key={key} label={label} block={block} />
               )
+            ) : block.type === 'hero' ? (
+              heroFields(key, label, block)
             ) : block.type === 'product' || (block.type === 'look' && publicationPageId) ? (
               <div key={key} className="min-w-0 bg-muted p-3">
                 <ReferenceField
@@ -679,12 +722,32 @@ export function GridDraftEditor({
               </Button>
             ))}
           </div>
+          {items.some(({ block }) => hasHero(block)) && (
+            <div role="group" aria-label="미리보기 언어" className="flex flex-wrap gap-2">
+              {PREVIEW_LANGUAGES.map(({ locale, label }) => (
+                <Button
+                  key={locale}
+                  aria-pressed={previewLocale === locale}
+                  variant={previewLocale === locale ? 'primary' : 'secondary'}
+                  className="rounded-none"
+                  onClick={() => setPreviewLocale(locale)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+          )}
           <p className="text-sm text-muted-fg">
             전체 폭은 768px부터 PC 칸 수를 적용합니다. 1440px·768px는 PC, 390px는 모바일 칸 수로
             보여주며 미리보기는 화면 너비에 맞게 줄어듭니다.
           </p>
         </div>
-        <GridPreview items={items} width={preview.width} layout={preview.layout} />
+        <GridPreview
+          items={items}
+          width={preview.width}
+          layout={preview.layout}
+          locale={previewLocale}
+        />
       </section>
 
       {view.kind !== 'unopened' && (

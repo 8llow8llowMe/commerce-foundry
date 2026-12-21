@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDocumentExc
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageDraft;
 import com.commercefoundry.domainlayer.pagedocument.domain.model.PageSlug;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -18,6 +19,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class PageDocumentDomainTest {
     private static final String EMPTY = "{\"schemaVersion\":1,\"blocks\":[]}";
     private static final String TEXT = block("text", "\"runs\":[{\"text\":\"예시 & sample\",\"marks\":[\"bold\",\"italic\"]}]");
+    private static final String HERO_TITLE = "\"title\":{\"ko\":\"겨울 이야기\"}";
     private static final String ASSET = "0e7b3a9c-5d21-4f6a-8b3e-2c1d9f0a7b64";
     private static final String OTHER_ASSET = "9a1f2e3d-4c5b-4a69-8877-665544332211";
 
@@ -145,6 +147,75 @@ class PageDocumentDomainTest {
         String sixty = group((spacer + ",").repeat(58) + spacer);
         assertThat(PageDraft.parse("Example", document(sixty), false).schemaVersion()).isOne();
         failsWith(() -> PageDraft.parse("Example", document(sixty + "," + spacer), false), Reason.DOCUMENT_STRUCTURE);
+    }
+
+    @Test
+    void acceptsTextHeroesAtTopLevelAndInGroupsInBothSchemas() {
+        String bilingual = block("hero", "\"title\":{\"en\":\"" + "🌟".repeat(50) + "\",\"ko\":\" " + "가".repeat(98) + " \"}");
+        String blocks = block("hero", HERO_TITLE) + "," + group(bilingual);
+        var v1 = PageDraft.parse("Example", document(blocks), false);
+        var v2 = PageDraft.parse("Example", documentV2(blocks), true);
+        assertThat(v1.schemaVersion()).isOne();
+        assertThat(v1.documentJson()).isEqualTo(document(blocks));
+        assertThat(v2.schemaVersion()).isEqualTo(2);
+        assertThat(v2.documentJson()).isEqualTo(documentV2(blocks));
+        assertThat(v2.assetIds()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "null", "\"겨울 이야기\"", "{}", "{\"en\":\"Winter\"}", "{\"ko\":null}", "{\"ko\":1}", "{\"ko\":\"\"}",
+        "{\"ko\":\" \\u00a0\"}", "{\"ko\":\"\\u0301\\u2800\"}", "{\"ko\":\"<b>겨울</b>\"}", "{\"ko\":\"\\u202e겨울\"}",
+        "{\"ko\":\"겨울\",\"en\":null}", "{\"ko\":\"겨울\",\"en\":\" \"}", "{\"ko\":\"겨울\",\"ja\":\"冬\"}"
+    })
+    void rejectsInvalidLocalizedHeroTitles(String title) {
+        String hero = block("hero", "\"title\":" + title);
+        failsWith(() -> PageDraft.parse("Example", document(hero), false), Reason.DOCUMENT_STRUCTURE);
+    }
+
+    @Test
+    void heroRequiresExactFieldsAndBoundsBothTitleLocales() {
+        String hero = block("hero", HERO_TITLE);
+        for (String invalid : new String[] {
+            "{\"type\":\"hero\",\"desktopSpan\":1,\"mobileSpan\":12}",
+            block("hero", HERO_TITLE + ",\"style\":{}"),
+            block("hero", HERO_TITLE + ",\"children\":[" + TEXT + "]"),
+            hero.replace("\"desktopSpan\":1", "\"desktopSpan\":0"),
+            hero.replace("\"mobileSpan\":12", "\"mobileSpan\":13"),
+            block("hero", "\"title\":{\"ko\":\"" + "가".repeat(101) + "\"}"),
+            block("hero", "\"title\":{\"ko\":\"겨울\",\"en\":\"" + "🌟".repeat(50) + "x\"}")
+        }) {
+            failsWith(() -> PageDraft.parse("Example", document(invalid), false), Reason.DOCUMENT_STRUCTURE);
+        }
+    }
+
+    @Test
+    void schemaTwoHeroesCollectBothManagedImageFormsAndDeduplicateStandaloneImages() {
+        String decorative = block("hero", HERO_TITLE + ",\"image\":{\"assetId\":\"" + ASSET + "\",\"decorative\":true}");
+        String meaningful = block("hero", HERO_TITLE + ",\"image\":{\"assetId\":\"" + OTHER_ASSET
+            + "\",\"decorative\":false,\"alt\":{\"ko\":\"한복\",\"en\":\"Hanbok\"}}");
+        String blocks = decorative + "," + group(meaningful) + "," + image(ASSET);
+        var draft = PageDraft.parse("Example", documentV2(blocks), true);
+        assertThat(draft.assetIds()).containsExactlyInAnyOrder(UUID.fromString(ASSET), UUID.fromString(OTHER_ASSET));
+        assertThat(draft.documentJson()).isEqualTo(documentV2(blocks));
+        failsWith(() -> PageDraft.parse("Example", document(decorative), true), Reason.DOCUMENT_STRUCTURE);
+        failsWith(() -> PageDraft.parse("Example", documentV2(blocks), false), Reason.SCHEMA_VERSION);
+    }
+
+    @Test
+    void rejectsInvalidHeroImageFieldsAndAccessibilityMetadata() {
+        String asset = "\"assetId\":\"" + ASSET + "\"";
+        for (String image : new String[] {
+            "null", "[]", "{" + asset + "}", "{" + asset + ",\"decorative\":\"true\"}",
+            "{\"assetId\":\"" + ASSET.toUpperCase(Locale.ROOT) + "\",\"decorative\":true}",
+            "{" + asset + ",\"decorative\":true,\"alt\":null}", "{" + asset + ",\"decorative\":false}",
+            "{" + asset + ",\"decorative\":false,\"alt\":{\"ko\":\"한복\"}}",
+            "{" + asset + ",\"decorative\":true,\"desktopSpan\":12}",
+            "{\"url\":\"https://example.com/a.png\",\"decorative\":true}"
+        }) {
+            String hero = block("hero", HERO_TITLE + ",\"image\":" + image);
+            failsWith(() -> PageDraft.parse("Example", documentV2(hero), true), Reason.DOCUMENT_STRUCTURE);
+        }
     }
 
     @Test

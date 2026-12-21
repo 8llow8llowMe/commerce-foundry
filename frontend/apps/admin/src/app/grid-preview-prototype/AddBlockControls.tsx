@@ -20,6 +20,7 @@ const OPTIONS = [
   { type: 'look', label: '룩 참조 추가', sampleLabel: '샘플 룩 추가' },
   { type: 'group', label: '그룹 추가', sampleLabel: '샘플 그룹 추가' },
   { type: 'spacer', label: '여백 추가' },
+  { type: 'hero', label: '히어로 추가' },
   { type: 'image', label: '이미지 추가' },
 ] as const;
 

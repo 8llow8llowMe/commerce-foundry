@@ -159,6 +159,18 @@ describe('public page route', () => {
     expect(notFound).not.toHaveBeenCalled();
   });
 
+  it('indexes a text-only hero and keeps the page canonical when its title falls back', async () => {
+    serverFetch.mockResolvedValueOnce(
+      published(group({ ...BLOCK_SPANS, type: 'hero', title: { ko: '국문 기본 제목' } })),
+    );
+    const markup = await renderPage(SLUG, 'en');
+
+    expect(markup).toMatch(/<h2 lang="ko"[^>]*>국문 기본 제목<\/h2>/);
+    expect(markup).toContain(`<link rel="canonical" href="http://localhost/en/pages/${SLUG}"`);
+    expect(markup).not.toMatch(/hreflang|noindex/);
+    expect(serverFetch).toHaveBeenCalledOnce();
+  });
+
   it('does not index a document with only whitespace in its text runs', async () => {
     serverFetch.mockResolvedValueOnce(published(group(textBlock(' \n '))));
     const markup = await renderPage();

@@ -8,6 +8,7 @@ import {
   decodeVersionDocument,
   draftContentProblem,
   draftWriteProblem,
+  heroTitleProblem,
   imageAltProblem,
   readDraft,
   readDraftVersion,
@@ -21,6 +22,7 @@ import {
   toDocument,
   toEditorBlocks,
   updateBlockSpan,
+  updateHeroTitle,
   updateImageAlt,
   updateImageDecorative,
 } from '@/app/grid-preview-prototype/grid-preview-model';
@@ -29,6 +31,12 @@ import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/syntheti
 const product = { type: 'product', desktopSpan: 6, mobileSpan: 12, productId: '9007199254740993' };
 const look = { type: 'look', desktopSpan: 4, mobileSpan: 9, lookId: '9223372036854775807' };
 const spacer = { type: 'spacer', desktopSpan: 5, mobileSpan: 12, size: 'md' };
+const hero = {
+  type: 'hero',
+  desktopSpan: 7,
+  mobileSpan: 12,
+  title: { ko: ' 봄 기획전 ', en: 'Spring collection' },
+} as const;
 
 it('룩 ID는 양수 Java Long의 십진 문자열로만 받는다', () => {
   for (const id of ['1', '9007199254740993', look.lookId]) {
@@ -420,6 +428,60 @@ it('완성되지 않은 이미지 블록은 저장을 막고 이유를 알려 �
   expect(draftContentProblem(updateImageDecorative(added, 'image', true))).toBeNull();
   const notUploaded = [...sampleBlocks, createTopLevelBlock(sampleBlocks, 'image', '', false)];
   expect(draftContentProblem(notUploaded)).toBe('이미지를 올린 뒤 초안을 저장해 주세요.');
+});
+
+it.each([1, 2] as const)(
+  '스키마 %d에서 히어로 제목을 읽고 편집 중 비운 영문은 저장 원문에서 뺀다',
+  (schemaVersion) => {
+    const group = { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [hero] };
+    const original = { schemaVersion, blocks: [group] };
+    const decoded = decodeDocument(JSON.stringify(original));
+    expect(decoded).toEqual(original);
+    if (!decoded) throw new Error('히어로 문서를 읽을 수 없습니다.');
+    const edited = updateHeroTitle(toEditorBlocks(decoded), 'group', 'en', '', [0]);
+    expect(draftContentProblem(edited)).toBeNull();
+    expect(toDocument(edited, schemaVersion)).toEqual({
+      schemaVersion,
+      blocks: [{ ...group, children: [{ ...hero, title: { ko: hero.title.ko } }] }],
+    });
+  },
+);
+
+it('공백·보이지 않는 글자만 있는 제목과 계약 밖 히어로 필드를 거절한다', () => {
+  const rejected = [
+    { ...hero, title: { en: 'English only' } },
+    { ...hero, title: { ko: '　' } },
+    { ...hero, title: { ko: '\u3164\u0300' } },
+    { ...hero, title: { ko: '제목', en: '' } },
+    { ...hero, title: { ko: '제목', en: '  ' } },
+    { ...hero, title: { ko: '제목', en: null } },
+    { ...hero, title: { ko: '제목', en: '😀'.repeat(51) } },
+    { ...hero, title: { ko: '제목', en: '<b>Hero</b>' } },
+    { ...hero, title: { ko: '제목', ja: '任意' } },
+    { ...hero, href: '/products' },
+    { ...hero, image: null },
+    { ...hero, image: { assetId: ASSET_ID, decorative: true, alt: { ko: '사진', en: 'Photo' } } },
+    { ...hero, image: { assetId: ASSET_ID, decorative: false, alt: { ko: '사진' } } },
+    { ...hero, image: { assetId: ASSET_ID, decorative: true, url: '/image.png' } },
+  ];
+  for (const block of rejected) {
+    expect(decodeDocument(JSON.stringify({ schemaVersion: 2, blocks: [block] }))).toBeNull();
+  }
+  expect(heroTitleProblem('😀'.repeat(50), true)).toBeNull();
+  expect(heroTitleProblem(' ', false)).not.toBeNull();
+  expect(heroTitleProblem('\ufeff', false)).not.toBeNull();
+});
+
+it('두 형태의 관리 이미지는 스키마 2 히어로에서만 읽고 직렬화한다', () => {
+  const blocks = [
+    { ...hero, image: { assetId: ASSET_ID, decorative: true } },
+    { ...hero, image: { assetId: ASSET_ID, decorative: false, alt: { ko: '사진', en: 'Photo' } } },
+  ];
+  expect(decodeDocument(JSON.stringify({ schemaVersion: 1, blocks }))).toBeNull();
+  const stored = JSON.stringify({ schemaVersion: 2, blocks });
+  const decoded = decodeDocument(stored);
+  if (!decoded) throw new Error('관리 이미지 참조를 읽을 수 없습니다.');
+  expect(JSON.stringify(toDocument(toEditorBlocks(decoded)))).toBe(stored);
 });
 
 it('스키마 1 초안에 이미지를 더해 저장하면 스키마 2 문서로 보낸다', async () => {

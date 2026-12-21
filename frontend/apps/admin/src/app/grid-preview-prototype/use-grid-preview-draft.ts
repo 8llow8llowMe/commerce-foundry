@@ -154,7 +154,7 @@ export function useGridPreviewDraft(
     };
   }, [fetchImpl, pageId, sampleReferences, complete]);
 
-  // 연 문서가 2면 2를 유지하고, 1이면 이미지 블록이 생길 때만 2로 올린다(`documentSchemaVersion`)
+  // 연 문서가 2면 2를 유지하고, 1이면 이미지 참조가 생길 때만 2로 올린다(`documentSchemaVersion`)
   const edited =
     view.kind === 'unopened' ? null : toDocument(view.items, view.base.document.schemaVersion);
   const schemaVersion = edited?.schemaVersion ?? 1;

@@ -1,4 +1,11 @@
-import { cx, PageDocumentSpacer, PageDocumentText } from '@cf/ui';
+import {
+  cx,
+  isPageDocumentHeroHeading,
+  PageDocumentHero,
+  PageDocumentSpacer,
+  PageDocumentText,
+  type Locale,
+} from '@cf/ui';
 import type { CSSProperties } from 'react';
 import { isPositiveLong } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
@@ -14,10 +21,12 @@ export function GridPreview({
   items,
   width,
   layout,
+  locale = 'ko',
 }: {
   items: EditorBlock[];
   width: number | null;
   layout?: 'desktop' | 'mobile';
+  locale?: Locale;
 }) {
   return (
     <div
@@ -33,6 +42,7 @@ export function GridPreview({
             block={item.block}
             blockKey={item.key}
             childKeys={childKeysOf(item)}
+            locale={locale}
           />
         ))}
       </div>
@@ -45,10 +55,12 @@ function PreviewBlock({
   block,
   blockKey,
   childKeys,
+  locale,
 }: {
   block: Block;
   blockKey?: string;
   childKeys: readonly ChildKey[];
+  locale: Locale;
 }) {
   const spanStyle = {
     '--desktop-span': block.desktopSpan,
@@ -66,12 +78,20 @@ function PreviewBlock({
         block.type !== 'spacer' && (block.type === 'group' ? 'bg-accent text-accent-fg' : 'bg-bg'),
       )}
     >
-      <BlockContent block={block} childKeys={childKeys} />
+      <BlockContent block={block} childKeys={childKeys} locale={locale} />
     </div>
   );
 }
 
-function BlockContent({ block, childKeys }: { block: Block; childKeys: readonly ChildKey[] }) {
+function BlockContent({
+  block,
+  childKeys,
+  locale,
+}: {
+  block: Block;
+  childKeys: readonly ChildKey[];
+  locale: Locale;
+}) {
   switch (block.type) {
     case 'group':
       return (
@@ -83,6 +103,7 @@ function BlockContent({ block, childKeys }: { block: Block; childKeys: readonly 
                 key={childKeys[index]?.key ?? index}
                 block={child}
                 childKeys={childKeys[index]?.children ?? []}
+                locale={locale}
               />
             ))}
           </div>
@@ -92,6 +113,14 @@ function BlockContent({ block, childKeys }: { block: Block; childKeys: readonly 
       return <PageDocumentText runs={block.runs} />;
     case 'spacer':
       return <PageDocumentSpacer size={block.size} />;
+    case 'hero':
+      return (
+        <PageDocumentHero
+          title={isPageDocumentHeroHeading(block.title.en) ? block.title : { ko: block.title.ko }}
+          locale={locale}
+          media={block.image ? <PageImagePreview block={block.image} locale={locale} /> : undefined}
+        />
+      );
     case 'product':
     case 'look':
       return (

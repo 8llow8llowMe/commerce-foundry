@@ -85,7 +85,7 @@ async function availablePort() {
   return port;
 }
 
-async function launchApp(t, app, gatewayOrigin) {
+async function launchApp(t, app, gatewayOrigin, env = {}) {
   const runtime = await mkdtemp(join(tmpdir(), 'cf-operator-campaign-' + app + '-'));
   let child;
   let closed;
@@ -123,6 +123,7 @@ async function launchApp(t, app, gatewayOrigin) {
       LOCALE_HOSTS: '',
       NEXT_TELEMETRY_DISABLED: '1',
       ...(app === 'storefront' ? { STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED: 'true' } : {}),
+      ...env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -1047,6 +1048,7 @@ test(
         '상품 참조 추가',
         '룩 참조 추가',
         '여백 추가',
+        '히어로 추가',
         '추가 취소',
       ]);
       await button(options, '추가 취소').press('Enter');
@@ -2140,6 +2142,160 @@ test(
           assert.equal(await grid.getByRole('img', { name: LOOK_TITLE }).count(), 1);
         }
       }
+    } catch (error) {
+      t.diagnostic(admin.logs() + '\n' + storefront.logs());
+      throw error;
+    }
+  },
+);
+
+test(
+  '히어로를 기존 초안에 추가·저장·재조회하고 국영문과 관리 이미지로 게시한다',
+  { timeout: 120000 },
+  async (t) => {
+    const assetId = '8f6544d8-bd0c-4a83-9668-dd5a84838e2a';
+    const alt = { ko: '합성 리넨 사진', en: 'Synthetic linen photo' };
+    const image = { assetId, decorative: false, alt };
+    const title = { ko: '합성 리넨 기획전', en: 'Synthetic linen campaign' };
+    const fallback = '국문만 있는 제목';
+    const narrowTitle = '작은 칸';
+    const original = {
+      schemaVersion: 2,
+      blocks: [
+        textBlock(INTRO, 6, 12, ['bold']),
+        { type: 'look', desktopSpan: 6, mobileSpan: 12, lookId: LOOK_ID },
+        { type: 'image', desktopSpan: 6, mobileSpan: 12, ...image },
+        { type: 'hero', desktopSpan: 6, mobileSpan: 12, title: { ko: fallback } },
+        {
+          type: 'group',
+          desktopSpan: 6,
+          mobileSpan: 6,
+          children: [{ type: 'hero', desktopSpan: 2, mobileSpan: 3, title: { ko: narrowTitle } }],
+        },
+      ],
+    };
+    const saved = {
+      schemaVersion: 2,
+      blocks: [...original.blocks, { type: 'hero', desktopSpan: 12, mobileSpan: 12, title, image }],
+    };
+    let mediaAvailable = true;
+    const gateway = await startOperatorCampaignGateway({
+      initialPublishedDocument: original,
+      pageImageFor: (id, { admin }) =>
+        id === assetId && (admin || mediaAvailable) ? LOOK_PNG : null,
+    });
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin, { ADMIN_PAGE_IMAGE_BLOCK_ENABLED: 'true' }),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+
+    try {
+      const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+      assert.equal((await editor.goto(admin.origin + EDITOR)).status(), 200);
+      await text(editor, '초안 버전 1').waitFor();
+      await addBlock(editor, '히어로');
+      const ko = editor.getByRole('textbox', { name: '히어로 2 국문 제목', exact: true });
+      const en = editor.getByRole('textbox', { name: '히어로 2 영문 제목', exact: true });
+      const asset = editor.getByRole('combobox', { name: '히어로 2 이미지', exact: true });
+      await ko.fill(title.ko);
+      await en.fill(title.en);
+      await asset.selectOption(assetId);
+      assert.deepEqual(await shownDocument(editor), saved);
+
+      const preview = editor.getByTestId('grid-preview-grid');
+      const previewHero = preview
+        .locator('[data-page-document-hero]')
+        .filter({ hasText: title.ko });
+      await previewHero.getByRole('img', { name: alt.ko }).waitFor();
+      const language = editor.getByRole('group', { name: '미리보기 언어', exact: true });
+      await button(language, '영문').click();
+      const englishHero = preview
+        .locator('[data-page-document-hero]')
+        .filter({ hasText: title.en });
+      await englishHero.getByRole('img', { name: alt.en }).waitFor();
+      assert.equal(
+        await preview.getByRole('heading', { name: fallback }).getAttribute('lang'),
+        'ko',
+      );
+      await button(language, '국문').click();
+      await button(editor, '초안 저장').click();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.deepEqual(JSON.parse(gateway.mutations[0].body.documentJson), saved);
+
+      await editor.reload();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.equal(await ko.inputValue(), title.ko);
+      assert.equal(await en.inputValue(), title.en);
+      assert.equal(await asset.inputValue(), assetId);
+      for (const { width, field } of SCREENS) {
+        await editor.setViewportSize({ width, height: 900 });
+        await button(editor, width + ' px').click();
+        await assertGrid(editor, preview, '[data-testid="grid-preview-group-grid"]', field, saved);
+        await previewHero.getByRole('heading', { name: title.ko, level: 2 }).waitFor();
+      }
+
+      const customer = await openPage(t, browser, storefront.origin);
+      assert.equal((await customer.goto(storefront.origin + LOCALES[0].path)).status(), 200);
+      assert.equal(await customer.getByRole('heading', { name: title.ko }).count(), 0);
+      await button(editor, '초안 2번 게시').click();
+      await text(editor, '최근 확인한 게시본 2번').waitFor();
+      assert.deepEqual(JSON.parse(gateway.readPublished().documentJson), saved);
+
+      const grid = customer.locator('[data-page-document-grid] > [data-page-document-lanes]');
+      for (const { lang, path } of LOCALES) {
+        for (const { width, field, device } of SCREENS) {
+          await customer.setViewportSize({ width, height: 900 });
+          assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+          await assertGrid(customer, grid, '[data-page-document-lanes]', field, saved);
+          const hero = grid.locator('[data-page-document-hero]').filter({ hasText: title[lang] });
+          const heading = hero.getByRole('heading', { name: title[lang], level: 2 });
+          const photograph = hero.getByRole('img', { name: alt[lang] });
+          await photograph.scrollIntoViewIfNeeded();
+          await photograph.evaluate((img) => img.decode());
+          assert.equal(await heading.getAttribute('lang'), lang);
+          assert.equal(
+            await grid.getByRole('heading', { name: fallback }).getAttribute('lang'),
+            'ko',
+          );
+          assert.equal(
+            await heading.evaluate((node) => getComputedStyle(node).webkitLineClamp),
+            '2',
+          );
+          const [copy, media] = await Promise.all([
+            heading.boundingBox(),
+            photograph.boundingBox(),
+          ]);
+          assert.ok(device === 'PC' ? copy.x + copy.width <= media.x : media.y < copy.y);
+          const narrowHeading = grid.getByRole('heading', { name: narrowTitle });
+          assert.ok(
+            await narrowHeading.evaluate((node) => {
+              const cell = node.closest('[data-page-document-hero]').getBoundingClientRect();
+              const headingBox = node.getBoundingClientRect();
+              return headingBox.width >= cell.width * 0.85 && headingBox.right <= cell.right;
+            }),
+          );
+          assert.equal(await grid.locator('strong').textContent(), INTRO);
+          assert.equal(await grid.getByRole('img', { name: LOOK_TITLE }).count(), 1);
+        }
+      }
+
+      mediaAvailable = false;
+      await customer.reload();
+      const failedHero = grid.locator('[data-page-document-hero]').filter({ hasText: title.en });
+      await failedHero.scrollIntoViewIfNeeded();
+      await failedHero.getByText('Image could not be loaded.', { exact: true }).waitFor();
+      await failedHero.getByRole('heading', { name: title.en, level: 2 }).waitFor();
+      assert.equal(await failedHero.getByText(alt.en, { exact: true }).count(), 1);
+      assert.deepEqual(
+        gateway.mutations.map(({ method, path }) => [method, path]),
+        [
+          ['PUT', ADMIN_PAGE],
+          ['POST', ADMIN_PAGE + '/publication'],
+        ],
+      );
     } catch (error) {
       t.diagnostic(admin.logs() + '\n' + storefront.logs());
       throw error;
