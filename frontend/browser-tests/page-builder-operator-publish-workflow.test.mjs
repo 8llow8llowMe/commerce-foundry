@@ -1046,6 +1046,7 @@ test(
       assert.deepEqual(await options.getByRole('button').allTextContents(), [
         '상품 참조 추가',
         '룩 참조 추가',
+        '여백 추가',
         '추가 취소',
       ]);
       await button(options, '추가 취소').press('Enter');
@@ -2042,6 +2043,103 @@ test(
           ['POST', ADMIN_PAGE + '/publication', { expectedVersion: 3 }],
         ],
       );
+    } catch (error) {
+      t.diagnostic(admin.logs() + '\n' + storefront.logs());
+      throw error;
+    }
+  },
+);
+
+test(
+  '여백 크기를 바꾼 초안을 저장·재조회하고 게시한 뒤 같은 높이로 표시한다',
+  { timeout: 120000 },
+  async (t) => {
+    const original = {
+      schemaVersion: 1,
+      blocks: [
+        textBlock(INTRO, 12, 12, ['bold']),
+        { type: 'look', desktopSpan: 12, mobileSpan: 12, lookId: LOOK_ID },
+      ],
+    };
+    const gateway = await startOperatorCampaignGateway({ initialPublishedDocument: original });
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+
+    const spacer = (grid) =>
+      grid.locator(':scope > [data-block-type="spacer"] > [aria-hidden="true"]');
+    const height = (grid) => spacer(grid).evaluate((node) => node.getBoundingClientRect().height);
+    try {
+      const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+      assert.equal((await editor.goto(admin.origin + EDITOR)).status(), 200);
+      await text(editor, '초안 버전 1').waitFor();
+      await addBlock(editor, '여백');
+      const size = editor.getByRole('combobox', { name: '여백 크기', exact: true });
+      const preview = editor.getByTestId('grid-preview-grid');
+      assert.equal(await size.inputValue(), 'md');
+      for (const [value, pixels] of [
+        ['sm', 16],
+        ['md', 32],
+        ['lg', 48],
+      ]) {
+        await size.selectOption(value);
+        assert.equal(await height(preview), pixels);
+      }
+      await spanInput(editor, '여백', 'PC').selectOption('8');
+      await spanInput(editor, '여백', '모바일').selectOption('12');
+      const saved = {
+        schemaVersion: 1,
+        blocks: [
+          ...original.blocks,
+          { type: 'spacer', desktopSpan: 8, mobileSpan: 12, size: 'lg' },
+        ],
+      };
+      assert.deepEqual(await shownDocument(editor), saved);
+      await button(editor, '초안 저장').click();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.equal(gateway.mutations[0].method, 'PUT');
+      assert.deepEqual(JSON.parse(gateway.mutations[0].body.documentJson), saved);
+
+      await editor.reload();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.equal(await size.inputValue(), 'lg');
+      assert.deepEqual(await shownDocument(editor), saved);
+      for (const { width, field } of SCREENS) {
+        await editor.setViewportSize({ width, height: 900 });
+        await button(editor, width + ' px').click();
+        await assertGrid(editor, preview, '[data-testid="grid-preview-group-grid"]', field, saved);
+        assert.equal(await height(preview), 48);
+      }
+      assert.ok(gateway.adminReads.some(({ version }) => version === 2));
+
+      const customer = await openPage(t, browser, storefront.origin);
+      const grid = customer.locator('[data-page-document-grid] > [data-page-document-lanes]');
+      assert.equal((await customer.goto(storefront.origin + LOCALES[0].path)).status(), 200);
+      assert.equal(await spacer(grid).count(), 0);
+      assert.deepEqual(JSON.parse(gateway.readPublished().documentJson), original);
+
+      await button(editor, '초안 2번 게시').click();
+      await text(editor, '최근 확인한 게시본 2번').waitFor();
+      assert.deepEqual(JSON.parse(gateway.readPublished().documentJson), saved);
+      for (const { lang, path: publicPath } of LOCALES) {
+        for (const { width, field } of SCREENS) {
+          await customer.setViewportSize({ width, height: 900 });
+          assert.equal((await customer.goto(storefront.origin + publicPath)).status(), 200);
+          assert.equal(await customer.locator('html').getAttribute('lang'), lang);
+          await assertGrid(customer, grid, '[data-page-document-lanes]', field, saved);
+          assert.equal(await height(grid), 48);
+          assert.equal(
+            await spacer(grid).evaluate((node) => node.textContent === '' && node.tabIndex === -1),
+            true,
+          );
+          assert.equal(await grid.locator('strong').textContent(), INTRO);
+          assert.equal(await grid.getByRole('img', { name: LOOK_TITLE }).count(), 1);
+        }
+      }
     } catch (error) {
       t.diagnostic(admin.logs() + '\n' + storefront.logs());
       throw error;

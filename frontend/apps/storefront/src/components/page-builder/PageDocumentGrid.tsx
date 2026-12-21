@@ -1,4 +1,4 @@
-import { cx, PageDocumentText, type HomeMediaSlot, type Locale } from '@cf/ui';
+import { cx, PageDocumentSpacer, PageDocumentText, type HomeMediaSlot, type Locale } from '@cf/ui';
 import type { CSSProperties, ReactNode } from 'react';
 import { ProductCard } from '@/components/product/ProductCard';
 import type { ProductListItem } from '@/lib/catalog/types';
@@ -82,6 +82,8 @@ function renderContent(block: PageDocumentBlock, previews: RenderState): ReactNo
     }
     case 'text':
       return <PageDocumentText runs={block.runs} />;
+    case 'spacer':
+      return <PageDocumentSpacer size={block.size} />;
     case 'product': {
       const product = previews.productsById?.get(block.productId);
       return product?.productId === block.productId ? <ProductCard product={product} /> : null;

@@ -1,6 +1,6 @@
 'use client';
 
-import { Button, cx } from '@cf/ui';
+import { Button, cx, type PageDocumentSpacerSize } from '@cf/ui';
 import {
   closestCenter,
   DndContext,
@@ -59,6 +59,7 @@ import {
   updateImageAsset,
   updateImageDecorative,
   updateReference,
+  updateSpacerSize,
   updateTextMark,
   updateTextRun,
   type AddableBlockType,
@@ -345,6 +346,11 @@ export function GridDraftEditor({
     editItems((current) => updateBlockSpan(current, key, field, span, path));
   }
 
+  function changeSpacerSize(key: string, size: PageDocumentSpacerSize, path?: readonly number[]) {
+    if (fieldsLocked) return;
+    editItems((current) => updateSpacerSize(current, key, size, path));
+  }
+
   function changeText(key: string, index: number, text: string, path?: readonly number[]) {
     if (fieldsLocked) return;
     editItems((current) => updateTextRun(current, key, index, text, path));
@@ -579,6 +585,7 @@ export function GridDraftEditor({
                     move(index, index + (direction === 'up' ? -1 : 1), direction)
                   }
                   onSpanChange={(field, span) => changeSpan(item.key, field, span)}
+                  onSpacerSizeChange={(size) => changeSpacerSize(item.key, size)}
                   deleteLocked={fieldsLocked}
                   onDelete={() => deleteBlock(item.key)}
                 />
@@ -621,6 +628,7 @@ export function GridDraftEditor({
                 }
                 onDelete={(path, childLabel) => deleteGroupBlock(key, childLabel, path)}
                 onSpanChange={(path, field, span) => changeSpan(key, field, span, path)}
+                onSpacerSizeChange={(path, size) => changeSpacerSize(key, size, path)}
                 onTextChange={(path, index, text) => changeText(key, index, text, path)}
                 onMarkChange={(path, index, mark, checked) =>
                   changeMark(key, index, mark, checked, path)

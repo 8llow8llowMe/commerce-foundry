@@ -1,4 +1,4 @@
-import { cx, PageDocumentText } from '@cf/ui';
+import { cx, PageDocumentSpacer, PageDocumentText } from '@cf/ui';
 import type { CSSProperties } from 'react';
 import { isPositiveLong } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
@@ -63,7 +63,7 @@ function PreviewBlock({
       className={cx(
         styles.block,
         'rounded-none',
-        block.type === 'group' ? 'bg-accent text-accent-fg' : 'bg-bg',
+        block.type !== 'spacer' && (block.type === 'group' ? 'bg-accent text-accent-fg' : 'bg-bg'),
       )}
     >
       <BlockContent block={block} childKeys={childKeys} />
@@ -90,6 +90,8 @@ function BlockContent({ block, childKeys }: { block: Block; childKeys: readonly 
       );
     case 'text':
       return <PageDocumentText runs={block.runs} />;
+    case 'spacer':
+      return <PageDocumentSpacer size={block.size} />;
     case 'product':
     case 'look':
       return (

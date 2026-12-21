@@ -28,6 +28,7 @@ import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/syntheti
 
 const product = { type: 'product', desktopSpan: 6, mobileSpan: 12, productId: '9007199254740993' };
 const look = { type: 'look', desktopSpan: 4, mobileSpan: 9, lookId: '9223372036854775807' };
+const spacer = { type: 'spacer', desktopSpan: 5, mobileSpan: 12, size: 'md' };
 
 it('룩 ID는 양수 Java Long의 십진 문자열로만 받는다', () => {
   for (const id of ['1', '9007199254740993', look.lookId]) {
@@ -74,6 +75,11 @@ it.each([
   { ...look, lookId: '01' },
   { ...look, html: '<p>룩</p>' },
   { ...look, url: 'https://example.invalid/look' },
+  { ...spacer, size: undefined },
+  { ...spacer, size: 32 },
+  { ...spacer, size: 'constructor' },
+  { ...spacer, desktopSpan: 13 },
+  { ...spacer, style: { height: '32px' } },
   { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [] },
   { type: 'text', desktopSpan: 12, mobileSpan: 12, runs: [{ text: '<p>', marks: [] }] },
   {
@@ -85,6 +91,33 @@ it.each([
 ])('스키마 밖 블록 %j을 거부한다', (block) => {
   expect(decodeDocument(JSON.stringify({ schemaVersion: 1, blocks: [block] }))).toBeNull();
 });
+
+it.each([1, 2])(
+  '스키마 %d의 그룹 안팎 여백을 같은 버전과 지정 필드로 직렬화한다',
+  (schemaVersion) => {
+    const expected = {
+      schemaVersion,
+      blocks: [
+        spacer,
+        {
+          type: 'group',
+          desktopSpan: 12,
+          mobileSpan: 12,
+          children: [
+            { ...spacer, size: 'sm' },
+            { ...spacer, size: 'lg' },
+          ],
+        },
+      ],
+    };
+    const decoded = decodeDocument(JSON.stringify(expected));
+    expect(decoded).toEqual(expected);
+    if (!decoded) throw new Error('여백을 읽을 수 없습니다.');
+    expect(JSON.stringify(toDocument(toEditorBlocks(decoded), decoded.schemaVersion))).toBe(
+      JSON.stringify(expected),
+    );
+  },
+);
 
 it('최대 버전과 UTF-8 문서 상한을 넘긴 편집의 저장을 막는다', () => {
   expect(draftWriteProblem(2_147_483_647, '')).toContain('다음 초안 버전');

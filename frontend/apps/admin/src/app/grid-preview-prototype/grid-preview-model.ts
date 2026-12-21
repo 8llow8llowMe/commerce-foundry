@@ -1,3 +1,4 @@
+import type { PageDocumentSpacerSize } from '@cf/ui';
 import { arrayMove } from '@dnd-kit/sortable';
 
 export const SPANS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
@@ -27,6 +28,7 @@ export type Block = Record<SpanField, number> &
     | { type: 'text'; runs: TextRun[] }
     | { type: 'product'; productId: string }
     | { type: 'look'; lookId: string }
+    | { type: 'spacer'; size: PageDocumentSpacerSize }
     | ImageContent
   );
 
@@ -131,8 +133,9 @@ const BLOCK_NAMES = {
   product: { key: 'product', label: '상품 참조' },
   look: { key: 'look', label: '룩 참조', sampleLabel: '샘플 룩' },
   group: { key: 'group', label: '그룹', sampleLabel: '샘플 그룹' },
+  spacer: { key: 'spacer', label: '여백' },
   image: { key: 'image', label: '이미지' },
-};
+} satisfies Record<AddableBlockType, { key: string; label: string; sampleLabel?: string }>;
 
 const NEW_TEXT: Block = {
   type: 'text',
@@ -148,6 +151,7 @@ const NEW_BLOCKS = {
   product: { type: 'product', desktopSpan: 6, mobileSpan: 12, productId },
   look: { type: 'look', desktopSpan: 6, mobileSpan: 12, lookId },
   group: { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [NEW_TEXT] },
+  spacer: { type: 'spacer', desktopSpan: 12, mobileSpan: 12, size: 'md' },
   // 새 이미지는 의미 있는 이미지로 시작한다. 대체 텍스트를 채우거나 장식 이미지로 표시해야 저장할 수 있다
   image: {
     type: 'image',
@@ -169,7 +173,7 @@ function toEditorBlock(block: Block, count: number, sampleLabels: boolean): Edit
 }
 
 export function toEditorBlocks({ blocks }: PageDocument, sampleLabels = false): EditorBlock[] {
-  const counts = { text: 0, product: 0, look: 0, group: 0, image: 0 };
+  const counts = { text: 0, product: 0, look: 0, group: 0, spacer: 0, image: 0 };
   return blocks.map((block) => toEditorBlock(block, ++counts[block.type], sampleLabels));
 }
 
@@ -216,6 +220,20 @@ export function updateBlockSpan(
     items,
     key,
     (block) => (block[field] === span ? block : { ...block, [field]: span }),
+    path,
+  );
+}
+
+export function updateSpacerSize(
+  items: EditorBlock[],
+  key: string,
+  size: PageDocumentSpacerSize,
+  path?: readonly number[],
+): EditorBlock[] {
+  return updateBlock(
+    items,
+    key,
+    (block) => (block.type === 'spacer' && block.size !== size ? { ...block, size } : block),
     path,
   );
 }

@@ -33,6 +33,7 @@ public final class PageDraft {
     /** 빈칸으로 그려지지만 공백 분류가 아닌 문자(한글 채움 · 반각 한글 채움 · 점자 빈칸) — 대체 텍스트를 이것만으로 채울 수 없다. */
     private static final Set<Integer> INVISIBLE_FILLERS = Set.of(0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800);
     private static final Set<String> MARKS = Set.of("bold", "italic");
+    private static final Set<String> SPACER_SIZES = Set.of("sm", "md", "lg");
     private static final Pattern POSITIVE_ID = Pattern.compile("[1-9][0-9]{0,18}");
     // MediaUploadKey 와 같은 lowercase canonical UUID. UUID.fromString 은 대문자 · 짧은 자리도 받아 원문과 다른 문자열이 같은 자산이 된다
     private static final Pattern ASSET_ID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
@@ -186,6 +187,10 @@ public final class PageDraft {
                         blocks(children, depth + 1);
                     }
                     case "text" -> textRuns(content(block, "runs"));
+                    case "spacer" -> {
+                        JsonNode size = content(block, "size");
+                        require(size.isString() && SPACER_SIZES.contains(size.stringValue()));
+                    }
                     case "product" -> productIds.add(reference(content(block, "productId")));
                     case "look" -> lookIds.add(reference(content(block, "lookId")));
                     case "image" -> image(block);

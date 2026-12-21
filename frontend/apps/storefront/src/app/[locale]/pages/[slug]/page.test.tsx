@@ -167,6 +167,21 @@ describe('public page route', () => {
     expect(markup).not.toMatch(/canonical|hreflang/);
   });
 
+  it.each([1, 2])(
+    'renders spacers in schema %d without making the page indexable',
+    async (version) => {
+      const spacer = { ...BLOCK_SPANS, type: 'spacer', size: 'md' };
+      const buildResponse = version === 1 ? published : publishedV2;
+      serverFetch.mockResolvedValueOnce(buildResponse(group(spacer), spacer));
+
+      const markup = await renderPage();
+      expect(markup.match(/data-block-type="spacer"/g)).toHaveLength(2);
+      expect(markup).toContain(NO_INDEX);
+      expect(markup).not.toMatch(/canonical|hreflang/);
+      expect(serverFetch).toHaveBeenCalledOnce();
+    },
+  );
+
   it('indexes a reference-only document if a nested reference resolves', async () => {
     serverFetch.mockImplementation(async (path: string) => {
       if (path === `/api/v1/pages/${SLUG}`) return published(group(PRODUCT, group(LOOK)));

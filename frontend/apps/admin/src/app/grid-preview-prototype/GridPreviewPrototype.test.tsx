@@ -54,8 +54,8 @@ async function render(element: ReactNode) {
   await act(async () => root.render(element));
 }
 
-function button(label: string) {
-  const result = [...host.querySelectorAll('button')].find(
+function button(label: string, within: ParentNode = host) {
+  const result = [...within.querySelectorAll('button')].find(
     (button) => (button.getAttribute('aria-label') ?? button.textContent)?.trim() === label,
   );
   if (!result) throw new Error(`${label} 버튼이 없습니다.`);
@@ -269,6 +269,72 @@ it('빈 초안에 지원 유형을 추가하고 같은 유형의 기존 행을 �
   });
   expect(methods(fetchImpl)).toEqual(['GET']);
   expect(button('초안 저장').disabled).toBe(false);
+});
+
+it('그룹 안팎의 여백 크기와 칸 수를 바꾸고 동일한 스키마로 저장해 다시 연다', async () => {
+  const group = {
+    ...sampleBlocks[3]!,
+    block: {
+      type: 'group' as const,
+      desktopSpan: 12,
+      mobileSpan: 12,
+      children: [sampleBlocks[0]!.block],
+    },
+  };
+  const fetchImpl = vi.fn(createSyntheticDraftFetch([group]));
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+
+  for (const trigger of ['블록 추가', '샘플 그룹에 하위 블록 추가']) {
+    await click(trigger);
+    const menu = host.querySelector('[aria-label="추가할 블록 유형"]:not([hidden])')!;
+    await act(async () => button('여백 추가', menu).click());
+  }
+
+  const sizeControls = () =>
+    host.querySelectorAll<HTMLSelectElement>('select[aria-label="여백 크기"]');
+  expect(Array.from(sizeControls(), (select) => select.value)).toEqual(['md', 'md']);
+  await act(async () => {
+    for (const [index, size] of ['lg', 'sm'].entries()) {
+      const select = sizeControls()[index]!;
+      select.value = size;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  });
+  await changeSpan('7', '여백 PC 칸 수');
+  await changeSpan('9', '여백 모바일 칸 수');
+  await click('여백 위로');
+
+  const expected = {
+    schemaVersion: 1,
+    blocks: [
+      { type: 'spacer', desktopSpan: 7, mobileSpan: 9, size: 'lg' },
+      {
+        ...group.block,
+        children: [
+          ...group.block.children,
+          { type: 'spacer', desktopSpan: 12, mobileSpan: 12, size: 'sm' },
+        ],
+      },
+    ],
+  };
+  const previewSpacers = () =>
+    Array.from(
+      host.querySelectorAll('[data-block-type="spacer"] > [aria-hidden="true"]'),
+      (element) => element.className,
+    );
+  expect(previewSpacers()).toEqual(['h-12', 'h-4']);
+  await click('초안 저장');
+  await render(null);
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+
+  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+  expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body)).documentJson).toBe(
+    JSON.stringify(expected),
+  );
+  expect(renderedDocument()).toEqual(expected);
+  expect(previewSpacers()).toEqual(['h-12', 'h-4']);
+  expect(Array.from(sizeControls(), (select) => select.value)).toEqual(['lg', 'sm']);
+  expect(button('초안 저장').disabled).toBe(true);
 });
 
 function nearByteLimit(grouped = false): PageDocument {
