@@ -12,21 +12,21 @@ import com.commercefoundry.domainlayer.guestsession.application.service.processo
 import java.time.Instant;
 import java.time.LocalDate;
 import lombok.RequiredArgsConstructor;
-import org.springframework.stereotype.Service;
+import org.springframework.boot.test.context.TestComponent;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-@Service
+@TestComponent
 @RequiredArgsConstructor
-public class ConversationDailyQualityObservationFacade {
+public class ConversationDailyQualityObservationTestSupport {
 
     private final ConversationMetricsProcessor metrics;
     private final ConversationAgentFirstResponseFacade firstResponse;
     private final ConversationRecontactObservationProcessor recontact;
     private final GuestSessionProcessor guestSessionProcessor;
 
-    /** 접수와 최초 종료의 일별 지표를 하나의 읽기 스냅숏으로 관측한다. */
+    /** 접수와 최초 종료의 일별 지표를 하나의 읽기 스냅숏에서 대조한다. */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
     public DailyObservation read(LocalDate metricDate, Instant asOf, int observationDays) {
         var window = ConversationMetricsTime.dailyWindow(metricDate, asOf);

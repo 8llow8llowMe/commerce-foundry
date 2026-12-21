@@ -42,7 +42,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Convers
 import com.commercefoundry.domainlayer.conversation.application.port.out.OwnedShipmentQueryPort.OrderStage;
 import com.commercefoundry.domainlayer.conversation.application.port.out.OwnedShipmentQueryPort.ShipmentState;
 import com.commercefoundry.domainlayer.conversation.application.port.out.OwnedShipmentQueryPort;
-import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationTestSupport;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
 import com.commercefoundry.security.audit.AdminAuditLog;
@@ -72,6 +72,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -92,6 +93,7 @@ import tools.jackson.databind.json.JsonMapper;
 })
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
+@Import(ConversationDailyQualityObservationTestSupport.class)
 @Testcontainers
 @EnabledWithDockerOrOnCi
 class ConversationCommittedAutomationDeliveryPostgresTest {
@@ -118,7 +120,7 @@ class ConversationCommittedAutomationDeliveryPostgresTest {
     @Autowired private ConversationRepository conversations;
     @Autowired private ConversationEventRepository conversationEvents;
     @Autowired private MessageRepository messages;
-    @Autowired private ConversationDailyQualityObservationFacade dailyQuality;
+    @Autowired private ConversationDailyQualityObservationTestSupport dailyQuality;
     @MockitoBean private OwnedShipmentQueryPort shipments;
     @MockitoBean private ConversationStreamTicketPort tickets;
     @MockitoBean private ConversationEventPublishPort publisher;

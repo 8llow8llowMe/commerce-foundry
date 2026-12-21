@@ -19,7 +19,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Convers
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationAiUsagePort;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationAgentFirstResponseFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyMetricsFacade;
-import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationFacade;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationDailyQualityObservationTestSupport;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationResolutionEvidenceFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
@@ -91,7 +91,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     "spring.datasource.hikari.connection-init-sql=SET TIME ZONE 'America/New_York'"
 })
 @Import({ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class,
-    ConversationDailyQualityObservationFacade.class, ConversationAgentFirstResponseFacade.class, ConversationResolutionEvidenceFacade.class,
+    ConversationDailyQualityObservationTestSupport.class, ConversationAgentFirstResponseFacade.class, ConversationResolutionEvidenceFacade.class,
     ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
     ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class, ConversationAiUsageProcessor.class, ConversationAiResponseProcessor.class,
     ConversationRecontactObservationProcessor.class, ConversationRecontactProcessor.class,
@@ -115,7 +115,7 @@ class ConversationRecontactObservationPostgresTest {
     private static final long REVIEW_FEEDBACK_ID = 2201;
 
     @Autowired JdbcTemplate jdbc;
-    @Autowired ConversationDailyQualityObservationFacade dailyQuality;
+    @Autowired ConversationDailyQualityObservationTestSupport dailyQuality;
     @Autowired ConversationDailyMetricsUseCase dailyMetrics;
     @Autowired ConversationDailyMetricsProcessor storedMetrics;
     @Autowired ConversationMetricsAdminFacade adminMetrics;
