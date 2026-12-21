@@ -152,6 +152,34 @@ storage-core 타입은 out adapter 내부에서만 쓴다. 스토리지 예외 �
 target은 `media-upload:<UUID>`이고 식별자가 없는 실패는 `-`다. URL, ETag, 전체 키, MIME, 바이트, 헤더는 감사에 넣지 않는다.
 요청 검증 실패 · 401 · 403은 UseCase에 도달하지 않으므로 업무 감사가 없다.
 
+## 대용량 멀티파트 업로드 (#1820)
+
+어드민 전용 경로는 `/api/v1/admin/displays/multipart-uploads`다. 모든 요청에 카탈로그 관리 권한(`CATALOG_MANAGE`)을 요구하고, 세션 단위 요청은 JWT의 사용자와 세션 소유자가 일치해야 한다. 멀티파트 완료 결과는 비공개 격리 상태 `UPLOADED`이며 조회 응답은 세션 메타데이터를 제공한다. 검사 Worker와 검사 통과 후 파일 제공은 후속 계약이다.
+
+| 방법과 하위 경로 | 요청 | 응답과 동작 |
+| --- | --- | --- |
+| `POST /` | UUID `Idempotency-Key`, `contentType`, `contentLength` | 이미지 JPEG·PNG·WebP는 최대 800 MiB, MP4는 최대 1 GiB다. 같은 소유자·키·요청은 기존 세션을 반환한다. |
+| `GET /{sessionId}` | 세션 UUID | 소유자의 상태, MIME, 예상 바이트, part 크기·개수와 만료를 반환한다. |
+| `POST /{sessionId}/parts/{partNumber}` | 해당 조각 바이트의 `checksumSha256` 표준 Base64 | `partNumber`, `contentLength`, PUT `method`, `uploadUrl`, 필수 `headers`, URL `expiresAt`를 반환한다. 최초 발급한 번호별 체크섬은 재발급 때 유지한다. |
+| `POST /{sessionId}/complete` | 조각 응답에서 받은 `parts: [{partNumber, etag}]` | 서버가 ListParts의 실제 번호·크기·체크섬·ETag를 대조하고 조립 후 HEAD를 검증한다. 같은 요청의 재시도로 완료 상태를 확인할 수 있다. |
+| `DELETE /{sessionId}` | 세션 UUID | 진행 중 세션의 미완료 multipart를 Abort하고 예약을 해제한다. 원격 정리 실패 건은 재시도한다. |
+
+브라우저는 32 MiB 단위로 자르고 마지막 조각만 남은 크기로 전송한다. 응답의 체크섬 헤더를 붙여 서버가 발급한 URL에 해당 크기의 Blob을 보낸다. Host와 Content-Length는 브라우저가 자동으로 보낸다. 만료 후에는 기존 번호·체크섬으로 URL을 다시 발급할 수 있으며, PUT 응답의 ETag를 브라우저에서 읽을 수 있도록 서명 대상 엔드포인트의 CORS를 설정해야 한다. URL과 헤더는 비밀로 다루고 중앙 로그에 남기지 않는다.
+
+기본값은 URL 10분, 세션 24시간, 소유자별 진행 세션 3개·총 3 GiB, 환경 전체 20 GiB, part당 URL 발급 10회다. `MULTIPART_UPLOAD_` 접두사의 `URL_TTL`, `SESSION_TTL`, `OWNER_MAX_ACTIVE_SESSIONS`, `OWNER_MAX_BYTES`, `ENVIRONMENT_MAX_BYTES`, `PART_ISSUE_LIMIT`로 조정한다. 객체 크기와 part 크기는 `IMAGE_MAX_BYTES`, `VIDEO_MAX_BYTES`, `PART_SIZE`로 설정한다. 게이트웨이의 part 상한은 32 MiB이며 세션당 최대 128 part를 발급한다.
+
+미존재·타인 세션은 `MULTIPART_UPLOAD_002`(404), 용량·동시 세션 한도는 `_005`(409), 진행 중인 완료·취소·정리 동작과 충돌하면 `_015`(409), part 발급 한도는 `_011`(429), 스토리지 장애는 `_013`(503)이다.
+
+### 개발 배포 준비
+
+1. 개발 DB에 세션·quota 원장과 quota 기준 행을 준비한다. 전용 비공개 격리 버킷의 서비스 계정에만 버킷 수준의 `s3:ListBucketMultipartUploads`와 `s3:ListBucket`, `quarantine/*` 객체 수준의 `s3:PutObject`, `s3:ListMultipartUploadParts`, `s3:AbortMultipartUpload`, `s3:GetObject`를 부여한다. `s3:ListBucket`은 내부 HEAD가 미존재 객체를 404로 구분하는 데 필요하다. 실제 버킷 정책으로 HEAD·ListParts·Abort를 검증하고, 공용 라우트에서는 part PUT과 승인된 CORS 사전 요청만 허용한다. [적용 DDL](../service/product-service/src/test/resources/ddl/product-multipart-upload.sql) · [S3 API 권한](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html) · [HeadObject 응답](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html)
+2. 기존 개발 백엔드 배포의 Vault 경로에 `MULTIPART_UPLOAD_ENDPOINT`(서버 직접 요청), `MULTIPART_UPLOAD_PRESIGN_ENDPOINT`(브라우저 PUT), `MULTIPART_UPLOAD_REGION`, `MULTIPART_UPLOAD_BUCKET`, `MULTIPART_UPLOAD_ACCESS_KEY`, `MULTIPART_UPLOAD_SECRET_KEY`를 준비한다. Java SDK의 서명된 Host·경로·쿼리와 일치하는 CORS·게이트웨이 경로를 확인한다.
+3. 연결과 DDL을 검증한 뒤 `MULTIPART_UPLOAD_ENABLED`를 켜고, 신규 발급 검증을 시작할 때 `MULTIPART_UPLOAD_ISSUE_ENABLED`를 켠다. 신규 발급만 중단할 때는 뒤의 스위치를 끄고, 기존 세션의 조회·완료·취소와 정리가 마무리될 때까지 기반 기능을 유지한다. 두 설정의 기본값은 `false`이며 운영 Compose도 두 플래그를 `false`로 고정한다.
+
+만료 작업은 MinIO의 직접 Abort API로 정리한 뒤 예약을 해제한다. 스토리지 조립은 끝났지만 완료 응답을 받지 못한 경우 서버가 고유한 격리 객체의 HEAD를 대조해 복구한다. 완료된 격리 바이트는 저장소 총량 계산에 포함한다. 격리한 동일 MinIO 이미지와 SDK 2.55.11에서 SHA-256을 포함한 두 part 조립, 완료 후 HEAD, 동일 upload ID의 재완료 응답(404), 같은 key 반복 Abort를 확인했다. 실제 앱 경유 800 MiB·1 GiB 브라우저 업로드는 이후 개발 배포에서 검증한다. [Infra 앱·Worker 계약](https://github.com/8llow8llowMe/infra/blob/main/security-gateway/docs/multipart-application-contract.md) · [MinIO 검증 기록](https://github.com/8llow8llowMe/infra/issues/84#issuecomment-7899556063)
+
+개발 검증 중에는 격리 객체 수·총량, 만료 정리 실패와 세션 테이블 증가를 확인한다. 운영 발급을 시작하기 전에 검사 결과별 격리 보존 기간, 최대 객체 수, 만료·취소된 세션의 멱등 키 보존 기간, 고아 업로드의 대조와 정리 절차를 확정한다.
+
 ## 검증 범위
 
 MediaStorageAdapterTest는 이미지 · 영상의 형식 · 크기 · ETag · 조건부 range/copy · 설정 불일치 · 재시도 · 동시 확정과 delete 무호출, 종류별 오류 코드를 검증한다.

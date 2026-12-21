@@ -1,0 +1,234 @@
+package com.commercefoundry.domainlayer.multipartupload.application.service.processor;
+
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.CHECKSUM_CHANGED;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.IDEMPOTENCY;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.NOT_FOUND;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.PART_ISSUE_LIMIT;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.PART_NUMBER;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.PROCESSING;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.QUOTA;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.SIZE;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.STATE;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.STORAGE;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CANCELING;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.COMPLETING;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CREATING;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADED;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADING;
+
+import com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadException;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadSessionPort;
+import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadSession;
+import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus;
+import com.commercefoundry.global.properties.MultipartUploadProperties;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+/** DB 행 잠금은 상태 전이와 quota 확인에만 사용한다. 외부 호출은 lease를 확보한 다음 트랜잭션 밖에서 수행한다. */
+@Component
+@RequiredArgsConstructor
+public class MultipartUploadSessionProcessor {
+    private final MultipartUploadSessionPort sessions;
+    private final MultipartUploadProperties properties;
+    private final Clock clock;
+
+    @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 5)
+    public Operation reserve(long owner, UUID idempotencyKey, String contentType, long contentLength, long maximumBytes) {
+        // 새 예약끼리 단일 행을 기준으로 직렬화한다. 해제와 겹칠 때에는 이미 해제된 예약만 빠질 수 있다.
+        if (!sessions.lockQuota()) {
+            throw new MultipartUploadException(STORAGE);
+        }
+
+        var existing = sessions.lockByIdempotency(owner, idempotencyKey);
+        Instant now = clock.instant();
+        if (existing.isPresent()) {
+            var session = existing.get();
+            if (!session.getContentType().equals(contentType) || session.getContentLength() != contentLength) {
+                throw new MultipartUploadException(IDEMPOTENCY);
+            }
+            if (session.getStatus() != CREATING) {
+                return new Operation(session, false);
+            }
+            requireUnexpired(session, now);
+            requireAvailableLease(session, now);
+            session.claimCreate(UUID.randomUUID(), now.plus(MultipartUploadProperties.OPERATION_LEASE));
+            sessions.save(session);
+            return new Operation(session, false);
+        }
+
+        if (contentLength > maximumBytes) {
+            throw new MultipartUploadException(SIZE);
+        }
+        if (sessions.ownerActiveSessions(owner) >= properties.ownerMaxActiveSessions()
+            || sessions.ownerReservedBytes(owner) > properties.ownerMaxBytes() - contentLength
+            || sessions.environmentReservedBytes() > properties.environmentMaxBytes() - contentLength) {
+            throw new MultipartUploadException(QUOTA);
+        }
+        var session = MultipartUploadSession.create(owner, idempotencyKey, contentType, contentLength, properties.partSize(),
+            now.plus(properties.sessionTtl()));
+        session.claimCreate(UUID.randomUUID(), now.plus(MultipartUploadProperties.OPERATION_LEASE));
+        sessions.save(session);
+        return new Operation(session, true);
+    }
+
+    @Transactional(readOnly = true)
+    public MultipartUploadSession find(long owner, UUID id) {
+        return sessions.find(id, owner).orElseThrow(() -> new MultipartUploadException(NOT_FOUND));
+    }
+
+    @Transactional(timeout = 5)
+    public MultipartUploadSession issuePart(long owner, UUID id, int number, String checksum) {
+        var session = owned(id, owner);
+        if (session.getStatus() != UPLOADING) {
+            throw new MultipartUploadException(STATE);
+        }
+        requireUnexpired(session, clock.instant());
+        if (number < 1 || number > session.partCount()) {
+            throw new MultipartUploadException(PART_NUMBER);
+        }
+        var pinned = session.pinnedPart(number);
+        if (pinned.checksum() != null && !pinned.checksum().equals(checksum)) {
+            throw new MultipartUploadException(CHECKSUM_CHANGED);
+        }
+        if (pinned.issueCount() >= properties.partIssueLimit()) {
+            throw new MultipartUploadException(PART_ISSUE_LIMIT);
+        }
+        session.pinChecksum(number, checksum);
+        sessions.save(session);
+        return session;
+    }
+
+    @Transactional(timeout = 5)
+    public MultipartUploadSession claimCompletion(long owner, UUID id) {
+        var session = owned(id, owner);
+        if (session.getStatus() == UPLOADED) {
+            return session;
+        }
+        Instant now = clock.instant();
+        requireUnexpired(session, now);
+        if (session.getStatus() != UPLOADING && session.getStatus() != COMPLETING) {
+            throw new MultipartUploadException(STATE);
+        }
+        requireAvailableLease(session, now);
+        session.claimCompletion(UUID.randomUUID(), now.plus(MultipartUploadProperties.OPERATION_LEASE));
+        sessions.save(session);
+        return session;
+    }
+
+    @Transactional(timeout = 5)
+    public MultipartUploadSession cancel(long owner, UUID id) {
+        var session = owned(id, owner);
+        if (session.getStatus() == UPLOADED) {
+            throw new MultipartUploadException(STATE);
+        }
+        return claimCleanup(session, clock.instant());
+    }
+
+    @Transactional(timeout = 5)
+    public Optional<MultipartUploadSession> claimExpired(UUID id) {
+        var session = sessions.lock(id);
+        Instant now = clock.instant();
+        return session.filter(value -> MultipartUploadStatus.OPEN.contains(value.getStatus())
+                && (value.expired(now) || value.getStatus() == CANCELING) && !value.leaseActive(now))
+            .map(value -> claimCleanup(value, now));
+    }
+
+    @Transactional(readOnly = true)
+    public List<UUID> cleanupCandidates(int limit) {
+        return sessions.cleanupCandidates(clock.instant(), limit);
+    }
+
+    @Transactional(timeout = 5)
+    public MultipartUploadSession created(UUID id, UUID token, String uploadId) {
+        var session = leased(id, token);
+        session.created(uploadId);
+        sessions.save(session);
+        return session;
+    }
+
+    @Transactional(timeout = 5)
+    public void beforeCompletion(UUID id, UUID token) {
+        var session = leased(id, token);
+        session.recordCompletionAttempt();
+        renewLease(session, token);
+    }
+
+    @Transactional(timeout = 5)
+    public void rejectedParts(UUID id, UUID token) {
+        var session = leased(id, token);
+        session.rejectedParts();
+        sessions.save(session);
+    }
+
+    @Transactional(timeout = 5)
+    public MultipartUploadSession uploaded(UUID id, UUID token) {
+        var session = leased(id, token);
+        session.uploaded();
+        sessions.save(session);
+        return session;
+    }
+
+    @Transactional(timeout = 5)
+    public MultipartUploadSession cleaned(UUID id, UUID token) {
+        var session = leased(id, token);
+        session.cleaned();
+        sessions.save(session);
+        return session;
+    }
+
+    @Transactional(timeout = 5)
+    public void renewBeforeMutation(UUID id, UUID token) {
+        var session = leased(id, token);
+        if (session.getStatus() == CREATING) {
+            requireUnexpired(session, clock.instant());
+        }
+        renewLease(session, token);
+    }
+
+    private void renewLease(MultipartUploadSession session, UUID token) {
+        session.renewLease(token, clock.instant().plus(MultipartUploadProperties.OPERATION_LEASE));
+        sessions.save(session);
+    }
+
+    private MultipartUploadSession claimCleanup(MultipartUploadSession session, Instant now) {
+        if (!MultipartUploadStatus.OPEN.contains(session.getStatus())) {
+            return session;
+        }
+        requireAvailableLease(session, now);
+        session.claimCleanup(session.expired(now), UUID.randomUUID(), now.plus(MultipartUploadProperties.OPERATION_LEASE));
+        sessions.save(session);
+        return session;
+    }
+
+    private MultipartUploadSession owned(UUID id, long owner) {
+        return sessions.lock(id).filter(session -> session.getOwnerId() == owner)
+            .orElseThrow(() -> new MultipartUploadException(NOT_FOUND));
+    }
+
+    private MultipartUploadSession leased(UUID id, UUID token) {
+        return sessions.lock(id).filter(session -> session.ownsLease(token, clock.instant()))
+            .orElseThrow(() -> new MultipartUploadException(PROCESSING));
+    }
+
+    private static void requireUnexpired(MultipartUploadSession session, Instant now) {
+        if (session.expired(now)) {
+            throw new MultipartUploadException(STATE);
+        }
+    }
+
+    private static void requireAvailableLease(MultipartUploadSession session, Instant now) {
+        if (session.leaseActive(now)) {
+            throw new MultipartUploadException(PROCESSING);
+        }
+    }
+
+    public record Operation(MultipartUploadSession session, boolean created) {
+    }
+}

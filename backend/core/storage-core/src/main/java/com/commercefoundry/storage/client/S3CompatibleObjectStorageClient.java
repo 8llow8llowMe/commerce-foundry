@@ -95,6 +95,10 @@ final class S3CompatibleObjectStorageClient implements ObjectStorageClient, Auto
 
     /** 테스트가 타임아웃 · 재시도 설정이 들어갔는지 {@code serviceClientConfiguration()} 으로 보려고 package-private 이다. */
     static S3Client s3Client(StorageProperties properties) {
+        return s3Client(properties, MAX_ATTEMPTS);
+    }
+
+    static S3Client s3Client(StorageProperties properties, int maxAttempts) {
         UrlConnectionHttpClient.Builder http = UrlConnectionHttpClient.builder()
             .connectionTimeout(requireDuration(properties.connectTimeout(), "storage.connect-timeout"))
             .socketTimeout(requireDuration(properties.readTimeout(), "storage.read-timeout"));
@@ -114,13 +118,13 @@ final class S3CompatibleObjectStorageClient implements ObjectStorageClient, Auto
             // getObject 응답 본문 읽기는 이 상한 밖이다 — readRange 는 앞 몇 바이트만 읽고 나머지를 버리므로 read 타임아웃이 끊는다
             .overrideConfiguration(override -> override
                 .apiCallTimeout(apiCallTimeout)
-                .retryStrategy(retry -> retry.maxAttempts(MAX_ATTEMPTS)))
+                .retryStrategy(retry -> retry.maxAttempts(maxAttempts)))
             .httpClientBuilder(http)
             .build();
     }
 
     /** 서명은 로컬 계산이라 네트워크 · 타임아웃 설정이 없다. */
-    private static S3Presigner presigner(StorageProperties properties) {
+    static S3Presigner presigner(StorageProperties properties) {
         return S3Presigner.builder()
             .endpointOverride(endpoint(properties))
             .region(region(properties))
@@ -322,7 +326,7 @@ final class S3CompatibleObjectStorageClient implements ObjectStorageClient, Auto
     }
 
     /** 서명한 헤더 가운데 요청에 직접 실어야 하는 것 — Host · Content-Length 는 HTTP 클라이언트가 넣는다. */
-    private static Map<String, String> requestHeaders(Map<String, List<String>> signedHeaders) {
+    static Map<String, String> requestHeaders(Map<String, List<String>> signedHeaders) {
         Map<String, String> headers = new LinkedHashMap<>();
         signedHeaders.forEach((name, values) -> {
             if (!CLIENT_MANAGED_HEADERS.contains(name.toLowerCase(Locale.ROOT))) {

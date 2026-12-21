@@ -138,6 +138,26 @@ storage:
   read-timeout: 5s
   api-call-timeout: 8s
 
+# 기존 공개 스토리지와 별도로 관리하는 private multipart 격리 버킷. 기본 OFF.
+multipart-upload:
+  enabled: ${MULTIPART_UPLOAD_ENABLED:false}
+  issue-enabled: ${MULTIPART_UPLOAD_ISSUE_ENABLED:false}
+  endpoint: ${MULTIPART_UPLOAD_ENDPOINT:}
+  presign-endpoint: ${MULTIPART_UPLOAD_PRESIGN_ENDPOINT:}
+  region: ${MULTIPART_UPLOAD_REGION:}
+  bucket: ${MULTIPART_UPLOAD_BUCKET:}
+  access-key: ${MULTIPART_UPLOAD_ACCESS_KEY:}
+  secret-key: ${MULTIPART_UPLOAD_SECRET_KEY:}
+  image-max-bytes: ${MULTIPART_UPLOAD_IMAGE_MAX_BYTES:838860800}
+  video-max-bytes: ${MULTIPART_UPLOAD_VIDEO_MAX_BYTES:1073741824}
+  part-size: ${MULTIPART_UPLOAD_PART_SIZE:33554432}
+  url-ttl: ${MULTIPART_UPLOAD_URL_TTL:10m}
+  session-ttl: ${MULTIPART_UPLOAD_SESSION_TTL:24h}
+  owner-max-active-sessions: ${MULTIPART_UPLOAD_OWNER_MAX_ACTIVE_SESSIONS:3}
+  owner-max-bytes: ${MULTIPART_UPLOAD_OWNER_MAX_BYTES:3221225472}
+  environment-max-bytes: ${MULTIPART_UPLOAD_ENVIRONMENT_MAX_BYTES:21474836480}
+  part-issue-limit: ${MULTIPART_UPLOAD_PART_ISSUE_LIMIT:10}
+
 # 재고 (order-flow-guide.md §3)
 stock:
   reservation:

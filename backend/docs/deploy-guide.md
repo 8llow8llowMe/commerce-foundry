@@ -85,6 +85,8 @@ Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` �
 개발 버킷·서비스 계정·CORS·수명 규칙을 확인한 뒤 이 스위치를 켠다. 값은 다음 개발 배포에 반영되며, 미설정 또는 `false`면 기본 Compose로 배포한다.
 오버레이가 없는 이전 커밋으로 개발 배포를 되돌릴 때는 스위치를 먼저 끈다. 배포 방법은 [Jenkins CI/CD 가이드](jenkins-cicd-guide.md)를 따른다. [스토리지 준비 조건](bootstrap-conventions.md#storage-오브젝트-스토리지를-쓰는-서비스만)
 
+대용량 멀티파트 업로드(#1820)는 전용 격리 버킷·자격증명과 별도의 발급 스위치를 사용한다. 개발 환경의 적용 순서는 [멀티파트 개발 배포 준비](display-media-upload-guide.md#개발-배포-준비)를 따른다.
+
 ### 4-1. 모듈별 키
 
 | 키 | 시크릿 | compose 보간 | discovery | gateway | auth | product | order | payment | delivery | support |

@@ -149,6 +149,26 @@ public class ProductAdminAuditProcessor {
             id == null ? null : AdminAuditLog.target("media-upload", id.toString()), succeeded);
     }
 
+    public void multipartUploadCreated(long actorMemberId, java.util.UUID id, boolean succeeded) {
+        writeMultipartAudit(ProductAdminAuditAction.MULTIPART_UPLOAD_CREATE, actorMemberId, id, succeeded);
+    }
+
+    public void multipartUploadPartIssued(long actorMemberId, java.util.UUID id, boolean succeeded) {
+        writeMultipartAudit(ProductAdminAuditAction.MULTIPART_UPLOAD_PART_ISSUE, actorMemberId, id, succeeded);
+    }
+
+    public void multipartUploadCompleted(long actorMemberId, java.util.UUID id, boolean succeeded) {
+        writeMultipartAudit(ProductAdminAuditAction.MULTIPART_UPLOAD_COMPLETE, actorMemberId, id, succeeded);
+    }
+
+    public void multipartUploadCanceled(long actorMemberId, java.util.UUID id, boolean succeeded) {
+        writeMultipartAudit(ProductAdminAuditAction.MULTIPART_UPLOAD_CANCEL, actorMemberId, id, succeeded);
+    }
+
+    private void writeMultipartAudit(ProductAdminAuditAction action, long actorMemberId, java.util.UUID id, boolean succeeded) {
+        write(action, actorMemberId, id == null ? null : AdminAuditLog.target("multipart-upload", id.toString()), succeeded);
+    }
+
     /** @param sectionId 만든 섹션 아이디 — 실패해 없으면 {@code null}({@code target=-}) */
     public void displaySectionCreated(long actorMemberId, Long sectionId, boolean succeeded) {
         write(

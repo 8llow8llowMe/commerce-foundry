@@ -1,0 +1,254 @@
+package com.commercefoundry.domainlayer.multipartupload.application.service.processor;
+
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.CHECKSUM;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.DISABLED;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.IDEMPOTENCY_KEY;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.MEDIA_TYPE;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.PARTS_MISMATCH;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.SIZE;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.STATE;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.STORAGE;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CANCELING;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CREATING;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADED;
+
+import com.commercefoundry.domainlayer.multipartupload.application.command.MultipartUploadPartCommand;
+import com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadException;
+import com.commercefoundry.domainlayer.multipartupload.application.model.MultipartUploadInfo;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort.Part;
+import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadSession;
+import com.commercefoundry.global.properties.MultipartUploadProperties;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class MultipartUploadProcessor {
+    private static final Set<String> IMAGE_TYPES = Set.of("image/jpeg", "image/png", "image/webp");
+    private static final String VIDEO_TYPE = "video/mp4";
+    private static final int MAX_ABORTS_PER_OPERATION = 3;
+    private static final int CLEANUP_BATCH = 3;
+
+    private final MultipartUploadSessionProcessor transactions;
+    private final MultipartUploadStoragePort storage;
+    private final MultipartUploadProperties properties;
+    private final Clock clock;
+
+    public Creation create(long owner, String key, String contentType, long contentLength) {
+        requireIssuing();
+        if (!IMAGE_TYPES.contains(contentType) && !VIDEO_TYPE.equals(contentType)) {
+            throw new MultipartUploadException(MEDIA_TYPE);
+        }
+        if (contentLength < 1) {
+            throw new MultipartUploadException(SIZE);
+        }
+        long maximumBytes = VIDEO_TYPE.equals(contentType) ? properties.videoMaxBytes() : properties.imageMaxBytes();
+        var reservation = transactions.reserve(owner, parseIdempotencyKey(key), contentType, contentLength, maximumBytes);
+        var session = reservation.session();
+        if (session.getStatus() != CREATING) {
+            return new Creation(MultipartUploadInfo.from(session), false);
+        }
+
+        List<String> existing = storage.findUploads(session.objectKey());
+        if (existing.size() > 1) {
+            abortUploads(session, existing);
+            // 이 lease 안에서 다시 생성하지 않는다. 다음 요청은 정확한 키로 잔여 업로드를 재조회한다.
+            throw new MultipartUploadException(STORAGE);
+        }
+        renewLease(session);
+        String uploadId = existing.isEmpty() ? storage.create(session.objectKey(), contentType) : existing.getFirst();
+        var created = transactions.created(session.getId(), session.getLeaseToken(), uploadId);
+        return new Creation(MultipartUploadInfo.from(created), reservation.created());
+    }
+
+    public MultipartUploadInfo get(long owner, UUID sessionId) {
+        requireEnabled();
+        return MultipartUploadInfo.from(transactions.find(owner, sessionId));
+    }
+
+    public MultipartUploadInfo.PartTicket issuePart(long owner, UUID sessionId, int number, String checksum) {
+        requireIssuing();
+        validateChecksum(checksum);
+        var session = transactions.issuePart(owner, sessionId, number, checksum);
+        Duration remaining = Duration.between(clock.instant(), session.getExpiresAt()).minusSeconds(2);
+        if (remaining.isNegative() || remaining.isZero()) {
+            throw new MultipartUploadException(STATE);
+        }
+        Duration ttl = properties.urlTtl().compareTo(remaining) < 0 ? properties.urlTtl() : remaining;
+        long length = session.partLength(number);
+        var ticket = storage.presignPart(session.objectKey(), session.getUploadId(), number, length, checksum, ttl);
+        if (ticket.expiresAt().isAfter(session.getExpiresAt())) {
+            throw new MultipartUploadException(STATE);
+        }
+        return new MultipartUploadInfo.PartTicket(number, length, ticket.method(), ticket.uploadUrl(), ticket.headers(), ticket.expiresAt());
+    }
+
+    public MultipartUploadInfo complete(long owner, UUID sessionId, List<MultipartUploadPartCommand> submitted) {
+        requireEnabled();
+        var session = transactions.claimCompletion(owner, sessionId);
+        if (session.getStatus() == UPLOADED) {
+            return MultipartUploadInfo.from(session);
+        }
+        // 조립 요청의 응답이 유실돼도 같은 키의 HEAD를 확인해 세션을 복구할 수 있다.
+        if (session.isCompletionAttempted() && verifiedHead(session)) {
+            return markUploaded(session);
+        }
+        List<Part> stored = storage.listParts(session.objectKey(), session.getUploadId());
+        if (!matches(session, submitted, stored)) {
+            transactions.rejectedParts(sessionId, session.getLeaseToken());
+            throw new MultipartUploadException(PARTS_MISMATCH);
+        }
+        transactions.beforeCompletion(sessionId, session.getLeaseToken());
+        storage.complete(session.objectKey(), session.getUploadId(), stored);
+        if (!verifiedHead(session)) {
+            throw new MultipartUploadException(STORAGE);
+        }
+        return markUploaded(session);
+    }
+
+    public MultipartUploadInfo cancel(long owner, UUID sessionId) {
+        requireEnabled();
+        var session = transactions.cancel(owner, sessionId);
+        return session.getStatus() == CANCELING ? cleanup(session) : MultipartUploadInfo.from(session);
+    }
+
+    public void cleanupExpired() {
+        if (!properties.enabled()) {
+            return;
+        }
+        for (UUID sessionId : transactions.cleanupCandidates(CLEANUP_BATCH)) {
+            try {
+                transactions.claimExpired(sessionId).ifPresent(this::cleanup);
+            } catch (RuntimeException exception) {
+                log.warn("멀티파트 업로드 정리 실패 sessionId={} errorType={}", sessionId, exception.getClass().getSimpleName());
+            }
+        }
+    }
+
+    private MultipartUploadInfo cleanup(MultipartUploadSession session) {
+        if (session.isCompletionAttempted() && verifiedHead(session)) {
+            return markUploaded(session);
+        }
+
+        // 생성 응답 유실도 처리하기 위해 업로드 ID 하나를 기억하는 대신 정확한 키에 남은 업로드를 확인한다.
+        abortUploads(session, storage.findUploads(session.objectKey()));
+        if (!storage.findUploads(session.objectKey()).isEmpty()) {
+            throw new MultipartUploadException(STORAGE);
+        }
+        if (session.isCompletionAttempted() && verifiedHead(session)) {
+            return markUploaded(session);
+        }
+        return MultipartUploadInfo.from(transactions.cleaned(session.getId(), session.getLeaseToken()));
+    }
+
+    private void abortUploads(MultipartUploadSession session, List<String> uploads) {
+        for (String uploadId : uploads.subList(0, Math.min(uploads.size(), MAX_ABORTS_PER_OPERATION))) {
+            renewLease(session);
+            storage.abort(session.objectKey(), uploadId);
+        }
+    }
+
+    private boolean verifiedHead(MultipartUploadSession session) {
+        var candidate = storage.head(session.objectKey());
+        if (candidate.isEmpty()) {
+            return false;
+        }
+        var head = candidate.get();
+        if (head.size() != session.getContentLength() || !session.getContentType().equals(head.contentType())) {
+            // 조회가 되더라도 선언과 다른 객체는 공개하거나 quota에서 제외하지 않는다.
+            throw new MultipartUploadException(STORAGE);
+        }
+        return true;
+    }
+
+    private MultipartUploadInfo markUploaded(MultipartUploadSession session) {
+        return MultipartUploadInfo.from(transactions.uploaded(session.getId(), session.getLeaseToken()));
+    }
+
+    private void renewLease(MultipartUploadSession session) {
+        transactions.renewBeforeMutation(session.getId(), session.getLeaseToken());
+    }
+
+    private void requireEnabled() {
+        if (!properties.enabled()) {
+            throw new MultipartUploadException(DISABLED);
+        }
+    }
+
+    private void requireIssuing() {
+        requireEnabled();
+        if (!properties.issueEnabled()) {
+            throw new MultipartUploadException(DISABLED);
+        }
+    }
+
+    private static UUID parseIdempotencyKey(String key) {
+        if (key == null || key.length() != 36) {
+            throw new MultipartUploadException(IDEMPOTENCY_KEY);
+        }
+        try {
+            return UUID.fromString(key);
+        } catch (IllegalArgumentException exception) {
+            throw new MultipartUploadException(IDEMPOTENCY_KEY);
+        }
+    }
+
+    private static void validateChecksum(String checksum) {
+        if (checksum == null || checksum.length() != 44) {
+            throw new MultipartUploadException(CHECKSUM);
+        }
+        try {
+            byte[] bytes = Base64.getDecoder().decode(checksum);
+            if (bytes.length != 32 || !Base64.getEncoder().encodeToString(bytes).equals(checksum)) {
+                throw new MultipartUploadException(CHECKSUM);
+            }
+        } catch (IllegalArgumentException exception) {
+            throw new MultipartUploadException(CHECKSUM);
+        }
+    }
+
+    private static boolean matches(MultipartUploadSession session, List<MultipartUploadPartCommand> submitted, List<Part> stored) {
+        int count = session.partCount();
+        if (submitted.size() != count || stored.size() != count) {
+            return false;
+        }
+        var etags = new HashMap<Integer, String>();
+        for (var part : submitted) {
+            if (etags.putIfAbsent(part.partNumber(), normalizeEtag(part.etag())) != null) {
+                return false;
+            }
+        }
+        for (int index = 0; index < count; index++) {
+            int number = index + 1;
+            Part part = stored.get(index);
+            String checksum = session.pinnedPart(number).checksum();
+            String expectedEtag = etags.get(number);
+            if (part.number() != number || part.size() != session.partLength(number)
+                || checksum == null || !checksum.equals(part.checksumSha256())
+                || expectedEtag == null || expectedEtag.isBlank() || !expectedEtag.equals(normalizeEtag(part.etag()))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String normalizeEtag(String etag) {
+        if (etag != null && etag.length() > 1 && etag.startsWith("\"") && etag.endsWith("\"")) {
+            return etag.substring(1, etag.length() - 1);
+        }
+        return etag;
+    }
+
+    public record Creation(MultipartUploadInfo info, boolean created) {
+    }
+}

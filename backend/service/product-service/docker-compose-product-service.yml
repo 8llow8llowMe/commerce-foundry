@@ -55,6 +55,25 @@ x-product-service-environment: &product_service_environment
   KAFKA_SASL_PASSWORD: ${KAFKA_SASL_PASSWORD:-}
   KAFKA_SSL_CA_BASE64: ${KAFKA_SSL_CA_BASE64:-}
 
+x-multipart-upload-dev-environment: &multipart_upload_dev_environment
+  MULTIPART_UPLOAD_ENABLED: ${MULTIPART_UPLOAD_ENABLED:-false}
+  MULTIPART_UPLOAD_ISSUE_ENABLED: ${MULTIPART_UPLOAD_ISSUE_ENABLED:-false}
+  MULTIPART_UPLOAD_ENDPOINT: ${MULTIPART_UPLOAD_ENDPOINT:-}
+  MULTIPART_UPLOAD_PRESIGN_ENDPOINT: ${MULTIPART_UPLOAD_PRESIGN_ENDPOINT:-}
+  MULTIPART_UPLOAD_REGION: ${MULTIPART_UPLOAD_REGION:-}
+  MULTIPART_UPLOAD_BUCKET: ${MULTIPART_UPLOAD_BUCKET:-}
+  MULTIPART_UPLOAD_ACCESS_KEY: ${MULTIPART_UPLOAD_ACCESS_KEY:-}
+  MULTIPART_UPLOAD_SECRET_KEY: ${MULTIPART_UPLOAD_SECRET_KEY:-}
+  MULTIPART_UPLOAD_IMAGE_MAX_BYTES: ${MULTIPART_UPLOAD_IMAGE_MAX_BYTES:-838860800}
+  MULTIPART_UPLOAD_VIDEO_MAX_BYTES: ${MULTIPART_UPLOAD_VIDEO_MAX_BYTES:-1073741824}
+  MULTIPART_UPLOAD_PART_SIZE: ${MULTIPART_UPLOAD_PART_SIZE:-33554432}
+  MULTIPART_UPLOAD_URL_TTL: ${MULTIPART_UPLOAD_URL_TTL:-10m}
+  MULTIPART_UPLOAD_SESSION_TTL: ${MULTIPART_UPLOAD_SESSION_TTL:-24h}
+  MULTIPART_UPLOAD_OWNER_MAX_ACTIVE_SESSIONS: ${MULTIPART_UPLOAD_OWNER_MAX_ACTIVE_SESSIONS:-3}
+  MULTIPART_UPLOAD_OWNER_MAX_BYTES: ${MULTIPART_UPLOAD_OWNER_MAX_BYTES:-3221225472}
+  MULTIPART_UPLOAD_ENVIRONMENT_MAX_BYTES: ${MULTIPART_UPLOAD_ENVIRONMENT_MAX_BYTES:-21474836480}
+  MULTIPART_UPLOAD_PART_ISSUE_LIMIT: ${MULTIPART_UPLOAD_PART_ISSUE_LIMIT:-10}
+
 x-logging: &default_logging
   driver: json-file
   options:
@@ -90,7 +109,7 @@ services:
     ports:
       - "127.0.0.1:${PRODUCT_SERVICE_PORT_DEV:?deploy-guide.md 4절}:8082" # host:container
     environment:
-      <<: *product_service_environment
+      <<: [*product_service_environment, *multipart_upload_dev_environment]
       # 서비스 이름에 환경을 묶는다. env 파일 값에 맡기면 prod 컨테이너가 dev 프로파일(ddl-auto update · Swagger 열림)로 뜰 수 있다
       SPRING_PROFILES_ACTIVE: dev
     # 컨테이너 메모리 상한. JVM 힙은 Dockerfile 의 MaxRAMPercentage 가 이 값을 기준으로 정한다
@@ -109,6 +128,8 @@ services:
       <<: *product_service_environment
       # prod 프로파일 yml 은 없다 — 공통 application.yml 의 닫힌 기본값(ddl-auto none · Swagger 닫힘 · dev 라우트 꺼짐)으로 뜬다
       SPRING_PROFILES_ACTIVE: prod
+      MULTIPART_UPLOAD_ENABLED: 'false'
+      MULTIPART_UPLOAD_ISSUE_ENABLED: 'false'
     deploy:
       resources:
         limits:
