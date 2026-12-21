@@ -176,6 +176,8 @@ target은 `media-upload:<UUID>`이고 식별자가 없는 실패는 `-`다. URL,
 2. 기존 개발 백엔드 배포의 Vault 경로에 `MULTIPART_UPLOAD_ENDPOINT`(서버 직접 요청), `MULTIPART_UPLOAD_PRESIGN_ENDPOINT`(브라우저 PUT), `MULTIPART_UPLOAD_REGION`, `MULTIPART_UPLOAD_BUCKET`, `MULTIPART_UPLOAD_ACCESS_KEY`, `MULTIPART_UPLOAD_SECRET_KEY`를 준비한다. Java SDK의 서명된 Host·경로·쿼리와 일치하는 CORS·게이트웨이 경로를 확인한다.
 3. 연결과 DDL을 검증한 뒤 `MULTIPART_UPLOAD_ENABLED`를 켜고, 신규 발급 검증을 시작할 때 `MULTIPART_UPLOAD_ISSUE_ENABLED`를 켠다. 신규 발급만 중단할 때는 뒤의 스위치를 끄고, 기존 세션의 조회·완료·취소와 정리가 마무리될 때까지 기반 기능을 유지한다. 두 설정의 기본값은 `false`이며 운영 Compose도 두 플래그를 `false`로 고정한다.
 
+개발 프로필의 `ddl-auto: update`가 먼저 두 테이블을 생성했다면 적용 DDL과 실제 테이블·제약·인덱스를 대조한다. 일치하는 경우 기존 테이블을 다시 생성할 필요 없이 `INSERT INTO product.multipart_upload_quota (id) VALUES (1) ON CONFLICT (id) DO NOTHING;`으로 기준 행을 준비한다. 스키마에 차이가 있으면 필요한 변경을 검토한 뒤 발급을 켠다.
+
 만료 작업은 MinIO의 직접 Abort API로 정리한 뒤 예약을 해제한다. 스토리지 조립은 끝났지만 완료 응답을 받지 못한 경우 서버가 고유한 격리 객체의 HEAD를 대조해 복구한다. 완료된 격리 바이트는 저장소 총량 계산에 포함한다. 격리한 동일 MinIO 이미지와 SDK 2.55.11에서 SHA-256을 포함한 두 part 조립, 완료 후 HEAD, 동일 upload ID의 재완료 응답(404), 같은 key 반복 Abort를 확인했다. 실제 앱 경유 800 MiB·1 GiB 브라우저 업로드는 이후 개발 배포에서 검증한다. [Infra 앱·Worker 계약](https://github.com/8llow8llowMe/infra/blob/main/security-gateway/docs/multipart-application-contract.md) · [MinIO 검증 기록](https://github.com/8llow8llowMe/infra/issues/84#issuecomment-7899556063)
 
 개발 검증 중에는 격리 객체 수·총량, 만료 정리 실패와 세션 테이블 증가를 확인한다. 운영 발급을 시작하기 전에 검사 결과별 격리 보존 기간, 최대 객체 수, 만료·취소된 세션의 멱등 키 보존 기간, 고아 업로드의 대조와 정리 절차를 확정한다.
@@ -197,3 +199,9 @@ MediaStorageRoundTripTest는 Docker가 있을 때 실제 MinIO와 서명 PUT →
 Docker 없는 로컬은 건너뛰고 CI에서는 Docker가 필수다. 스토리지와 공개 URL은 테스트 JVM의 `127.0.0.1` 임시 포트를 사용한다.
 이 포트의 TCP 중계는 서명된 요청을 Testcontainers가 노출한 실제 MinIO 호스트와 포트에 바이트 그대로 전달한다.
 원본은 인증 HEAD와 MinIO의 객체 버전·삭제 마커로 확인한다.
+
+### 멀티파트 API와 실제 스토리지
+
+`MultipartUploadRoundTripTest`는 PostgreSQL 17, 기존 테스트에 고정한 MinIO 이미지, 테스트용 서명 JWT로 어드민 API를 검증한다. 세션과 URL을 발급하고 5 MiB 조각과 작은 마지막 조각을 서명된 PUT으로 전송한다. 완료·재완료·상태 조회, 조립 바이트, 격리 객체 익명 조회 403, 요청 권한과 세션 소유자, 취소 후 MinIO Abort와 할당량 재사용을 확인한다.
+
+Docker가 있는 환경에서 `./gradlew :service:product-service:test --tests '*MultipartUploadRoundTripTest' --no-build-cache`로 실행한다. 개발 배포에서는 브라우저의 CORS·ETag 노출·중단 재개와 800 MiB·1 GiB 실제 미디어 전송을 게이트웨이 경유로 확인한다.
