@@ -31,6 +31,7 @@ public final class PageDraft {
     private static final String[] ALT_LOCALES = {"ko", "en"};
     private static final int MAX_ALT_LENGTH = 160;
     private static final int MAX_TITLE_LENGTH = 100;
+    private static final int MAX_STORY_BODY_LENGTH = 2048;
     /** 빈칸으로 그려지지만 공백 분류가 아닌 문자(한글 채움 · 반각 한글 채움 · 점자 빈칸) — 대체 텍스트를 이것만으로 채울 수 없다. */
     private static final Set<Integer> INVISIBLE_FILLERS = Set.of(0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800);
     private static final Set<String> MARKS = Set.of("bold", "italic");
@@ -123,8 +124,12 @@ public final class PageDraft {
     }
 
     private static boolean safeText(String text, int maxLength) {
+        return safeText(text, maxLength, false);
+    }
+
+    private static boolean safeText(String text, int maxLength, boolean allowLineFeed) {
         return !text.isEmpty() && text.length() <= maxLength && text.codePoints().noneMatch(cp ->
-            cp == '<' || cp == '>' || Character.isISOControl(cp)
+            cp == '<' || cp == '>' || (Character.isISOControl(cp) && !(allowLineFeed && cp == '\n'))
                 || Character.getType(cp) == Character.FORMAT || Character.getType(cp) == Character.SURROGATE);
     }
 
@@ -138,8 +143,7 @@ public final class PageDraft {
     }
 
     /**
-     * 대체 텍스트에 보이는 글자가 하나라도 있는지. 공백 · 결합 기호와 한글 채움 문자 · 점자 빈칸처럼 빈칸으로 그려지는 문자만으로 된 값은
-     * 의미 있는 이미지의 필수 대체 텍스트를 사실상 비우므로 거절한다.
+     * 공백 · 결합 기호와 한글 채움 문자 · 점자 빈칸을 제외한 글자가 하나라도 있는지 확인한다.
      */
     private static boolean visible(String text) {
         return text.codePoints().anyMatch(cp -> !space(cp) && !INVISIBLE_FILLERS.contains(cp)
@@ -189,6 +193,7 @@ public final class PageDraft {
                     }
                     case "text" -> textRuns(content(block, "runs"));
                     case "hero" -> hero(block);
+                    case "story" -> story(block);
                     case "spacer" -> {
                         JsonNode size = content(block, "size");
                         require(size.isString() && SPACER_SIZES.contains(size.stringValue()));
@@ -208,20 +213,34 @@ public final class PageDraft {
             } else {
                 layout(block, "title");
             }
-            JsonNode title = block.get("title");
-            if (title.has("en")) {
-                fields(title, "ko", "en");
-                heroTitle(title.get("en"));
-            } else {
-                fields(title, "ko");
-            }
-            heroTitle(title.get("ko"));
+            localizedText(block.get("title"), MAX_TITLE_LENGTH, false);
         }
 
-        private static void heroTitle(JsonNode value) {
+        private void story(JsonNode block) {
+            if (block.has("image")) {
+                layout(block, "title", "body", "image");
+                image(block.get("image"), false);
+            } else {
+                layout(block, "title", "body");
+            }
+            localizedText(block.get("title"), MAX_TITLE_LENGTH, false);
+            localizedText(block.get("body"), MAX_STORY_BODY_LENGTH, true);
+        }
+
+        private static void localizedText(JsonNode text, int maxLength, boolean allowLineFeed) {
+            if (text.has("en")) {
+                fields(text, "ko", "en");
+                visibleText(text.get("en"), maxLength, allowLineFeed);
+            } else {
+                fields(text, "ko");
+            }
+            visibleText(text.get("ko"), maxLength, allowLineFeed);
+        }
+
+        private static void visibleText(JsonNode value, int maxLength, boolean allowLineFeed) {
             require(value.isString());
             String text = value.stringValue();
-            require(safeText(text, MAX_TITLE_LENGTH) && visible(text));
+            require(safeText(text, maxLength, allowLineFeed) && visible(text));
         }
 
         private void image(JsonNode image, boolean withLayout) {

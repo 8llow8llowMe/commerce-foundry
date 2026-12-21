@@ -1,8 +1,10 @@
 import {
   cx,
   isPageDocumentHeroHeading,
+  isPageDocumentStoryBody,
   PageDocumentHero,
   PageDocumentSpacer,
+  PageDocumentStory,
   PageDocumentText,
   type Locale,
 } from '@cf/ui';
@@ -117,6 +119,15 @@ function BlockContent({
       return (
         <PageDocumentHero
           title={isPageDocumentHeroHeading(block.title.en) ? block.title : { ko: block.title.ko }}
+          locale={locale}
+          media={block.image ? <PageImagePreview block={block.image} locale={locale} /> : undefined}
+        />
+      );
+    case 'story':
+      return (
+        <PageDocumentStory
+          title={isPageDocumentHeroHeading(block.title.en) ? block.title : { ko: block.title.ko }}
+          body={isPageDocumentStoryBody(block.body.en) ? block.body : { ko: block.body.ko }}
           locale={locale}
           media={block.image ? <PageImagePreview block={block.image} locale={locale} /> : undefined}
         />

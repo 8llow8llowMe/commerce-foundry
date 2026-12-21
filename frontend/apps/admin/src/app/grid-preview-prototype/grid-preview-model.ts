@@ -1,4 +1,4 @@
-import type { PageDocumentHeroTitle, PageDocumentSpacerSize } from '@cf/ui';
+import type { PageDocumentHeroTitle, PageDocumentSpacerSize, PageDocumentStoryBody } from '@cf/ui';
 import { arrayMove } from '@dnd-kit/sortable';
 
 export const SPANS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
@@ -30,11 +30,17 @@ export type Block = Record<SpanField, number> &
     | { type: 'look'; lookId: string }
     | { type: 'spacer'; size: PageDocumentSpacerSize }
     | { type: 'hero'; title: PageDocumentHeroTitle; image?: ManagedImage }
+    | {
+        type: 'story';
+        title: PageDocumentHeroTitle;
+        body: PageDocumentStoryBody;
+        image?: ManagedImage;
+      }
     | ({ type: 'image' } & ManagedImage)
   );
 
 export type ImageBlock = Extract<Block, { type: 'image' }>;
-export type HeroBlock = Extract<Block, { type: 'hero' }>;
+export type LocalizedBlock = Extract<Block, { type: 'hero' | 'story' }>;
 /** 편집기에서 새로 추가할 수 있는 유형. 이미지는 업로드로 확정한 자산 ID가 있어야 추가한다(플래그가 켜진 실제 페이지만) */
 export type AddableBlockType = Block['type'];
 
@@ -48,6 +54,10 @@ export const REFERENCE_NAMES = { product: '상품', look: '룩' } satisfies Reco
 
 export function isReferenceType(type: Block['type']): type is ReferenceType {
   return type === 'product' || type === 'look';
+}
+
+export function isLocalizedBlock(block: Block): block is LocalizedBlock {
+  return block.type === 'hero' || block.type === 'story';
 }
 
 export function referenceIdOf(block: ReferenceBlock): string {
@@ -137,6 +147,7 @@ const BLOCK_NAMES = {
   group: { key: 'group', label: '그룹', sampleLabel: '샘플 그룹' },
   spacer: { key: 'spacer', label: '여백' },
   hero: { key: 'hero', label: '히어로' },
+  story: { key: 'story', label: '스토리' },
   image: { key: 'image', label: '이미지' },
 } satisfies Record<AddableBlockType, { key: string; label: string; sampleLabel?: string }>;
 
@@ -156,6 +167,7 @@ const NEW_BLOCKS = {
   group: { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [NEW_TEXT] },
   spacer: { type: 'spacer', desktopSpan: 12, mobileSpan: 12, size: 'md' },
   hero: { type: 'hero', desktopSpan: 12, mobileSpan: 12, title: { ko: '' } },
+  story: { type: 'story', desktopSpan: 12, mobileSpan: 12, title: { ko: '' }, body: { ko: '' } },
   // 새 이미지는 의미 있는 이미지로 시작한다. 대체 텍스트를 채우거나 장식 이미지로 표시해야 저장할 수 있다
   image: {
     type: 'image',
@@ -177,7 +189,7 @@ function toEditorBlock(block: Block, count: number, sampleLabels: boolean): Edit
 }
 
 export function toEditorBlocks({ blocks }: PageDocument, sampleLabels = false): EditorBlock[] {
-  const counts = { text: 0, product: 0, look: 0, group: 0, spacer: 0, hero: 0, image: 0 };
+  const counts = { text: 0, product: 0, look: 0, group: 0, spacer: 0, hero: 0, story: 0, image: 0 };
   return blocks.map((block) => toEditorBlock(block, ++counts[block.type], sampleLabels));
 }
 
@@ -507,7 +519,7 @@ function updateImage(
   return updateBlock(items, key, (block) => (block.type === 'image' ? edit(block) : block), path);
 }
 
-export function updateHeroTitle(
+export function updateLocalizedTitle(
   items: EditorBlock[],
   key: string,
   locale: keyof PageDocumentHeroTitle,
@@ -518,14 +530,32 @@ export function updateHeroTitle(
     items,
     key,
     (block) =>
-      block.type === 'hero' && block.title[locale] !== text
+      isLocalizedBlock(block) && block.title[locale] !== text
         ? { ...block, title: { ...block.title, [locale]: text } }
         : block,
     path,
   );
 }
 
-export function updateHeroImage(
+export function updateStoryBody(
+  items: EditorBlock[],
+  key: string,
+  locale: keyof PageDocumentStoryBody,
+  text: string,
+  path?: readonly number[],
+): EditorBlock[] {
+  return updateBlock(
+    items,
+    key,
+    (block) =>
+      block.type === 'story' && block.body[locale] !== text
+        ? { ...block, body: { ...block.body, [locale]: text } }
+        : block,
+    path,
+  );
+}
+
+export function updateLocalizedImage(
   items: EditorBlock[],
   key: string,
   image: ManagedImage | undefined,
@@ -535,11 +565,11 @@ export function updateHeroImage(
     items,
     key,
     (block) => {
-      if (block.type !== 'hero' || block.image?.assetId === image?.assetId) return block;
-      const { type, desktopSpan, mobileSpan, title } = block;
-      return image
-        ? { type, desktopSpan, mobileSpan, title, image }
-        : { type, desktopSpan, mobileSpan, title };
+      if (!isLocalizedBlock(block) || block.image?.assetId === image?.assetId) return block;
+      if (image) return { ...block, image };
+      const next = { ...block };
+      delete next.image;
+      return next;
     },
     path,
   );
@@ -608,7 +638,7 @@ function hasImage(blocks: readonly Block[]): boolean {
   return blocks.some(
     (block) =>
       block.type === 'image' ||
-      (block.type === 'hero' && block.image !== undefined) ||
+      (isLocalizedBlock(block) && block.image !== undefined) ||
       (block.type === 'group' && hasImage(block.children)),
   );
 }
@@ -632,17 +662,13 @@ export function toDocument(items: EditorBlock[], schemaVersion: SchemaVersion = 
 
 function toStoredBlock(block: Block): Block {
   if (block.type === 'group') return { ...block, children: block.children.map(toStoredBlock) };
-  if (block.type !== 'hero') return block;
+  if (block.type === 'hero') return { ...block, title: omitEmptyEnglish(block.title) };
+  if (block.type === 'story') {
+    return { ...block, title: omitEmptyEnglish(block.title), body: omitEmptyEnglish(block.body) };
+  }
+  return block;
+}
 
-  const {
-    type,
-    desktopSpan,
-    mobileSpan,
-    title: { ko, en },
-    image,
-  } = block;
-  const title = en ? { ko, en } : { ko };
-  return image
-    ? { type, desktopSpan, mobileSpan, title, image }
-    : { type, desktopSpan, mobileSpan, title };
+function omitEmptyEnglish({ ko, en }: { ko: string; en?: string }) {
+  return en ? { ko, en } : { ko };
 }

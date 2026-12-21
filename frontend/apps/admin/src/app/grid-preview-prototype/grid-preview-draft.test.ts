@@ -15,6 +15,7 @@ import {
   readDraftVersions,
   referenceProblem,
   saveDraft,
+  storyBodyProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
   createTopLevelBlock,
@@ -22,9 +23,10 @@ import {
   toDocument,
   toEditorBlocks,
   updateBlockSpan,
-  updateHeroTitle,
+  updateLocalizedTitle,
   updateImageAlt,
   updateImageDecorative,
+  updateStoryBody,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 
@@ -438,7 +440,7 @@ it.each([1, 2] as const)(
     const decoded = decodeDocument(JSON.stringify(original));
     expect(decoded).toEqual(original);
     if (!decoded) throw new Error('히어로 문서를 읽을 수 없습니다.');
-    const edited = updateHeroTitle(toEditorBlocks(decoded), 'group', 'en', '', [0]);
+    const edited = updateLocalizedTitle(toEditorBlocks(decoded), 'group', 'en', '', [0]);
     expect(draftContentProblem(edited)).toBeNull();
     expect(toDocument(edited, schemaVersion)).toEqual({
       schemaVersion,
@@ -482,6 +484,59 @@ it('두 형태의 관리 이미지는 스키마 2 히어로에서만 읽고 직�
   const decoded = decodeDocument(stored);
   if (!decoded) throw new Error('관리 이미지 참조를 읽을 수 없습니다.');
   expect(JSON.stringify(toDocument(toEditorBlocks(decoded)))).toBe(stored);
+});
+
+const story = {
+  type: 'story',
+  desktopSpan: 8,
+  mobileSpan: 12,
+  title: { ko: '국문 스토리', en: 'English story' },
+  body: { ko: '첫 단락\n\n다음 단락', en: 'First paragraph\n\nSecond paragraph' },
+};
+
+it.each([1, 2])('스키마 %d의 스토리 문단을 보존하고 비운 영문 본문만 뺀다', (schemaVersion) => {
+  const original = { schemaVersion, blocks: [story] };
+  const decoded = decodeDocument(JSON.stringify(original));
+  expect(decoded).toEqual(original);
+  if (!decoded) throw new Error('스토리를 읽을 수 없습니다.');
+  const edited = updateStoryBody(toEditorBlocks(decoded), 'story', 'en', '');
+  expect(draftContentProblem(edited)).toBeNull();
+  expect(toDocument(edited, decoded.schemaVersion)).toEqual({
+    schemaVersion,
+    blocks: [{ ...story, body: { ko: story.body.ko } }],
+  });
+});
+
+it('스토리 본문에는 LF와 2,048 UTF-16 단위까지 허용하고 계약 밖 필드를 거절한다', () => {
+  expect(storyBodyProblem(`${'😀'.repeat(1023)}\n글`, true)).toBeNull();
+  const invalid = [
+    { ...story, body: undefined },
+    { ...story, body: { en: 'Only English' } },
+    { ...story, body: { ko: '본문', en: '' } },
+    { ...story, body: { ko: '본문', en: '\n\u3164\u0300' } },
+    { ...story, body: { ko: '본문', en: '\ufeff' } },
+    { ...story, body: { ko: '본문', en: 'a\r\nb' } },
+    { ...story, body: { ko: '본문', en: 'a\tb' } },
+    { ...story, body: { ko: '본문', en: '\ud83d\n\ude00' } },
+    { ...story, body: { ko: '본문', en: `${'😀'.repeat(1024)}\n` } },
+    { ...story, body: { ko: '본문', en: '<b>HTML</b>' } },
+    { ...story, body: { ko: '본문', jp: '非対応' } },
+    { ...story, layout: 'panel' },
+    { ...story, image: { assetId: ASSET_ID, decorative: true, url: '/image.png' } },
+  ];
+  for (const block of invalid) {
+    expect(decodeDocument(JSON.stringify({ schemaVersion: 2, blocks: [block] }))).toBeNull();
+  }
+  expect(storyBodyProblem(' ', false)).not.toBeNull();
+  expect(storyBodyProblem('\ufeff', false)).not.toBeNull();
+  expect(storyBodyProblem('\ud83d\n\ude00', false)).not.toBeNull();
+
+  const blocks = [{ ...story, image: { assetId: ASSET_ID, decorative: true } }];
+  expect(decodeDocument(JSON.stringify({ schemaVersion: 1, blocks }))).toBeNull();
+  expect(decodeDocument(JSON.stringify({ schemaVersion: 2, blocks }))).toEqual({
+    schemaVersion: 2,
+    blocks,
+  });
 });
 
 it('스키마 1 초안에 이미지를 더해 저장하면 스키마 2 문서로 보낸다', async () => {

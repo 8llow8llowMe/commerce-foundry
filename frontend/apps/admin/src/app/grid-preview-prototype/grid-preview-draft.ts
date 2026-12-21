@@ -2,10 +2,14 @@ import { ApiError, apiFetch, type PageResponse } from '@cf/api-client';
 import {
   isPageDocumentHeroHeading,
   isPageDocumentSpacerSize,
+  isPageDocumentStoryBody,
   pageDocumentHeroTitleLimit,
+  pageDocumentStoryBodyLimit,
   readPageDocumentHeroTitle,
+  readPageDocumentStoryBody,
 } from '@cf/ui';
 import {
+  isLocalizedBlock,
   MAX_BLOCK_DEPTH,
   REFERENCE_NAMES,
   referenceIdOf,
@@ -13,6 +17,7 @@ import {
   type Block,
   type EditorBlock,
   type ImageAlt,
+  type LocalizedBlock,
   type ManagedImage,
   type PageDocument,
   type ReferenceType,
@@ -317,6 +322,16 @@ export function heroTitleProblem(text: string, required: boolean): string | null
   return textProblem(text, pageDocumentHeroTitleLimit) ?? '보이는 글자를 하나 이상 입력해 주세요.';
 }
 
+export function storyBodyProblem(text: string, required: boolean): string | null {
+  if (!required && text === '') return null;
+  const textWithoutLineFeeds = text.replaceAll('\n', ' ');
+  if (isPageDocumentStoryBody(text)) return null;
+  return (
+    textProblem(textWithoutLineFeeds, pageDocumentStoryBodyLimit) ??
+    '보이는 글자를 하나 이상 입력해 주세요.'
+  );
+}
+
 export function referenceProblem(type: ReferenceType, referenceId: string): string | null {
   return isPositiveLong(referenceId)
     ? null
@@ -343,8 +358,16 @@ function contentProblem(block: Block): string | null {
     case 'spacer':
       return isPageDocumentSpacerSize(block.size) ? null : '올바른 여백 크기를 골라 주세요.';
     case 'hero':
+    case 'story':
       if (heroTitleProblem(block.title.ko, true) || heroTitleProblem(block.title.en ?? '', false)) {
-        return '히어로 제목 입력 오류를 수정한 뒤 초안을 저장해 주세요.';
+        const label = block.type === 'hero' ? '히어로' : '스토리';
+        return `${label} 제목 입력 오류를 수정한 뒤 초안을 저장해 주세요.`;
+      }
+      if (
+        block.type === 'story' &&
+        (storyBodyProblem(block.body.ko, true) || storyBodyProblem(block.body.en ?? '', false))
+      ) {
+        return '스토리 본문 입력 오류를 수정한 뒤 초안을 저장해 주세요.';
       }
       return block.image ? managedImageProblem(block.image) : null;
     case 'image':
@@ -465,7 +488,7 @@ function decodeImageAlt(value: unknown): ImageAlt | null {
 
 const BLOCK_LAYOUT = ['type', 'desktopSpan', 'mobileSpan'] as const;
 
-/** 이미지 블록과 히어로의 이미지 참조에 같은 자산·대체 텍스트 규칙을 적용한다 */
+/** 이미지 블록과 히어로·스토리의 이미지 참조에 같은 자산·대체 텍스트 규칙을 적용한다 */
 function decodeManagedImage(value: unknown, base: readonly string[] = []): ManagedImage | null {
   if (!isRecord(value) || !isAssetId(value.assetId)) return null;
   const { assetId, decorative } = value;
@@ -479,7 +502,7 @@ function decodeManagedImage(value: unknown, base: readonly string[] = []): Manag
   return null;
 }
 
-export function heroImageOptions(items: readonly EditorBlock[]): ManagedImage[] {
+export function draftImageOptions(items: readonly EditorBlock[]): ManagedImage[] {
   const images = new Map<string, ManagedImage>();
 
   function collect(block: Block) {
@@ -487,7 +510,7 @@ export function heroImageOptions(items: readonly EditorBlock[]): ManagedImage[] 
     const image =
       block.type === 'image'
         ? decodeManagedImage(block, BLOCK_LAYOUT)
-        : block.type === 'hero'
+        : isLocalizedBlock(block)
           ? decodeManagedImage(block.image)
           : null;
     if (image && !images.has(image.assetId)) images.set(image.assetId, image);
@@ -573,19 +596,25 @@ export function decodeDocument(text: string): PageDocument | null {
           blocks.push({ type, ...layout, ...image });
           break;
         }
-        case 'hero': {
-          const { title: rawTitle, image: rawImage } = block;
+        case 'hero':
+        case 'story': {
+          const { title: rawTitle, body: rawBody, image: rawImage } = block;
           const title = readPageDocumentHeroTitle(rawTitle);
           if (!title) return null;
-          if (hasFields(block, ...BLOCK_LAYOUT, 'title')) {
-            blocks.push({ type, ...layout, title });
+          const body = type === 'story' ? readPageDocumentStoryBody(rawBody) : null;
+          const content: LocalizedBlock | null =
+            type === 'hero' ? { type, ...layout, title } : body && { type, ...layout, title, body };
+          if (!content) return null;
+          const fields =
+            type === 'story' ? [...BLOCK_LAYOUT, 'title', 'body'] : [...BLOCK_LAYOUT, 'title'];
+          if (hasFields(block, ...fields)) {
+            blocks.push(content);
             break;
           }
-          if (schemaVersion !== 2 || !hasFields(block, ...BLOCK_LAYOUT, 'title', 'image'))
-            return null;
+          if (schemaVersion !== 2 || !hasFields(block, ...fields, 'image')) return null;
           const image = decodeManagedImage(rawImage);
           if (!image) return null;
-          blocks.push({ type, ...layout, title, image });
+          blocks.push({ ...content, image });
           break;
         }
         default:

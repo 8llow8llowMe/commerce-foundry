@@ -139,4 +139,40 @@ describe('PageDocumentImage', () => {
       `English photograph${en.pageDocument.imageUnavailable}`,
     );
   });
+
+  it('스토리 사진의 응답이 실패해도 제목과 본문이 남는다', () => {
+    const documentJson = JSON.stringify({
+      schemaVersion: 2,
+      blocks: [
+        {
+          type: 'story',
+          desktopSpan: 12,
+          mobileSpan: 12,
+          title: { ko: '국문 이야기', en: 'English story' },
+          body: { ko: '첫 문단.\n\n둘째 문단.' },
+          image: {
+            assetId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+            decorative: false,
+            alt: { ko: '국문 사진', en: 'English photograph' },
+          },
+        },
+      ],
+    });
+    act(() =>
+      root.render(
+        <LocaleProvider locale="en" prefix="/en" dict={en}>
+          <PageDocumentGrid documentJson={documentJson} slug="sample-page" locale="en" />
+        </LocaleProvider>,
+      ),
+    );
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(SRC);
+    fail();
+
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('h2')?.textContent).toBe('English story');
+    expect(container.querySelector('p[lang="ko"]')?.textContent).toBe('첫 문단.\n\n둘째 문단.');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      `English photograph${en.pageDocument.imageUnavailable}`,
+    );
+  });
 });
