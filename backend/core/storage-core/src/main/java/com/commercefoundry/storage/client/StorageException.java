@@ -41,7 +41,8 @@ public class StorageException extends RuntimeException {
 
     /** 실패한 동작 — 메시지 · 로그에서 어느 호출인지 가린다. */
     public enum Operation {
-        PRESIGN_PUT, PRESIGN_GET, HEAD, READ_RANGE, COPY, DELETE, PUT, PUBLIC_URL
+        PRESIGN_PUT, PRESIGN_GET, HEAD, READ_RANGE, COPY, DELETE, PUT, PUBLIC_URL,
+        MULTIPART_CREATE, MULTIPART_FIND, MULTIPART_PRESIGN, MULTIPART_LIST_PARTS, MULTIPART_COMPLETE, MULTIPART_ABORT
     }
 
     private final Reason reason;

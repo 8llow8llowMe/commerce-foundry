@@ -28,4 +28,12 @@ public final class ObjectStorageClients {
         }
         return properties.enabled() ? S3CompatibleObjectStorageClient.create(properties) : new DisabledObjectStorageClient(properties.publicBaseUrl());
     }
+
+    /** 내부 제어 요청과 브라우저 part 서명을 독립적인 endpoint에서 수행한다. */
+    public static MultipartObjectStorageClient createMultipart(StorageProperties internal, StorageProperties browser) {
+        if (!internal.enabled() || !browser.enabled() || !internal.violations().isEmpty() || !browser.violations().isEmpty()) {
+            throw new IllegalArgumentException("Multipart 저장소의 endpoint, 버킷, 자격 증명, 타임아웃을 확인하세요.");
+        }
+        return new S3MultipartObjectStorageClient(internal, browser);
+    }
 }

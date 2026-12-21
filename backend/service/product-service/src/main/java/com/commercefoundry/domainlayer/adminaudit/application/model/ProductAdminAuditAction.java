@@ -66,6 +66,11 @@ public enum ProductAdminAuditAction {
     MEDIA_VIDEO_UPLOAD_ISSUE,
     /** 전시 영상 업로드 확정 (#796). 대상 {@code media-upload:<UUID>} — 키 형식이 틀린 실패는 {@code -} */
     MEDIA_VIDEO_UPLOAD_CONFIRM,
+    /** 대용량 업로드 세션과 조각 작업. 대상 multipart-upload:<UUID> */
+    MULTIPART_UPLOAD_CREATE,
+    MULTIPART_UPLOAD_PART_ISSUE,
+    MULTIPART_UPLOAD_COMPLETE,
+    MULTIPART_UPLOAD_CANCEL,
 
     /** 메인 전시 섹션 생성 (#163 PR-C). 대상 {@code display-section:<id>} — 만들지 못했으면 {@code -} */
     DISPLAY_SECTION_CREATE,

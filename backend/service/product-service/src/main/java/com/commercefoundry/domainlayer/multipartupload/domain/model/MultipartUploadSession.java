@@ -1,0 +1,169 @@
+package com.commercefoundry.domainlayer.multipartupload.domain.model;
+
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CANCELED;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CANCELING;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.COMPLETING;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CREATING;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.EXPIRED;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADED;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADING;
+
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.UUID;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+
+@Getter
+@AllArgsConstructor
+public class MultipartUploadSession {
+
+    private final UUID id;
+    private final long ownerId;
+    private final UUID idempotencyKey;
+    private final String contentType;
+    private final long contentLength;
+    private final long partSize;
+    private final Instant expiresAt;
+    private MultipartUploadStatus status;
+    private String uploadId;
+    private String pinnedParts;
+    private UUID leaseToken;
+    private Instant leaseUntil;
+    private MultipartUploadStatus cleanupTarget;
+    private boolean completionAttempted;
+
+    public static MultipartUploadSession create(long ownerId, UUID idempotencyKey, String contentType, long contentLength,
+                                                long partSize, Instant expiresAt) {
+        return new MultipartUploadSession(UUID.randomUUID(), ownerId, idempotencyKey, contentType, contentLength, partSize, expiresAt,
+            CREATING, null, "", null, null, null, false);
+    }
+
+    public String objectKey() {
+        return "quarantine/" + id;
+    }
+
+    public int partCount() {
+        return Math.toIntExact((contentLength - 1) / partSize + 1);
+    }
+
+    public long partLength(int partNumber) {
+        return partNumber == partCount() ? contentLength - partSize * (partNumber - 1) : partSize;
+    }
+
+    public boolean leaseActive(Instant now) {
+        return leaseUntil != null && leaseUntil.isAfter(now);
+    }
+
+    public boolean expired(Instant now) {
+        return !expiresAt.isAfter(now);
+    }
+
+    public boolean ownsLease(UUID token, Instant now) {
+        return token.equals(leaseToken) && leaseActive(now);
+    }
+
+    public void claimCreate(UUID token, Instant until) {
+        requireStatus(CREATING);
+        lease(token, until);
+    }
+
+    public void created(String createdUploadId) {
+        requireStatus(CREATING);
+        uploadId = createdUploadId;
+        status = UPLOADING;
+        releaseLease();
+    }
+
+    public void claimCompletion(UUID token, Instant until) {
+        if (status != UPLOADING && status != COMPLETING) {
+            throw new IllegalStateException("업로드를 완료할 수 없는 상태입니다.");
+        }
+        status = COMPLETING;
+        lease(token, until);
+    }
+
+    public void renewLease(UUID token, Instant until) {
+        if (!token.equals(leaseToken)) {
+            throw new IllegalStateException("다른 작업의 lease는 갱신할 수 없습니다.");
+        }
+        leaseUntil = until;
+    }
+
+    public void recordCompletionAttempt() {
+        requireStatus(COMPLETING);
+        completionAttempted = true;
+    }
+
+    public void rejectedParts() {
+        requireStatus(COMPLETING);
+        if (!completionAttempted) {
+            status = UPLOADING;
+        }
+        releaseLease();
+    }
+
+    public void claimCleanup(boolean expired, UUID token, Instant until) {
+        if (!MultipartUploadStatus.OPEN.contains(status)) {
+            throw new IllegalStateException("업로드를 정리할 수 없는 상태입니다.");
+        }
+        if (status != CANCELING) {
+            cleanupTarget = expired ? EXPIRED : CANCELED;
+            status = CANCELING;
+        }
+        lease(token, until);
+    }
+
+    public void uploaded() {
+        if (!completionAttempted || (status != COMPLETING && status != CANCELING)) {
+            throw new IllegalStateException("조립을 확인할 수 없는 상태입니다.");
+        }
+        status = UPLOADED;
+        uploadId = null;
+        releaseLease();
+    }
+
+    public void cleaned() {
+        requireStatus(CANCELING);
+        status = cleanupTarget;
+        uploadId = null;
+        releaseLease();
+    }
+
+    public PinnedPart pinnedPart(int number) {
+        String[] slots = pinnedParts.split(",", -1);
+        if (number > slots.length || slots[number - 1].isEmpty()) {
+            return new PinnedPart(null, 0);
+        }
+        String[] part = slots[number - 1].split("\\.");
+        return new PinnedPart(part[0], Integer.parseInt(part[1]));
+    }
+
+    public void pinChecksum(int number, String sha256) {
+        requireStatus(UPLOADING);
+        PinnedPart existing = pinnedPart(number);
+        String[] parts = Arrays.copyOf(pinnedParts.split(",", -1), partCount());
+        Arrays.setAll(parts, index -> parts[index] == null ? "" : parts[index]);
+        parts[number - 1] = sha256 + "." + (existing.issueCount() + 1);
+        pinnedParts = String.join(",", parts);
+    }
+
+    private void lease(UUID token, Instant until) {
+        leaseToken = token;
+        leaseUntil = until;
+    }
+
+    private void releaseLease() {
+        leaseToken = null;
+        leaseUntil = null;
+    }
+
+    private void requireStatus(MultipartUploadStatus expected) {
+        if (status != expected) {
+            throw new IllegalStateException("업로드의 상태 전이가 허용되지 않습니다.");
+        }
+    }
+
+    public record PinnedPart(String checksum, int issueCount) {
+    }
+}

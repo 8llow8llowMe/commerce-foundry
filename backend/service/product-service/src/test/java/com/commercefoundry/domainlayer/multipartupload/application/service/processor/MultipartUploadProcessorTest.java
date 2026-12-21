@@ -1,0 +1,275 @@
+package com.commercefoundry.domainlayer.multipartupload.application.service.processor;
+
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.CHECKSUM_CHANGED;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.DISABLED;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.IDEMPOTENCY;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.NOT_FOUND;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.PARTS_MISMATCH;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.PART_ISSUE_LIMIT;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.PROCESSING;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.QUOTA;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.SIZE;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.STATE;
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.STORAGE;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.EXPIRED;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADED;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADING;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.commercefoundry.domainlayer.multipartupload.adapter.out.persistence.entity.MultipartUploadSessionEntity;
+import com.commercefoundry.domainlayer.multipartupload.application.command.MultipartUploadPartCommand;
+import com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode;
+import com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadException;
+import com.commercefoundry.domainlayer.multipartupload.application.model.MultipartUploadInfo;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadSessionPort;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort.Head;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort.Part;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort.Ticket;
+import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadSession;
+import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus;
+import com.commercefoundry.global.properties.MultipartUploadProperties;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+
+class MultipartUploadProcessorTest {
+    private static final long MIB = 1024 * 1024;
+    private static final long PART_SIZE = 32 * MIB;
+    private static final String CHECKSUM = Base64.getEncoder().encodeToString(new byte[32]);
+    private static final String OTHER_CHECKSUM = Base64.getEncoder().encodeToString(new byte[] {
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    });
+
+    private final Clock clock = mock(Clock.class);
+    private final MultipartUploadStoragePort storage = mock(MultipartUploadStoragePort.class);
+    private final MemorySessions sessions = new MemorySessions();
+    private Instant now = Instant.parse("2026-01-01T12:00:00Z");
+    private MultipartUploadProcessor processor;
+
+    @BeforeEach
+    void setUp() {
+        when(clock.instant()).thenAnswer(invocation -> now);
+        when(storage.findUploads(anyString())).thenReturn(List.of());
+        when(storage.create(anyString(), anyString())).thenReturn("upload-id");
+        when(storage.presignPart(anyString(), anyString(), anyInt(), anyLong(), anyString(), any()))
+            .thenAnswer(invocation -> new Ticket("https://upload.example/part?signature", "PUT",
+                Map.of("x-amz-checksum-sha256", invocation.getArgument(4)), now.plus(invocation.getArgument(5, Duration.class))));
+        processor = configuredProcessor(true, true, 3, 20 * 1024 * MIB);
+    }
+
+    @Test
+    void typeSpecificLimitsAndOwnerIdempotency() {
+        UUID key = UUID.randomUUID();
+        var image = processor.create(1, key.toString(), "image/jpeg", 800 * MIB);
+        assertThat(image.created()).isTrue();
+        assertThat(image.info().partCount()).isEqualTo(25);
+        assertThat(processor.create(1, key.toString(), "image/jpeg", 800 * MIB)).satisfies(replay -> {
+            assertThat(replay.created()).isFalse();
+            assertThat(replay.info()).isEqualTo(image.info());
+        });
+        expect(IDEMPOTENCY, () -> processor.create(1, key.toString(), "image/png", 800 * MIB));
+        expect(NOT_FOUND, () -> processor.get(2, image.info().sessionId()));
+        expect(SIZE, () -> create(1, "image/webp", 800 * MIB + 1));
+        expect(SIZE, () -> create(1, "video/mp4", 1024 * MIB + 1));
+        assertThat(create(1, "video/mp4", 1024 * MIB).partCount()).isEqualTo(32);
+        verify(storage, times(2)).create(anyString(), anyString());
+    }
+
+    @Test
+    void missingCreateResponseRecoversExactUploadWithoutCreatingAgain() {
+        String key = UUID.randomUUID().toString();
+        when(storage.create(anyString(), anyString())).thenThrow(new MultipartUploadException(STORAGE));
+        expect(STORAGE, () -> processor.create(1, key, "image/png", 12));
+        expect(PROCESSING, () -> processor.create(1, key, "image/png", 12));
+
+        now = now.plusSeconds(91);
+        String expectedObjectKey = sessions.values.values().iterator().next().objectKey();
+        when(storage.findUploads(expectedObjectKey)).thenReturn(List.of("recovered-id"));
+        assertThat(processor.create(1, key, "image/png", 12).info().status()).isEqualTo(UPLOADING);
+        assertThat(sessions.values.values().iterator().next().getUploadId()).isEqualTo("recovered-id");
+        verify(storage, times(1)).create(anyString(), anyString());
+    }
+
+    @Test
+    void partLengthDigestAndRefreshRemainBoundToReservedSession() {
+        var session = create(1, "video/mp4", PART_SIZE + 2);
+        now = session.expiresAt().minusSeconds(40);
+        var ticket = processor.issuePart(1, session.sessionId(), 2, CHECKSUM);
+        assertThat(ticket.contentLength()).isEqualTo(2);
+        assertThat(ticket.expiresAt()).isBefore(session.expiresAt());
+        assertThat(ticket.headers()).containsEntry("x-amz-checksum-sha256", CHECKSUM);
+        expect(CHECKSUM_CHANGED, () -> processor.issuePart(1, session.sessionId(), 2, OTHER_CHECKSUM));
+        processor.issuePart(1, session.sessionId(), 2, CHECKSUM);
+        expect(PART_ISSUE_LIMIT, () -> processor.issuePart(1, session.sessionId(), 2, CHECKSUM));
+        verify(storage, times(2)).presignPart(anyString(), eq("upload-id"), eq(2), eq(2L), eq(CHECKSUM), any());
+    }
+
+    @Test
+    void completionUsesStoredPartFieldsAndKeepsCompletedBytesReserved() {
+        processor = configuredProcessor(true, true, 3, 3 * 1024 * MIB);
+        var session = create(1, "video/mp4", PART_SIZE + 50);
+        UUID id = session.sessionId();
+        processor.issuePart(1, id, 1, CHECKSUM);
+        processor.issuePart(1, id, 2, OTHER_CHECKSUM);
+        var key = sessions.values.get(id).objectKey();
+        var requested = List.of(new MultipartUploadPartCommand(2, "second"), new MultipartUploadPartCommand(1, "\"first\""));
+        var stored = List.of(new Part(1, PART_SIZE, "first", CHECKSUM), new Part(2, 50, "second", OTHER_CHECKSUM));
+
+        when(storage.listParts(key, "upload-id")).thenReturn(List.of(stored.getFirst(), new Part(2, 50, "second", CHECKSUM)));
+        expect(PARTS_MISMATCH, () -> processor.complete(1, id, requested));
+        verify(storage, never()).complete(anyString(), anyString(), any());
+        assertThat(processor.get(1, id).status()).isEqualTo(UPLOADING);
+
+        when(storage.listParts(key, "upload-id")).thenReturn(stored);
+        when(storage.head(key)).thenReturn(Optional.of(new Head(PART_SIZE + 50, "video/mp4")));
+        assertThat(processor.complete(1, id, requested).status()).isEqualTo(UPLOADED);
+        assertThat(processor.complete(1, id, requested).status()).isEqualTo(UPLOADED);
+        expect(STATE, () -> processor.cancel(1, id));
+        verify(storage, times(1)).complete(key, "upload-id", stored);
+        assertThat(sessions.environmentReservedBytes()).isEqualTo(PART_SIZE + 50);
+    }
+
+    @Test
+    void expiredCompletionRecoversObjectFromHeadBeforeConsideringAbort() {
+        var session = create(1, "image/png", 20);
+        UUID id = session.sessionId();
+        processor.issuePart(1, id, 1, CHECKSUM);
+        var key = sessions.values.get(id).objectKey();
+        var stored = List.of(new Part(1, 20, "first", CHECKSUM));
+        when(storage.listParts(key, "upload-id")).thenReturn(stored);
+        when(storage.head(key)).thenReturn(Optional.empty());
+        expect(STORAGE, () -> processor.complete(1, id, List.of(new MultipartUploadPartCommand(1, "first"))));
+
+        now = session.expiresAt().plusSeconds(1);
+        when(storage.head(key)).thenReturn(Optional.of(new Head(20, "image/png")));
+        processor.cleanupExpired();
+        assertThat(processor.get(1, id).status()).isEqualTo(UPLOADED);
+        assertThat(sessions.environmentReservedBytes()).isEqualTo(20);
+        verify(storage, never()).abort(anyString(), anyString());
+    }
+
+    @Test
+    void issuingOffAllowsCleanupAndQuotaReleaseOnlyAfterStorageIsClear() {
+        var session = create(1, "image/png", 50);
+        UUID id = session.sessionId();
+        var key = sessions.values.get(id).objectKey();
+        processor = configuredProcessor(true, false, 3, 20 * 1024 * MIB);
+        expect(DISABLED, () -> create(1, "image/png", 50));
+        expect(DISABLED, () -> processor.issuePart(1, id, 1, CHECKSUM));
+
+        now = session.expiresAt().plusSeconds(1);
+        when(storage.findUploads(key)).thenReturn(List.of("upload-id"), List.of("upload-id"), List.of("upload-id"), List.of());
+        processor.cleanupExpired();
+        assertThat(sessions.environmentReservedBytes()).isEqualTo(50);
+        now = now.plusSeconds(91);
+        processor.cleanupExpired();
+        assertThat(processor.get(1, id).status()).isEqualTo(EXPIRED);
+        assertThat(sessions.environmentReservedBytes()).isZero();
+        verify(storage, times(2)).abort(key, "upload-id");
+    }
+
+    @Test
+    void quotaRejectsAdditionalOwnersBeforeStorageCreationWhenEnvironmentLimitIsReserved() {
+        processor = configuredProcessor(true, true, 3, 3 * 1024 * MIB);
+        create(1, "video/mp4", 1024 * MIB);
+        create(2, "video/mp4", 1024 * MIB);
+        create(3, "video/mp4", 1024 * MIB);
+        expect(QUOTA, () -> create(4, "image/jpeg", 1));
+        verify(storage, times(3)).create(anyString(), anyString());
+    }
+
+    private MultipartUploadProcessor configuredProcessor(boolean enabled, boolean issueEnabled, int ownerSessions, long environmentMax) {
+        var properties = new MultipartUploadProperties(enabled, issueEnabled, null, null, null, null, null, null,
+            800 * MIB, 1024 * MIB, PART_SIZE, Duration.ofMinutes(10), Duration.ofHours(24), ownerSessions, 3 * 1024 * MIB, environmentMax, 2);
+        return new MultipartUploadProcessor(new MultipartUploadSessionProcessor(sessions, properties, clock), storage, properties, clock);
+    }
+
+    private MultipartUploadInfo create(long owner, String type, long bytes) {
+        return processor.create(owner, UUID.randomUUID().toString(), type, bytes).info();
+    }
+
+    private static void expect(MultipartUploadErrorCode code, Executable action) {
+        assertThatThrownBy(action::execute).isInstanceOfSatisfying(MultipartUploadException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(code));
+    }
+
+    private static final class MemorySessions implements MultipartUploadSessionPort {
+        private final Map<UUID, MultipartUploadSession> values = new HashMap<>();
+
+        @Override
+        public boolean lockQuota() {
+            return true;
+        }
+
+        @Override
+        public long environmentReservedBytes() {
+            return values.values().stream().filter(session -> !MultipartUploadStatus.RELEASED.contains(session.getStatus()))
+                .mapToLong(MultipartUploadSession::getContentLength).sum();
+        }
+
+        @Override
+        public long ownerReservedBytes(long ownerId) {
+            return values.values().stream().filter(session -> session.getOwnerId() == ownerId
+                && !MultipartUploadStatus.RELEASED.contains(session.getStatus())).mapToLong(MultipartUploadSession::getContentLength).sum();
+        }
+
+        @Override
+        public long ownerActiveSessions(long ownerId) {
+            return values.values().stream().filter(session -> session.getOwnerId() == ownerId
+                && MultipartUploadStatus.OPEN.contains(session.getStatus())).count();
+        }
+
+        @Override
+        public Optional<MultipartUploadSession> find(UUID id, long ownerId) {
+            return lock(id).filter(session -> session.getOwnerId() == ownerId);
+        }
+
+        @Override
+        public Optional<MultipartUploadSession> lockByIdempotency(long ownerId, UUID key) {
+            return values.values().stream().filter(session -> session.getOwnerId() == ownerId && session.getIdempotencyKey().equals(key))
+                .map(MemorySessions::copy).findFirst();
+        }
+
+        @Override
+        public Optional<MultipartUploadSession> lock(UUID id) {
+            return Optional.ofNullable(values.get(id)).map(MemorySessions::copy);
+        }
+
+        @Override
+        public void save(MultipartUploadSession session) {
+            values.put(session.getId(), copy(session));
+        }
+
+        @Override
+        public List<UUID> cleanupCandidates(Instant now, int limit) {
+            return values.values().stream().filter(session -> MultipartUploadStatus.OPEN.contains(session.getStatus())
+                && (session.expired(now) || session.getStatus() == MultipartUploadStatus.CANCELING) && !session.leaseActive(now))
+                .map(MultipartUploadSession::getId).limit(limit).toList();
+        }
+
+        private static MultipartUploadSession copy(MultipartUploadSession session) {
+            return new MultipartUploadSessionEntity(session).toDomain();
+        }
+    }
+}

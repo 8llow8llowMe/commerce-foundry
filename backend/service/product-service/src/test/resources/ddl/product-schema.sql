@@ -258,6 +258,76 @@
     comment on column product.look_item.product_id is
         '상품 아이디 (FK: product.id)';
 
+    create table product.multipart_upload_quota (
+        id integer not null,
+        primary key (id),
+        constraint ck_multipart_upload_quota_id check (id = 1)
+    );
+
+    comment on column product.multipart_upload_quota.id is
+        '격리 버킷 quota 예약을 직렬화하는 DB별 단일 행';
+
+    create table product.multipart_upload_session (
+        id uuid not null,
+        cleanup_target varchar(16) check ((cleanup_target in ('CREATING','UPLOADING','COMPLETING','CANCELING','UPLOADED','CANCELED','EXPIRED'))),
+        completion_attempted boolean not null,
+        content_length bigint not null,
+        content_type varchar(32) not null,
+        expires_at timestamp(6) with time zone not null,
+        idempotency_key uuid not null,
+        lease_token uuid,
+        lease_until timestamp(6) with time zone,
+        owner_id bigint not null,
+        part_size bigint not null,
+        pinned_parts varchar(6144) not null,
+        status varchar(16) not null check ((status in ('CREATING','UPLOADING','COMPLETING','CANCELING','UPLOADED','CANCELED','EXPIRED'))),
+        upload_id varchar(1024),
+        primary key (id),
+        constraint uk_multipart_upload_session_owner_id_idempotency_key unique (owner_id, idempotency_key)
+    );
+
+    comment on column product.multipart_upload_session.id is
+        '업로드 세션 ID';
+
+    comment on column product.multipart_upload_session.cleanup_target is
+        '정리 성공 시 전이할 상태';
+
+    comment on column product.multipart_upload_session.completion_attempted is
+        '저장소 조립 호출이 시작됐는지 여부';
+
+    comment on column product.multipart_upload_session.content_length is
+        '파일 예약 크기(바이트)';
+
+    comment on column product.multipart_upload_session.content_type is
+        '세션 생성 시 선언한 MIME';
+
+    comment on column product.multipart_upload_session.expires_at is
+        '세션 만료 시각';
+
+    comment on column product.multipart_upload_session.idempotency_key is
+        '소유자별 세션 생성 멱등 키';
+
+    comment on column product.multipart_upload_session.lease_token is
+        '원격 작업 lease 토큰';
+
+    comment on column product.multipart_upload_session.lease_until is
+        '원격 작업 lease 만료 시각';
+
+    comment on column product.multipart_upload_session.owner_id is
+        '업로드 소유자 회원 ID (외부 FK: auth-service member.id)';
+
+    comment on column product.multipart_upload_session.part_size is
+        '마지막 조각을 제외한 업로드 조각 크기(바이트)';
+
+    comment on column product.multipart_upload_session.pinned_parts is
+        '조각별 고정 SHA-256 체크섬과 주소 발급 횟수';
+
+    comment on column product.multipart_upload_session.status is
+        '업로드 상태';
+
+    comment on column product.multipart_upload_session.upload_id is
+        '격리 저장소 multipart 업로드 ID';
+
     create table product.outbox (
         id bigint not null,
         created_at timestamp(6) with time zone not null,
@@ -2021,6 +2091,9 @@
 
     create index idx_look_item_product_id_look_id
        on product.look_item (product_id, look_id);
+
+    create index idx_multipart_upload_session_status_expires_at
+       on product.multipart_upload_session (status, expires_at);
 
     create index idx_outbox_published_at_available_at
        on product.outbox (published_at, available_at);
