@@ -44,9 +44,11 @@ def state_path() -> Path:
 
 
 class Team:
-    def __init__(self, path: Path, *, readonly=False):
-        if readonly:
-            self.db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15, isolation_level=None)
+    def __init__(self, path: Path, *, readonly=False, existing=False):
+        if readonly or existing:
+            mode = "ro" if readonly else "rw"
+            self.db = sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}",
+                                      uri=True, timeout=15, isolation_level=None)
             self.db.row_factory = sqlite3.Row
             return
         path.parent.mkdir(parents=True, exist_ok=True)
