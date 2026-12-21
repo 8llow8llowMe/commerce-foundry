@@ -10,6 +10,7 @@ import com.commercefoundry.domainlayer.payment.domain.model.PaymentGateway;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentStatus;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownCandidates.Candidate;
+import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownCandidates.Cursor;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentUnknownReason;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import jakarta.persistence.EntityManager;
@@ -17,6 +18,7 @@ import jakarta.persistence.EntityManagerFactory;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.LongStream;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.Test;
@@ -41,7 +43,7 @@ abstract class PaymentUnknownCandidateQueryContract {
         unknown(10, FROM.minusSeconds(1), PaymentUnknownReason.TIMEOUT);
         unknown(11, CUTOFF, PaymentUnknownReason.TIMEOUT);
         flushAndClear();
-        assertThat(adapter.findUnknownCandidates(FROM, CUTOFF, 10)).isEmpty();
+        assertThat(adapter.findUnknownCandidates(FROM, CUTOFF, 10, null)).isEmpty();
     }
 
     @Test
@@ -71,7 +73,7 @@ abstract class PaymentUnknownCandidateQueryContract {
         flushAndClear();
 
         var statistics = statistics();
-        var candidates = adapter.findUnknownCandidates(FROM, CUTOFF, 50);
+        var candidates = adapter.findUnknownCandidates(FROM, CUTOFF, 50, null);
 
         assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
         assertThat(candidates).containsExactlyElementsOf(expected);
@@ -84,32 +86,57 @@ abstract class PaymentUnknownCandidateQueryContract {
         unknown(2, MIDDLE.plusSeconds(1), PaymentUnknownReason.MANUAL_REVIEW);
         flushAndClear();
 
-        assertThat(adapter.findUnknownCandidates(FROM, CUTOFF, 2)).extracting(Candidate::paymentId).containsExactly(1L, 2L);
+        assertThat(adapter.findUnknownCandidates(FROM, CUTOFF, 2, null)).extracting(Candidate::paymentId).containsExactly(1L, 2L);
 
         var processor = new PaymentUnknownCandidateProcessor(adapter);
         var statistics = statistics();
-        var truncated = processor.findUnknownCandidates(FROM, CUTOFF, 2);
+        var truncated = processor.findUnknownCandidates(FROM, CUTOFF, 2, null);
         assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
         assertThat(truncated.truncated()).isTrue();
         assertThat(truncated.candidates()).extracting(Candidate::paymentId).containsExactly(1L, 2L);
 
-        var exact = processor.findUnknownCandidates(FROM, CUTOFF, 3);
+        var exact = processor.findUnknownCandidates(FROM, CUTOFF, 3, null);
         assertThat(exact.truncated()).isFalse();
         assertThat(exact.candidates()).extracting(Candidate::paymentId).containsExactly(1L, 2L, 3L);
     }
 
     @Test
     void aTieAtTheLimitBoundaryKeepsIdOrderAndTruncates() {
-        // 같은 시각 3건에 limit 2 — 시각이 같아도 아이디 오름차순으로 자르고 잘림을 알린다(소비자는 같은 시각부터 다시 읽어 아이디로 중복을 거른다).
+        // 같은 시각 3건에 limit 2 — 시각이 같아도 아이디 오름차순으로 자르고 잘림을 알린다.
         unknown(7, MIDDLE, PaymentUnknownReason.TIMEOUT);
         unknown(5, MIDDLE, PaymentUnknownReason.CONTRACT);
         unknown(6, MIDDLE, PaymentUnknownReason.MANUAL_REVIEW);
         flushAndClear();
 
-        var page = new PaymentUnknownCandidateProcessor(adapter).findUnknownCandidates(FROM, CUTOFF, 2);
+        var page = new PaymentUnknownCandidateProcessor(adapter).findUnknownCandidates(FROM, CUTOFF, 2, null);
 
         assertThat(page.truncated()).isTrue();
         assertThat(page.candidates()).extracting(Candidate::paymentId).containsExactly(5L, 6L);
+    }
+
+    @Test
+    void keysetContinuesAFullSameTimestampPageWhileTheLegacyRequestRepeatsIt() {
+        for (long paymentId = 152; paymentId >= 101; paymentId--) {
+            unknown(paymentId, MIDDLE, PaymentUnknownReason.TIMEOUT);
+        }
+        unknown(90, MIDDLE.plusNanos(1_000), PaymentUnknownReason.MANUAL_REVIEW);
+        unknown(91, CUTOFF, PaymentUnknownReason.TIMEOUT);
+        flushAndClear();
+        var processor = new PaymentUnknownCandidateProcessor(adapter);
+
+        var first = processor.findUnknownCandidates(FROM, CUTOFF, 50, null);
+        assertThat(first.truncated()).isTrue();
+        assertThat(first.candidates()).extracting(Candidate::paymentId)
+            .containsExactlyElementsOf(LongStream.rangeClosed(101, 150).boxed().toList());
+        assertThat(processor.findUnknownCandidates(MIDDLE, CUTOFF, 50, null)).isEqualTo(first);
+
+        var tail = first.candidates().getLast();
+        var statistics = statistics();
+        var next = processor.findUnknownCandidates(FROM, CUTOFF, 50, new Cursor(tail.approvalStartedAt(), tail.paymentId()));
+
+        assertThat(statistics.getPrepareStatementCount()).isEqualTo(1);
+        assertThat(next.truncated()).isFalse();
+        assertThat(next.candidates()).extracting(Candidate::paymentId).containsExactly(151L, 152L, 90L);
     }
 
     private void flushAndClear() {

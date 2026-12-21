@@ -71,20 +71,20 @@ class PaymentUnknownCandidateFacadeTest {
     @ParameterizedTest(name = "{0}")
     @MethodSource("invalidQueries")
     void rejectsInvalidRangeWithPaymentObservation101WithoutQuerying(String name, Instant from, Instant cutoff, int limit) {
-        Throwable result = catchThrowable(() -> facade.findUnknownCandidates(from, cutoff, limit));
+        Throwable result = catchThrowable(() -> facade.findUnknownCandidates(from, cutoff, limit, null, null, false));
         assertThat(result).isInstanceOf(PaymentObservationException.class).hasNoCause();
         assertThat(((PaymentObservationException) result).getErrorCode().getCode()).isEqualTo("PAYMENT_OBSERVATION_101");
-        verify(processor, never()).findUnknownCandidates(any(), any(), anyInt());
+        verify(processor, never()).findUnknownCandidates(any(), any(), anyInt(), any());
     }
 
     @Test
     void acceptsBoundariesAndPassesQueryUnchanged() {
         Instant now = NOW.truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         Instant from = now.minus(Duration.ofDays(366));
-        when(processor.findUnknownCandidates(from, now, 50)).thenReturn(new PaymentUnknownCandidates(List.of(), false));
-        assertThat(facade.findUnknownCandidates(from, now, 50)).isEqualTo(new PaymentUnknownCandidateResponse(List.of(), false));
-        when(processor.findUnknownCandidates(FROM, CUTOFF, 1)).thenReturn(new PaymentUnknownCandidates(List.of(), true));
-        assertThat(facade.findUnknownCandidates(FROM, CUTOFF, 1).truncated()).isTrue();
+        when(processor.findUnknownCandidates(from, now, 50, null)).thenReturn(new PaymentUnknownCandidates(List.of(), false));
+        assertThat(facade.findUnknownCandidates(from, now, 50, null, null, false)).isEqualTo(new PaymentUnknownCandidateResponse(List.of(), false));
+        when(processor.findUnknownCandidates(FROM, CUTOFF, 1, null)).thenReturn(new PaymentUnknownCandidates(List.of(), true));
+        assertThat(facade.findUnknownCandidates(FROM, CUTOFF, 1, null, null, false).truncated()).isTrue();
     }
 
     @Test
@@ -92,9 +92,9 @@ class PaymentUnknownCandidateFacadeTest {
         var candidates = List.of(
             new PaymentUnknownCandidates.Candidate(9_200_000_000_000_000_001L, FROM, PaymentUnknownReason.MANUAL_REVIEW),
             new PaymentUnknownCandidates.Candidate(42L, FROM.plusNanos(1_000), PaymentUnknownReason.TIMEOUT));
-        when(processor.findUnknownCandidates(FROM, CUTOFF, 2)).thenReturn(new PaymentUnknownCandidates(candidates, true));
+        when(processor.findUnknownCandidates(FROM, CUTOFF, 2, null)).thenReturn(new PaymentUnknownCandidates(candidates, true));
 
-        var response = facade.findUnknownCandidates(FROM, CUTOFF, 2);
+        var response = facade.findUnknownCandidates(FROM, CUTOFF, 2, null, null, false);
 
         assertThat(response.truncated()).isTrue();
         assertThat(response.candidates()).containsExactly(
@@ -105,9 +105,9 @@ class PaymentUnknownCandidateFacadeTest {
     @ParameterizedTest
     @EnumSource(PaymentUnknownReason.class)
     void everyPaymentReasonMapsToFixedCodeOfSameName(PaymentUnknownReason reason) {
-        when(processor.findUnknownCandidates(FROM, CUTOFF, 1))
+        when(processor.findUnknownCandidates(FROM, CUTOFF, 1, null))
             .thenReturn(new PaymentUnknownCandidates(List.of(new PaymentUnknownCandidates.Candidate(1L, FROM, reason)), false));
-        assertThat(facade.findUnknownCandidates(FROM, CUTOFF, 1).candidates().getFirst().unknownReason()).isEqualTo(reason.name());
+        assertThat(facade.findUnknownCandidates(FROM, CUTOFF, 1, null, null, false).candidates().getFirst().unknownReason()).isEqualTo(reason.name());
     }
 
     @Test
@@ -119,9 +119,9 @@ class PaymentUnknownCandidateFacadeTest {
     @ParameterizedTest
     @MethodSource("failures")
     void translatesQueryAndTransactionFailuresToFixed503WithoutCause(RuntimeException failure, CapturedOutput output) {
-        when(processor.findUnknownCandidates(FROM, CUTOFF, 10)).thenThrow(failure);
+        when(processor.findUnknownCandidates(FROM, CUTOFF, 10, null)).thenThrow(failure);
 
-        Throwable result = catchThrowable(() -> facade.findUnknownCandidates(FROM, CUTOFF, 10));
+        Throwable result = catchThrowable(() -> facade.findUnknownCandidates(FROM, CUTOFF, 10, null, null, false));
 
         assertThat(result).isInstanceOf(PaymentObservationException.class).hasNoCause();
         assertThat(result.getMessage()).doesNotContain("sentinel");

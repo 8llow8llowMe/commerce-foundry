@@ -5,5 +5,7 @@ import java.time.Instant;
 
 public interface PaymentUnknownCandidateInternalUseCase {
 
-    PaymentUnknownCandidateResponse findUnknownCandidates(Instant fromInclusive, Instant cutoffExclusive, int limit);
+    PaymentUnknownCandidateResponse findUnknownCandidates(
+        Instant fromInclusive, Instant cutoffExclusive, int limit, Instant afterApprovalStartedAt, Long afterPaymentId, boolean emptyCursorParameter
+    );
 }

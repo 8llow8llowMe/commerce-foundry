@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service.processor;
 
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.PaymentUnknownSourcePort;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Cursor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
 import java.time.Clock;
 import java.time.Duration;
@@ -31,7 +32,7 @@ public class PaymentUnknownSourceProcessor {
      * @throws com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException 원천 실패 · 계약 위반
      */
     @Transactional(propagation = Propagation.NEVER)
-    public PaymentUnknownCandidatePage readCandidates(Instant fromInclusive, Instant cutoffExclusive, int limit) {
+    public PaymentUnknownCandidatePage readCandidates(Instant fromInclusive, Instant cutoffExclusive, int limit, Cursor after) {
         if (!validInstant(fromInclusive) || !validInstant(cutoffExclusive) || !fromInclusive.isBefore(cutoffExclusive)
             || Duration.between(fromInclusive, cutoffExclusive).compareTo(MAX_WINDOW) > 0) {
             throw new IllegalArgumentException("승인 요청 시작 시각 범위는 1970년 이후의 마이크로초 정밀도로 최대 366일까지 지정해야 합니다.");
@@ -42,7 +43,10 @@ public class PaymentUnknownSourceProcessor {
         if (cutoffExclusive.isAfter(clock.instant())) {
             throw new IllegalArgumentException("승인 요청 시작 시각의 상한은 현재 시각을 넘을 수 없습니다.");
         }
-        return source.readCandidates(fromInclusive, cutoffExclusive, limit);
+        if (after != null && !after.isInWindow(fromInclusive, cutoffExclusive)) {
+            throw new IllegalArgumentException("결제 후보 커서는 조회 범위 안이어야 합니다.");
+        }
+        return source.readCandidates(fromInclusive, cutoffExclusive, limit, after);
     }
 
     private static boolean validInstant(Instant value) {

@@ -1,29 +1,36 @@
 package com.commercefoundry.domainlayer.operationsassistant.domain.model;
 
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Cursor;
 import java.time.Instant;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 
 /**
  * payment 원천 {@code unknown-candidates} 한 쪽 (#224 P3-1 PR-C).
  *
- * <p>원천은 승인 요청 시작 시각 · 결제 아이디 오름차순이고 커서가 없다. 다음 쪽은 {@link #lastApprovalStartedAt} 부터 다시 읽는다 —
- * 같은 시각의 결제가 다시 올 수 있으므로 부른 쪽(순회)이 결제 아이디로 중복을 거른다.
- *
  * @param candidates 원천 순서 그대로의 후보
- * @param lastApprovalStartedAt 이 쪽 원시 응답의 마지막 승인 요청 시작 시각(다음 쪽 시작). 빈 쪽이면 null
  * @param truncated 반환 상한을 넘는 후보가 더 있는지
  */
-public record PaymentUnknownCandidatePage(List<PaymentUnknownCandidate> candidates, Instant lastApprovalStartedAt, boolean truncated) {
+public record PaymentUnknownCandidatePage(List<PaymentUnknownCandidate> candidates, boolean truncated) {
 
     public PaymentUnknownCandidatePage {
-        candidates = List.copyOf(Objects.requireNonNull(candidates, "candidates"));
-        var expected = candidates.isEmpty() ? null : candidates.getLast().approvalStartedAt();
-        if (!Objects.equals(expected, lastApprovalStartedAt)) {
-            throw new IllegalArgumentException("lastApprovalStartedAt");
+        candidates = List.copyOf(candidates);
+    }
+
+    /** 고정 창 · 쪽 크기 · 커서 뒤 엄격한 순서와 한 쪽 안의 결제 아이디 유일성을 확인한다. */
+    public void validate(Instant fromInclusive, Instant cutoffExclusive, int limit, Cursor after) {
+        if (limit < 1 || candidates.size() > limit || truncated && candidates.size() != limit) {
+            throw new IllegalArgumentException("결제 후보의 쪽 크기가 올바르지 않습니다.");
         }
-        if (truncated && candidates.isEmpty()) {
-            throw new IllegalArgumentException("truncated");
+        var seen = new HashSet<Long>();
+        var previous = after;
+        for (var candidate : candidates) {
+            var cursor = candidate.cursor();
+            if (!cursor.isInWindow(fromInclusive, cutoffExclusive) || previous != null && !cursor.isAfter(previous)
+                || !seen.add(candidate.paymentId())) {
+                throw new IllegalArgumentException("결제 후보가 조회 범위 또는 정렬 계약과 다릅니다.");
+            }
+            previous = cursor;
         }
     }
 }

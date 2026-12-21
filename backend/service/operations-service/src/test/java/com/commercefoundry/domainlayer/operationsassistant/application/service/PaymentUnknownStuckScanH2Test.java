@@ -28,6 +28,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Cursor;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.global.properties.AssistantFindingProperties.OverdueFulfillment;
 import com.commercefoundry.global.properties.AssistantFindingProperties.PaymentUnknownStuck;
@@ -175,28 +176,74 @@ class PaymentUnknownStuckScanH2Test {
     }
 
     @Test
-    void moreThanAPageAtOneInstantStopsTheWalkAndOnlyResolvesTheFullyReadRangeBeforeIt() {
+    void moreThanAPageAtOneInstantCompletesAndResolvesTheWholeWindow() {
         payments.put(PAYMENT, NOW.minus(Duration.ofHours(5)), TIMEOUT);
         payments.put(PAYMENT + 1, NOW.minus(Duration.ofHours(2)), MANUAL_REVIEW);
         paymentsOnly().scan();
         assertThat(findingStages()).hasSize(2);
 
         // 둘 다 목록에서 빠졌지만, 그 사이 3시간 전 한 시각에 쪽 크기(50)보다 많은 51건이 몰렸다.
-        payments.remove(PAYMENT);
-        payments.remove(PAYMENT + 1);
+        payments.reset();
         var crowded = NOW.minus(Duration.ofHours(3));
         LongStream.rangeClosed(10, 60).forEach(offset -> payments.put(PAYMENT + offset, crowded, TIMEOUT));
         clock.now = NOW.plus(Duration.ofMinutes(10));
         paymentsOnly().scan();
 
-        // 한 시각 쪽 → 확인 조회 [t, t + 1µs) 도 잘림 → NO_PROGRESS. 그 시각보다 이른 구간만 해소를 판정한다.
-        assertThat(payments.requests).hasSize(3);
-        assertThat(scanRow().get("incomplete_reason")).isEqualTo("NO_PROGRESS");
+        assertThat(payments.requests).hasSize(2).allSatisfy(window ->
+            assertThat(window).containsExactly(clock.now.minus(Duration.ofMinutes(1)).minus(Duration.ofDays(90)), clock.now.minus(Duration.ofMinutes(1))));
+        assertThat(payments.cursors).containsExactly(null, new Cursor(crowded, PAYMENT + 59));
+        assertThat(scanRow().get("incomplete_reason")).isNull();
         var stages = findingStages();
-        assertThat(stages.get(PAYMENT)).as("몰린 시각보다 이른 구간 — 끝까지 읽었으니 해소").isEqualTo("1:WARNING:RESOLVED");
-        assertThat(stages.get(PAYMENT + 1)).as("몰린 시각 뒤 — 읽지 못했으니 그대로").isEqualTo("2:CRITICAL:OPEN");
-        assertThat(stages.entrySet().stream().filter(entry -> entry.getKey() >= PAYMENT + 10)).hasSize(50)
+        assertThat(stages.get(PAYMENT)).isEqualTo("1:WARNING:RESOLVED");
+        assertThat(stages.get(PAYMENT + 1)).isEqualTo("2:CRITICAL:RESOLVED");
+        assertThat(stages.entrySet().stream().filter(entry -> entry.getKey() >= PAYMENT + 10)).hasSize(51)
             .allSatisfy(entry -> assertThat(entry.getValue()).isEqualTo("1:WARNING:OPEN"));
+    }
+
+    @Test
+    void thePageCapResolvesOnlyUnseenFindingsStrictlyBeforeTheLastTimestamp() {
+        var crowded = NOW.minus(Duration.ofHours(3));
+        long sameTimestamp = PAYMENT + 600;
+        payments.put(PAYMENT, crowded.minusNanos(1_000), TIMEOUT);
+        payments.put(sameTimestamp, crowded, MANUAL_REVIEW);
+        payments.put(PAYMENT + 1, crowded.plusNanos(1_000), MANUAL_REVIEW);
+        paymentsOnly().scan();
+        var protectedFindings = "select * from operations.assistant_finding where source_id in (?, ?) order by source_id";
+        var before = jdbc.queryForList(protectedFindings, sameTimestamp, PAYMENT + 1);
+
+        payments.reset();
+        LongStream.rangeClosed(10, 510).forEach(offset -> payments.put(PAYMENT + offset, crowded, TIMEOUT));
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+        paymentsOnly().scan();
+
+        assertThat(payments.limits).hasSize(10).containsOnly(50);
+        assertThat(payments.cursors.getLast()).isEqualTo(new Cursor(crowded, PAYMENT + 459));
+        assertThat(scanRow().get("incomplete_reason")).isEqualTo("MAX_PAGES");
+        var stages = findingStages();
+        assertThat(stages.get(PAYMENT)).isEqualTo("1:WARNING:RESOLVED");
+        assertThat(stages.get(sameTimestamp)).isEqualTo("2:CRITICAL:OPEN");
+        assertThat(stages.get(PAYMENT + 1)).isEqualTo("2:CRITICAL:OPEN");
+        assertThat(jdbc.queryForList(protectedFindings, sameTimestamp, PAYMENT + 1)).isEqualTo(before);
+        assertThat(stages.get(PAYMENT + 509)).isEqualTo("1:WARNING:OPEN");
+        assertThat(stages).doesNotContainKey(PAYMENT + 510).hasSize(503);
+    }
+
+    @Test
+    void aLegacySourceThatIgnoresTheCursorLeavesExistingFindingsUntouched() {
+        var crowded = NOW.minus(Duration.ofHours(3));
+        payments.put(PAYMENT, crowded.minusNanos(1_000), MANUAL_REVIEW);
+        paymentsOnly().scan();
+        var before = jdbc.queryForMap("select * from operations.assistant_finding where type = 'PAYMENT_UNKNOWN_STUCK'");
+
+        payments.reset();
+        payments.ignoresCursor = true;
+        LongStream.rangeClosed(10, 60).forEach(offset -> payments.put(PAYMENT + offset, crowded, TIMEOUT));
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+        paymentsOnly().scan();
+
+        assertThat(payments.cursors).containsExactly(null, new Cursor(crowded, PAYMENT + 59));
+        assertThat(jdbc.queryForMap("select * from operations.assistant_finding where type = 'PAYMENT_UNKNOWN_STUCK'")).isEqualTo(before);
+        assertThat(scanRow().get("incomplete_reason")).isEqualTo("SOURCE_UNAVAILABLE");
     }
 
     @Test
@@ -239,7 +286,7 @@ class PaymentUnknownStuckScanH2Test {
     @Test
     void thePaymentSourceIsNeverReadInsideATransaction() {
         assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status ->
-            paymentSource.readCandidates(NOW.minus(Duration.ofDays(1)), NOW.minus(Duration.ofMinutes(1)), 50)))
+            paymentSource.readCandidates(NOW.minus(Duration.ofDays(1)), NOW.minus(Duration.ofMinutes(1)), 50, null)))
             .isInstanceOf(IllegalTransactionStateException.class);
         assertThat(payments.requests).isEmpty();
     }

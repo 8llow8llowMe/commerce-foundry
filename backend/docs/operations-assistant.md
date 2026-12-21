@@ -364,14 +364,15 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
 AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미처리 반품 다음, 종류마다 따로
   ShedLock operations-assistant-finding-scan-payment-unknown-stuck
     ① 수신자   없음 — auth 를 부르지 않는다
-    ② 원천     PaymentUnknownSourceProcessor.readCandidates(from, cutoff, 50)               — payment, 트랜잭션 밖(NEVER), 쪽마다
-               → PaymentUnknownStuckFindingProcessor.accept(순회, 쪽)                       — 사유 · 기준 시간 판정
+    ② 원천     PaymentUnknownSourceProcessor.readCandidates(창 시작, 컷오프, 50, 커서)      — payment, 트랜잭션 밖(NEVER), 쪽마다
+               → PaymentUnknownCandidateWalk.accept(쪽)                                    — 다음 쪽 경계 갱신
+               → PaymentUnknownStuckFindingProcessor.observation(순회)                     — 사유 · 기준 시간 판정
     ③ 저장     TransactionTemplate(15초) { record }                                          — 알림 계획이 늘 비어 fanOut · markAlerted 없음
 ```
 
 - **판정** — 원천의 `unknownReason` 이 `MANUAL_REVIEW` 면 기준 시간 없이 바로 2 · `CRITICAL`. 그 밖의 여섯 사유(`TIMEOUT` · `SERVER_ERROR` · `ALREADY_PROCESSED` · `CONTRACT` ·
   `APPROVAL_MISMATCH` · `STALE_IN_PROGRESS`)는 `approvalStartedAt` 이 관측 시작 − `threshold`(기본 1시간) 이하(경계 포함)면 1 · `WARNING`, 아니면 아직 후보가 아니다
-  (순회 커서 · 겹침 판정에만 쓴다 — `AssistantFindingFilteredWalk`). `occurred_at` 은 `approvalStartedAt` 이다. 원천이 모르는 사유를 주면 지어내지 않고 응답 계약 위반이다
+  (순회 위치를 정할 때는 기준 시간 전 후보도 포함한다). `occurred_at` 은 `approvalStartedAt` 이다. 원천이 모르는 사유를 주면 지어내지 않고 응답 계약 위반이다
   (`INVALID_RESPONSE` → `SOURCE_UNAVAILABLE`) — payment 쪽에 사유가 늘면 이 판정을 먼저 정한다. `approvalStartedAt` 은 마지막 승인 요청 시작 시각이지 UNKNOWN 진입 시각이 아니다.
 - **조회 창** — 승인 요청 시작 시각 `[관측 − 1분 − lookback, 관측 − 1분)`(기본 90일). 1분은 원천 컷오프가 원천 서버 현재 시각을 넘지 않게 하는 시계 여유이고 기준 시간 판정과 따로다.
   원천 계약 창 상한이 366일이라 `lookback` 도 366일 이하이고, 그보다 오래 남은 UNKNOWN 은 이 목록에 없다(결제 이상 알림의 `unknownCount` · `unknownOldestAt` 에는 남는다).
@@ -391,12 +392,13 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
   일곱 사유, 범위 안 마이크로초 시각, `(approvalStartedAt, paymentId)` 엄격한 오름차순, 잘림이면 정확히 상한 개만 받고 그 밖은 계약 위반이다.
   401 `UNAUTHENTICATED` · 403 `FORBIDDEN` · 그 밖의 4xx(400 `PAYMENT_OBSERVATION_101` · `PAYMENT_198` · `PAYMENT_199`) `REQUEST_REJECTED` ·
   408 · 429 · 5xx(503 `PAYMENT_OBSERVATION_001`) · 서킷 열림 `UNAVAILABLE` 이고 모두 스캔 행 `SOURCE_UNAVAILABLE` 이다 — 결과를 바꾸지 않는다. 로그는 `reason=source source_reason=<고정 코드>`.
-- **순회 · 완전성 · 한계** — 원천에 커서가 없어 P1-3 · P2 와 같은 시각 커서 순회다(다음 쪽 `from` = 그 쪽 마지막 `approvalStartedAt`, 겹친 결제는 아이디로 거름,
-  한 시각 쪽은 `[t, t + 1µs)` 확인 조회). 한 시각에 50건보다 많이 몰리면 `NO_PROGRESS`, 10쪽이면 `MAX_PAGES` 로 멈추고 `coveredUntil`(그 시각 앞, 끝까지 읽은 구간)까지만
-  해소를 판정한다 — 원천 목록에서 사라진(재조회로 DONE · FAILED 가 확정된) 결제의 OPEN 은 그 구간 안이면 `RESOLVED`, 그 뒤면 그대로 둔다. 쪽 크기 50 × 10쪽(새로 보는 결제 최대 491건)은
-  고정이다(설정 없음). 순회는 창 시작(가장 오래된 승인 요청)부터 읽으므로 90일 안의 UNKNOWN(기준 전 포함)이 그 용량을 넘으면 그보다 최근 결제 — 막 수동 검토로 넘어간 것 포함 —
-  은 앞의 결제가 확정되거나 창을 벗어날 때까지 이 목록에 오르지 않는다. 신호는 `assistant_finding_scan_incomplete type=PAYMENT_UNKNOWN_STUCK reason=MAX_PAGES` 와 스캔 행
-  `incomplete_reason` 이다. 그동안에도 결제 이상 알림은 건수로 알린다.
+- **순회 · 완전성 · 한계** — 스캔 동안 조회 창을 고정한다. 첫 쪽은 기존 요청을 사용하고, 잘린 쪽 뒤에는 마지막 원천 후보의 `approvalStartedAt` · `paymentId` 를
+  `afterApprovalStartedAt` · `afterPaymentId` 로 넘긴다. 같은 시각도 결제 ID 순으로 이어 읽는다. 예전 시각 재조회에서 발생하던 같은 시각 밀집 `NO_PROGRESS` 는 이 순회에서 사라진다.
+  순회 위치를 무시해 이미 지난 후보를 반환하는 원천은 계약 위반(`INVALID_RESPONSE` → `SOURCE_UNAVAILABLE`)으로 처리하고 결과를 보존한다.
+  50건씩 최대 10쪽(최대 500건)을 읽는다. 마지막 쪽까지 잘리면 `MAX_PAGES` 로 기록하고 `coveredUntil` 을 그 쪽 마지막 승인 시각으로 둔다.
+  그 시각보다 앞에서 누락된 OPEN 만 해소 대상으로 보고, 같은 시각이나 이후의 미관측 OPEN 은 보존한다. 마지막 쪽이 잘리지 않았으면 창 끝까지 해소를 판정한다.
+  다음 스캔은 다시 창 시작부터 읽는다. 창 안 UNKNOWN 이 이 용량을 계속 넘으면 뒤쪽 결제는 앞의 결제가 확정되거나 창을 벗어날 때까지 목록에 오르지 않을 수 있다.
+  신호는 `assistant_finding_scan_incomplete type=PAYMENT_UNKNOWN_STUCK reason=MAX_PAGES` 와 스캔 행 `incomplete_reason` 이다. 결제 이상 알림은 그동안에도 건수로 알린다.
 - **종류별 독립** — 락 · 스캔 행 · 저장 트랜잭션이 종류별이라 payment 장애는 이 종류만 `SOURCE_UNAVAILABLE` 로 남기고 미출고 · 미처리 반품 스캔은 그대로 돈다(거꾸로도 같다).
 
 | 설정 (`operations.assistant.findings.payment-unknown-stuck.*`) | 기본 | 범위 | 뜻 |
@@ -408,14 +410,14 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
 `threshold` 를 올리면 새 기준에 못 미치는 OPEN 결과(아직 UNKNOWN 인 결제)가 다음 스캔에서 RESOLVED 로 닫혔다가 새 기준을 넘을 때 다시 열린다
 (`firstDetectedAt` · 관측 횟수가 새로 시작한다). 이 경우 RESOLVED 는 결제 확정을 뜻하지 않으므로 기준을 올린 직후의 해소는 결제 목록에서 다시 확인한다.
 
-- **배포 순서** — ① payment 결과 미확정 후보 조회(PR #1785)를 모든 payment 인스턴스에 배포 → ② 이 operations 를 모든 인스턴스에 배포(플래그 OFF 그대로) →
-  ③ 운영자가 `OPERATIONS_ASSISTANT_PAYMENT_UNKNOWN_STUCK_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동한다
-  ([deploy-guide.md](deploy-guide.md) "운영 비서 결제 결과 미확정 탐지 활성화"). ①이 빠지면 주기마다 404 로 `reason=source source_reason=REQUEST_REJECTED` 와 `SOURCE_UNAVAILABLE` 만 남는다.
-- 시험: `PaymentUnknownStuckFindingProcessorTest`(수동 검토 즉시 CRITICAL · 기준 경계 · 사유별 기준 · 창 · 알림 없음 · 겹침 중복 제거 · 같은 시각 몰림 `NO_PROGRESS` · `MAX_PAGES` 의 `coveredUntil`),
+- **배포 순서** — 두 인자를 지원하는 payment 를 모든 인스턴스에 배포한 뒤 operations 를 배포한다. 기존 operations 는 기존 인자만 보내므로 새 payment 와 호환된다.
+  먼저 새 operations 를 배포하면 이전 payment 가 순회 위치를 무시해 이미 읽은 후보를 반환할 수 있다. 이때 `SOURCE_UNAVAILABLE` 을 기록하고 탐지 결과를 보존한다.
+  활성화와 롤백은 [deploy-guide.md](deploy-guide.md) "운영 비서 결제 결과 미확정 탐지 활성화" 를 따른다.
+- 시험: `PaymentUnknownStuckFindingProcessorTest`(수동 검토 즉시 CRITICAL · 기준 경계 · 사유별 기준 · 창 · 알림 없음 · 같은 시각 연속 조회 · `MAX_PAGES` 의 `coveredUntil`),
   `PaymentUnknownSourceProcessorTest`(계약 밖 요청 차단 · 366일), `PaymentUnknownSourceClientAdapterTest`(경로 · 질의, 일곱 사유, 모르는 사유 · 계약 위반, 상태 코드 사유, 서킷 분리 · 열림,
   예외 · 로그에 결제 아이디 없음), `AssistantFindingScanSchedulerFacadeTest`(수신자 · 알림 없음, 원천 실패 고정 사유, 다른 종류 실패와 독립), `AssistantFindingTypePolicyTest`
   (`SETTLEMENT_READ` · 알림 여부 · 수신자 허용 목록 · `/admin/payments?status=UNKNOWN`), `AssistantFindingQueryProcessorTest` · `AssistantFindingAdminControllerTest`(ADMIN · OWNER 만 보임, 권한 식),
-  `PaymentUnknownStuckScanH2Test`(OPEN · 알린 단계 null · 알림 행 0, 재실행, 해소, `NO_PROGRESS` 부분 해소, payment 실패 시 무변경 · 다른 종류 정상, 플래그 OFF, NEVER),
+  `PaymentUnknownStuckScanH2Test`(OPEN · 알린 단계 null · 알림 행 0, 재실행, 해소, 같은 시각 연속 조회 · `MAX_PAGES` 부분 해소, payment 실패 시 무변경 · 다른 종류 정상, 플래그 OFF, NEVER),
   `AssistantFindingPropertiesTest` · `OperationsServiceApplicationTests`(기본 OFF · 기본값 · 범위).
 
 ## 반복 취소 회원 (P3-2)

@@ -30,13 +30,13 @@ class PaymentUnknownCandidateProcessorTest {
 
     @Test
     void readsOneExtraRowOnlyToDecideTruncation() {
-        when(port.findUnknownCandidates(FROM, CUTOFF, 3)).thenReturn(List.of(candidate(1), candidate(2), candidate(3)));
-        var truncated = processor.findUnknownCandidates(FROM, CUTOFF, 2);
+        when(port.findUnknownCandidates(FROM, CUTOFF, 3, null)).thenReturn(List.of(candidate(1), candidate(2), candidate(3)));
+        var truncated = processor.findUnknownCandidates(FROM, CUTOFF, 2, null);
         assertThat(truncated.truncated()).isTrue();
         assertThat(truncated.candidates()).containsExactly(candidate(1), candidate(2));
 
-        when(port.findUnknownCandidates(FROM, CUTOFF, 4)).thenReturn(List.of(candidate(1), candidate(2), candidate(3)));
-        var exact = processor.findUnknownCandidates(FROM, CUTOFF, 3);
+        when(port.findUnknownCandidates(FROM, CUTOFF, 4, null)).thenReturn(List.of(candidate(1), candidate(2), candidate(3)));
+        var exact = processor.findUnknownCandidates(FROM, CUTOFF, 3, null);
         assertThat(exact.truncated()).isFalse();
         assertThat(exact.candidates()).containsExactly(candidate(1), candidate(2), candidate(3));
     }
@@ -44,18 +44,18 @@ class PaymentUnknownCandidateProcessorTest {
     @Test
     void sourceFailurePropagatesUnchanged() {
         var failure = new QueryTimeoutException("sentinel-private");
-        when(port.findUnknownCandidates(FROM, CUTOFF, 2)).thenThrow(failure);
-        assertThatThrownBy(() -> processor.findUnknownCandidates(FROM, CUTOFF, 1)).isSameAs(failure);
+        when(port.findUnknownCandidates(FROM, CUTOFF, 2, null)).thenThrow(failure);
+        assertThatThrownBy(() -> processor.findUnknownCandidates(FROM, CUTOFF, 1, null)).isSameAs(failure);
     }
 
     @Test
     void rejectsCallerMistakesWithoutQuerying() {
-        assertThatThrownBy(() -> processor.findUnknownCandidates(CUTOFF, CUTOFF, 1)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> processor.findUnknownCandidates(CUTOFF, FROM, 1)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> processor.findUnknownCandidates(null, CUTOFF, 1)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> processor.findUnknownCandidates(FROM, CUTOFF, 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> processor.findUnknownCandidates(FROM, CUTOFF, Integer.MAX_VALUE)).isInstanceOf(IllegalArgumentException.class);
-        verify(port, never()).findUnknownCandidates(any(), any(), anyInt());
+        assertThatThrownBy(() -> processor.findUnknownCandidates(CUTOFF, CUTOFF, 1, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> processor.findUnknownCandidates(CUTOFF, FROM, 1, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> processor.findUnknownCandidates(null, CUTOFF, 1, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> processor.findUnknownCandidates(FROM, CUTOFF, 0, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> processor.findUnknownCandidates(FROM, CUTOFF, Integer.MAX_VALUE, null)).isInstanceOf(IllegalArgumentException.class);
+        verify(port, never()).findUnknownCandidates(any(), any(), anyInt(), any());
     }
 
     @Test
@@ -66,12 +66,12 @@ class PaymentUnknownCandidateProcessorTest {
         when(repository.findUnknownCandidates(FROM, CUTOFF, Limit.of(3))).thenReturn(List.of(valid, missingReason));
         var adapter = new PaymentUnknownCandidateAdapter(repository);
 
-        assertThatThrownBy(() -> adapter.findUnknownCandidates(FROM, CUTOFF, 3))
+        assertThatThrownBy(() -> adapter.findUnknownCandidates(FROM, CUTOFF, 3, null))
             .isInstanceOf(DataIntegrityViolationException.class).hasNoCause()
             .message().doesNotContain("9200000000000000002");
 
         when(repository.findUnknownCandidates(FROM, CUTOFF, Limit.of(3))).thenReturn(List.of(valid));
-        assertThat(adapter.findUnknownCandidates(FROM, CUTOFF, 3))
+        assertThat(adapter.findUnknownCandidates(FROM, CUTOFF, 3, null))
             .containsExactly(new Candidate(9_200_000_000_000_000_001L, FROM, PaymentUnknownReason.MANUAL_REVIEW));
     }
 

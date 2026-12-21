@@ -194,8 +194,8 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         try {
             boolean more;
             do {
-                var page = paymentSource.readCandidates(walk.nextFrom(), walk.nextCutoff(), walk.pageSize());
-                more = paymentUnknowns.accept(walk, page);
+                var page = paymentSource.readCandidates(walk.windowStart(), walk.windowEnd(), walk.pageSize(), walk.after());
+                more = walk.accept(page);
             } while (more);
         } catch (RuntimeException failure) {
             var sourceReason = failure instanceof PaymentUnknownSourceException source ? source.reason().name() : "UNEXPECTED";
@@ -204,7 +204,7 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
             return;
         }
         // 3) 저장만 — 알림 계획이 늘 비어 있어 알림 저장 · 표시 · 전달이 없고 alerted_stage 는 null 로 남는다.
-        record(type, walk.observation(), List.of(), paymentUnknowns::alert);
+        record(type, paymentUnknowns.observation(walk), List.of(), paymentUnknowns::alert);
     }
 
     private void scanRepeatedCancellation() {

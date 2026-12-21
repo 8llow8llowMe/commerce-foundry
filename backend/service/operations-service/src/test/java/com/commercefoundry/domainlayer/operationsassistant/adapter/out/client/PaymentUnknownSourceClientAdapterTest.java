@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.operationsassistant.adapter.out.client;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -14,6 +15,7 @@ import com.commercefoundry.domainlayer.operationsassistant.adapter.out.client.su
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException.Reason;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Cursor;
 import feign.Feign;
 import feign.FeignException;
 import feign.Request;
@@ -67,25 +69,25 @@ class PaymentUnknownSourceClientAdapterTest {
             .mapToObj(index -> row(Long.toString(9_007_199_254_740_993L + index), AT.plusSeconds(index), reasons[index].name())).toArray(String[]::new);
         reply(page(false, rows));
 
-        var page = adapter.readCandidates(FROM, CUTOFF, 50);
+        var page = adapter.readCandidates(FROM, CUTOFF, 50, null);
 
         assertThat(page.truncated()).isFalse();
-        assertThat(page.lastApprovalStartedAt()).isEqualTo(AT.plusSeconds(reasons.length - 1));
+        assertThat(page.candidates().getLast().approvalStartedAt()).isEqualTo(AT.plusSeconds(reasons.length - 1));
         assertThat(page.candidates()).extracting(PaymentUnknownCandidate::unknownReason).containsExactly(reasons);
         assertThat(page.candidates().getFirst()).isEqualTo(new PaymentUnknownCandidate(Long.parseLong(PAYMENT), AT, PaymentUnknownCandidate.Reason.TIMEOUT));
-        verify(client).readCandidates(FROM.toString(), CUTOFF.toString(), 50);
+        verify(client).readCandidates(FROM.toString(), CUTOFF.toString(), 50, null, null);
     }
 
     @Test
     void anEmptyPageAFullTruncatedPageAndSameInstantRowsAreValid() {
         reply(page(false));
-        assertThat(adapter.readCandidates(FROM, CUTOFF, 50).candidates()).isEmpty();
+        assertThat(adapter.readCandidates(FROM, CUTOFF, 50, null).candidates()).isEmpty();
 
         reply(page(true, row(PAYMENT, AT, "MANUAL_REVIEW"), row(NEXT_PAYMENT, AT, "TIMEOUT")));
-        var truncated = adapter.readCandidates(FROM, CUTOFF, 2);
+        var truncated = adapter.readCandidates(FROM, CUTOFF, 2, null);
         assertThat(truncated.truncated()).isTrue();
         assertThat(truncated.candidates()).hasSize(2);
-        assertThat(truncated.lastApprovalStartedAt()).isEqualTo(AT);
+        assertThat(truncated.candidates().getLast().approvalStartedAt()).isEqualTo(AT);
     }
 
     @Test
@@ -93,8 +95,27 @@ class PaymentUnknownSourceClientAdapterTest {
         reply(envelope("{\"candidates\":[{\"paymentId\":\"" + PAYMENT + "\",\"approvalStartedAt\":\"" + AT
             + "\",\"unknownReason\":\"TIMEOUT\",\"note\":\"x\"}],\"truncated\":false,\"extra\":1}"));
 
-        assertThat(adapter.readCandidates(FROM, CUTOFF, 50).candidates())
+        assertThat(adapter.readCandidates(FROM, CUTOFF, 50, null).candidates())
             .containsExactly(new PaymentUnknownCandidate(Long.parseLong(PAYMENT), AT, PaymentUnknownCandidate.Reason.TIMEOUT));
+    }
+
+    @Test
+    void aContinuationMustBeginStrictlyAfterTheRequestedCursor(CapturedOutput output) {
+        var after = new Cursor(AT, Long.parseLong(PAYMENT));
+        var next = row(NEXT_PAYMENT, AT, "TIMEOUT");
+        var later = row("1", AT.plusNanos(1_000), "TIMEOUT");
+        reply(page(false, next, later));
+        assertThat(adapter.readCandidates(FROM, CUTOFF, 2, after).candidates()).extracting(PaymentUnknownCandidate::paymentId)
+            .containsExactly(Long.parseLong(NEXT_PAYMENT), 1L);
+        verify(client).readCandidates(FROM.toString(), CUTOFF.toString(), 2, AT.toString(), PAYMENT);
+
+        for (var repeated : List.of(row(PAYMENT, AT.minusNanos(1_000), "TIMEOUT"), row("1", AT, "TIMEOUT"), row(PAYMENT, AT, "TIMEOUT"))) {
+            reply(page(true, repeated, next));
+            assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 2, after)).isInstanceOf(PaymentUnknownSourceException.class)
+                .hasNoCause().hasMessageNotContaining(PAYMENT)
+                .extracting(error -> ((PaymentUnknownSourceException) error).reason()).isEqualTo(Reason.INVALID_RESPONSE);
+        }
+        assertThat(output.getAll()).doesNotContain(PAYMENT);
     }
 
     @Test
@@ -123,14 +144,14 @@ class PaymentUnknownSourceClientAdapterTest {
             page(false, ok, ok)));
         for (var body : bodies) {
             reply(body);
-            assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 2), body).isInstanceOf(PaymentUnknownSourceException.class)
+            assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 2, null), body).isInstanceOf(PaymentUnknownSourceException.class)
                 .hasNoCause().hasMessageNotContaining(MARKER).hasMessageNotContaining(PAYMENT)
                 .extracting(error -> ((PaymentUnknownSourceException) error).reason()).isEqualTo(Reason.INVALID_RESPONSE);
         }
-        when(client.readCandidates(anyString(), anyString(), anyInt())).thenReturn(ResponseEntity.status(HttpStatus.NO_CONTENT).body(page(false)));
-        assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 2)).isInstanceOf(PaymentUnknownSourceException.class);
-        when(client.readCandidates(anyString(), anyString(), anyInt())).thenReturn(null);
-        assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 2)).isInstanceOf(PaymentUnknownSourceException.class);
+        when(client.readCandidates(anyString(), anyString(), anyInt(), any(), any())).thenReturn(ResponseEntity.status(HttpStatus.NO_CONTENT).body(page(false)));
+        assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 2, null)).isInstanceOf(PaymentUnknownSourceException.class);
+        when(client.readCandidates(anyString(), anyString(), anyInt(), any(), any())).thenReturn(null);
+        assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 2, null)).isInstanceOf(PaymentUnknownSourceException.class);
         assertThat(output.getAll()).doesNotContain(PAYMENT).doesNotContain(MARKER);
     }
 
@@ -138,9 +159,9 @@ class PaymentUnknownSourceClientAdapterTest {
     @CsvSource({"401, UNAUTHENTICATED", "403, FORBIDDEN", "400, REQUEST_REJECTED", "404, REQUEST_REJECTED", "408, UNAVAILABLE", "429, UNAVAILABLE",
         "500, UNAVAILABLE", "503, UNAVAILABLE"})
     void remoteStatusesMapToFixedReasonsWithoutTheRemoteBody(int status, Reason reason, CapturedOutput output) {
-        when(client.readCandidates(anyString(), anyString(), anyInt())).thenThrow(feignError(status));
+        when(client.readCandidates(anyString(), anyString(), anyInt(), any(), any())).thenThrow(feignError(status));
 
-        assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 50)).isInstanceOf(PaymentUnknownSourceException.class)
+        assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 50, null)).isInstanceOf(PaymentUnknownSourceException.class)
             .hasNoCause().hasMessageNotContaining(MARKER)
             .extracting(error -> ((PaymentUnknownSourceException) error).reason()).isEqualTo(reason);
         assertThat(output.getAll()).doesNotContain(MARKER);
@@ -152,9 +173,9 @@ class PaymentUnknownSourceClientAdapterTest {
         RuntimeException failure = "decode".equals(kind)
             ? new DecodeException(200, MARKER + PAYMENT, request())
             : new IllegalStateException(MARKER + PAYMENT);
-        when(client.readCandidates(anyString(), anyString(), anyInt())).thenThrow(failure);
+        when(client.readCandidates(anyString(), anyString(), anyInt(), any(), any())).thenThrow(failure);
 
-        assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 50)).isInstanceOf(PaymentUnknownSourceException.class)
+        assertThatThrownBy(() -> adapter.readCandidates(FROM, CUTOFF, 50, null)).isInstanceOf(PaymentUnknownSourceException.class)
             .hasNoCause().hasMessageNotContaining(MARKER).hasMessageNotContaining(PAYMENT)
             .extracting(error -> ((PaymentUnknownSourceException) error).reason())
             .isEqualTo("decode".equals(kind) ? Reason.INVALID_RESPONSE : Reason.UNAVAILABLE);
@@ -166,9 +187,9 @@ class PaymentUnknownSourceClientAdapterTest {
         registry.circuitBreaker("payment-unknown-candidates").transitionToOpenState();
         var openAdapter = new PaymentUnknownSourceClientAdapter(client, new PaymentUnknownSourceInternalResponseSupport(registry));
 
-        assertThatThrownBy(() -> openAdapter.readCandidates(FROM, CUTOFF, 50)).isInstanceOf(PaymentUnknownSourceException.class).hasNoCause()
+        assertThatThrownBy(() -> openAdapter.readCandidates(FROM, CUTOFF, 50, null)).isInstanceOf(PaymentUnknownSourceException.class).hasNoCause()
             .extracting(error -> ((PaymentUnknownSourceException) error).reason()).isEqualTo(Reason.UNAVAILABLE);
-        verify(client, never()).readCandidates(anyString(), anyString(), anyInt());
+        verify(client, never()).readCandidates(anyString(), anyString(), anyInt(), any(), any());
     }
 
     @Test
@@ -178,11 +199,11 @@ class PaymentUnknownSourceClientAdapterTest {
         var separate = new PaymentUnknownSourceClientAdapter(client, new PaymentUnknownSourceInternalResponseSupport(registry));
         reply(page(false));
 
-        assertThat(separate.readCandidates(FROM, CUTOFF, 50).candidates()).isEmpty();
+        assertThat(separate.readCandidates(FROM, CUTOFF, 50, null).candidates()).isEmpty();
     }
 
     @Test
-    void feignSendsTheWindowAndLimitOnTheInternalPath() {
+    void feignSendsTheSameWindowAndLimitWithTheCursorPairOnlyOnContinuation() {
         var requests = new ArrayList<URI>();
         var feignClient = Feign.builder().contract(new SpringMvcContract())
             .client((request, options) -> {
@@ -195,17 +216,19 @@ class PaymentUnknownSourceClientAdapterTest {
             new PaymentUnknownSourceInternalResponseSupport(CircuitBreakerRegistry.ofDefaults()));
         var from = Instant.parse("2026-09-18T02:59:00.000001Z");
 
-        assertThat(transportAdapter.readCandidates(from, CUTOFF, 50).candidates()).isEmpty();
+        assertThat(transportAdapter.readCandidates(from, CUTOFF, 50, null).candidates()).isEmpty();
+        assertThat(transportAdapter.readCandidates(from, CUTOFF, 50, new Cursor(AT, Long.parseLong(PAYMENT))).candidates()).isEmpty();
 
-        assertThat(requests).singleElement().satisfies(uri -> {
-            assertThat(uri.getPath()).isEqualTo(PATH);
-            assertThat(queryOf(uri)).containsExactlyInAnyOrderEntriesOf(Map.of(
-                "fromInclusive", "2026-09-18T02:59:00.000001Z", "cutoffExclusive", "2026-12-17T02:59:00Z", "limit", "50"));
-        });
+        assertThat(requests).extracting(URI::getPath).containsExactly(PATH, PATH);
+        assertThat(queryOf(requests.getFirst())).containsExactlyInAnyOrderEntriesOf(Map.of(
+            "fromInclusive", from.toString(), "cutoffExclusive", CUTOFF.toString(), "limit", "50"));
+        assertThat(queryOf(requests.getLast())).containsExactlyInAnyOrderEntriesOf(Map.of(
+            "fromInclusive", from.toString(), "cutoffExclusive", CUTOFF.toString(), "limit", "50",
+            "afterApprovalStartedAt", AT.toString(), "afterPaymentId", PAYMENT));
     }
 
     private void reply(String body) {
-        when(client.readCandidates(anyString(), anyString(), anyInt())).thenReturn(ResponseEntity.ok(body));
+        when(client.readCandidates(anyString(), anyString(), anyInt(), any(), any())).thenReturn(ResponseEntity.ok(body));
     }
 
     private static Map<String, String> queryOf(URI uri) {

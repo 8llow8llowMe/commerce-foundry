@@ -169,8 +169,8 @@ class AssistantFindingScanSchedulerFacadeTest {
 
     private void paymentSourceReturnsOneManualReview() {
         var startedAt = NOW.minus(Duration.ofMinutes(5));
-        when(paymentSource.readCandidates(any(), any(), anyInt())).thenReturn(new PaymentUnknownCandidatePage(
-            List.of(new PaymentUnknownCandidate(PAYMENT, startedAt, PaymentUnknownCandidate.Reason.MANUAL_REVIEW)), startedAt, false));
+        when(paymentSource.readCandidates(any(), any(), anyInt(), any())).thenReturn(new PaymentUnknownCandidatePage(
+            List.of(new PaymentUnknownCandidate(PAYMENT, startedAt, PaymentUnknownCandidate.Reason.MANUAL_REVIEW)), false));
     }
 
     /** 결제 결과 미확정 반영 결과 — 알림 대기(알린 단계 null)가 있어도 이 종류는 알리지 않는다. */
@@ -235,7 +235,7 @@ class AssistantFindingScanSchedulerFacadeTest {
 
         assertThat(locked).containsExactly(PAYMENT_UNKNOWN_STUCK);
         // 창은 승인 요청 시작 시각 [관측 − 1분 − 90일, 관측 − 1분) 을 50건씩 읽는다.
-        verify(paymentSource).readCandidates(NOW.minus(Duration.ofMinutes(1)).minus(Duration.ofDays(90)), NOW.minus(Duration.ofMinutes(1)), 50);
+        verify(paymentSource).readCandidates(NOW.minus(Duration.ofMinutes(1)).minus(Duration.ofDays(90)), NOW.minus(Duration.ofMinutes(1)), 50, null);
         var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
         verify(states).record(observation.capture());
         assertThat(observation.getValue().type()).isEqualTo(PAYMENT_UNKNOWN_STUCK);
@@ -254,7 +254,7 @@ class AssistantFindingScanSchedulerFacadeTest {
 
     @Test
     void aStuckPaymentSourceFailureOnlyRecordsTheScanReasonWithAFixedCodeAndNoPaymentId(CapturedOutput output) {
-        when(paymentSource.readCandidates(any(), any(), anyInt()))
+        when(paymentSource.readCandidates(any(), any(), anyInt(), any()))
             .thenThrow(new PaymentUnknownSourceException(PaymentUnknownSourceException.Reason.FORBIDDEN));
 
         paymentsOnly((type, action) -> action.run()).scan();
@@ -268,7 +268,7 @@ class AssistantFindingScanSchedulerFacadeTest {
 
     @Test
     void anUnexpectedStuckPaymentFailureLogsNoPaymentId(CapturedOutput output) {
-        when(paymentSource.readCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic payment " + PAYMENT));
+        when(paymentSource.readCandidates(any(), any(), anyInt(), any())).thenThrow(new IllegalStateException("synthetic payment " + PAYMENT));
 
         paymentsOnly((type, action) -> action.run()).scan();
 
@@ -302,7 +302,7 @@ class AssistantFindingScanSchedulerFacadeTest {
         verify(recipients, never()).findRecipients(AdminPermission.SETTLEMENT_READ);
 
         // 거꾸로 결제 원천이 실패해도 앞의 두 종류는 이미 제 몫을 끝냈다(순서상 마지막) — 결제 실패는 스캔 밖으로 새지 않는다.
-        when(paymentSource.readCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic payment"));
+        when(paymentSource.readCandidates(any(), any(), anyInt(), any())).thenThrow(new IllegalStateException("synthetic payment"));
         assertThatCode(() -> facade(true, true, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock)).scan())
             .doesNotThrowAnyException();
         verify(states).recordSourceFailure(PAYMENT_UNKNOWN_STUCK, NOW, "SOURCE_UNAVAILABLE");

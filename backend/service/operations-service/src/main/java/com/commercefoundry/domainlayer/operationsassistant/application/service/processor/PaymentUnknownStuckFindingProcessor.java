@@ -1,12 +1,11 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service.processor;
 
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
-import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingFilteredWalk;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
-import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidateWalk;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import java.time.Clock;
 import java.time.Duration;
@@ -22,7 +21,7 @@ import org.springframework.stereotype.Component;
  * <ul>
  *   <li>2 · CRITICAL — 사유가 수동 검토({@code MANUAL_REVIEW})다. 자동 재조회가 멈춘 결제라 기준 시간 없이 바로 탐지한다.</li>
  *   <li>1 · WARNING — 그 밖의 사유이고 마지막 승인 요청 시작 시각이 관측 시작 − {@code threshold} 이하다(경계 포함).</li>
- *   <li>아직 기준 전이면 탐지 항목이 아니다 — 순회의 커서 · 겹침 판정에만 쓴다({@link AssistantFindingFilteredWalk}).</li>
+ *   <li>아직 기준 전이면 탐지 항목이 아니다. 그 행도 순회의 커서를 움직인다({@link PaymentUnknownCandidateWalk}).</li>
  * </ul>
  * 탐지 결과의 기준 시각({@code occurred_at})은 승인 요청 시작 시각이다 — 원천 범위 · 조회 창 · 만료가 그 시각 축이기 때문이다.
  *
@@ -48,31 +47,19 @@ public class PaymentUnknownStuckFindingProcessor {
     static final int STUCK_STAGE = 1;
     static final int MANUAL_REVIEW_STAGE = 2;
 
-    private static final AssistantFindingType TYPE = AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
-
     private final AssistantFindingProperties properties;
     private final Clock clock;
 
     /** 지금(원천을 읽기 시작하는 로컬 시각) 시작하는 순회. 창은 승인 요청 시작 시각 {@code [지금 − 1분 − 조회 기간, 지금 − 1분)}. */
-    public AssistantFindingFilteredWalk startWalk() {
+    public PaymentUnknownCandidateWalk startWalk() {
         var settings = properties.paymentUnknownStuck();
-        return AssistantFindingFilteredWalk.start(TYPE, clock.instant(), SOURCE_CUTOFF_MARGIN, settings.lookback(), PAGE_SIZE, MAX_PAGES);
+        return PaymentUnknownCandidateWalk.start(clock.instant(), SOURCE_CUTOFF_MARGIN, settings.lookback(), PAGE_SIZE, MAX_PAGES);
     }
 
-    /**
-     * 원천 한 쪽을 순회에 반영한다. 원천 행은 모두(앞 쪽과 겹친 행 포함) 커서 · 겹침 판정에 쓰고, 그중 판정을 통과한 행만 탐지 항목이 된다.
-     *
-     * @return 다음 쪽을 더 읽어야 하면 true
-     */
-    public boolean accept(AssistantFindingFilteredWalk walk, PaymentUnknownCandidatePage page) {
-        Objects.requireNonNull(walk, "walk");
-        Objects.requireNonNull(page, "page");
-        if (walk.type() != TYPE) {
-            throw new IllegalArgumentException("walk");
-        }
+    /** 순회가 끝나면 결제마다 처음 본 행으로 탐지 항목을 판정한다. */
+    public AssistantFindingObservation observation(PaymentUnknownCandidateWalk walk) {
         var threshold = properties.paymentUnknownStuck().threshold();
-        var rows = page.candidates().stream().map(candidate -> row(candidate, walk.observedAt(), threshold)).toList();
-        return walk.accept(rows, page.lastApprovalStartedAt(), page.truncated());
+        return walk.observation(candidate -> finding(candidate, walk.observedAt(), threshold));
     }
 
     /** 목록 전용 종류라 알림을 만들지 않는다 — 결제 UNKNOWN 은 결제 이상 알림이 이미 알린다(중복 알림 방지). */
@@ -81,14 +68,14 @@ public class PaymentUnknownStuckFindingProcessor {
         return Optional.empty();
     }
 
-    static AssistantFindingFilteredWalk.Row row(PaymentUnknownCandidate candidate, Instant observedAt, Duration threshold) {
+    private static Optional<AssistantFindingObservation.Item> finding(PaymentUnknownCandidate candidate, Instant observedAt, Duration threshold) {
         var startedAt = candidate.approvalStartedAt();
         return switch (candidate.unknownReason()) {
-            case MANUAL_REVIEW -> AssistantFindingFilteredWalk.Row.of(
+            case MANUAL_REVIEW -> Optional.of(
                 new AssistantFindingObservation.Item(candidate.paymentId(), startedAt, MANUAL_REVIEW_STAGE, AssistantFinding.Severity.CRITICAL));
             case TIMEOUT, SERVER_ERROR, ALREADY_PROCESSED, CONTRACT, APPROVAL_MISMATCH, STALE_IN_PROGRESS -> startedAt.plus(threshold).isAfter(observedAt)
-                ? AssistantFindingFilteredWalk.Row.notYetDue(candidate.paymentId(), startedAt)
-                : AssistantFindingFilteredWalk.Row.of(
+                ? Optional.empty()
+                : Optional.of(
                     new AssistantFindingObservation.Item(candidate.paymentId(), startedAt, STUCK_STAGE, AssistantFinding.Severity.WARNING));
         };
     }
