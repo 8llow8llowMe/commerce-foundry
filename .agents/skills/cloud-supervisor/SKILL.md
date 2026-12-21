@@ -20,11 +20,13 @@ description: Commerce Foundry의 현재 Codex 채팅이 Cloud 감독을 맡는�
 | 하려는 일 | 명령 |
 |---|---|
 | 열려 있는 세션 찾기 | `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/cloud-supervisor/scripts/list-sessions.ps1` |
-| 기존 세션에 지시 보내기 | `codex exec resume --cloud "<세션 ID 또는 제목>" -m gpt-6.2-sol -c model_reasoning_effort="high" --json -o <응답 파일> - < <메시지 파일>` |
+| 기존 세션에 지시 보내기 (Bash/CMD 리디렉션) | `codex exec resume --cloud --json SESSION_UUID - < message.txt > stdout.jsonl` |
 | 새 세션 만들기 | `codex exec --cloud --env <환경 ID> -m gpt-6.2-sol -c model_reasoning_effort="high" --json -o <응답 파일> - < <메시지 파일>` |
 | 세션 화면 보기 | `codex resume --cloud <세션 ID>` (사용자가 자기 터미널에서) |
 
 모두 백그라운드에서 실행하고 **사용자 화면에 터미널 창을 띄우지 않는다.** 실행 전에 설치된 CLI의 `--help`에서 옵션을 확인한다. 자세한 사용법과 확인 범위는 [시작과 인수](references/setup.md#세션-고르기)에 있다.
+
+기존 Cloud 세션에 지시를 보낼 때는 `SESSION_UUID`에 장부에서 확인한 전체 UUID를 넣는다. 재개는 저장된 모델을 사용하며, 적용된 모델과 추론 수준은 해당 세션의 `/status`에서 확인한다. 저장한 stdout의 확인 절차는 [비대화형 재개 증거 확인](../../../docs/codex-team-cloud-runbook.md#비대화형-재개-증거-확인)을 따른다.
 
 ## 시작과 인수의 첫 질문
 

@@ -54,6 +54,8 @@ class CloudSessionTests(unittest.TestCase):
         self.assertEqual(["codex", "--no-daemon", "--cloud", "--"], default[:-1])
         self.assertIn(f"배정 기준 SHA: {BASE}", command[-1])
         self.assertIn("범위\n완료 기준", command[-1])
+        self.assertIn("전문을 확인했다는 응답의 첫 비어 있지 않은 줄", command[-1])
+        self.assertIn("\n배정 전문 수신 확인: cf-1013-a\n", command[-1])
         self.assertTrue(command[-1].endswith("배정 전문 수신 표식: cf-1013-a"))
 
     def test_resume_uses_explicit_full_cloud_session_id(self):
