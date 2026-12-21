@@ -11,6 +11,8 @@ public interface MultipartUploadAdminUseCase {
 
     MultipartUploadResponse.Session get(long owner, UUID sessionId);
 
+    MultipartUploadResponse.UploadedParts uploadedParts(long owner, UUID sessionId);
+
     MultipartUploadResponse.PartTicket issuePart(long owner, UUID sessionId, int part, String checksumSha256);
 
     MultipartUploadResponse.Session complete(long owner, UUID sessionId, List<MultipartUploadPartCommand> parts);

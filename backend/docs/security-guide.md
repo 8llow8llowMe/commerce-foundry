@@ -247,7 +247,7 @@ product-service 어드민 엔드포인트 → 권한 (#586). 조회(GET)는 `*_R
 |-----------|----------------------|---------------|---------|-------|
 | 상품 · 카테고리 · 사이즈표 · AI 초안(사이즈표 초안 이미지 후보 포함) · 전시 · 룩 조회 | `CATALOG_READ` | 200 | 200 | 200 |
 | 위의 쓰기 · SKU 구조(`/skus` · `/option-retirements`) · 이미지 업로드 발급 · 확정 · 전시 미리보기 · 사이즈표 초안 이미지 확인(`GET …/image-sources/{sourceId}/inspection` — 승인 흐름이고 요청마다 최대 5MiB 를 읽어 GET 이지만 관리 권한, #217) | `CATALOG_MANAGE` | 200 | 403 | 403 |
-| 전시 멀티파트 업로드의 세션 생성·조회·part 발급·완료·취소 | `CATALOG_MANAGE` | 200 / 201 | 403 | 403 |
+| 전시 멀티파트 업로드의 세션 생성·조회·part 조회·발급·완료·취소 | `CATALOG_MANAGE` | 200 / 201 | 403 | 403 |
 | 재고 · 조정 이력 · 품절 임박 기준 · 품절 임박 조회 · 재주문 설정 조회 · 재주문 추천 목록 | `INVENTORY_READ` | 200 | 200 | 403 |
 | 재고 조정(PATCH) · 품절 임박 기준 설정 · 해제 · 재주문 설정 저장 · 삭제 | `INVENTORY_MANAGE` | 200 | 403 | 403 |
 | SKU 원가 현재 · 이력 조회 | `COST_READ` | 200 | 403 | 403 |
@@ -257,7 +257,7 @@ product-service 어드민 엔드포인트 → 권한 (#586). 조회(GET)는 `*_R
   단 상품 등록 · SKU 추가의 초기 재고(`initialStock`, 신규 SKU 한정)는 `CATALOG_MANAGE` 로 받는다. 지금은 두 권한이 같은 역할(ADMIN · OWNER)에만 있어 차이가 없다 —
   `CATALOG_MANAGE` 만 가진 역할을 만들 때 이 경로를 다시 본다.
 - 전시 미리보기(`POST /displays/preview`)는 저장하지 않지만 편집 흐름의 일부라 `CATALOG_MANAGE` 다.
-- 전시 대용량 업로드(`/displays/multipart-uploads`, #1820)는 조회·생성·part 발급·완료·취소 모두 `CATALOG_MANAGE`다. JWT의 `memberId`가 소유자와 일치해야 하며 타인 세션은 404다. 서명 주소·저장소 키는 감사 로그에 저장하지 않고, 완료된 객체는 비공개 격리에 둔다. [멀티파트 보안·설정](display-media-upload-guide.md#대용량-멀티파트-업로드-1820)
+- 전시 대용량 업로드(`/displays/multipart-uploads`, #1820)는 세션·기존 조각 조회를 포함해 모든 작업에 `CATALOG_MANAGE`를 요구한다. JWT의 `memberId`가 소유자와 일치해야 하며 타인 세션은 404다. 서명 주소·저장소 키는 감사 로그에 저장하지 않고, 완료된 객체는 비공개 격리에 둔다. [멀티파트 보안·설정](display-media-upload-guide.md#대용량-멀티파트-업로드-1820)
 - 상품 추가 통화 가격(`/products/{productId}/currency-prices`, #20 B2)은 조회 GET 이 `CATALOG_READ`, 편집 PATCH 가 `CATALOG_MANAGE` 다.
   기능 플래그(`additional-currency-pricing.admin-edit-enabled`, 기본 꺼짐)는 인가 뒤에 본다 — 꺼져 있어도 익명 401 · 권한 부족 403 은 그대로고,
   권한이 있을 때만 409 `PRODUCT_PRICE_001` 이다(`ProductServiceSecuritySmokeTest`).

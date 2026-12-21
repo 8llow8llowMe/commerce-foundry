@@ -62,6 +62,16 @@ public class MultipartUploadAdminController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(useCase.get(member.memberId(), sessionId)));
     }
 
+    @Operation(summary = "재개할 멀티파트의 저장된 조각 조회", description = "인증된 소유자의 전송 중 세션에서 다시 전송하지 않아도 되는 조각을 조회한다.")
+    @PreAuthorize(AdminAuthority.CATALOG_MANAGE)
+    @GetMapping("/{sessionId}/parts")
+    public ResponseEntity<Response<MultipartUploadResponse.UploadedParts>> uploadedParts(
+        @AuthenticationPrincipal MemberPrincipal member,
+        @Parameter(description = "업로드 세션 UUID") @PathVariable UUID sessionId
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(useCase.uploadedParts(member.memberId(), sessionId)));
+    }
+
     @Operation(summary = "조각 PUT URL 발급", description = "최초 발급 시 조각의 SHA-256 체크섬을 고정한다.")
     @AdminAudited(action = "MULTIPART_UPLOAD_PART_ISSUE")
     @PreAuthorize(AdminAuthority.CATALOG_MANAGE)

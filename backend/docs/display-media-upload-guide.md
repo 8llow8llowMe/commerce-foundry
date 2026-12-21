@@ -160,11 +160,14 @@ target은 `media-upload:<UUID>`이고 식별자가 없는 실패는 `-`다. URL,
 | --- | --- | --- |
 | `POST /` | UUID `Idempotency-Key`, `contentType`, `contentLength` | 이미지 JPEG·PNG·WebP는 최대 800 MiB, MP4는 최대 1 GiB다. 같은 소유자·키·요청은 기존 세션을 반환한다. |
 | `GET /{sessionId}` | 세션 UUID | 소유자의 상태, MIME, 예상 바이트, part 크기·개수와 만료를 반환한다. |
+| `GET /{sessionId}/parts` | 세션 UUID | 만료 전 `UPLOADING` 세션에서 저장소 확인을 마친 조각을 `parts: [{partNumber, contentLength, etag, checksumSha256}]`로 반환한다. 조각 번호 오름차순이며 새로 발급할 URL은 별도 API로 요청한다. |
 | `POST /{sessionId}/parts/{partNumber}` | 해당 조각 바이트의 `checksumSha256` 표준 Base64 | `partNumber`, `contentLength`, PUT `method`, `uploadUrl`, 필수 `headers`, URL `expiresAt`를 반환한다. 최초 발급한 번호별 체크섬은 재발급 때 유지한다. |
 | `POST /{sessionId}/complete` | 조각 응답에서 받은 `parts: [{partNumber, etag}]` | 서버가 ListParts의 실제 번호·크기·체크섬·ETag를 대조하고 조립 후 HEAD를 검증한다. 같은 요청의 재시도로 완료 상태를 확인할 수 있다. |
 | `DELETE /{sessionId}` | 세션 UUID | 진행 중 세션의 미완료 multipart를 Abort하고 예약을 해제한다. 원격 정리 실패 건은 재시도한다. |
 
 브라우저는 32 MiB 단위로 자르고 마지막 조각만 남은 크기로 전송한다. 응답의 체크섬 헤더를 붙여 서버가 발급한 URL에 해당 크기의 Blob을 보낸다. Host와 Content-Length는 브라우저가 자동으로 보낸다. 만료 후에는 기존 번호·체크섬으로 URL을 다시 발급할 수 있으며, PUT 응답의 ETag를 브라우저에서 읽을 수 있도록 서명 대상 엔드포인트의 CORS를 설정해야 한다. URL과 헤더는 비밀로 다루고 중앙 로그에 남기지 않는다.
+
+재개할 때는 같은 파일을 선택하고 `GET /{sessionId}/parts`를 호출한다. 조회한 조각의 크기와 SHA-256을 선택한 파일과 대조하고, 일치하는 조각은 전송을 건너뛴다. 체크섬이 다른 파일을 선택했다면 새 세션을 만든다. 같은 파일의 빠진 조각만 URL을 발급받아 전송한 뒤, 조회 응답과 새 PUT 응답의 ETag를 함께 완료 요청에 보낸다. 조회 목록에는 길이·고정 SHA-256·ETag가 검증된 조각만 들어가며 업로드가 시작되지 않았으면 `parts`가 빈 배열이다. 기능이 활성화돼 있으면 신규 URL 발급을 중지한 상태에서도 기존 세션의 조각을 조회할 수 있다. 만료되었거나 상태가 `UPLOADING`이 아니면 `MULTIPART_UPLOAD_007`(409), 저장소 조회가 실패하면 `MULTIPART_UPLOAD_013`(503)이다.
 
 기본값은 URL 10분, 세션 24시간, 소유자별 진행 세션 3개·총 3 GiB, 환경 전체 20 GiB, part당 URL 발급 10회다. `MULTIPART_UPLOAD_` 접두사의 `URL_TTL`, `SESSION_TTL`, `OWNER_MAX_ACTIVE_SESSIONS`, `OWNER_MAX_BYTES`, `ENVIRONMENT_MAX_BYTES`, `PART_ISSUE_LIMIT`로 조정한다. 객체 크기와 part 크기는 `IMAGE_MAX_BYTES`, `VIDEO_MAX_BYTES`, `PART_SIZE`로 설정한다. 게이트웨이의 part 상한은 32 MiB이며 세션당 최대 128 part를 발급한다.
 
@@ -202,6 +205,6 @@ Docker 없는 로컬은 건너뛰고 CI에서는 Docker가 필수다. 스토리�
 
 ### 멀티파트 API와 실제 스토리지
 
-`MultipartUploadRoundTripTest`는 PostgreSQL 17, 기존 테스트에 고정한 MinIO 이미지, 테스트용 서명 JWT로 어드민 API를 검증한다. 세션과 URL을 발급하고 5 MiB 조각과 작은 마지막 조각을 서명된 PUT으로 전송한다. 완료·재완료·상태 조회, 조립 바이트, 격리 객체 익명 조회 403, 요청 권한과 세션 소유자, 취소 후 MinIO Abort와 할당량 재사용을 확인한다.
+`MultipartUploadRoundTripTest`는 PostgreSQL 17, 기존 테스트에 고정한 MinIO 이미지, 테스트용 서명 JWT로 어드민 API를 검증한다. 세션과 URL을 발급하고 5 MiB 조각과 작은 마지막 조각을 서명된 PUT으로 전송한다. 첫 조각을 전송한 뒤 조회에서 받은 ETag로 업로드를 재개하고, 완료·재완료·상태 조회, 조립 바이트, 격리 객체 익명 조회 403, 요청 권한과 세션 소유자, 취소 후 MinIO Abort와 할당량 재사용을 확인한다.
 
 Docker가 있는 환경에서 `./gradlew :service:product-service:test --tests '*MultipartUploadRoundTripTest' --no-build-cache`로 실행한다. 개발 배포에서는 브라우저의 CORS·ETag 노출·중단 재개와 800 MiB·1 GiB 실제 미디어 전송을 게이트웨이 경유로 확인한다.

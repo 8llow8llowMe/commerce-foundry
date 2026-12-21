@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.multipartupload.adapter.in.admin.dto.res
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 public final class MultipartUploadResponse {
@@ -33,6 +34,27 @@ public final class MultipartUploadResponse {
 
         @Schema(description = "새 조각을 전송하거나 완료할 수 있는 세션 만료 시각")
         Instant expiresAt
+    ) {
+    }
+
+    public record UploadedParts(
+        @Schema(description = "다시 전송하지 않아도 되는 조각 목록")
+        List<UploadedPart> parts
+    ) {
+    }
+
+    public record UploadedPart(
+        @Schema(description = "조각 번호(1부터 시작)", example = "1")
+        int partNumber,
+
+        @Schema(description = "저장된 조각 크기(바이트)")
+        long contentLength,
+
+        @Schema(description = "완료 요청에 사용할 조각 ETag")
+        String etag,
+
+        @Schema(description = "세션에 고정된 조각의 Base64 SHA-256 체크섬")
+        String checksumSha256
     ) {
     }
 

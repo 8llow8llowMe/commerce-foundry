@@ -43,6 +43,11 @@ public class MultipartUploadAdminFacade implements MultipartUploadAdminUseCase {
     }
 
     @Override
+    public MultipartUploadResponse.UploadedParts uploadedParts(long owner, UUID sessionId) {
+        return presenter.uploadedParts(processor.uploadedParts(owner, sessionId));
+    }
+
+    @Override
     public MultipartUploadResponse.PartTicket issuePart(long owner, UUID sessionId, int part, String checksumSha256) {
         boolean succeeded = false;
         try {

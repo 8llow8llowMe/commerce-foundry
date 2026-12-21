@@ -108,6 +108,7 @@ class ProductAdminAuthorizationMappingTest {
         Map.entry("POST /api/v1/admin/displays/video-uploads/{uploadKey}/confirm", AdminAuthority.CATALOG_MANAGE),
         Map.entry("POST /api/v1/admin/displays/multipart-uploads", AdminAuthority.CATALOG_MANAGE),
         Map.entry("GET /api/v1/admin/displays/multipart-uploads/{sessionId}", AdminAuthority.CATALOG_MANAGE),
+        Map.entry("GET /api/v1/admin/displays/multipart-uploads/{sessionId}/parts", AdminAuthority.CATALOG_MANAGE),
         Map.entry("POST /api/v1/admin/displays/multipart-uploads/{sessionId}/parts/{partNumber}", AdminAuthority.CATALOG_MANAGE),
         Map.entry("POST /api/v1/admin/displays/multipart-uploads/{sessionId}/complete", AdminAuthority.CATALOG_MANAGE),
         Map.entry("DELETE /api/v1/admin/displays/multipart-uploads/{sessionId}", AdminAuthority.CATALOG_MANAGE),

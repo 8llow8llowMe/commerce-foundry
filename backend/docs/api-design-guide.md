@@ -1270,7 +1270,7 @@ JPEG · PNG · WebP, 1바이트~10MiB만 허용한다. 업로드 키는 canonica
 
 #### 어드민 대용량 멀티파트 업로드 (#1820)
 
-`/api/v1/admin/displays/multipart-uploads`에서 세션 생성, 조회, part PUT 주소 발급, 완료, 취소를 제공한다. 최초 생성은 201이고 같은 요청의 멱등 재요청과 나머지 작업은 200이다. 성공 응답에는 `Cache-Control: no-store`를 적용한다. 완료 응답은 비공개 격리 세션의 상태를 제공한다. [요청·응답과 오류 계약](display-media-upload-guide.md#대용량-멀티파트-업로드-1820)
+`/api/v1/admin/displays/multipart-uploads`에서 세션 생성·조회, 이미 전송한 조각 조회, part PUT 주소 발급, 완료, 취소를 제공한다. 최초 생성은 201이고 같은 요청의 멱등 재요청과 나머지 작업은 200이다. 성공 응답에는 `Cache-Control: no-store`를 적용한다. 완료 응답은 비공개 격리 세션의 상태를 제공한다. [요청·응답과 오류 계약](display-media-upload-guide.md#대용량-멀티파트-업로드-1820)
 
 ### 2-10. 상품 사이즈표 (product-service, #216)
 
