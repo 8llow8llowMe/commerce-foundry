@@ -43,6 +43,23 @@ python -B -X utf8 scripts/codex_cloud_task_state.py list --attempt cf-123-a
 python -B -X utf8 scripts/codex_cloud_task_state.py resume cf-123-a
 ```
 
+### 현재 설치본의 읽기 전용 확인
+
+공식 0.175.0·0.178.0·0.179.0의 `codex-x86_64-unknown-linux-musl.tar.gz`를 내려받아 게시된 SHA-256과 일치하는지 확인했다. 세 실행 파일을 각각 지정해 아래 도움말을 실행했다. `--cloud`는 시작·재개·`agents`·`exec`·`exec resume`에, `--json`은 `exec`·`exec resume`에 표시됐다. 시작용 `--env`도 도움말에서 확인했다. 각 버전에서 `codex help cloud`와 `codex help apply`는 `unrecognized subcommand`와 종료 코드 2를 반환했다. [공식 배포본과 버전별 근거](codex-team-cloud.md#현행-cli의-관측-범위)
+
+```text
+codex --version
+codex --help
+codex resume --help
+codex agents --help
+codex exec --help
+codex exec resume --help
+codex help cloud
+codex help apply
+```
+
+도움말은 설치본의 옵션 확인에 사용한다. 일반 `exec resume --help`의 대상 이름 안내와 별도로, 이 세 버전의 Cloud `exec resume` 구현은 전체 UUID를 요구한다. 기존 대화의 모델은 기록된 세션을 프롬프트 없이 대화형으로 열고 `/status`에서 확인한다. `exec resume --cloud --json`은 후속 입력을 제출하므로 열람 점검에서 실행하지 않는다. 승인된 실행에서 이미 얻은 JSONL을 검토할 때는 이벤트 종류와 관측 시각만 공개한다. 0.179.0 Cloud의 완료 이벤트에 `usage` 기본값이 남을 수 있으므로 `0`은 미확인으로 기록한다. Cloud 계정 한도는 계정 화면의 명시적 관측이 필요하다. [0.178.0 Cloud 재개 인수](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/exec/src/remote.rs#L165-L177) · [JSONL 사용량 집계](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/exec/src/event_processor_with_jsonl_output.rs#L691-L709) · [Cloud 이벤트 매핑](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/app-server-client/src/cloud_backend/events.rs#L38-L99)
+
 ## Local 작업자 한 명에게 전환
 
 감독은 Cloud 실행의 종료 또는 미생성을 확인하고, 배정 이슈·슬롯과 결과/PR의 소유권을 대조한다. `UNKNOWN`이나 실행 중인 배정은 점유를 유지한다. 미생성이 확인되면 근거를 장부에 기록해 예약을 해제하고, 종료를 확인한 경우 관측 상태를 기록한다. 감독이 명시적으로 승인한 뒤 등록된 Local 역할 하나에 이슈 번호가 들어간 작업 키로 인계한다.
@@ -87,6 +104,7 @@ git -C <결과-워크트리> diff --cached
 
 | 관측 | 후속 확인 |
 | --- | --- |
+| Cloud 목록에 `Ready` 또는 제목만 표시 | 장부 상태와 점유를 유지한다. 기록된 세션을 열어 `/status`를 확인하고, 작업자 응답의 배정 키·전문 끝 표식과 실제 저장소·전용 브랜치·기준 SHA를 대조한다. 등록된 작성자의 수신 댓글과 원격 브랜치 HEAD는 별도 근거로 확인한다. |
 | `handoff` 보고, 일치하는 CI 완료 PR 없음 | 전체 inbox와 요약에서 인계를 확인한다. 열린 PR이 있으면 전용 브랜치·HEAD와 CI를 확인하고, PR이 없으면 확인 가능한 결과를 같은 Cloud 세션에서 대조한다. |
 | 외부 접근·권한 `blocked` 보고 | 감독 `--actions`에서 차단 근거를 확인한다. 기존 세션의 차단을 해소하거나, 종료가 확인된 뒤 승인된 새 Cloud 배정 또는 Local 전환을 기록한다. |
 | 발송 후 수신 확인 없음 | GitHub 보고가 없어도 장부의 `UNKNOWN`과 이슈·슬롯 점유를 유지한다. 기존 키의 세션 또는 제출 근거를 찾고, 실행 미생성이 확인된 예약에만 `release-unsubmitted`를 사용한다. |
