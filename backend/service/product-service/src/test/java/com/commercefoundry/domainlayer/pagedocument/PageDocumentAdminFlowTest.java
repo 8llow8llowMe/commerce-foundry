@@ -465,6 +465,35 @@ class PageDocumentAdminFlowTest {
     }
 
     @Test
+    void savesPublishesAndRestoresTextHeroesWithTheImageWriteGateClosed() throws Exception {
+        String url = PAGES + "/" + create();
+        String hero = """
+            {"schemaVersion":1,"blocks":[{"type":"group","desktopSpan":12,"mobileSpan":12,"children":[
+              {"type":"hero","desktopSpan":8,"mobileSpan":12,"title":{"ko":"겨울 이야기","en":"Winter story"}}]}]}
+            """;
+        String v2 = hero.replace("\"schemaVersion\":1", "\"schemaVersion\":2");
+        String v2Body = JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "문서 제목", "documentJson", v2));
+        error(send(put(url), v2Body, MemberRole.ADMIN), 400, "PAGE_DOCUMENT_105");
+
+        String edit = JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "문서 제목", "documentJson", hero));
+        var saved = data(send(put(url), edit, MemberRole.ADMIN), 200);
+        assertThat(saved.get("version").intValue()).isEqualTo(2);
+        assertThat(saved.get("schemaVersion").intValue()).isOne();
+        assertThat(saved.get("documentJson").stringValue()).isEqualTo(hero);
+        assertThat(data(send(get(url), null, MemberRole.ADMIN), 200)).isEqualTo(saved);
+        assertThat(data(send(get(url + "/versions/2"), null, MemberRole.ADMIN), 200)).isEqualTo(saved);
+
+        assertPublicDocumentNotFound();
+        data(send(post(url + "/publication"), condition(2), MemberRole.ADMIN), 200);
+        assertPublishedDocument(hero);
+        data(send(put(url), saveBody(2, "미게시 초안"), MemberRole.ADMIN), 200);
+        var restored = data(send(post(url + "/publications/2/restoration"), condition(3), MemberRole.ADMIN), 200);
+        assertThat(restored.get("version").intValue()).isEqualTo(4);
+        assertThat(restored.get("documentJson").stringValue()).isEqualTo(hero);
+        assertPublishedDocument(hero);
+    }
+
+    @Test
     void rejectsInvalidPublicSlugsWithThePageEnvelope() throws Exception {
         for (String slug : List.of("UPPER", "two--parts", "a".repeat(81))) {
             var response = send(get("/api/v1/pages/{slug}", slug), null, null);

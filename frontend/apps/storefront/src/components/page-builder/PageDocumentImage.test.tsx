@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import { en } from '@/lib/i18n/dictionaries/en';
 import { ko } from '@/lib/i18n/dictionaries/ko';
+import { PageDocumentGrid } from './PageDocumentGrid';
 import { PageDocumentImage } from './PageDocumentImage';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -103,5 +104,39 @@ describe('PageDocumentImage', () => {
     render(NEXT_SRC, 'Synthetic linen jacket');
     expect(container.querySelector('img')?.getAttribute('src')).toBe(NEXT_SRC);
     expect(container.textContent).not.toContain(en.pageDocument.imageUnavailable);
+  });
+
+  it('히어로 사진의 응답이 실패해도 제목과 현지화된 대체 설명을 남긴다', () => {
+    const documentJson = JSON.stringify({
+      schemaVersion: 2,
+      blocks: [
+        {
+          type: 'hero',
+          desktopSpan: 12,
+          mobileSpan: 12,
+          title: { ko: '국문 히어로', en: 'English hero' },
+          image: {
+            assetId: '0f8fad5b-d9cb-469f-a165-70867728950e',
+            decorative: false,
+            alt: { ko: '국문 사진', en: 'English photograph' },
+          },
+        },
+      ],
+    });
+    act(() =>
+      root.render(
+        <LocaleProvider locale="en" prefix="/en" dict={en}>
+          <PageDocumentGrid documentJson={documentJson} slug="sample-page" locale="en" />
+        </LocaleProvider>,
+      ),
+    );
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(SRC);
+    fail();
+
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('h2')?.textContent).toBe('English hero');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      `English photograph${en.pageDocument.imageUnavailable}`,
+    );
   });
 });

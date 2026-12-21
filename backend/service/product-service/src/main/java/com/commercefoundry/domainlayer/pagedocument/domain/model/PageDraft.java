@@ -30,6 +30,7 @@ public final class PageDraft {
     /** 의미 있는 이미지의 대체 텍스트 언어. 국문 · 영문 둘 다 필수이고 다른 언어 키는 받지 않는다 (2026-12-16 결정) */
     private static final String[] ALT_LOCALES = {"ko", "en"};
     private static final int MAX_ALT_LENGTH = 160;
+    private static final int MAX_TITLE_LENGTH = 100;
     /** 빈칸으로 그려지지만 공백 분류가 아닌 문자(한글 채움 · 반각 한글 채움 · 점자 빈칸) — 대체 텍스트를 이것만으로 채울 수 없다. */
     private static final Set<Integer> INVISIBLE_FILLERS = Set.of(0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800);
     private static final Set<String> MARKS = Set.of("bold", "italic");
@@ -64,7 +65,7 @@ public final class PageDraft {
      * @param schemaV2Writable 스키마 2(이미지 블록) 문서를 받는다. 닫혀 있으면 블록 구조를 보기 전에 스키마 2 문서를 미지원 스키마로 거절한다
      */
     public static PageDraft parse(String title, String documentJson, boolean schemaV2Writable) {
-        if (title == null || title.isBlank() || !safeText(title, 100)) {
+        if (title == null || title.isBlank() || !safeText(title, MAX_TITLE_LENGTH)) {
             throw new PageDocumentException(TITLE);
         }
         if (documentJson == null) {
@@ -106,7 +107,7 @@ public final class PageDraft {
         return lookIds;
     }
 
-    /** 이미지 블록이 참조한 페이지 이미지 자산. 스키마 1 문서와 이미지가 없는 스키마 2 문서는 비어 있다. */
+    /** 문서가 참조한 페이지 이미지 자산. 스키마 1 문서와 이미지가 없는 스키마 2 문서는 비어 있다. */
     public Set<UUID> assetIds() {
         return assetIds;
     }
@@ -187,30 +188,58 @@ public final class PageDraft {
                         blocks(children, depth + 1);
                     }
                     case "text" -> textRuns(content(block, "runs"));
+                    case "hero" -> hero(block);
                     case "spacer" -> {
                         JsonNode size = content(block, "size");
                         require(size.isString() && SPACER_SIZES.contains(size.stringValue()));
                     }
                     case "product" -> productIds.add(reference(content(block, "productId")));
                     case "look" -> lookIds.add(reference(content(block, "lookId")));
-                    case "image" -> image(block);
+                    case "image" -> image(block, true);
                     default -> throw new PageDocumentException(DOCUMENT_STRUCTURE);
                 }
             }
         }
 
-        private void image(JsonNode block) {
+        private void hero(JsonNode block) {
+            if (block.has("image")) {
+                layout(block, "title", "image");
+                image(block.get("image"), false);
+            } else {
+                layout(block, "title");
+            }
+            JsonNode title = block.get("title");
+            if (title.has("en")) {
+                fields(title, "ko", "en");
+                heroTitle(title.get("en"));
+            } else {
+                fields(title, "ko");
+            }
+            heroTitle(title.get("ko"));
+        }
+
+        private static void heroTitle(JsonNode value) {
+            require(value.isString());
+            String text = value.stringValue();
+            require(safeText(text, MAX_TITLE_LENGTH) && visible(text));
+        }
+
+        private void image(JsonNode image, boolean withLayout) {
             require(schemaVersion == SCHEMA_V2);
             // 장식 이미지는 대체 텍스트 키 자체가 없고, 의미 있는 이미지는 국문 · 영문 대체 텍스트를 반드시 가진다. 누락 · null · 문자열 등 다른 값은 거절한다
-            JsonNode decorative = block.get("decorative");
+            JsonNode decorative = image.get("decorative");
             require(decorative != null && decorative.isBoolean());
-            if (decorative.booleanValue()) {
-                layout(block, "assetId", "decorative");
+            boolean isDecorative = decorative.booleanValue();
+            String[] imageFields = isDecorative ? new String[] {"assetId", "decorative"} : new String[] {"assetId", "decorative", "alt"};
+            if (withLayout) {
+                layout(image, imageFields);
             } else {
-                layout(block, "assetId", "decorative", "alt");
-                alt(block.get("alt"));
+                fields(image, imageFields);
             }
-            JsonNode assetId = block.get("assetId");
+            if (!isDecorative) {
+                alt(image.get("alt"));
+            }
+            JsonNode assetId = image.get("assetId");
             require(assetId.isString() && ASSET_ID.matcher(assetId.stringValue()).matches());
             assetIds.add(UUID.fromString(assetId.stringValue()));
         }

@@ -1,5 +1,10 @@
 import { ApiError, apiFetch, type PageResponse } from '@cf/api-client';
-import { isPageDocumentSpacerSize } from '@cf/ui';
+import {
+  isPageDocumentHeroHeading,
+  isPageDocumentSpacerSize,
+  pageDocumentHeroTitleLimit,
+  readPageDocumentHeroTitle,
+} from '@cf/ui';
 import {
   MAX_BLOCK_DEPTH,
   REFERENCE_NAMES,
@@ -8,6 +13,7 @@ import {
   type Block,
   type EditorBlock,
   type ImageAlt,
+  type ManagedImage,
   type PageDocument,
   type ReferenceType,
   type SchemaVersion,
@@ -305,6 +311,12 @@ export function textRunProblem(text: string): string | null {
   return textProblem(text, MAX_RUN_TEXT_UNITS);
 }
 
+export function heroTitleProblem(text: string, required: boolean): string | null {
+  if (!required && text === '') return null;
+  if (isPageDocumentHeroHeading(text)) return null;
+  return textProblem(text, pageDocumentHeroTitleLimit) ?? '보이는 글자를 하나 이상 입력해 주세요.';
+}
+
 export function referenceProblem(type: ReferenceType, referenceId: string): string | null {
   return isPositiveLong(referenceId)
     ? null
@@ -330,17 +342,23 @@ function contentProblem(block: Block): string | null {
         : null;
     case 'spacer':
       return isPageDocumentSpacerSize(block.size) ? null : '올바른 여백 크기를 골라 주세요.';
+    case 'hero':
+      if (heroTitleProblem(block.title.ko, true) || heroTitleProblem(block.title.en ?? '', false)) {
+        return '히어로 제목 입력 오류를 수정한 뒤 초안을 저장해 주세요.';
+      }
+      return block.image ? managedImageProblem(block.image) : null;
     case 'image':
       // 판독한 이미지는 이미 맞다. 편집(FE-2)으로 생긴 미완성 블록만 여기서 걸린다
-      if (!isAssetId(block.assetId)) return '이미지를 올린 뒤 초안을 저장해 주세요.';
-      if (
-        !block.decorative &&
-        (imageAltProblem(block.alt.ko) !== null || imageAltProblem(block.alt.en) !== null)
-      ) {
-        return '이미지의 국문·영문 대체 텍스트를 입력하거나 장식 이미지로 표시한 뒤 초안을 저장해 주세요.';
-      }
-      return null;
+      return managedImageProblem(block);
   }
+}
+
+function managedImageProblem(image: ManagedImage): string | null {
+  if (!isAssetId(image.assetId)) return '이미지를 올린 뒤 초안을 저장해 주세요.';
+  if (!image.decorative && (imageAltProblem(image.alt.ko) || imageAltProblem(image.alt.en))) {
+    return '이미지의 국문·영문 대체 텍스트를 입력하거나 장식 이미지로 표시한 뒤 초안을 저장해 주세요.';
+  }
+  return null;
 }
 
 export function draftContentProblem(items: EditorBlock[]): string | null {
@@ -445,26 +463,38 @@ function decodeImageAlt(value: unknown): ImageAlt | null {
   return { ko: value.ko, en: value.en };
 }
 
-/** 스키마 2 이미지 블록의 두 형태만 받는다. 키 순서는 저장 문서와 비교할 수 있게 고정한다 */
-function decodeImageBlock(
-  block: Record<string, unknown>,
-  layout: { desktopSpan: number; mobileSpan: number },
-): Block | null {
-  if (!isAssetId(block.assetId)) return null;
-  const { assetId } = block;
-  if (block.decorative === true) {
-    return hasFields(block, 'type', 'desktopSpan', 'mobileSpan', 'assetId', 'decorative')
-      ? { type: 'image', ...layout, assetId, decorative: true }
-      : null;
+const BLOCK_LAYOUT = ['type', 'desktopSpan', 'mobileSpan'] as const;
+
+/** 이미지 블록과 히어로의 이미지 참조에 같은 자산·대체 텍스트 규칙을 적용한다 */
+function decodeManagedImage(value: unknown, base: readonly string[] = []): ManagedImage | null {
+  if (!isRecord(value) || !isAssetId(value.assetId)) return null;
+  const { assetId, decorative } = value;
+  if (decorative === true && hasFields(value, ...base, 'assetId', 'decorative')) {
+    return { assetId, decorative };
   }
-  if (
-    block.decorative !== false ||
-    !hasFields(block, 'type', 'desktopSpan', 'mobileSpan', 'assetId', 'decorative', 'alt')
-  ) {
-    return null;
+  if (decorative === false && hasFields(value, ...base, 'assetId', 'decorative', 'alt')) {
+    const alt = decodeImageAlt(value.alt);
+    if (alt) return { assetId, decorative, alt };
   }
-  const alt = decodeImageAlt(block.alt);
-  return alt && { type: 'image', ...layout, assetId, decorative: false, alt };
+  return null;
+}
+
+export function heroImageOptions(items: readonly EditorBlock[]): ManagedImage[] {
+  const images = new Map<string, ManagedImage>();
+
+  function collect(block: Block) {
+    if (block.type === 'group') block.children.forEach(collect);
+    const image =
+      block.type === 'image'
+        ? decodeManagedImage(block, BLOCK_LAYOUT)
+        : block.type === 'hero'
+          ? decodeManagedImage(block.image)
+          : null;
+    if (image && !images.has(image.assetId)) images.set(image.assetId, image);
+  }
+
+  items.forEach(({ block }) => collect(block));
+  return [...images.values()];
 }
 
 /**
@@ -538,9 +568,24 @@ export function decodeDocument(text: string): PageDocument | null {
           blocks.push({ type, ...layout, size: block.size });
           break;
         case 'image': {
-          const image = schemaVersion === 2 ? decodeImageBlock(block, layout) : null;
+          const image = schemaVersion === 2 ? decodeManagedImage(block, BLOCK_LAYOUT) : null;
           if (!image) return null;
-          blocks.push(image);
+          blocks.push({ type, ...layout, ...image });
+          break;
+        }
+        case 'hero': {
+          const { title: rawTitle, image: rawImage } = block;
+          const title = readPageDocumentHeroTitle(rawTitle);
+          if (!title) return null;
+          if (hasFields(block, ...BLOCK_LAYOUT, 'title')) {
+            blocks.push({ type, ...layout, title });
+            break;
+          }
+          if (schemaVersion !== 2 || !hasFields(block, ...BLOCK_LAYOUT, 'title', 'image'))
+            return null;
+          const image = decodeManagedImage(rawImage);
+          if (!image) return null;
+          blocks.push({ type, ...layout, title, image });
           break;
         }
         default:

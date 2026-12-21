@@ -24,6 +24,7 @@ import {
   type Block,
   type ChildKey,
   type EditorBlock,
+  type HeroBlock,
   type ImageBlock,
   type SpanField,
   type TextMark,
@@ -47,6 +48,7 @@ const BLOCK_TYPES = {
   look: '룩 참조',
   group: '그룹',
   spacer: '여백',
+  hero: '히어로',
   image: '이미지',
 } satisfies Record<Block['type'], string>;
 
@@ -267,6 +269,7 @@ type GroupLayoutProps = {
   /** "이미지 추가"를 누를 때(업로드 전) 그 그룹에 더할 수 있는지 본다 */
   onCheckImage?: (keyPath: BlockKeyPath) => string | null;
   renderImage?: (keyPath: BlockKeyPath, label: string, block: ImageBlock) => ReactNode;
+  renderHero: (path: BlockPath, label: string, block: HeroBlock) => ReactNode;
 };
 
 export function GroupLayoutFields({
@@ -384,6 +387,7 @@ export function GroupLayoutFields({
                 ) : (
                   <ImageBlockFields label={childLabel} block={block} />
                 ))}
+              {block.type === 'hero' && props.renderHero(childPath, childLabel, block)}
               {block.type === 'group' && (
                 <GroupLayoutFields
                   {...props}

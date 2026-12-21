@@ -1,4 +1,4 @@
-import type { PageDocumentSpacerSize } from '@cf/ui';
+import type { PageDocumentHeroTitle, PageDocumentSpacerSize } from '@cf/ui';
 import { arrayMove } from '@dnd-kit/sortable';
 
 export const SPANS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const;
@@ -18,7 +18,7 @@ export type ImageAltLocale = keyof ImageAlt;
  * 판독한 값은 그대로 보존한다. 이미지 편집(FE-2, 플래그)이 켜져 있으면 자산 교체·장식 여부·대체 텍스트를 바꾼다.
  * 편집 중에는 대체 텍스트가 비어 있거나 규칙에 맞지 않을 수 있고, 그동안 저장을 막는다(`draftContentProblem`).
  */
-type ImageContent = { type: 'image'; assetId: string } & (
+export type ManagedImage = { assetId: string } & (
   { decorative: true } | { decorative: false; alt: ImageAlt }
 );
 
@@ -29,10 +29,12 @@ export type Block = Record<SpanField, number> &
     | { type: 'product'; productId: string }
     | { type: 'look'; lookId: string }
     | { type: 'spacer'; size: PageDocumentSpacerSize }
-    | ImageContent
+    | { type: 'hero'; title: PageDocumentHeroTitle; image?: ManagedImage }
+    | ({ type: 'image' } & ManagedImage)
   );
 
 export type ImageBlock = Extract<Block, { type: 'image' }>;
+export type HeroBlock = Extract<Block, { type: 'hero' }>;
 /** 편집기에서 새로 추가할 수 있는 유형. 이미지는 업로드로 확정한 자산 ID가 있어야 추가한다(플래그가 켜진 실제 페이지만) */
 export type AddableBlockType = Block['type'];
 
@@ -134,6 +136,7 @@ const BLOCK_NAMES = {
   look: { key: 'look', label: '룩 참조', sampleLabel: '샘플 룩' },
   group: { key: 'group', label: '그룹', sampleLabel: '샘플 그룹' },
   spacer: { key: 'spacer', label: '여백' },
+  hero: { key: 'hero', label: '히어로' },
   image: { key: 'image', label: '이미지' },
 } satisfies Record<AddableBlockType, { key: string; label: string; sampleLabel?: string }>;
 
@@ -152,6 +155,7 @@ const NEW_BLOCKS = {
   look: { type: 'look', desktopSpan: 6, mobileSpan: 12, lookId },
   group: { type: 'group', desktopSpan: 12, mobileSpan: 12, children: [NEW_TEXT] },
   spacer: { type: 'spacer', desktopSpan: 12, mobileSpan: 12, size: 'md' },
+  hero: { type: 'hero', desktopSpan: 12, mobileSpan: 12, title: { ko: '' } },
   // 새 이미지는 의미 있는 이미지로 시작한다. 대체 텍스트를 채우거나 장식 이미지로 표시해야 저장할 수 있다
   image: {
     type: 'image',
@@ -173,7 +177,7 @@ function toEditorBlock(block: Block, count: number, sampleLabels: boolean): Edit
 }
 
 export function toEditorBlocks({ blocks }: PageDocument, sampleLabels = false): EditorBlock[] {
-  const counts = { text: 0, product: 0, look: 0, group: 0, spacer: 0, image: 0 };
+  const counts = { text: 0, product: 0, look: 0, group: 0, spacer: 0, hero: 0, image: 0 };
   return blocks.map((block) => toEditorBlock(block, ++counts[block.type], sampleLabels));
 }
 
@@ -503,6 +507,44 @@ function updateImage(
   return updateBlock(items, key, (block) => (block.type === 'image' ? edit(block) : block), path);
 }
 
+export function updateHeroTitle(
+  items: EditorBlock[],
+  key: string,
+  locale: keyof PageDocumentHeroTitle,
+  text: string,
+  path?: readonly number[],
+): EditorBlock[] {
+  return updateBlock(
+    items,
+    key,
+    (block) =>
+      block.type === 'hero' && block.title[locale] !== text
+        ? { ...block, title: { ...block.title, [locale]: text } }
+        : block,
+    path,
+  );
+}
+
+export function updateHeroImage(
+  items: EditorBlock[],
+  key: string,
+  image: ManagedImage | undefined,
+  path?: readonly number[],
+): EditorBlock[] {
+  return updateBlock(
+    items,
+    key,
+    (block) => {
+      if (block.type !== 'hero' || block.image?.assetId === image?.assetId) return block;
+      const { type, desktopSpan, mobileSpan, title } = block;
+      return image
+        ? { type, desktopSpan, mobileSpan, title, image }
+        : { type, desktopSpan, mobileSpan, title };
+    },
+    path,
+  );
+}
+
 /** 이미지 교체. 장식 여부와 대체 텍스트는 그대로 둔다 */
 export function updateImageAsset(
   items: EditorBlock[],
@@ -564,7 +606,10 @@ export function updateImageAlt(
 
 function hasImage(blocks: readonly Block[]): boolean {
   return blocks.some(
-    (block) => block.type === 'image' || (block.type === 'group' && hasImage(block.children)),
+    (block) =>
+      block.type === 'image' ||
+      (block.type === 'hero' && block.image !== undefined) ||
+      (block.type === 'group' && hasImage(block.children)),
   );
 }
 
@@ -581,6 +626,23 @@ export function documentSchemaVersion(
 
 /** 편집 목록을 저장 문서로. 스키마 버전은 `documentSchemaVersion` 규칙을 따른다 */
 export function toDocument(items: EditorBlock[], schemaVersion: SchemaVersion = 1): PageDocument {
-  const blocks = items.map(({ block }) => block);
+  const blocks = items.map(({ block }) => toStoredBlock(block));
   return { schemaVersion: documentSchemaVersion(blocks, schemaVersion), blocks };
+}
+
+function toStoredBlock(block: Block): Block {
+  if (block.type === 'group') return { ...block, children: block.children.map(toStoredBlock) };
+  if (block.type !== 'hero') return block;
+
+  const {
+    type,
+    desktopSpan,
+    mobileSpan,
+    title: { ko, en },
+    image,
+  } = block;
+  const title = en ? { ko, en } : { ko };
+  return image
+    ? { type, desktopSpan, mobileSpan, title, image }
+    : { type, desktopSpan, mobileSpan, title };
 }

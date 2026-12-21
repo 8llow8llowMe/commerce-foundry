@@ -62,6 +62,7 @@ async function readJson(request) {
 export async function startOperatorCampaignGateway({
   restorationFailures = [],
   initialPublishedDocument = null,
+  pageImageFor = null,
   adminProductPageFor = () => ({
     contents: [{ productId: PRODUCT_ID, name: PRODUCT_NAME, visible: true }],
     page: 0,
@@ -96,7 +97,7 @@ export async function startOperatorCampaignGateway({
       title: TITLE,
       documentJson: JSON.stringify(initialPublishedDocument),
       version: 1,
-      schemaVersion: 1,
+      schemaVersion: initialPublishedDocument.schemaVersion,
       authoredBy: FIRST_OPERATOR_ID,
       createdAt: STAMP,
     });
@@ -201,6 +202,23 @@ export async function startOperatorCampaignGateway({
       });
     }
 
+    const asset = pageImageFor && /^(.*)\/assets\/([0-9a-f-]{36})$/.exec(path);
+    if (method === 'GET' && asset && [ADMIN_PAGE, PUBLIC_PAGE].includes(asset[1])) {
+      const admin = asset[1] === ADMIN_PAGE;
+      assert.equal(request.headers.cookie, undefined);
+      if (admin && role !== 'ADMIN') return json(response, 403, null, 'SECURITY_005');
+      if (!admin) assert.equal(authorization, undefined);
+      const bytes = pageImageFor(asset[2], { admin });
+      if (!bytes) return json(response, 404, null, 'PAGE_DOCUMENT_003');
+      response.writeHead(200, {
+        'content-type': 'image/png',
+        'content-length': bytes.length,
+        'cache-control': 'no-store',
+      });
+      response.end(bytes);
+      return;
+    }
+
     const action = path.startsWith(ADMIN_PAGE + '/') ? path.slice(ADMIN_PAGE.length + 1) : '';
     const versionDetail = /^versions\/([1-9]\d*)$/.exec(action);
     const restoration = /^publications\/([1-9]\d*)\/restoration$/.exec(action);
@@ -260,6 +278,7 @@ export async function startOperatorCampaignGateway({
           ...draft,
           title: body.title,
           documentJson: body.documentJson,
+          schemaVersion: JSON.parse(body.documentJson).schemaVersion,
           version: draft.version + 1,
           authoredBy: memberId,
         });

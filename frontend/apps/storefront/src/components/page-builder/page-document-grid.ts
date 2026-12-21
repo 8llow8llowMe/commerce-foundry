@@ -1,19 +1,30 @@
-import { isPageDocumentSpacerSize, type PageDocumentSpacerSize } from '@cf/ui';
+import {
+  isPageDocumentSpacerSize,
+  readPageDocumentHeroTitle,
+  type PageDocumentHeroTitle,
+  type PageDocumentSpacerSize,
+} from '@cf/ui';
 import { isPageAssetId } from '@/lib/page-document/image-path';
 
 const MAX_DOCUMENT_BYTES = 65_536;
 const MAX_DEPTH = 4;
 const MAX_BLOCKS = 60;
 const MAX_LONG = '9223372036854775807';
+const MAX_HERO_IMAGE_ALT = 160;
 
 type Span = { desktopSpan: number; mobileSpan: number };
 type TextMark = 'bold' | 'italic';
 type TextRun = { text: string; marks: TextMark[] };
 /** 의미 있는 이미지의 대체 텍스트. 국문 · 영문을 따로 둔다(스키마 2, 2026-12-16 결정) */
 export type PageImageAlt = { ko: string; en: string };
-type ImageBlock =
-  | { type: 'image'; assetId: string; decorative: true }
-  | { type: 'image'; assetId: string; decorative: false; alt: PageImageAlt };
+export type PageDocumentImageContent =
+  { assetId: string; decorative: true } | { assetId: string; decorative: false; alt: PageImageAlt };
+type ImageBlock = { type: 'image' } & PageDocumentImageContent;
+type HeroBlock = {
+  type: 'hero';
+  title: PageDocumentHeroTitle;
+  image?: PageDocumentImageContent;
+};
 
 export type PageDocumentBlock = Span &
   (
@@ -23,6 +34,7 @@ export type PageDocumentBlock = Span &
     | { type: 'look'; lookId: string }
     | { type: 'spacer'; size: PageDocumentSpacerSize }
     | ImageBlock
+    | HeroBlock
   );
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -69,18 +81,48 @@ function nonBlank(value: unknown): value is string {
  * 이미지 블록 계약(`backend/docs/page-document-guide.md` 스키마 2): 장식 이미지는 `decorative: true` 이고 `alt` 가 없다.
  * 의미 있는 이미지는 `decorative: false` 와 비지 않은 국문 · 영문 `alt` 문자열을 가진다. 그 밖은 블록 하나만 건너뛴다.
  */
-function readImage(value: Record<string, unknown>): ImageBlock | null {
+function readImage(value: Record<string, unknown>): PageDocumentImageContent | null {
   const { assetId, decorative, alt } = value;
   if (!isPageAssetId(assetId)) return null;
   if (decorative === true) {
-    return 'alt' in value ? null : { type: 'image', assetId, decorative };
+    return 'alt' in value ? null : { assetId, decorative };
   }
   if (decorative !== false || !isRecord(alt) || !nonBlank(alt.ko) || !nonBlank(alt.en)) return null;
-  return { type: 'image', assetId, decorative, alt: { ko: alt.ko, en: alt.en } };
+  return { assetId, decorative, alt: { ko: alt.ko, en: alt.en } };
+}
+
+function isHeroImageAlt(text: string): boolean {
+  return (
+    text.length <= MAX_HERO_IMAGE_ALT &&
+    text.trim() === text &&
+    !/[<>\p{Cc}\p{Cf}\p{Cs}]/u.test(text) &&
+    /[^\p{M}\s\u115F\u1160\u3164\uFFA0\u2800]/u.test(text)
+  );
+}
+
+function readHero(value: Record<string, unknown>, imageAllowed: boolean): HeroBlock | null {
+  const title = readPageDocumentHeroTitle(value.title);
+  const { image } = value;
+  const hasImage = 'image' in value;
+  if (!title || Object.keys(value).length !== (hasImage ? 5 : 4)) return null;
+  if (!hasImage) return { type: 'hero', title };
+  if (!imageAllowed || !isRecord(image)) return null;
+
+  const media = readImage(image);
+  if (!media || Object.keys(image).length !== (media.decorative ? 2 : 3)) return null;
+  if (
+    !media.decorative &&
+    (!isRecord(image.alt) ||
+      Object.keys(image.alt).length !== 2 ||
+      ![media.alt.ko, media.alt.en].every(isHeroImageAlt))
+  ) {
+    return null;
+  }
+  return { type: 'hero', title, image: media };
 }
 
 /**
- * 렌더링할 필드만 읽는다. 스키마 1 · 2 를 받고, `image` 블록은 스키마 2 에서만 읽는다(스키마 1 의 image 는 모르는 블록이다).
+ * 렌더링할 필드만 읽는다. `image` 블록과 히어로 안의 이미지는 스키마 2 에서만 읽는다.
  * 모르는 블록과 잘못된 블록은 형제의 순서에 영향을 주지 않는다.
  */
 export function readPageDocumentBlocks(documentJson: string): PageDocumentBlock[] {
@@ -147,7 +189,11 @@ export function readPageDocumentBlocks(documentJson: string): PageDocumentBlock[
       case 'image': {
         if (schemaVersion !== 2) return null;
         const image = readImage(value);
-        return image ? { ...spans, ...image } : null;
+        return image ? { ...spans, type, ...image } : null;
+      }
+      case 'hero': {
+        const hero = readHero(value, schemaVersion === 2);
+        return hero ? { ...spans, ...hero } : null;
       }
       default:
         return null;

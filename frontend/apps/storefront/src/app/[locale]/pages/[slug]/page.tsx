@@ -49,6 +49,8 @@ function hasIndexableContent(
         return hasIndexableContent(block.children, references);
       case 'text':
         return block.runs.some(({ text }) => text.trim() !== '');
+      case 'hero':
+        return true;
       case 'product':
         return references.productsById.get(block.productId)?.productId === block.productId;
       case 'look':
