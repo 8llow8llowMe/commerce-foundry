@@ -147,6 +147,7 @@ describe('public page route', () => {
     ['unsupported', published({ ...textBlock('표시하지 않을 블록'), type: 'future-block' })],
     ['malformed', { documentJson: '{' }],
     ['unresolved references', published(group(PRODUCT, LOOK))],
+    ['invalid story', published({ ...BLOCK_SPANS, type: 'story', title: { ko: '국문' } })],
   ])('keeps a published %s document empty and out of the index', async (_, body) => {
     serverFetch.mockImplementation(async (path: string) => {
       if (path === `/api/v1/pages/${SLUG}`) return body;
@@ -177,6 +178,26 @@ describe('public page route', () => {
     expect(markup).toContain('data-page-document-grid');
     expect(markup).toContain(NO_INDEX);
     expect(markup).not.toMatch(/canonical|hreflang/);
+  });
+
+  it('indexes a nested story without fetching a display section', async () => {
+    serverFetch.mockResolvedValueOnce(
+      published(
+        group({
+          ...BLOCK_SPANS,
+          type: 'story',
+          title: { ko: '이야기' },
+          body: { ko: '국문 본문' },
+        }),
+      ),
+    );
+    const markup = await renderPage(SLUG, 'en');
+
+    expect(markup).toMatch(/<h2 lang="ko"[^>]*>이야기<\/h2>/);
+    expect(markup).toMatch(/<p lang="ko"[^>]*>국문 본문<\/p>/);
+    expect(markup).toContain(`<link rel="canonical" href="http://localhost/en/pages/${SLUG}"`);
+    expect(markup).not.toMatch(/hreflang|noindex/);
+    expect(serverFetch).toHaveBeenCalledOnce();
   });
 
   it.each([1, 2])(

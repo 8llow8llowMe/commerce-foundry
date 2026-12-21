@@ -17,6 +17,7 @@ import { AddBlockControls } from '@/app/grid-preview-prototype/AddBlockControls'
 import { textRunProblem } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
   descendantCount,
+  isLocalizedBlock,
   MAX_BLOCK_DEPTH,
   referenceIdOf,
   SPANS,
@@ -24,8 +25,8 @@ import {
   type Block,
   type ChildKey,
   type EditorBlock,
-  type HeroBlock,
   type ImageBlock,
+  type LocalizedBlock,
   type SpanField,
   type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
@@ -49,6 +50,7 @@ const BLOCK_TYPES = {
   group: '그룹',
   spacer: '여백',
   hero: '히어로',
+  story: '스토리',
   image: '이미지',
 } satisfies Record<Block['type'], string>;
 
@@ -269,7 +271,7 @@ type GroupLayoutProps = {
   /** "이미지 추가"를 누를 때(업로드 전) 그 그룹에 더할 수 있는지 본다 */
   onCheckImage?: (keyPath: BlockKeyPath) => string | null;
   renderImage?: (keyPath: BlockKeyPath, label: string, block: ImageBlock) => ReactNode;
-  renderHero: (path: BlockPath, label: string, block: HeroBlock) => ReactNode;
+  renderLocalizedBlock: (path: BlockPath, label: string, block: LocalizedBlock) => ReactNode;
 };
 
 export function GroupLayoutFields({
@@ -387,7 +389,7 @@ export function GroupLayoutFields({
                 ) : (
                   <ImageBlockFields label={childLabel} block={block} />
                 ))}
-              {block.type === 'hero' && props.renderHero(childPath, childLabel, block)}
+              {isLocalizedBlock(block) && props.renderLocalizedBlock(childPath, childLabel, block)}
               {block.type === 'group' && (
                 <GroupLayoutFields
                   {...props}

@@ -1,8 +1,10 @@
 import {
   isPageDocumentSpacerSize,
   readPageDocumentHeroTitle,
+  readPageDocumentStoryBody,
   type PageDocumentHeroTitle,
   type PageDocumentSpacerSize,
+  type PageDocumentStoryBody,
 } from '@cf/ui';
 import { isPageAssetId } from '@/lib/page-document/image-path';
 
@@ -10,7 +12,7 @@ const MAX_DOCUMENT_BYTES = 65_536;
 const MAX_DEPTH = 4;
 const MAX_BLOCKS = 60;
 const MAX_LONG = '9223372036854775807';
-const MAX_HERO_IMAGE_ALT = 160;
+const MAX_MANAGED_IMAGE_ALT = 160;
 
 type Span = { desktopSpan: number; mobileSpan: number };
 type TextMark = 'bold' | 'italic';
@@ -25,6 +27,12 @@ type HeroBlock = {
   title: PageDocumentHeroTitle;
   image?: PageDocumentImageContent;
 };
+type StoryBlock = {
+  type: 'story';
+  title: PageDocumentHeroTitle;
+  body: PageDocumentStoryBody;
+  image?: PageDocumentImageContent;
+};
 
 export type PageDocumentBlock = Span &
   (
@@ -35,6 +43,7 @@ export type PageDocumentBlock = Span &
     | { type: 'spacer'; size: PageDocumentSpacerSize }
     | ImageBlock
     | HeroBlock
+    | StoryBlock
   );
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -91,38 +100,51 @@ function readImage(value: Record<string, unknown>): PageDocumentImageContent | n
   return { assetId, decorative, alt: { ko: alt.ko, en: alt.en } };
 }
 
-function isHeroImageAlt(text: string): boolean {
+function isManagedImageAlt(text: string): boolean {
   return (
-    text.length <= MAX_HERO_IMAGE_ALT &&
+    text.length <= MAX_MANAGED_IMAGE_ALT &&
     text.trim() === text &&
     !/[<>\p{Cc}\p{Cf}\p{Cs}]/u.test(text) &&
     /[^\p{M}\s\u115F\u1160\u3164\uFFA0\u2800]/u.test(text)
   );
 }
 
-function readHero(value: Record<string, unknown>, imageAllowed: boolean): HeroBlock | null {
-  const title = readPageDocumentHeroTitle(value.title);
-  const { image } = value;
-  const hasImage = 'image' in value;
-  if (!title || Object.keys(value).length !== (hasImage ? 5 : 4)) return null;
-  if (!hasImage) return { type: 'hero', title };
-  if (!imageAllowed || !isRecord(image)) return null;
-
+function readEditorialImage(image: unknown): PageDocumentImageContent | null {
+  if (!isRecord(image)) return null;
   const media = readImage(image);
   if (!media || Object.keys(image).length !== (media.decorative ? 2 : 3)) return null;
   if (
     !media.decorative &&
     (!isRecord(image.alt) ||
       Object.keys(image.alt).length !== 2 ||
-      ![media.alt.ko, media.alt.en].every(isHeroImageAlt))
+      ![media.alt.ko, media.alt.en].every(isManagedImageAlt))
   ) {
     return null;
   }
-  return { type: 'hero', title, image: media };
+  return media;
+}
+
+function readEditorialBlock(
+  value: Record<string, unknown>,
+  type: 'hero' | 'story',
+  imageAllowed: boolean,
+): HeroBlock | StoryBlock | null {
+  const title = readPageDocumentHeroTitle(value.title);
+  const hasImage = 'image' in value;
+  const textFieldCount = type === 'story' ? 5 : 4;
+  if (!title || Object.keys(value).length !== textFieldCount + Number(hasImage)) return null;
+
+  const image = hasImage && imageAllowed ? readEditorialImage(value.image) : null;
+  if (hasImage && !image) return null;
+  const content = image ? { title, image } : { title };
+  if (type === 'hero') return { type, ...content };
+
+  const body = readPageDocumentStoryBody(value.body);
+  return body ? { type, ...content, body } : null;
 }
 
 /**
- * 렌더링할 필드만 읽는다. `image` 블록과 히어로 안의 이미지는 스키마 2 에서만 읽는다.
+ * 렌더링할 필드만 읽는다. 이미지와 히어로·스토리의 첨부 사진은 스키마 2 에서만 읽는다.
  * 모르는 블록과 잘못된 블록은 형제의 순서에 영향을 주지 않는다.
  */
 export function readPageDocumentBlocks(documentJson: string): PageDocumentBlock[] {
@@ -191,9 +213,10 @@ export function readPageDocumentBlocks(documentJson: string): PageDocumentBlock[
         const image = readImage(value);
         return image ? { ...spans, type, ...image } : null;
       }
-      case 'hero': {
-        const hero = readHero(value, schemaVersion === 2);
-        return hero ? { ...spans, ...hero } : null;
+      case 'hero':
+      case 'story': {
+        const block = readEditorialBlock(value, type, schemaVersion === 2);
+        return block ? { ...spans, ...block } : null;
       }
       default:
         return null;

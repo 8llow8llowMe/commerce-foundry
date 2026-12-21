@@ -317,6 +317,88 @@ describe('PageDocumentGrid', () => {
     });
   });
 
+  describe('스토리 블록', () => {
+    const story = {
+      type: 'story',
+      desktopSpan: 7,
+      mobileSpan: 12,
+      title: { ko: '국문 이야기', en: 'English story' },
+      body: { ko: '첫 문단.\n\n둘째 문단.' },
+    };
+    const photo = {
+      assetId: '2cd9b4b5-777e-464b-a26a-53332b1be8ec',
+      decorative: false,
+      alt: { ko: '국문 사진', en: 'English photograph' },
+    };
+    const renderStory = (schemaVersion: number, blocks: unknown[]) =>
+      renderToStaticMarkup(
+        <PageDocumentGrid
+          documentJson={JSON.stringify({ schemaVersion, blocks })}
+          slug="sample-page"
+          locale="en"
+        />,
+      );
+
+    it.each([1, 2])('스키마 %d에서 제목과 본문의 언어를 각각 선택한다', (schemaVersion) => {
+      const second = {
+        ...story,
+        title: { ko: '국문 제목' },
+        body: { ko: '국문', en: 'English copy' },
+      };
+      const html = renderStory(schemaVersion, [story, group([second])]);
+
+      expect(html).toContain('style="--desktop-span:7;--mobile-span:12"');
+      expect(html).toMatch(/<h2 lang="en"[^>]*>English story<\/h2>/);
+      expect(html).toMatch(/<p lang="ko"[^>]*>첫 문단\.\n\n둘째 문단\.<\/p>/);
+      expect(html).toMatch(/<h2 lang="ko"[^>]*>국문 제목<\/h2>/);
+      expect(html).toMatch(/<p lang="en"[^>]*>English copy<\/p>/);
+      expect(html).not.toContain('<img');
+    });
+
+    it('본문 경계와 스키마에 어긋나는 스토리만 건너뛴다', () => {
+      const atLimit = '가'.repeat(2048);
+      const valid = { ...story, body: { ko: atLimit } };
+      const invalid = [
+        { ...story, body: { en: 'English only' } },
+        { ...story, body: { ko: '국문', en: ' \n\u2800' } },
+        { ...story, body: { ko: `${atLimit}가` } },
+        { ...story, body: { ko: '\uD83D\n\uDE00' } },
+        { ...story, body: { ko: '본문\r끝' } },
+        { ...story, body: { ko: '<b>본문</b>' } },
+        { ...story, style: { color: 'red' } },
+        { ...story, image: { ...photo, src: 'https://example.test/photo.png' } },
+      ];
+      const leading = textBlock('앞 문구');
+      const trailing = textBlock('뒤 문구');
+      const html = renderStory(2, [leading, valid, ...invalid, trailing]);
+      expect(html.match(/data-block-type="story"/g)).toHaveLength(1);
+      expect(html).toMatch(/앞 문구.*뒤 문구/);
+      expect(html).toContain(atLimit);
+      expect(html).not.toContain('<img');
+
+      expect(renderStory(1, [leading, { ...story, image: photo }, trailing])).toBe(
+        renderStory(1, [leading, trailing]),
+      );
+    });
+
+    it('관리 사진은 같은 출처 경로와 히어로·이미지의 우선순위 예산을 공유한다', () => {
+      const standalone = { type: 'image', ...spans, ...photo };
+      const storyPhoto = { ...photo, assetId: '0f8fad5b-d9cb-469f-a165-70867728950e' };
+      const hero = { type: 'hero', ...spans, title: { ko: '다른 제목' }, image: photo };
+      const html = renderStory(2, [group([{ ...story, image: storyPhoto }]), standalone, hero]);
+      const images = Array.from(html.matchAll(/<img\b[^>]*>/g), ([tag]) => tag);
+
+      expect(images).toHaveLength(3);
+      expect(images[0]).toContain(`src="/api/v1/pages/sample-page/assets/${storyPhoto.assetId}"`);
+      expect(images[0]).toContain('alt="English photograph"');
+      expect(images[0]).toContain('loading="eager"');
+      for (const image of images.slice(1)) {
+        expect(image).toContain('loading="lazy"');
+        expect(image).not.toContain('fetchPriority');
+      }
+    });
+  });
+
   describe('스키마 2 이미지 블록', () => {
     const slug = 'sample-page';
     const assetA = '0f8fad5b-d9cb-469f-a165-70867728950e';

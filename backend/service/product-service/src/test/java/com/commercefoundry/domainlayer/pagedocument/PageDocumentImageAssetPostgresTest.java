@@ -28,6 +28,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -187,20 +189,21 @@ class PageDocumentImageAssetPostgresTest {
         assertThat(pages.append(pageId, 1, "내 이미지", imageDocument(ASSET), AUTHOR).version().version()).isEqualTo(2);
     }
 
-    @Test
-    void heroImageRequiresPageOwnershipAndFollowsPublication() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"hero", "story"})
+    void nestedImageRequiresPageOwnershipAndFollowsPublication(String type) throws Exception {
         long pageId = pages.create(SLUG, "원본", EMPTY, AUTHOR).pageId();
         long otherPageId = pages.create("other-page", "다른 페이지", EMPTY, AUTHOR).pageId();
         String objectKey = insertAsset(ASSET, pageId);
         insertAsset(FOREIGN_ASSET, otherPageId);
-        when(storage.head(objectKey)).thenReturn(Optional.of(new StoredObject(WEBP.length, "image/webp", "\"hero-copy\"")));
-        when(storage.read(objectKey, WEBP.length, "\"hero-copy\"")).thenReturn(WEBP);
+        when(storage.head(objectKey)).thenReturn(Optional.of(new StoredObject(WEBP.length, "image/webp", "\"page-copy\"")));
+        when(storage.read(objectKey, WEBP.length, "\"page-copy\"")).thenReturn(WEBP);
 
-        String hero = heroDocument(ASSET);
-        failsWith(() -> pages.create("new-page", "히어로", hero, AUTHOR), Reason.ASSET_REFERENCE);
-        failsWith(() -> pages.append(pageId, 1, "히어로", heroDocument(MISSING_ASSET), AUTHOR), Reason.ASSET_REFERENCE);
+        String document = nestedImageDocument(type, ASSET);
+        failsWith(() -> pages.create("new-page", "새 페이지", document, AUTHOR), Reason.ASSET_REFERENCE);
+        failsWith(() -> pages.append(pageId, 1, "이미지 초안", nestedImageDocument(type, MISSING_ASSET), AUTHOR), Reason.ASSET_REFERENCE);
         String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.ADMIN).tokenValue();
-        String foreign = JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "히어로", "documentJson", heroDocument(FOREIGN_ASSET)));
+        String foreign = JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "이미지 초안", "documentJson", nestedImageDocument(type, FOREIGN_ASSET)));
         var rejected = mvc.perform(put("/api/v1/admin/pages/" + pageId)
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token).contentType(MediaType.APPLICATION_JSON).content(foreign))
             .andReturn().getResponse();
@@ -208,14 +211,14 @@ class PageDocumentImageAssetPostgresTest {
         assertThat(JSON.readTree(rejected.getContentAsString()).at("/dataHeader/resultCode").stringValue()).isEqualTo("PAGE_DOCUMENT_112");
         assertThat(referencesByVersion(pageId)).isEmpty();
 
-        var saved = pages.append(pageId, 1, "히어로", hero, AUTHOR).version();
+        var saved = pages.append(pageId, 1, "이미지 초안", document, AUTHOR).version();
         assertThat(saved.version()).isEqualTo(2);
-        assertThat(saved.documentJson()).isEqualTo(hero);
+        assertThat(saved.documentJson()).isEqualTo(document);
         publicError(anonymous(SLUG, ASSET), 404, "PAGE_DOCUMENT_003");
         pages.publish(pageId, 2, AUTHOR);
         var publishedPage = mvc.perform(get("/api/v1/pages/" + SLUG)).andReturn().getResponse();
         assertThat(publishedPage.getStatus()).isEqualTo(200);
-        assertThat(JSON.readTree(publishedPage.getContentAsString()).at("/dataBody/documentJson").stringValue()).isEqualTo(hero);
+        assertThat(JSON.readTree(publishedPage.getContentAsString()).at("/dataBody/documentJson").stringValue()).isEqualTo(document);
         var publishedImage = anonymous(SLUG, ASSET);
         assertThat(publishedImage.getStatus()).isEqualTo(200);
         assertThat(publishedImage.getContentAsByteArray()).isEqualTo(WEBP);
@@ -226,7 +229,7 @@ class PageDocumentImageAssetPostgresTest {
         publicError(anonymous(SLUG, ASSET), 404, "PAGE_DOCUMENT_003");
         var restored = pages.restorePublication(pageId, 2, 3, AUTHOR).version();
         assertThat(restored.version()).isEqualTo(4);
-        assertThat(restored.documentJson()).isEqualTo(hero);
+        assertThat(restored.documentJson()).isEqualTo(document);
         assertThat(referencesByVersion(pageId)).containsExactly(Map.entry(2, Set.of(ASSET)), Map.entry(4, Set.of(ASSET)));
         publicError(anonymous(SLUG, ASSET), 404, "PAGE_DOCUMENT_003");
         pages.publish(pageId, 4, AUTHOR);
@@ -271,11 +274,12 @@ class PageDocumentImageAssetPostgresTest {
         return "{\"schemaVersion\":2,\"blocks\":[" + blocks + "]}\n";
     }
 
-    private static String heroDocument(UUID assetId) {
+    private static String nestedImageDocument(String type, UUID assetId) {
+        String body = "story".equals(type) ? ",\"body\":{\"ko\":\"첫 문단\\n두 번째 문단\"}" : "";
         return """
-            {"schemaVersion":2,"blocks":[{"type":"hero","desktopSpan":12,"mobileSpan":12,"title":{"ko":"겨울 이야기"},
+            {"schemaVersion":2,"blocks":[{"type":"%s","desktopSpan":12,"mobileSpan":12,"title":{"ko":"겨울 이야기"}%s,
               "image":{"assetId":"%s","decorative":false,"alt":{"ko":"겨울 한복","en":"Winter hanbok"}}}]}
-            """.formatted(assetId);
+            """.formatted(type, body, assetId);
     }
 
     private static void failsWith(Runnable action, Reason reason) {

@@ -24,6 +24,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -464,33 +466,35 @@ class PageDocumentAdminFlowTest {
         assertPublishedDocument(document);
     }
 
-    @Test
-    void savesPublishesAndRestoresTextHeroesWithTheImageWriteGateClosed() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"hero", "story"})
+    void savesPublishesAndRestoresLocalizedTextWithTheImageWriteGateClosed(String type) throws Exception {
         String url = PAGES + "/" + create();
-        String hero = """
+        String body = "story".equals(type) ? ",\"body\":{\"ko\":\"첫 문단\\n두 번째 문단\",\"en\":\"First paragraph\\nSecond paragraph\"}" : "";
+        String document = """
             {"schemaVersion":1,"blocks":[{"type":"group","desktopSpan":12,"mobileSpan":12,"children":[
-              {"type":"hero","desktopSpan":8,"mobileSpan":12,"title":{"ko":"겨울 이야기","en":"Winter story"}}]}]}
-            """;
-        String v2 = hero.replace("\"schemaVersion\":1", "\"schemaVersion\":2");
+              {"type":"%s","desktopSpan":8,"mobileSpan":12,"title":{"ko":"겨울 이야기","en":"Winter story"}%s}]}]}
+            """.formatted(type, body);
+        String v2 = document.replace("\"schemaVersion\":1", "\"schemaVersion\":2");
         String v2Body = JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "문서 제목", "documentJson", v2));
         error(send(put(url), v2Body, MemberRole.ADMIN), 400, "PAGE_DOCUMENT_105");
 
-        String edit = JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "문서 제목", "documentJson", hero));
+        String edit = JSON.writeValueAsString(Map.of("expectedVersion", 1, "title", "문서 제목", "documentJson", document));
         var saved = data(send(put(url), edit, MemberRole.ADMIN), 200);
         assertThat(saved.get("version").intValue()).isEqualTo(2);
         assertThat(saved.get("schemaVersion").intValue()).isOne();
-        assertThat(saved.get("documentJson").stringValue()).isEqualTo(hero);
+        assertThat(saved.get("documentJson").stringValue()).isEqualTo(document);
         assertThat(data(send(get(url), null, MemberRole.ADMIN), 200)).isEqualTo(saved);
         assertThat(data(send(get(url + "/versions/2"), null, MemberRole.ADMIN), 200)).isEqualTo(saved);
 
         assertPublicDocumentNotFound();
         data(send(post(url + "/publication"), condition(2), MemberRole.ADMIN), 200);
-        assertPublishedDocument(hero);
+        assertPublishedDocument(document);
         data(send(put(url), saveBody(2, "미게시 초안"), MemberRole.ADMIN), 200);
         var restored = data(send(post(url + "/publications/2/restoration"), condition(3), MemberRole.ADMIN), 200);
         assertThat(restored.get("version").intValue()).isEqualTo(4);
-        assertThat(restored.get("documentJson").stringValue()).isEqualTo(hero);
-        assertPublishedDocument(hero);
+        assertThat(restored.get("documentJson").stringValue()).isEqualTo(document);
+        assertPublishedDocument(document);
     }
 
     @Test

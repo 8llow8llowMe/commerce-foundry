@@ -38,8 +38,8 @@ import { GridPublications } from '@/app/grid-preview-prototype/GridPublications'
 import { GridPreview } from '@/app/grid-preview-prototype/GridPreview';
 import {
   DRAFT_PAGE_ID,
+  draftImageOptions,
   fitsDraftAddLimits,
-  heroImageOptions,
   isAssetId,
   referenceProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
@@ -50,32 +50,34 @@ import {
   createTopLevelBlock,
   descendantCount,
   findChildPath,
+  isLocalizedBlock,
   isReferenceType,
   referenceIdOf,
   removeBlock,
   reorderBlocks,
   toDocument,
   updateBlockSpan,
-  updateHeroImage,
-  updateHeroTitle,
   updateImageAlt,
   updateImageAsset,
   updateImageDecorative,
+  updateLocalizedImage,
+  updateLocalizedTitle,
   updateReference,
   updateSpacerSize,
+  updateStoryBody,
   updateTextMark,
   updateTextRun,
   type AddableBlockType,
   type Block,
   type EditorBlock,
-  type HeroBlock,
   type ImageAlt,
   type ImageAltLocale,
   type ImageBlock,
+  type LocalizedBlock,
   type SpanField,
   type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
-import { HeroBlockFields } from '@/app/grid-preview-prototype/HeroBlockFields';
+import { LocalizedBlockFields } from '@/app/grid-preview-prototype/LocalizedBlockFields';
 import { createPageImagePreviewStore } from '@/app/grid-preview-prototype/page-image-preview';
 import {
   PageImageBlockFields,
@@ -124,8 +126,10 @@ function deletedMessage(label: string, block: Block) {
     : `‘${label}’ 블록을 삭제했습니다.`;
 }
 
-function hasHero(block: Block): boolean {
-  return block.type === 'hero' || (block.type === 'group' && block.children.some(hasHero));
+function hasLocalizedBlock(block: Block): boolean {
+  return (
+    isLocalizedBlock(block) || (block.type === 'group' && block.children.some(hasLocalizedBlock))
+  );
 }
 
 export function GridPreviewPrototype() {
@@ -184,8 +188,8 @@ export function GridDraftEditor({
     canEditImages,
   );
   const items = view.kind === 'unopened' ? EMPTY_ITEMS : view.items;
-  const heroImages = useMemo(
-    () => (canEditImages && schemaVersion === 2 ? heroImageOptions(items) : null),
+  const draftImages = useMemo(
+    () => (canEditImages && schemaVersion === 2 ? draftImageOptions(items) : null),
     [canEditImages, items, schemaVersion],
   );
   // 이미지 미리보기는 실제 페이지에서만 부른다. 편집기가 사라지면 진행 중 요청과 Blob URL을 모두 해제한다
@@ -457,21 +461,30 @@ export function GridDraftEditor({
     );
   }
 
-  function heroFields(key: string, label: string, block: HeroBlock, path?: readonly number[]) {
+  function localizedFields(
+    key: string,
+    label: string,
+    block: LocalizedBlock,
+    path?: readonly number[],
+  ) {
     return (
-      <HeroBlockFields
+      <LocalizedBlockFields
         key={key}
         label={label}
         block={block}
         disabled={fieldsLocked}
-        images={heroImages}
+        images={draftImages}
         onTitleChange={(locale, title) => {
           if (!fieldsLocked)
-            editItems((current) => updateHeroTitle(current, key, locale, title, path));
+            editItems((current) => updateLocalizedTitle(current, key, locale, title, path));
+        }}
+        onBodyChange={(locale, body) => {
+          if (!fieldsLocked)
+            editItems((current) => updateStoryBody(current, key, locale, body, path));
         }}
         onImageChange={(image) => {
-          if (!fieldsLocked && heroImages) {
-            editItems((current) => updateHeroImage(current, key, image, path));
+          if (!fieldsLocked && draftImages) {
+            editItems((current) => updateLocalizedImage(current, key, image, path));
           }
         }}
       />
@@ -674,7 +687,9 @@ export function GridDraftEditor({
                   changeMark(key, index, mark, checked, path)
                 }
                 onReferenceChange={(path, referenceId) => changeReference(key, referenceId, path)}
-                renderHero={(path, childLabel, child) => heroFields(key, childLabel, child, path)}
+                renderLocalizedBlock={(path, childLabel, child) =>
+                  localizedFields(key, childLabel, child, path)
+                }
                 imageUpload={imageUpload}
                 renderImage={
                   imageUpload
@@ -689,8 +704,8 @@ export function GridDraftEditor({
               ) : (
                 <ImageBlockFields key={key} label={label} block={block} />
               )
-            ) : block.type === 'hero' ? (
-              heroFields(key, label, block)
+            ) : isLocalizedBlock(block) ? (
+              localizedFields(key, label, block)
             ) : block.type === 'product' || (block.type === 'look' && publicationPageId) ? (
               <div key={key} className="min-w-0 bg-muted p-3">
                 <ReferenceField
@@ -722,7 +737,7 @@ export function GridDraftEditor({
               </Button>
             ))}
           </div>
-          {items.some(({ block }) => hasHero(block)) && (
+          {items.some(({ block }) => hasLocalizedBlock(block)) && (
             <div role="group" aria-label="미리보기 언어" className="flex flex-wrap gap-2">
               {PREVIEW_LANGUAGES.map(({ locale, label }) => (
                 <Button

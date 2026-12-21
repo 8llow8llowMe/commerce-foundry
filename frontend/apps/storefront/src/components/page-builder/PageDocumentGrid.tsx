@@ -2,6 +2,7 @@ import {
   cx,
   PageDocumentHero,
   PageDocumentSpacer,
+  PageDocumentStory,
   PageDocumentText,
   type HomeMediaSlot,
   type Locale,
@@ -24,7 +25,7 @@ type ReferencePreviews = {
   looksById?: ReadonlyMap<string, HomeMediaSlot>;
   /** 게시 페이지 slug. 이미지 주소를 만든다 — 없으면(단독 미리보기) 이미지 블록을 그리지 않는다 */
   slug?: string;
-  /** 히어로 제목과 이미지 대체 텍스트 언어. 없으면 이미지를 그리지 않는다 */
+  /** 히어로·스토리와 이미지 대체 텍스트 언어. 없으면 이미지를 그리지 않는다 */
   locale?: Locale;
 };
 
@@ -99,6 +100,15 @@ function renderContent(block: PageDocumentBlock, previews: RenderState): ReactNo
       return (
         <PageDocumentHero
           title={block.title}
+          locale={previews.locale}
+          media={block.image && renderPageImage(block.image, previews)}
+        />
+      );
+    case 'story':
+      return (
+        <PageDocumentStory
+          title={block.title}
+          body={block.body}
           locale={previews.locale}
           media={block.image && renderPageImage(block.image, previews)}
         />

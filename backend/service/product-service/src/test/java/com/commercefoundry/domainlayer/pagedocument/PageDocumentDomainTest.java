@@ -219,6 +219,60 @@ class PageDocumentDomainTest {
     }
 
     @Test
+    void acceptsStoriesWithPreservedLineFeedsAndBothLocalesInEitherSchema() {
+        String single = block("story", HERO_TITLE + ",\"body\":{\"ko\":\" 첫 문단\\n두 번째 문단 \"}");
+        String maximum = block("story", "\"title\":{\"ko\":\"겨울\",\"en\":\"Winter\"},\"body\":{\"ko\":\""
+            + "가".repeat(2047) + "\\n\",\"en\":\"" + "🌟".repeat(1024) + "\"}");
+        String blocks = single + "," + group(maximum);
+        String v1 = document(blocks);
+        String v2 = documentV2(blocks);
+        assertThat(PageDraft.parse("Example", v1, false).documentJson()).isEqualTo(v1);
+        var draft = PageDraft.parse("Example", v2, true);
+        assertThat(draft.documentJson()).isEqualTo(v2);
+        assertThat(draft.assetIds()).isEmpty();
+        failsWith(() -> PageDraft.parse("Example", v2, false), Reason.SCHEMA_VERSION);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "null", "\"본문\"", "{\"en\":\"Body\"}", "{\"ko\":1}", "{\"ko\":\"\"}", "{\"ko\":\" \\n\\u00a0\\u0301\\u2800\"}",
+        "{\"ko\":\"앞\\r뒤\"}", "{\"ko\":\"앞\\t뒤\"}", "{\"ko\":\"앞\\u202e뒤\"}", "{\"ko\":\"본문\\ud800\"}",
+        "{\"ko\":\"<b>본문</b>\"}", "{\"ko\":\"본문\",\"en\":null}", "{\"ko\":\"본문\",\"en\":\" \\n\"}", "{\"ko\":\"본문\",\"ja\":\"本文\"}"
+    })
+    void rejectsInvalidStoryBody(String body) {
+        String story = block("story", HERO_TITLE + ",\"body\":" + body);
+        failsWith(() -> PageDraft.parse("Example", document(story), false), Reason.DOCUMENT_STRUCTURE);
+    }
+
+    @Test
+    void storyRequiresExactFieldsAndEnforcesBodyLengthWithoutAllowingLineFeedsInTitle() {
+        String body = "\"body\":{\"ko\":\"본문\"}";
+        for (String invalid : new String[] {
+            block("story", HERO_TITLE),
+            block("story", body),
+            block("story", HERO_TITLE + "," + body + ",\"style\":{}"),
+            block("story", "\"title\":{\"ko\":\"겨울\\n이야기\"}," + body),
+            block("story", HERO_TITLE + ",\"body\":{\"ko\":\"" + "가".repeat(2049) + "\"}"),
+            block("story", HERO_TITLE + ",\"body\":{\"ko\":\"본문\",\"en\":\"" + "🌟".repeat(1024) + "x\"}")
+        }) {
+            failsWith(() -> PageDraft.parse("Example", document(invalid), false), Reason.DOCUMENT_STRUCTURE);
+        }
+    }
+
+    @Test
+    void storyImagesRequireWritableSchemaTwoAndReuseManagedImageValidation() {
+        String story = HERO_TITLE + ",\"body\":{\"ko\":\"본문\"}";
+        String image = ",\"image\":{\"assetId\":\"" + ASSET + "\",\"decorative\":true}";
+        String withImage = block("story", story + image);
+        String v2 = documentV2(group(withImage) + "," + image(ASSET));
+        assertThat(PageDraft.parse("Example", v2, true).assetIds()).containsExactly(UUID.fromString(ASSET));
+        failsWith(() -> PageDraft.parse("Example", document(withImage), true), Reason.DOCUMENT_STRUCTURE);
+        failsWith(() -> PageDraft.parse("Example", v2, false), Reason.SCHEMA_VERSION);
+        String invalid = block("story", story + image.replace("\"decorative\":true", "\"decorative\":false"));
+        failsWith(() -> PageDraft.parse("Example", documentV2(invalid), true), Reason.DOCUMENT_STRUCTURE);
+    }
+
+    @Test
     void schemaTwoAcceptsDecorativeImagesAtTopLevelAndInsideGroupsAndCollectsAssetIds() {
         var product = block("product", "\"productId\":\"7\"");
         String json = documentV2(image(ASSET) + "," + TEXT + "," + group(image(OTHER_ASSET) + "," + image(ASSET) + "," + product));

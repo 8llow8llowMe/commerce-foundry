@@ -38,5 +38,12 @@ export {
   PageDocumentSpacer,
   type PageDocumentSpacerSize,
 } from './PageDocumentSpacer';
+export {
+  isPageDocumentStoryBody,
+  PageDocumentStory,
+  pageDocumentStoryBodyLimit,
+  readPageDocumentStoryBody,
+  type PageDocumentStoryBody,
+} from './PageDocumentStory';
 export { PageDocumentText } from './PageDocumentText';
 export { TextField, type TextFieldProps } from './TextField';
