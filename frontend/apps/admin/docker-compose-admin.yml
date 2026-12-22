@@ -65,6 +65,9 @@ services:
     # 이미지 이름은 dev · prod 가 같고 환경은 태그로 가른다 — 같은 호스트에서 dev 빌드가 prod 가 쓰는 이미지를 덮지 않게
     image: commerce-admin:dev
     container_name: commerce-admin-dev
+    environment:
+      <<: *admin_environment
+      ADMIN_MULTIPART_LAB_ENABLED: ${ADMIN_MULTIPART_LAB_ENABLED:-false}
     ports:
       - '${ADMIN_BIND_DEV:-127.0.0.1}:${ADMIN_PORT_DEV:?deploy.md 3절}:3000' # bind:host:container
     mem_limit: ${ADMIN_MEM_LIMIT_DEV:-512m}
@@ -73,6 +76,9 @@ services:
     <<: *admin_common
     image: commerce-admin:prod
     container_name: commerce-admin-prod
+    environment:
+      <<: *admin_environment
+      ADMIN_MULTIPART_LAB_ENABLED: 'false'
     ports:
       - '${ADMIN_BIND_PROD:-127.0.0.1}:${ADMIN_PORT_PROD:?deploy.md 3절}:3000' # bind:host:container
     mem_limit: ${ADMIN_MEM_LIMIT_PROD:-512m}
