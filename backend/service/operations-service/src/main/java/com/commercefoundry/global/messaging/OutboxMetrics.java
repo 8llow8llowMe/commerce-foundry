@@ -21,13 +21,26 @@ public class OutboxMetrics implements MeterBinder {
 
     @Override
     public void bindTo(MeterRegistry registry) {
-        Gauge.builder("commerce.messaging.outbox.unpublished.count", outboxRepository, repository -> repository.countByPublishedAtIsNull())
+        Gauge.builder("commerce.messaging.outbox.unpublished.count", this, metrics -> metrics.unpublishedCount(registry))
             .description("발행되지 않은 outbox 행 수")
             .register(registry);
         Gauge.builder("commerce.messaging.outbox.unpublished.oldest.age", this, metrics -> metrics.oldestAgeSeconds(registry))
             .description("가장 오래된 미발행 outbox 행이 발행 가능해진 뒤 지난 시간")
             .baseUnit("seconds")
             .register(registry);
+    }
+
+    private double unpublishedCount(MeterRegistry registry) {
+        try {
+            return outboxRepository.countByPublishedAtIsNull();
+        } catch (RuntimeException exception) {
+            try {
+                registry.counter("commerce.messaging.outbox.unpublished.count.observation.failed.total").increment();
+            } catch (RuntimeException metricFailure) {
+                // 계량 실패도 게이지 밖으로 전달하지 않아 Micrometer 에서 원문 예외를 남기지 않는다.
+            }
+            return Double.NaN;
+        }
     }
 
     private double oldestAgeSeconds(MeterRegistry registry) {

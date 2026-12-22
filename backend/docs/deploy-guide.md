@@ -209,7 +209,10 @@ compose 가 env 파일과 무관하게 고정하는 값:
   게이지/레지스트리 부재 · 조회 실패 · 메시징 꺼짐 · 락 미획득이면 임계 로그가 없으므로 별도 지표 스크랩/알림도 유지한다.
   operations/order/payment 의 oldest-age 공급자는 공통 `OutboxAgeMetrics` 로 DB RuntimeException 을 처리해 Micrometer 의 원문 throwable 로깅을 막는다.
   이때 `commerce.messaging.outbox.unpublished.oldest.age.observation.failed.total` 이 증가하고 나이는 NaN(관측 불가)이다.
-  NaN 을 정상 0(적체 없음/미래 예약)으로 처리하지 말고 관측 실패 카운터도 감시한다. 카운터 기록 자체가 실패해도 공급자는 NaN 을 유지한다(count 게이지는 기존 동작).
+  NaN 을 정상 0(적체 없음/미래 예약)으로 처리하지 말고 관측 실패 카운터도 감시한다. 카운터 기록 자체가 실패해도 공급자는 NaN 을 유지한다.
+  operations-service 의 `commerce.messaging.outbox.unpublished.count` 는 미발행 행이 없으면 0, DB 조회가 실패하면 NaN(관측 불가)을 반환한다.
+  실패한 읽기마다 `commerce.messaging.outbox.unpublished.count.observation.failed.total` 을 1씩 늘린다. 게이지 공급자는 잡은 예외를 Micrometer 에 넘기지 않는다.
+  카운터 기록이 실패해도 게이지는 NaN 을 반환한다. 조회가 복구되면 게이지는 실제 행 수를 반환하며 실패 누계는 유지된다.
   인덱스는 PostgreSQL 17 0/1k/100k 미발행 실측 전에는 변경하지 않는다. #476의 현재 환경은 Docker 부재로 미측정이며
   `core/messaging-core/README.md`의 후속 계획대로 릴레이 · 정리 · 지표 쿼리 모두 측정한 뒤 운영 DDL 을 결정한다.
   operations-service 는 `STORAGE_*` 전부를 `:-` 빈 기본값(`STORAGE_ENABLED` 는 false)으로 넘긴다(#1160).
