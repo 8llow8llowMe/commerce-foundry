@@ -13,7 +13,7 @@ import sys
 import time
 
 from codex_team import SUPERVISOR, Team, state_path
-from codex_team_assignments import ACTIVE_CLOUD_SQL, local_assignment_conflicts
+from codex_team_assignments import ACTIVE_CLOUD_SQL, scheduled_cloud_conflicts, local_assignment_conflicts
 from codex_cloud_session import (
     ASSIGNMENT_KEY as KEY, ENV_ID, PROJECT_DEFAULT, SESSION_ID, SHA, SLOT,
     inspect_resume_events, launch_args, resume_args, run_session,
@@ -60,7 +60,8 @@ class CloudTaskLedger:
             "SELECT * FROM cloud_task_attempts WHERE attempt=?", (attempt,)
         ).fetchone()
 
-    def reserve(self, attempt, issue, slot, base_sha, *, branch=None, environment=None):
+    def reserve(self, attempt, issue, slot, base_sha, *, branch=None, environment=None,
+                legacy_launch=False):
         if not KEY.fullmatch(attempt) or not SLOT.fullmatch(slot) or not SHA.fullmatch(base_sha):
             raise ValueError("시도 키, S번호 슬롯과 소문자 40자리 기준 SHA를 확인하세요")
         if not 0 < issue < 2**63:
@@ -69,6 +70,10 @@ class CloudTaskLedger:
             raise ValueError("승인된 Cloud 환경 ID가 필요합니다")
         with self.team.transaction():
             self._authorize()
+            if legacy_launch:
+                from codex_cloud_environment import profile
+                if profile(self.db) or environment != PROJECT_DEFAULT:
+                    raise ValueError("관리 환경의 신규 작업자는 provision과 attest를 거쳐 배정하세요")
             row = self._find(attempt)
             if row:
                 if branch is not None:
@@ -81,6 +86,8 @@ class CloudTaskLedger:
                 (issue, slot),
             ).fetchone():
                 raise ValueError("같은 이슈 또는 슬롯에 활성 Cloud 시도가 있습니다")
+            if scheduled_cloud_conflicts(self.db, slot, issue):
+                raise ValueError("같은 이슈 또는 슬롯에 미완료 예약 Cloud 배정이 있습니다")
             if local_assignment_conflicts(self.db, slot, issue):
                 raise ValueError("같은 이슈 또는 슬롯에 미완료 Local 배정이 있습니다")
             initial = "UNKNOWN" if branch is not None else "RESERVED"
@@ -248,7 +255,7 @@ def main():
     launch.add_argument("--base", required=True)
     launch.add_argument("--branch", required=True)
     environment = launch.add_mutually_exclusive_group(required=True)
-    environment.add_argument("--env", help="승인된 Cloud 환경 ID")
+    environment.add_argument("--env", help="이전 호출 형식. 관리 환경은 supervisor provision으로 실행")
     environment.add_argument("--project-default", action="store_true",
                              help="현재 프로젝트의 기본 Cloud 환경을 명시적으로 선택")
     launch.add_argument("--message-file", required=True)
@@ -288,7 +295,8 @@ def main():
         if args.command == "launch":
             command = launch_args(args)
             ledger.reserve(args.attempt, args.issue, args.slot, args.base,
-                           branch=args.branch, environment=args.env or PROJECT_DEFAULT)
+                           branch=args.branch, environment=args.env or PROJECT_DEFAULT,
+                           legacy_launch=True)
         elif args.command == "resume":
             rows = ledger.list(args.attempt)
             if not rows or not rows[0]["thread_id"]:

@@ -1,4 +1,6 @@
 """Check cross-backend assignment conflicts inside the caller's team transaction."""
+import json
+from pathlib import Path
 import re
 
 
@@ -16,14 +18,50 @@ def issue_from_task_key(task_key):
     return None
 
 
-def cloud_assignment_conflicts(db, slot, task_key):
+def dispatch_key(job):
+    return f"cf-five-minute-{job['slot'].lower()}-{job['issue']}-{job['branch'].split('/')[-1]}"
+
+
+def last_scheduled_job(queue, state, slot):
+    return next((entry for entry in reversed(queue["queue"])
+                 if entry["slot"] == slot and dispatch_key(entry) in state["sent"]), None)
+
+
+def scheduled_cloud_conflicts(db, slot, issue):
+    """Read the 5-minute ledger under the same SQLite write lock as its updater."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='cloud_supervisor_profile'").fetchone():
+        return False
+    row = db.execute("SELECT data FROM cloud_supervisor_profile WHERE id=1").fetchone()
+    root = json.loads(row[0]).get("runtime_dir") if row else None
+    if not root:
+        return False
+    runtime = Path(root)
+    queue = json.loads((runtime / "cloud-slot-queue.json").read_text(encoding="utf-8-sig"))
+    state = json.loads((runtime / "cloud-slot-state.json").read_text(encoding="utf-8-sig"))
+    if slot in state["active"] or slot in state["held"]:
+        return True
+    if issue is None:
+        return False
+    if any(row["issue"] == issue for row in state["active"].values()):
+        return True
+    for waiting in state["held"]:
+        previous = last_scheduled_job(queue, state, waiting)
+        if previous and previous["issue"] == issue:
+            return True
+    return False
+
+
+def cloud_assignment_conflicts(db, slot, task_key, *, include_scheduled=True):
+    issue = issue_from_task_key(task_key)
+    if include_scheduled and scheduled_cloud_conflicts(db, slot, issue):
+        return True
     has_ledger = db.execute("""SELECT 1 FROM sqlite_master
         WHERE type='table' AND name='cloud_task_attempts'""").fetchone()
     if not has_ledger:
         return False
     return db.execute(f"""SELECT 1 FROM cloud_task_attempts
         WHERE {ACTIVE_CLOUD_SQL} AND (slot=? OR issue=?)""",
-        (slot, issue_from_task_key(task_key))).fetchone() is not None
+        (slot, issue)).fetchone() is not None
 
 
 def local_assignment_conflicts(db, slot, issue):

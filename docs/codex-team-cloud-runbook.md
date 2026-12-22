@@ -1,5 +1,8 @@
 # 하이브리드 개발 운영 절차
 
+Cloud 감독의 환경 승인, Native CLI 호환성, 단계별 작업자 검증 및 예약 배정 전환은 [Cloud 환경 운영](codex-cloud-supervisor-environment.md)을 따른다. 기존 수신 증거와 인수 절차는 아래에 있다.
+
+
 Windows·WSL·Herdr를 사용하는 운영자는 [실행 계약](codex-team-cloud.md)의 지원 범위와 [Cloud 검증 기록](codex-cloud-poc.md)의 실제 관측 결과를 먼저 확인한다. 아래 절차는 기존 Local 운용과 확인된 Cloud 대화형·GitHub 보고를 다룬다.
 
 ## 환경 확인과 배정

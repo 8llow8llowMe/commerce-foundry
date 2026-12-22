@@ -99,6 +99,20 @@ def preflight():
     }
 
 
+def native_report(executable):
+    commands = {}
+    for name, command in (("interactive", ()), ("exec", ("exec",)), ("resume", ("resume",)),
+                          ("exec_resume", ("exec", "resume")), ("agents", ("agents",))):
+        output, error = inspect(executable, (*command, "--help"))
+        if error:
+            commands[name] = error
+        else:
+            commands[name] = sorted({match.group(1) for line in output.splitlines()
+                                     if (match := OPTION_DECLARATION.match(line))})
+    return {"version": version_report(executable), "native": commands,
+            "native_reasoning_override": "unsupported on 0.179.0; confirm actual reasoning in Cloud"}
+
+
 def main():
     parser = argparse.ArgumentParser(
         description=(
@@ -107,11 +121,25 @@ def main():
             "계정, Cloud 환경, 작업 제출 및 조회 가능 여부는 확인하지 않습니다."
         ),
     )
-    parser.parse_args()
-    report = preflight()
+    parser.add_argument("--legacy", action="store_true", help="구형 CLI의 Cloud Task 도움말 확인")
+    args = parser.parse_args()
+    if args.legacy:
+        report = preflight()
+        checks = (report["version"], *report["commands"].values())
+        success = all(check["state"] == "confirmed" for check in checks)
+    else:
+        try:
+            executable = codex()
+        except (OSError, ValueError):
+            report = unknown("executable_unavailable")
+            success = False
+        else:
+            report = native_report(executable)
+            success = report["version"]["state"] == "confirmed" and all(
+                "--cloud" in report["native"][name] for name in ("interactive", "exec", "exec_resume")
+            )
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    checks = (report["version"], *report["commands"].values())
-    return 0 if all(check["state"] == "confirmed" for check in checks) else 1
+    return 0 if success else 1
 
 
 if __name__ == "__main__":

@@ -6,6 +6,11 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 $stdout = New-Object IO.StreamWriter ([Console]::OpenStandardOutput()), (New-Object Text.UTF8Encoding $false)
 $repo = (Resolve-Path "$PSScriptRoot\..\..\..\..").Path
+$helpText = (& codex agents --help 2>$null | Out-String)
+if ($LASTEXITCODE -ne 0 -or $helpText -notmatch '(?m)^\s+--cloud\s*$' -or
+    $helpText -notmatch '(?m)^\s+--no-daemon\s*$') {
+  throw 'Installed Codex does not advertise agents --cloud --no-daemon.'
+}
 
 Add-Type -TypeDefinition @"
 using System; using System.Text; using System.Runtime.InteropServices;

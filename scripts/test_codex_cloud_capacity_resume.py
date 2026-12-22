@@ -63,7 +63,7 @@ class CloudCapacityResumeTest(unittest.TestCase):
 
     def launch(self, attempt=ATTEMPT, slot="S1"):
         return self.invoke("launch", attempt, "--issue", str(ISSUE), "--slot", slot,
-                           "--base", BASE, "--branch", BRANCH, "--env", "fixture-env",
+                           "--base", BASE, "--branch", BRANCH, "--project-default",
                            "--message-file", str(self.message))
 
     def record(self, report_id, status, evidence):

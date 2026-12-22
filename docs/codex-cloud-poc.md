@@ -8,7 +8,7 @@ Epic [#1007](https://github.com/8llow8llowMe/commerce-foundry/issues/1007) / 검
 
 대화형 배정은 [운영 절차](codex-team-cloud-runbook.md#대화형-cloud-배정과-추적)를 따른다. `/status`의 세션 UUID는 `resume --cloud`에 사용한다. 검토할 결과 diff는 해당 대화에서 회수해 배정 기준 SHA와 대조한다. [검토한 Cloud 결과 가져오기](codex-team-cloud-runbook.md#검토한-cloud-결과-가져오기)
 
-`codex cloud` 하위 명령과 `codex apply`는 구형 Task 표면이다. 이 표면의 도움말 검사 스크립트 `scripts/codex_cloud_cli.py`는 구형 CLI 기록을 확인할 때 사용한다. 현재 대화형 CLI에서 이 명령을 지원하는지는 설치 버전에 따라 다르다. [구형 Cloud 명령 제거 변경](https://github.com/openai/codex/pull/65173)
+`codex cloud` 하위 명령과 `codex apply`는 구형 Task 표면이다. 구형 CLI 기록은 `scripts/codex_cloud_cli.py --legacy`로 확인한다. 기본 진단은 현재 Native Cloud 명령의 도움말을 읽는다. 현재 대화형 CLI에서 이 명령을 지원하는지는 설치 버전에 따라 다르다. [구형 Cloud 명령 제거 변경](https://github.com/openai/codex/pull/65173)
 
 | 검증한 실행 파일 | 대화형 도움말 | 구형 명령 도움말 |
 | --- | --- | --- |

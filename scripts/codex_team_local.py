@@ -23,6 +23,8 @@ def codex():
         if not path.is_file() or (os.name == "nt" and path.suffix.lower() != ".exe"):
             raise ValueError("CODEX_TEAM_BIN은 실제 Codex 실행파일이어야 합니다")
         return str(path)
+    if os.name == "nt" and (native := shutil.which("codex.exe")):
+        return native
     executable = shutil.which("codex.cmd" if os.name == "nt" else "codex")
     if not executable:
         raise ValueError("Codex CLI를 찾을 수 없습니다")
