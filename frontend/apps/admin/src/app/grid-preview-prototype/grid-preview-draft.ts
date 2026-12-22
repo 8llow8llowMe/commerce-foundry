@@ -322,7 +322,7 @@ export function heroTitleProblem(text: string, required: boolean): string | null
   return textProblem(text, pageDocumentHeroTitleLimit) ?? '보이는 글자를 하나 이상 입력해 주세요.';
 }
 
-export function storyBodyProblem(text: string, required: boolean): string | null {
+export function localizedBodyProblem(text: string, required: boolean): string | null {
   if (!required && text === '') return null;
   const textWithoutLineFeeds = text.replaceAll('\n', ' ');
   if (isPageDocumentStoryBody(text)) return null;
@@ -337,6 +337,8 @@ export function referenceProblem(type: ReferenceType, referenceId: string): stri
     ? null
     : `유효한 ${REFERENCE_NAMES[type]} ID를 숫자로 입력해 주세요.`;
 }
+
+const LOCALIZED_BLOCK_LABELS = { hero: '히어로', story: '스토리', detail: '디테일' } as const;
 
 function contentProblem(block: Block): string | null {
   switch (block.type) {
@@ -359,17 +361,20 @@ function contentProblem(block: Block): string | null {
       return isPageDocumentSpacerSize(block.size) ? null : '올바른 여백 크기를 골라 주세요.';
     case 'hero':
     case 'story':
+    case 'detail': {
+      const label = LOCALIZED_BLOCK_LABELS[block.type];
       if (heroTitleProblem(block.title.ko, true) || heroTitleProblem(block.title.en ?? '', false)) {
-        const label = block.type === 'hero' ? '히어로' : '스토리';
         return `${label} 제목 입력 오류를 수정한 뒤 초안을 저장해 주세요.`;
       }
       if (
-        block.type === 'story' &&
-        (storyBodyProblem(block.body.ko, true) || storyBodyProblem(block.body.en ?? '', false))
+        block.type !== 'hero' &&
+        (localizedBodyProblem(block.body.ko, true) ||
+          localizedBodyProblem(block.body.en ?? '', false))
       ) {
-        return '스토리 본문 입력 오류를 수정한 뒤 초안을 저장해 주세요.';
+        return `${label} 본문 입력 오류를 수정한 뒤 초안을 저장해 주세요.`;
       }
       return block.image ? managedImageProblem(block.image) : null;
+    }
     case 'image':
       // 판독한 이미지는 이미 맞다. 편집(FE-2)으로 생긴 미완성 블록만 여기서 걸린다
       return managedImageProblem(block);
@@ -488,7 +493,7 @@ function decodeImageAlt(value: unknown): ImageAlt | null {
 
 const BLOCK_LAYOUT = ['type', 'desktopSpan', 'mobileSpan'] as const;
 
-/** 이미지 블록과 히어로·스토리의 이미지 참조에 같은 자산·대체 텍스트 규칙을 적용한다 */
+/** 이미지 블록과 현지화 블록의 이미지 참조에 같은 자산·대체 텍스트 규칙을 적용한다 */
 function decodeManagedImage(value: unknown, base: readonly string[] = []): ManagedImage | null {
   if (!isRecord(value) || !isAssetId(value.assetId)) return null;
   const { assetId, decorative } = value;
@@ -597,16 +602,17 @@ export function decodeDocument(text: string): PageDocument | null {
           break;
         }
         case 'hero':
-        case 'story': {
+        case 'story':
+        case 'detail': {
           const { title: rawTitle, body: rawBody, image: rawImage } = block;
           const title = readPageDocumentHeroTitle(rawTitle);
           if (!title) return null;
-          const body = type === 'story' ? readPageDocumentStoryBody(rawBody) : null;
+          const body = type === 'hero' ? null : readPageDocumentStoryBody(rawBody);
           const content: LocalizedBlock | null =
             type === 'hero' ? { type, ...layout, title } : body && { type, ...layout, title, body };
           if (!content) return null;
           const fields =
-            type === 'story' ? [...BLOCK_LAYOUT, 'title', 'body'] : [...BLOCK_LAYOUT, 'title'];
+            type === 'hero' ? [...BLOCK_LAYOUT, 'title'] : [...BLOCK_LAYOUT, 'title', 'body'];
           if (hasFields(block, ...fields)) {
             blocks.push(content);
             break;

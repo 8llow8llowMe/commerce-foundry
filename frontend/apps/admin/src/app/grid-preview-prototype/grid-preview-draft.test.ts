@@ -10,12 +10,12 @@ import {
   draftWriteProblem,
   heroTitleProblem,
   imageAltProblem,
+  localizedBodyProblem,
   readDraft,
   readDraftVersion,
   readDraftVersions,
   referenceProblem,
   saveDraft,
-  storyBodyProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import {
   createTopLevelBlock,
@@ -26,7 +26,7 @@ import {
   updateLocalizedTitle,
   updateImageAlt,
   updateImageDecorative,
-  updateStoryBody,
+  updateLocalizedBody,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 
@@ -494,50 +494,60 @@ const story = {
   body: { ko: '첫 단락\n\n다음 단락', en: 'First paragraph\n\nSecond paragraph' },
 };
 
-it.each([1, 2])('스키마 %d의 스토리 문단을 보존하고 비운 영문 본문만 뺀다', (schemaVersion) => {
-  const original = { schemaVersion, blocks: [story] };
+it.each([
+  [1, 'story'],
+  [2, 'story'],
+  [1, 'detail'],
+  [2, 'detail'],
+] as const)('스키마 %d의 %s 문단을 보존하고 비운 영문 본문만 뺀다', (schemaVersion, type) => {
+  const block = { ...story, type };
+  const original = { schemaVersion, blocks: [block] };
   const decoded = decodeDocument(JSON.stringify(original));
   expect(decoded).toEqual(original);
-  if (!decoded) throw new Error('스토리를 읽을 수 없습니다.');
-  const edited = updateStoryBody(toEditorBlocks(decoded), 'story', 'en', '');
+  if (!decoded) throw new Error('문서를 읽을 수 없습니다.');
+  const edited = updateLocalizedBody(toEditorBlocks(decoded), type, 'en', '');
   expect(draftContentProblem(edited)).toBeNull();
   expect(toDocument(edited, decoded.schemaVersion)).toEqual({
     schemaVersion,
-    blocks: [{ ...story, body: { ko: story.body.ko } }],
+    blocks: [{ ...block, body: { ko: block.body.ko } }],
   });
 });
 
-it('스토리 본문에는 LF와 2,048 UTF-16 단위까지 허용하고 계약 밖 필드를 거절한다', () => {
-  expect(storyBodyProblem(`${'😀'.repeat(1023)}\n글`, true)).toBeNull();
-  const invalid = [
-    { ...story, body: undefined },
-    { ...story, body: { en: 'Only English' } },
-    { ...story, body: { ko: '본문', en: '' } },
-    { ...story, body: { ko: '본문', en: '\n\u3164\u0300' } },
-    { ...story, body: { ko: '본문', en: '\ufeff' } },
-    { ...story, body: { ko: '본문', en: 'a\r\nb' } },
-    { ...story, body: { ko: '본문', en: 'a\tb' } },
-    { ...story, body: { ko: '본문', en: '\ud83d\n\ude00' } },
-    { ...story, body: { ko: '본문', en: `${'😀'.repeat(1024)}\n` } },
-    { ...story, body: { ko: '본문', en: '<b>HTML</b>' } },
-    { ...story, body: { ko: '본문', jp: '非対応' } },
-    { ...story, layout: 'panel' },
-    { ...story, image: { assetId: ASSET_ID, decorative: true, url: '/image.png' } },
-  ];
-  for (const block of invalid) {
-    expect(decodeDocument(JSON.stringify({ schemaVersion: 2, blocks: [block] }))).toBeNull();
-  }
-  expect(storyBodyProblem(' ', false)).not.toBeNull();
-  expect(storyBodyProblem('\ufeff', false)).not.toBeNull();
-  expect(storyBodyProblem('\ud83d\n\ude00', false)).not.toBeNull();
+it.each(['story', 'detail'])(
+  '%s 본문에는 LF와 2,048 UTF-16 단위까지 허용하고 계약 밖 필드를 거절한다',
+  (type) => {
+    expect(localizedBodyProblem(`${'😀'.repeat(1023)}\n글`, true)).toBeNull();
+    const invalid = [
+      { ...story, body: undefined },
+      { ...story, body: { en: 'Only English' } },
+      { ...story, body: { ko: '본문', en: '' } },
+      { ...story, body: { ko: '본문', en: '\n\u3164\u0300' } },
+      { ...story, body: { ko: '본문', en: '\ufeff' } },
+      { ...story, body: { ko: '본문', en: 'a\r\nb' } },
+      { ...story, body: { ko: '본문', en: 'a\tb' } },
+      { ...story, body: { ko: '본문', en: '\ud83d\n\ude00' } },
+      { ...story, body: { ko: '본문', en: `${'😀'.repeat(1024)}\n` } },
+      { ...story, body: { ko: '본문', en: '<b>HTML</b>' } },
+      { ...story, body: { ko: '본문', jp: '非対応' } },
+      { ...story, layout: 'panel' },
+      { ...story, image: { assetId: ASSET_ID, decorative: true, url: '/image.png' } },
+    ];
+    for (const candidate of invalid) {
+      const block = { ...candidate, type };
+      expect(decodeDocument(JSON.stringify({ schemaVersion: 2, blocks: [block] }))).toBeNull();
+    }
+    expect(localizedBodyProblem(' ', false)).not.toBeNull();
+    expect(localizedBodyProblem('\ufeff', false)).not.toBeNull();
+    expect(localizedBodyProblem('\ud83d\n\ude00', false)).not.toBeNull();
 
-  const blocks = [{ ...story, image: { assetId: ASSET_ID, decorative: true } }];
-  expect(decodeDocument(JSON.stringify({ schemaVersion: 1, blocks }))).toBeNull();
-  expect(decodeDocument(JSON.stringify({ schemaVersion: 2, blocks }))).toEqual({
-    schemaVersion: 2,
-    blocks,
-  });
-});
+    const blocks = [{ ...story, type, image: { assetId: ASSET_ID, decorative: true } }];
+    expect(decodeDocument(JSON.stringify({ schemaVersion: 1, blocks }))).toBeNull();
+    expect(decodeDocument(JSON.stringify({ schemaVersion: 2, blocks }))).toEqual({
+      schemaVersion: 2,
+      blocks,
+    });
+  },
+);
 
 it('스키마 1 초안에 이미지를 더해 저장하면 스키마 2 문서로 보낸다', async () => {
   const documentJson = JSON.stringify(toDocument(sampleBlocks));

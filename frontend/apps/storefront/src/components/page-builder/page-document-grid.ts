@@ -27,8 +27,8 @@ type HeroBlock = {
   title: PageDocumentHeroTitle;
   image?: PageDocumentImageContent;
 };
-type StoryBlock = {
-  type: 'story';
+type EditorialBodyBlock = {
+  type: 'story' | 'detail';
   title: PageDocumentHeroTitle;
   body: PageDocumentStoryBody;
   image?: PageDocumentImageContent;
@@ -43,7 +43,7 @@ export type PageDocumentBlock = Span &
     | { type: 'spacer'; size: PageDocumentSpacerSize }
     | ImageBlock
     | HeroBlock
-    | StoryBlock
+    | EditorialBodyBlock
   );
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -126,12 +126,12 @@ function readEditorialImage(image: unknown): PageDocumentImageContent | null {
 
 function readEditorialBlock(
   value: Record<string, unknown>,
-  type: 'hero' | 'story',
+  type: HeroBlock['type'] | EditorialBodyBlock['type'],
   imageAllowed: boolean,
-): HeroBlock | StoryBlock | null {
+): HeroBlock | EditorialBodyBlock | null {
   const title = readPageDocumentHeroTitle(value.title);
   const hasImage = 'image' in value;
-  const textFieldCount = type === 'story' ? 5 : 4;
+  const textFieldCount = type === 'hero' ? 4 : 5;
   if (!title || Object.keys(value).length !== textFieldCount + Number(hasImage)) return null;
 
   const image = hasImage && imageAllowed ? readEditorialImage(value.image) : null;
@@ -144,7 +144,7 @@ function readEditorialBlock(
 }
 
 /**
- * 렌더링할 필드만 읽는다. 이미지와 히어로·스토리의 첨부 사진은 스키마 2 에서만 읽는다.
+ * 렌더링할 필드만 읽는다. 이미지와 히어로·스토리·디테일의 첨부 사진은 스키마 2 에서만 읽는다.
  * 모르는 블록과 잘못된 블록은 형제의 순서에 영향을 주지 않는다.
  */
 export function readPageDocumentBlocks(documentJson: string): PageDocumentBlock[] {
@@ -214,7 +214,8 @@ export function readPageDocumentBlocks(documentJson: string): PageDocumentBlock[
         return image ? { ...spans, type, ...image } : null;
       }
       case 'hero':
-      case 'story': {
+      case 'story':
+      case 'detail': {
         const block = readEditorialBlock(value, type, schemaVersion === 2);
         return block ? { ...spans, ...block } : null;
       }

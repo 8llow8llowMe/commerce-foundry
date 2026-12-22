@@ -140,12 +140,12 @@ describe('PageDocumentImage', () => {
     );
   });
 
-  it('스토리 사진의 응답이 실패해도 제목과 본문이 남는다', () => {
+  it.each(['story', 'detail'])('%s 사진의 응답이 실패해도 제목과 본문이 남는다', (type) => {
     const documentJson = JSON.stringify({
       schemaVersion: 2,
       blocks: [
         {
-          type: 'story',
+          type,
           desktopSpan: 12,
           mobileSpan: 12,
           title: { ko: '국문 이야기', en: 'English story' },
@@ -165,14 +165,21 @@ describe('PageDocumentImage', () => {
         </LocaleProvider>,
       ),
     );
-    expect(container.querySelector('img')?.getAttribute('src')).toBe(SRC);
+    const image = container.querySelector('img');
+    expect(image?.getAttribute('src')).toBe(SRC);
+    const detailMedia = image?.closest('[data-page-document-detail-media]');
     fail();
 
     expect(container.querySelector('img')).toBeNull();
     expect(container.querySelector('h2')?.textContent).toBe('English story');
-    expect(container.querySelector('p[lang="ko"]')?.textContent).toBe('첫 문단.\n\n둘째 문단.');
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      `English photograph${en.pageDocument.imageUnavailable}`,
-    );
+    const copy = container.querySelector('p[lang="ko"]');
+    expect(copy?.textContent).toBe('첫 문단.\n\n둘째 문단.');
+    const status = container.querySelector('[role="status"]');
+    expect(status?.textContent).toBe(`English photograph${en.pageDocument.imageUnavailable}`);
+    if (type === 'detail') {
+      expect(detailMedia?.classList.contains('aspect-[3/4]')).toBe(true);
+      expect(detailMedia?.contains(status)).toBe(true);
+      expect(copy?.closest('figcaption')).not.toBeNull();
+    }
   });
 });

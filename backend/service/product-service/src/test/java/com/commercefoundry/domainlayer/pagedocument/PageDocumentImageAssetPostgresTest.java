@@ -190,7 +190,7 @@ class PageDocumentImageAssetPostgresTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"hero", "story"})
+    @ValueSource(strings = {"hero", "story", "detail"})
     void nestedImageRequiresPageOwnershipAndFollowsPublication(String type) throws Exception {
         long pageId = pages.create(SLUG, "원본", EMPTY, AUTHOR).pageId();
         long otherPageId = pages.create("other-page", "다른 페이지", EMPTY, AUTHOR).pageId();
@@ -275,7 +275,7 @@ class PageDocumentImageAssetPostgresTest {
     }
 
     private static String nestedImageDocument(String type, UUID assetId) {
-        String body = "story".equals(type) ? ",\"body\":{\"ko\":\"첫 문단\\n두 번째 문단\"}" : "";
+        String body = "hero".equals(type) ? "" : ",\"body\":{\"ko\":\"첫 문단\\n두 번째 문단\"}";
         return """
             {"schemaVersion":2,"blocks":[{"type":"%s","desktopSpan":12,"mobileSpan":12,"title":{"ko":"겨울 이야기"}%s,
               "image":{"assetId":"%s","decorative":false,"alt":{"ko":"겨울 한복","en":"Winter hanbok"}}}]}

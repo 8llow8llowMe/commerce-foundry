@@ -1050,6 +1050,7 @@ test(
         '여백 추가',
         '히어로 추가',
         '스토리 추가',
+        '디테일 추가',
         '추가 취소',
       ]);
       await button(options, '추가 취소').press('Enter');
@@ -2422,6 +2423,159 @@ test(
       await story.getByText('Image could not be loaded.', { exact: true }).waitFor();
       await story.getByRole('heading', { name: title.en, level: 2 }).waitFor();
       assert.equal(await story.locator('p[lang="ko"]').textContent(), body.ko);
+      assert.deepEqual(
+        gateway.mutations.map(({ method, path }) => [method, path]),
+        [
+          ['PUT', ADMIN_PAGE],
+          ['POST', ADMIN_PAGE + '/publication'],
+        ],
+      );
+    } catch (error) {
+      t.diagnostic(admin.logs() + '\n' + storefront.logs());
+      throw error;
+    }
+  },
+);
+
+test(
+  '디테일 블록은 편집·재조회·게시하고 관리 이미지 실패 뒤에도 프레임과 설명을 보존한다',
+  { timeout: 120000 },
+  async (t) => {
+    const assetId = 'b29a2c5b-ba08-4339-b03e-429dfc74f60e';
+    const alt = { ko: '합성 자수 확대 사진', en: 'Synthetic embroidery close-up' };
+    const image = { assetId, decorative: false, alt };
+    const title = { ko: '합성 자수 제작' };
+    const body = {
+      ko: '실을 겹쳐 놓습니다.\n표면을 다듬습니다.',
+      en: 'Layer the threads.\nFinish the surface.',
+    };
+    const original = {
+      schemaVersion: 2,
+      blocks: [
+        textBlock(INTRO, 6, 12, ['bold']),
+        { type: 'image', desktopSpan: 6, mobileSpan: 12, ...image },
+      ],
+    };
+    const saved = {
+      ...original,
+      blocks: [
+        ...original.blocks,
+        { type: 'detail', desktopSpan: 12, mobileSpan: 12, title, body, image },
+      ],
+    };
+    let assetAvailable = true;
+    const gateway = await startOperatorCampaignGateway({
+      initialPublishedDocument: original,
+      pageImageFor: (id, { admin }) =>
+        id === assetId && (admin || assetAvailable) ? LOOK_PNG : null,
+    });
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin, { ADMIN_PAGE_IMAGE_BLOCK_ENABLED: 'true' }),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+
+    try {
+      const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+      assert.equal((await editor.goto(admin.origin + EDITOR)).status(), 200);
+      await text(editor, '초안 버전 1').waitFor();
+      await addBlock(editor, '디테일');
+      const titleKo = editor.getByRole('textbox', { name: '디테일 국문 제목', exact: true });
+      const titleEn = editor.getByRole('textbox', { name: '디테일 영문 제목', exact: true });
+      const bodyKo = editor.getByRole('textbox', { name: '디테일 국문 본문', exact: true });
+      const bodyEn = editor.getByRole('textbox', { name: '디테일 영문 본문', exact: true });
+      const asset = editor.getByRole('combobox', { name: '디테일 이미지', exact: true });
+      await titleKo.fill(title.ko);
+      await bodyKo.fill(body.ko);
+      await bodyEn.fill(body.en);
+      await asset.selectOption(assetId);
+      assert.deepEqual(await shownDocument(editor), saved);
+
+      const preview = editor.getByTestId('grid-preview-grid');
+      const previewDetail = preview.locator('[data-page-document-detail]');
+      await button(
+        editor.getByRole('group', { name: '미리보기 언어', exact: true }),
+        '영문',
+      ).click();
+      assert.equal(
+        await previewDetail.getByRole('heading', { name: title.ko }).getAttribute('lang'),
+        'ko',
+      );
+      assert.equal(
+        await previewDetail.locator('[data-page-document-detail-copy][lang="en"]').textContent(),
+        body.en,
+      );
+      await previewDetail.getByRole('img', { name: alt.en }).waitFor();
+
+      await button(editor, '초안 저장').click();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.deepEqual(JSON.parse(gateway.mutations[0].body.documentJson), saved);
+      await editor.reload();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.equal(await titleKo.inputValue(), title.ko);
+      assert.equal(await titleEn.inputValue(), '');
+      assert.equal(await bodyKo.inputValue(), body.ko);
+      assert.equal(await bodyEn.inputValue(), body.en);
+      assert.equal(await asset.inputValue(), assetId);
+      for (const { width, field } of SCREENS) {
+        await editor.setViewportSize({ width, height: 900 });
+        await button(editor, width + ' px').click();
+        await assertGrid(editor, preview, '[data-testid="grid-preview-group-grid"]', field, saved);
+      }
+
+      const customer = await openPage(t, browser, storefront.origin);
+      assert.equal((await customer.goto(storefront.origin + LOCALES[0].path)).status(), 200);
+      assert.equal(await customer.locator('[data-page-document-detail]').count(), 0);
+      await button(editor, '초안 2번 게시').click();
+      await text(editor, '최근 확인한 게시본 2번').waitFor();
+
+      const grid = customer.locator('[data-page-document-grid] > [data-page-document-lanes]');
+      const detail = grid.locator('[data-page-document-detail]');
+      const frame = detail.locator('[data-page-document-detail-media]');
+      const copy = detail.locator('[data-page-document-detail-copy]');
+      const frameSize = () =>
+        frame.evaluate((node) => {
+          const { width, height } = node.getBoundingClientRect();
+          return { width, height };
+        });
+      for (const { lang, path } of LOCALES) {
+        for (const { width, device, field } of SCREENS) {
+          await customer.setViewportSize({ width, height: 950 });
+          assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+          await assertGrid(customer, grid, '[data-page-document-lanes]', field, saved);
+          const photo = detail.getByRole('img', { name: alt[lang] });
+          await photo.scrollIntoViewIfNeeded();
+          await photo.evaluate((img) => img.decode());
+          assert.equal(
+            await detail.getByRole('heading', { name: title.ko }).getAttribute('lang'),
+            'ko',
+          );
+          assert.equal(await copy.getAttribute('lang'), lang);
+          assert.equal(await copy.textContent(), body[lang]);
+          const [photoBox, copyBox] = await Promise.all([frame.boundingBox(), copy.boundingBox()]);
+          assert.ok(Math.abs((photoBox.width * 4) / 3 - photoBox.height) < 1);
+          assert.ok(
+            device === 'PC'
+              ? photoBox.x + photoBox.width <= copyBox.x
+              : photoBox.y + photoBox.height <= copyBox.y,
+          );
+          assert.equal(await grid.locator('strong').textContent(), INTRO);
+        }
+      }
+
+      const originalFrame = await frameSize();
+      assetAvailable = false;
+      await customer.reload();
+      await frame.scrollIntoViewIfNeeded();
+      await frame.getByText('Image could not be loaded.', { exact: true }).waitFor();
+      assert.deepEqual(await frameSize(), originalFrame);
+      assert.equal(await copy.textContent(), body.en);
+      assert.equal(
+        await detail.getByRole('heading', { name: title.ko }).getAttribute('lang'),
+        'ko',
+      );
       assert.deepEqual(
         gateway.mutations.map(({ method, path }) => [method, path]),
         [

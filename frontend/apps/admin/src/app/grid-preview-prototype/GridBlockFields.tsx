@@ -51,6 +51,7 @@ const BLOCK_TYPES = {
   spacer: '여백',
   hero: '히어로',
   story: '스토리',
+  detail: '디테일',
   image: '이미지',
 } satisfies Record<Block['type'], string>;
 
