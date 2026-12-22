@@ -19,6 +19,8 @@ from codex_team import SUPERVISOR
 PLUGINS = ("context7", "context-mode", "tokeneconomizer")
 RESULTS = ("PASS", "FAIL", "UNSUPPORTED", "NOT VERIFIED", "N/A")
 POLICIES = ("warn", "hold", "review")
+PLUGIN_CHECKS = ("install", "runtime", "plugin_registration", "mcp_registration",
+                 "tool_access", "tool_call", "hook", "function")
 SLOTS = tuple(f"S{i}" for i in range(1, 11))
 DEFAULT_MODEL = "gpt-6.2-sol"
 DEFAULT_EFFORT = "high"
@@ -64,6 +66,18 @@ def preferences(home, project, scope=None):
         return None, "account_scope_required"
     value = scoped.get(scope)
     return (value, "saved_preference") if valid_env(value) else (None, "no_exact_account")
+
+
+def unconfirmed_preference(home, project):
+    """Surface a unique project preference without claiming account ownership."""
+    scoped, status = preference_entries(home, project)
+    if status != "exact_project":
+        return None, status
+    known_scopes = [value for key, value in scoped.items()
+                    if key == "local" or key.startswith("chatgpt:") and len(key) > len("chatgpt:")]
+    if len(known_scopes) == 1:
+        return known_scopes[0], "unconfirmed_account"
+    return None, "account_scope_required"
 
 
 def valid_env(value):
@@ -155,7 +169,93 @@ def read_db(path):
         db.close()
 
 
-def candidates(db, current, preferred=None, explicit=None, configured=None):
+def _observation_text(value, *, required=False):
+    if value is None and not required:
+        return None
+    if not isinstance(value, str) or not value.strip() or len(value) > 256 or not value.isprintable():
+        raise ValueError("공식 화면의 Cloud 환경 관측 필드가 올바르지 않습니다")
+    return value.strip()
+
+
+def _observed_repository(value):
+    value = _observation_text(value)
+    if value is None:
+        return None
+    value = value.removeprefix("https://github.com/").removesuffix(".git")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value):
+        raise ValueError("공식 화면에서 확인한 GitHub 저장소를 owner/repository 형식으로 기록하세요")
+    return value
+
+
+def rank_catalog(records, current=None):
+    """Rank local observations of the official picker, not an authenticated catalog.
+
+    The returned ids are for local selection only. Callers must mask them for display.
+    A picker row or a preferred account is never access/publication proof by itself.
+    """
+    if not isinstance(records, (list, tuple)):
+        raise ValueError("공식 Cloud 환경 관측 항목은 배열로 입력하세요")
+    current = current or {}
+    workspace = current.get("workspace")
+    observed = []
+    seen = set()
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("공식 Cloud 환경 관측 항목의 형식이 올바르지 않습니다")
+        is_default = record.get("is_default", False)
+        identifier = record.get("id")
+        if not isinstance(is_default, bool) or not (
+            (identifier is None and is_default) or (valid_env(identifier) and not is_default)
+        ):
+            raise ValueError("관측한 Cloud 환경 ID 또는 Default 환경 구분을 확인하세요")
+        name = _observation_text(record.get("name"), required=True)
+        scope = _observation_text(record.get("workspace"))
+        repo = _observed_repository(record.get("repo"))
+        status = _observation_text(record.get("status")) or "not_verified"
+        status = status.casefold().replace(" ", "_")
+        if status not in ("published", "unpublished", "not_verified"):
+            raise ValueError("Cloud 환경 관측의 게시 상태가 올바르지 않습니다")
+        revision = _observation_text(record.get("revision"))
+        checked_at = _observation_text(record.get("checked_at"))
+        if checked_at:
+            timestamp = datetime.fromisoformat(checked_at)
+            if timestamp.tzinfo is None:
+                raise ValueError("Cloud 환경 관측 시각에는 시간대가 필요합니다")
+        key = identifier, scope
+        if key in seen:
+            raise ValueError("같은 Workspace의 Cloud 환경 관측이 중복됐습니다")
+        seen.add(key)
+        repo_match = "UNKNOWN" if repo is None else "MATCH" if repo.casefold() == REPO.casefold() else "MISMATCH"
+        scope_match = "UNKNOWN" if not scope or not workspace else "MATCH" if scope == workspace else "MISMATCH"
+        approved = (not is_default and current.get("repo") == REPO and identifier == current.get("environment")
+                    and repo_match != "MISMATCH" and scope_match != "MISMATCH")
+        name_match = name.casefold() == REPO.rsplit("/", 1)[1].casefold()
+        if repo_match == "MISMATCH" or scope_match == "MISMATCH" or status == "unpublished":
+            priority = 5
+        elif approved:
+            priority = 0
+        elif is_default:
+            priority = 4
+        elif repo_match == "MATCH" and status == "published":
+            priority = 1
+        elif name_match:
+            priority = 2
+        else:
+            priority = 3
+        observed.append((priority, {
+            "id": identifier, "name": name, "workspace": scope, "repo": repo,
+            "repo_match": repo_match, "workspace_match": scope_match, "status": status,
+            "access": "NOT VERIFIED", "revision": revision, "checked_at": checked_at,
+            "is_default": is_default, "project_default": approved, "name_match": name_match,
+            "source": "official_ui_observation",
+        }))
+    observed.sort(key=lambda item: item[0])
+    best = observed[0][0] if observed else 5
+    # A tied set remains multiple choices. A mismatch is never recommended.
+    return [dict(item, recommended=priority == best and priority < 5) for priority, item in observed]
+
+
+def candidates(db, current, preferred=None, explicit=None, configured=None, *, unconfirmed_preference=None, catalog=()):
     available = {}
 
     def add(value, source):
@@ -165,11 +265,25 @@ def candidates(db, current, preferred=None, explicit=None, configured=None):
                 candidate["sources"].append(source)
 
     add(explicit, "user")
-    if current and current.get("repo") == REPO:
+    if current and current.get("repo") == REPO and valid_env(current.get("environment")):
         add(current["environment"], "approved_profile")
         available[current["environment"]].update(name=current.get("name"), access=current["access"])
     add(configured, "CODEX_CLOUD_ENV_ID")
     add(preferred, "codex_preference")
+    add(unconfirmed_preference, "unconfirmed_account")
+    catalog_rows = rank_catalog(catalog, current)
+    catalog_ids = {}
+    for row in catalog_rows:
+        env_id = row["id"]
+        catalog_ids[env_id] = catalog_ids.get(env_id, 0) + 1
+    for row in catalog_rows:
+        env_id = row["id"]
+        if not env_id or catalog_ids[env_id] > 1:
+            continue
+        add(env_id, row["source"])
+        for label, value in row.items():
+            if value is not None and label not in ("id", "source"):
+                available[env_id].setdefault(label, value)
     if db is not None and table_exists(db, "cloud_task_attempts"):
         names = {row[1] for row in db.execute("PRAGMA table_info(cloud_task_attempts)")}
         if "environment" in names:
@@ -195,6 +309,19 @@ def checked_plugins(value):
         if not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 1000:
             raise ValueError("플러그인별 검증 근거 요약이 필요합니다")
         checked[name] = {key: record[key] for key in ("installed", "hosted", "hook", "evidence")}
+        if "checks" not in record:
+            continue
+        details = record["checks"]
+        if (not isinstance(details, dict) or not details or details.keys() - set(PLUGIN_CHECKS)
+                or any(state not in RESULTS for state in details.values())):
+            raise ValueError("플러그인 검증의 상세 단계와 상태를 확인하세요")
+        if "install" in details and details["install"] != record["installed"]:
+            raise ValueError("플러그인 설치 상태가 상세 결과와 다릅니다")
+        if "hook" in details and details["hook"] != record["hook"]:
+            raise ValueError("플러그인 Hook 상태가 상세 결과와 다릅니다")
+        if record["hosted"] == "PASS" and any(details.get(key) != "PASS" for key in ("tool_call", "function")):
+            raise ValueError("Hosted PASS에는 실제 호출과 기능 동작 확인이 필요합니다")
+        checked[name]["checks"] = {key: details.get(key, "NOT VERIFIED") for key in PLUGIN_CHECKS}
     return checked
 
 

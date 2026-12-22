@@ -6,6 +6,7 @@ import re
 import subprocess
 
 from codex_cloud_reports import REPO, cloud_jobs
+from codex_supervisor_ownership import effect, owner, prepared
 from codex_team import ROOT
 
 PR_FIELDS = ("number,url,state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid,"
@@ -20,6 +21,7 @@ WORKFLOWS = {
     "frontend-ci": ("Test", "Test count"),
     "codex-team-check": ("독립 세션 도구 회귀 및 Windows 프로세스 종료 검증",),
 }
+
 
 
 def gh_api(path, *arguments):
@@ -235,19 +237,20 @@ def can_direct_rebase(number, head, api):
             and pr.get("headRefOid") == head and (pr.get("timelineItems") or {}).get("nodes") == [])
 
 
-def request_rebase(team, pr, job, fetch, merge):
+def request_rebase(team, pr, job, fetch, merge, generation=None):
     number, head = pr["number"], pr["headRefOid"]
     summary = (f"{job['role']} · #{job['issue']} / PR #{number} · {pr['headRefName']} · HEAD {head}\n"
                f"{pr['url']}")
-    if not team.reserve_auto_rebase(number, head, f"#{job['issue']} / PR #{number}", summary):
-        return False
-    try:
-        status = merge(number, head)
-        note = "명령 응답 후 GitHub 머지 확인 대기" if status == 0 else f"머지 명령 종료 코드 {status}"
-    except subprocess.TimeoutExpired:
-        note = "머지 명령 시간 초과"
-    except OSError:
-        note = "머지 명령 실행 오류"
+    with effect(team, generation=generation):
+        if not team.reserve_auto_rebase(number, head, f"#{job['issue']} / PR #{number}", summary):
+            return False
+        try:
+            status = merge(number, head)
+            note = "명령 응답 후 GitHub 머지 확인 대기" if status == 0 else f"머지 명령 종료 코드 {status}"
+        except subprocess.TimeoutExpired:
+            note = "머지 명령 시간 초과"
+        except OSError:
+            note = "머지 명령 실행 오류"
     team.annotate_auto_rebase(number, f"{note}\n{summary}")
     try:
         outcome = fetch("view", str(number), "--json", "number,state,headRefOid,mergeCommit")
@@ -263,9 +266,14 @@ def reconcile(team, pr):
         team.confirm_auto_rebase(pr["number"], pr["headRefOid"], merged)
 
 
-def run_auto_rebase(team, config, branches, prs, fetch, api=gh_api, merge=merge_pr):
+def run_auto_rebase(team, config, branches, prs, fetch, api=gh_api, merge=merge_pr, *, generation=None):
+    snapshot = owner(team.db)
+    if generation is None:
+        generation = snapshot["generation"] if snapshot else 0
     for pr in prs:
         reconcile(team, pr)
+    if not snapshot or not snapshot["thread"] or prepared(team.db, snapshot["generation"]):
+        return False
     for listed in prs:
         branch, number = listed["headRefName"], listed["number"]
         if listed["state"] != "OPEN" or branch not in branches or team.auto_rebase_reserved(number):
@@ -285,5 +293,5 @@ def run_auto_rebase(team, config, branches, prs, fetch, api=gh_api, merge=merge_
                 and all(latest.get(key) == pr.get(key) for key in ("body", "title", "statusCheckRollup"))
                 and can_direct_rebase(number, pr["headRefOid"], api)
                 and current_base_is_ancestor(pr["headRefOid"], workflows, api)):
-            return request_rebase(team, pr, job, fetch, merge)
+            return request_rebase(team, pr, job, fetch, merge, generation=generation)
     return False

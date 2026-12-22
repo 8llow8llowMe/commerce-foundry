@@ -50,6 +50,12 @@ context-mode doctor --agents codex
 4. [전체 검증용 작업자](codex-cloud-supervisor-environment.md#환경-전체-검증과-슬롯-등록) 한 개를 연다.
 5. 같은 Environment를 Republish하거나 플러그인 고정값을 바꾸면 revision 및 버전 조합을 갱신하고 전체 검증을 반복한다. 이미 열린 작업자는 이전 실행 환경으로 취급한다.
 
+## Start Skill 적용
+
+환경의 Start Skill에 Git 루트, Node.js·Python 버전, `CF_CLOUD_PROFILE`과 `CF_CLOUD_REVISION`을 확인하는 짧은 절차를 넣는다. 설치는 Install Script에서 수행한다. 서비스 실행이 필요하면 이슈에서 승인한 범위의 시작 명령을 사용한다. 검증 기록에는 토큰과 전체 환경변수를 포함하지 않는다.
+
+Hosted 검증 근거의 플러그인별 `checks`에는 `install`, `runtime`, `plugin_registration`, `mcp_registration`, `tool_access`, `tool_call`, `hook`, `function`을 기록한다. 제공하지 않은 상세 결과는 `NOT VERIFIED`다. 상세 기록의 Hosted PASS에는 실제 호출과 기능 동작 성공 근거가 필요하다.
+
 ## Hosted Agent 검증
 
 각 플러그인의 `installed`, `hosted`, `hook`에 상태와 실제 결과 근거를 남긴다. 상태는 `PASS`, `FAIL`, `UNSUPPORTED`, `NOT VERIFIED`, `N/A` 중 하나다. VM 로컬에서 별도로 실행한 CLI에서 성공했다면 설치 상태에만 기록한다.

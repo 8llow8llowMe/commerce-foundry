@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import time
 
+from codex_supervisor_ownership import check, effect
 from codex_team import SUPERVISOR, Team, state_path
 from codex_team_assignments import ACTIVE_CLOUD_SQL, scheduled_cloud_conflicts, local_assignment_conflicts
 from codex_cloud_session import (
@@ -292,6 +293,8 @@ def main():
 
     with closing(Team(state_path())) as team:
         ledger = CloudTaskLedger(team, thread)
+        if args.command in ("launch", "resume"):
+            generation = check(team.db, thread=thread)["generation"]
         if args.command == "launch":
             command = launch_args(args)
             ledger.reserve(args.attempt, args.issue, args.slot, args.base,
@@ -310,8 +313,9 @@ def main():
             result = ledger.release_unsubmitted(args.attempt, args.evidence)
         else:
             result = ledger.list(args.attempt)
-    if args.command in ("launch", "resume"):
-        return run_session(command)
+        if args.command in ("launch", "resume"):
+            with effect(team, thread=thread, generation=generation):
+                return run_session(command)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

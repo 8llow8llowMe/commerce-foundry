@@ -2,6 +2,18 @@
 
 백그라운드 실행, Cloud 세션 생성, 운영 프로필 변경은 해당 작업이 명시적으로 승인됐을 때 실행한다. 기본 `$cloud-supervisor` 호출은 기존 상태를 읽고 선택을 기다린다.
 
+## 감독 권한과 상태 복원
+
+`$cloud-supervisor` 단독 호출은 현재 로컬 채팅의 실행 도구에서 `python -B -X utf8 scripts/codex_cloud_supervisor.py enter`를 실행한다. 레거시 CLI의 인자 없는 호출과 `status`는 계속 조회 전용이다. `whoami`는 권한과 세대를 표시하고 `history`는 최근 인수 이력을 보여 준다.
+
+Codex 런타임이 제공하는 `CODEX_THREAD_ID`로 호출자를 확인한다. 값이 없거나 UUID가 유효하지 않으면 상태만 읽으며 원래 로컬 Codex 채팅에서 다시 호출할 수 있다. 최근 세션과 `CODEX_SESSION_ID`를 호출자 근거로 쓰지 않는다. [Codex 명령 실행 메타데이터](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/exec-server/README.md#command-metadata)
+
+권한은 기존 팀 DB의 단일 감독 역할과 SQLite 쓰기 잠금으로 전환한다. 같은 채팅은 세대를 유지하고, 두 채팅이 같은 기존 세대를 읽은 뒤 인수를 시도하면 하나만 적용한다. `handoff`는 현재 세대의 새 요청을 보류한다. 전경 실행 lease나 외부 전달이 진행 중이면 종료 후 재시도한다. 전달 프로세스 종료가 확인된 메시지는 `unknown`으로 보존한다. PID가 기록되지 않은 이전 메시지는 원격 수신 근거를 확인한 뒤 `enter --reconcile-delivery <메시지-번호> --evidence '<확인-근거>'`로 처리한다.
+
+감독 인수는 기존 Inbox, 슬롯, 환경 및 GitHub 작업 기록을 같은 DB에서 복원한다. 사용자 선택 전 새 작업을 분배하거나 예약 실행을 시작하지 않는다. 보장 범위는 같은 호스트·팀 DB를 공유하는 호환 실행기다. 연결 워크트리는 Git 공통 디렉터리의 장부를 공유한다. 다른 PC나 별도 클론 간 인계는 운영자가 장부와 승인 범위를 확인한다.
+
+저장소 5분 배정기는 권한 세대와 완전한 UTF-8 입력을 대조한 뒤 프로세스를 실행한다. 저장소 PR 감시는 기존 PR·HEAD 예약에 권한 검사를 적용한다. 실제 Windows 호스트의 1분 외부 래퍼와 5분 배정기는 등록된 경로를 계속 사용한다. 새 권한 검사 적용 여부는 기존 주기·머지 gate 보존을 확인한 뒤 개별 예약을 전환하여 검증한다.
+
 ## 첫 조회와 환경 후보
 
 ```powershell
@@ -15,7 +27,7 @@ python -B -X utf8 scripts/codex_cloud_supervisor.py environments
 
 Codex 0.179.0은 사용자 설정의 `[tui.default_cloud_environments.<절대 프로젝트 경로>]`에서 현재 로컬 계정 키 아래에 저장한 환경 하나를 찾는다. 감독은 실제 Git 공통 디렉터리로 확인한 본 작업 트리와 현재 작업 트리의 정확한 경로만 사용한다. 운영자가 확인한 계정 범위가 있으면 `--user-scope`로 지정할 수 있다. 형식은 `chatgpt:<사용자 식별자>` 또는 공식 구현에서 비계정 프로필에 쓰는 `local`이다. 인증 파일을 읽거나 저장된 다른 계정의 값을 순회하지 않는다. [공식 설정 스키마](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/config.schema.json) · [프로젝트·계정 범위 구현](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/app/backend_preferences.rs)
 
-비대화형 환경 전체 목록 명령은 0.179.0의 공개 CLI에서 확인되지 않았다. 공식 Cloud UI 또는 지원되는 대화형 Environment 선택 화면에서 실제 목록, 이름, 저장소, 접근을 확인한다. UI에서 선호 환경을 저장한 뒤 다시 조회한다. 이름이나 캡처로 하나를 식별했어도 설정에서 해당 계정 ID를 확인할 방법이 없으면 공식 화면의 전체 Environment ID 또는 링크를 마지막 수단으로 받는다. Environment를 선택하기 위해 Cloud에 새 작업 지시를 보내지 않는다. [Codex Cloud 환경 선택기](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/app/cloud_environments.rs)
+비대화형 환경 전체 목록 명령은 0.179.0의 공개 CLI에서 확인되지 않았다. 로컬 Codex에서 프로젝트 디렉터리로 Cloud 입력 화면을 열고 화면에 표시된 환경 변경 단축키를 사용한다. 작업 메시지는 보내기 전에 환경 이름과 연결된 저장소를 대조한다. 공식 Cloud UI 또는 지원되는 대화형 Environment 선택 화면에서 실제 목록, 이름, 저장소, 접근을 확인한다. UI에서 선호 환경을 저장한 뒤 다시 조회한다. 이름이나 캡처로 하나를 식별했어도 설정에서 해당 계정 ID를 확인할 방법이 없으면 공식 화면의 전체 Environment ID 또는 링크를 마지막 수단으로 받는다. Environment를 선택하기 위해 Cloud에 새 작업 지시를 보내지 않는다. [Codex Cloud 환경 선택기](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/app/cloud_environments.rs)
 
 계정 식별자를 모르는 경우 공식 화면에서 선택하기 직전에 기준 스냅샷을 Git 저장소 밖에 저장할 수 있다. 스냅샷에는 로컬 프로젝트와 계정·환경의 비교용 요약값만 들어간다. 같은 프로젝트에서 30분 안에 정확히 한 선호 항목이 달라졌고 사용자가 해당 선택을 승인한 경우에만 반영한다.
 
@@ -26,6 +38,15 @@ python -B -X utf8 scripts/codex_cloud_supervisor.py approve --preference-baselin
 ```
 
 ## 승인과 운영 설정 복원
+
+이미 공식 선택기에 저장한 환경에는 새 변경분이 없을 수 있다. 프로젝트의 단일 계정 미확인 선호가 조회되면 현재 계정의 공식 화면에서 환경 이름과 저장소를 확인한 뒤 후보 키로 승인한다.
+
+```powershell
+python -B -X utf8 scripts/codex_cloud_supervisor.py environments
+python -B -X utf8 scripts/codex_cloud_supervisor.py approve --candidate <후보-키> --name commerce-foundry --confirm-picker
+```
+
+공식 0.179.0의 저장 환경 ID에는 `workspace~config` 형식이 포함된다. 이 값은 마스킹해 보고한다. 공식 화면에서 직접 관측한 환경을 비교하려면 Git 밖 UTF-8 JSON 배열을 `--catalog-file`로 전달한다. 관측 항목은 `id`, `name`과 선택적 `workspace`, `repo`, `status`, `revision`, 시간대가 있는 `checked_at`을 사용한다. 동일 이름의 후보를 Workspace별로 구분하며, 관측만으로 현재 접근 성공을 표시하지 않는다. [공식 환경 선택 구현](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/app_server_session.rs)
 
 기존 감독을 인수할 때 `docs/codex-team.md`의 등록과 inbox 확인 절차를 따른다. 승인 명령은 기존 감독 세션의 `CODEX_THREAD_ID`를 검사한다. 선택한 후보 식별자는 `environments` 출력의 `candidate` 값이다.
 
@@ -88,6 +109,8 @@ python -B -X utf8 scripts/codex_cloud_supervisor.py attest '<로컬-근거-파�
 
 ## 유휴 슬롯 순차 교체
 
+같은 환경을 다시 진단할 때는 `provision <검증-키> --slot S<N> --full`을 사용한다. 슬롯 연결 없이 전체 검증을 기록하려면 후속 `attest`에 `--verification-only`를 전달한다. 새 세션의 실제 환경 근거에는 공식 원격 메타데이터 또는 Cloud VM에서 확인한 `CF_CLOUD_PROFILE`과 `CF_CLOUD_REVISION` 두 표식이 필요하다. 상태의 `environment_match`는 `MATCH`, `MISMATCH`, `UNKNOWN`, `REVISION_MISMATCH`를 구분한다.
+
 1. 동일 Environment의 Republish는 새 `CF_CLOUD_REVISION`과 함께 `approve --republish --revision <새값>`을 적용한다. 플러그인 버전 조합은 `--plugin-set`으로 변경을 기록할 수 있다. 이전 세대의 확인 결과와 작업자는 이력에 남는다.
 2. 전체 검증용 작업자를 먼저 attest한다. 슬롯에 진행 중인 작업이나 다른 확인되지 않은 점유가 있으면 환경 검증 결과만 저장한다.
 3. 실제 Cloud 유휴 상태, 활성 배정, 열린 PR·브랜치와 대기 결과를 확인한다. 해당 슬롯이 유휴로 확인되면 검증용 세션을 이전과 같은 키로 다시 attest하여 첫 슬롯에 연결하거나 한 슬롯씩 새로 만든다.
@@ -107,6 +130,6 @@ python -B -X utf8 scripts/codex_cloud_supervisor.py attest '<로컬-근거-파�
 python -B -X utf8 scripts/codex_cloud_dispatch.py --repo-root '<운영-저장소>' --runtime-dir '<기존-운영-경로>' --dry-run
 ```
 
-기존 5분 실행을 중지한 뒤 진행 중인 **로컬 배정기**가 발송을 마쳤는지 확인한다. 기존 5분 작업의 실행 동작만 `--dry-run` 없는 저장소 실행으로 전환한다. 같은 목적의 트리거를 추가하지 않는다. 승인된 1분 PR 감시와 이슈 정리의 기존 등록을 유지한다. `stop`과 `resume`은 DB의 신규 배정 게이트를 변경한다. 예약 작업 자체를 비활성화하거나 다시 활성화하려면 기존 등록을 확인하고 운영자가 승인한 모드에 따라 동일 작업을 전환한다.
+기존 5분 실행을 중지한 뒤 진행 중인 **로컬 배정기**가 발송을 마쳤는지 확인한다. 기존 5분 작업의 실행 동작만 `--scheduled`를 포함한 저장소 실행으로 전환한다. 저장소 PR 감시 도구를 기존 예약에서 호출할 경우 `--auto-rebase --scheduled`를 사용하고 현재 작업 주기와 기존 gate를 먼저 대조한다. 같은 목적의 트리거를 추가하지 않는다. 승인된 1분 PR 감시와 이슈 정리의 기존 등록을 유지한다. `stop`과 `resume`은 DB의 신규 배정 게이트를 변경한다. 예약 작업 자체를 비활성화하거나 다시 활성화하려면 기존 등록을 확인하고 운영자가 승인한 모드에 따라 동일 작업을 전환한다.
 
 SQLite는 기존 감독 등록·메시지·배정 테이블을 유지하면서 환경 프로필, 작업자, 검증 시도 테이블을 추가한다. 상태·조회는 SQLite 읽기 전용 모드를 사용한다. 슬롯 등록을 되돌릴 때 장부나 세션을 지우지 말고 승인된 이전 구성을 다시 선택하고 Environment 접근 및 증거를 재확인한다. 실행기 롤백이 필요하면 신규 배정을 보류하고 로컬 실행 종료 및 미확정 결과를 대조한 뒤 기존 5분 작업의 동작만 복원한다. 이전 실행기는 새 환경 게이트를 읽지 않으므로 승인된 환경과 호환되는 작업자만 기존 대기열에서 활성화한 뒤 재개한다.

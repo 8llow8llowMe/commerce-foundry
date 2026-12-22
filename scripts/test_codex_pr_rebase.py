@@ -29,6 +29,7 @@ class AutoRebaseTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.path = Path(self.temp.name) / "team.sqlite"
         self.team = Team(self.path)
+        self.team.join("supervisor", "01900000-0000-8000-8000-000000000001", Path(self.temp.name))
         self.addCleanup(self.team.close)
         self.config = {
             "since": "2026-12-04T00:00:00Z",
@@ -135,7 +136,7 @@ class AutoRebaseTest(unittest.TestCase):
 
     def test_delayed_cloud_receipts_do_not_reconcile_or_repeat_a_rebase_request(self):
         supervisor = str(uuid4())
-        self.team.join("supervisor", supervisor, self.temp.name)
+        self.team.join("supervisor", supervisor, self.temp.name, takeover=True)
         unconfirmed = CloudTaskLedger(self.team, supervisor).reserve(
             "cf-123", 123, "S1", BASE, branch=BRANCH, environment=PROJECT_DEFAULT)
         self.assertEqual("UNKNOWN", unconfirmed["state"])

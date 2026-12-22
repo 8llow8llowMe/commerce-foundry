@@ -14,6 +14,7 @@ import sys
 
 from codex_cloud_reports import record_cloud_reports, record_cloud_summary
 from codex_pr_rebase import opt_in, run_auto_rebase
+from codex_supervisor_ownership import current_session, owner
 from codex_team import ROOT, Team, state_path
 
 
@@ -176,7 +177,8 @@ def record_prs(team, config, legacy_state, fetch=gh_json, *, candidates=None, ci
     return observed, recorded
 
 
-def watch_tick(team, config, legacy, branches, *, summary=False):
+def watch_tick(team, config, legacy, branches, *, summary=False, caller=None):
+    supervisor = owner(team.db) if branches else None
     observed_at = datetime.now(timezone.utc)
     candidates = [] if branches or summary else None
     ci = {} if summary else None
@@ -200,8 +202,9 @@ def watch_tick(team, config, legacy, branches, *, summary=False):
     if pr_error or cloud_error:
         detail = " · ".join(str(error) for error in (pr_error, cloud_error) if error is not None)
         raise RuntimeError(detail)
-    if branches:
-        run_auto_rebase(team, config, branches, candidates, gh_json)
+    if branches and (not caller or (supervisor and supervisor["thread"] == caller)):
+        generation = supervisor["generation"] if supervisor else 0
+        run_auto_rebase(team, config, branches, candidates, gh_json, generation=generation)
     return observed, recorded, cloud_count
 
 
@@ -210,13 +213,19 @@ def main():
     parser.add_argument("--config", required=True, type=Path, help="since 및 branches 등록 JSON")
     parser.add_argument("--legacy-state", type=Path, help="기존 감시 JSON의 저장된 메시지를 재사용")
     parser.add_argument("--auto-rebase", action="store_true", help="옵트인 Cloud PR에서 검증 후 rebase 요청")
+    parser.add_argument("--scheduled", action="store_true", help="승인된 PR 예약 실행에서 사용")
     parser.add_argument("--cloud-summary", action="store_true", help="등록 Cloud 슬롯의 5분 요약을 감독 inbox에 보관")
     args = parser.parse_args()
     config = json.loads(args.config.read_text(encoding="utf-8"))
     legacy = json.loads(args.legacy_state.read_text(encoding="utf-8")) if args.legacy_state else {}
+    caller = current_session()
+    if args.auto_rebase and not caller and not args.scheduled:
+        raise ValueError("자동 rebase는 현재 감독 또는 승인된 예약 실행 경로에서 실행하세요")
     branches = opt_in(config) if args.auto_rebase else {}
     with closing(Team(state_path())) as team:
-        observed, recorded, cloud_count = watch_tick(team, config, legacy, branches, summary=args.cloud_summary)
+        observed, recorded, cloud_count = watch_tick(
+            team, config, legacy, branches, summary=args.cloud_summary, caller=caller,
+        )
     if config.get("cloud"):
         print(f"새 Cloud inbox 이벤트 {cloud_count}건")
     print(f"관측 PR {observed}건 · 새 inbox 이벤트 {recorded}건")

@@ -276,6 +276,15 @@ class SupervisorEnvironmentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CF_CLOUD_REVISION"):
             self.approve(republish=True)
 
+    def test_observed_publication_change_also_requires_new_vm_marker(self):
+        catalog = self.root / "catalog.json"
+        observed = dict(id=ENV, name="합성 Cloud", repo=REPO, status="published", revision="build-one")
+        write(catalog, [observed])
+        self.approve(catalog_file=catalog)
+        write(catalog, [{**observed, "revision": "build-two"}])
+        with self.assertRaisesRegex(ValueError, "CF_CLOUD_REVISION"):
+            self.approve(catalog_file=catalog)
+
     def test_scheduled_worker_receives_exact_utf8_and_saves_receipt(self):
         self.approve()
         self.launch()
