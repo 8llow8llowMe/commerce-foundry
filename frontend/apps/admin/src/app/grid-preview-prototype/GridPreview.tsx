@@ -2,6 +2,7 @@ import {
   cx,
   isPageDocumentHeroHeading,
   isPageDocumentStoryBody,
+  PageDocumentDetail,
   PageDocumentHero,
   PageDocumentSpacer,
   PageDocumentStory,
@@ -124,14 +125,17 @@ function BlockContent({
         />
       );
     case 'story':
+    case 'detail': {
+      const LocalizedSection = block.type === 'detail' ? PageDocumentDetail : PageDocumentStory;
       return (
-        <PageDocumentStory
+        <LocalizedSection
           title={isPageDocumentHeroHeading(block.title.en) ? block.title : { ko: block.title.ko }}
           body={isPageDocumentStoryBody(block.body.en) ? block.body : { ko: block.body.ko }}
           locale={locale}
           media={block.image ? <PageImagePreview block={block.image} locale={locale} /> : undefined}
         />
       );
+    }
     case 'product':
     case 'look':
       return (

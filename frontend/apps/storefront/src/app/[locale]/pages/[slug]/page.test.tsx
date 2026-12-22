@@ -148,6 +148,7 @@ describe('public page route', () => {
     ['malformed', { documentJson: '{' }],
     ['unresolved references', published(group(PRODUCT, LOOK))],
     ['invalid story', published({ ...BLOCK_SPANS, type: 'story', title: { ko: '국문' } })],
+    ['invalid detail', published({ ...BLOCK_SPANS, type: 'detail', title: { ko: '국문' } })],
   ])('keeps a published %s document empty and out of the index', async (_, body) => {
     serverFetch.mockImplementation(async (path: string) => {
       if (path === `/api/v1/pages/${SLUG}`) return body;
@@ -180,25 +181,28 @@ describe('public page route', () => {
     expect(markup).not.toMatch(/canonical|hreflang/);
   });
 
-  it('indexes a nested story without fetching a display section', async () => {
-    serverFetch.mockResolvedValueOnce(
-      published(
-        group({
-          ...BLOCK_SPANS,
-          type: 'story',
-          title: { ko: '이야기' },
-          body: { ko: '국문 본문' },
-        }),
-      ),
-    );
-    const markup = await renderPage(SLUG, 'en');
+  it.each(['story', 'detail'])(
+    'indexes a nested %s without fetching a display section',
+    async (type) => {
+      serverFetch.mockResolvedValueOnce(
+        published(
+          group({
+            ...BLOCK_SPANS,
+            type,
+            title: { ko: '이야기' },
+            body: { ko: '국문 본문' },
+          }),
+        ),
+      );
+      const markup = await renderPage(SLUG, 'en');
 
-    expect(markup).toMatch(/<h2 lang="ko"[^>]*>이야기<\/h2>/);
-    expect(markup).toMatch(/<p lang="ko"[^>]*>국문 본문<\/p>/);
-    expect(markup).toContain(`<link rel="canonical" href="http://localhost/en/pages/${SLUG}"`);
-    expect(markup).not.toMatch(/hreflang|noindex/);
-    expect(serverFetch).toHaveBeenCalledOnce();
-  });
+      expect(markup).toMatch(/<h2 lang="ko"[^>]*>이야기<\/h2>/);
+      expect(markup).toMatch(/<p lang="ko"[^>]*>국문 본문<\/p>/);
+      expect(markup).toContain(`<link rel="canonical" href="http://localhost/en/pages/${SLUG}"`);
+      expect(markup).not.toMatch(/hreflang|noindex/);
+      expect(serverFetch).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([1, 2])(
     'renders spacers in schema %d without making the page indexable',

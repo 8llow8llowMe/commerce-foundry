@@ -60,11 +60,11 @@ import {
   updateImageAlt,
   updateImageAsset,
   updateImageDecorative,
+  updateLocalizedBody,
   updateLocalizedImage,
   updateLocalizedTitle,
   updateReference,
   updateSpacerSize,
-  updateStoryBody,
   updateTextMark,
   updateTextRun,
   type AddableBlockType,
@@ -480,7 +480,7 @@ export function GridDraftEditor({
         }}
         onBodyChange={(locale, body) => {
           if (!fieldsLocked)
-            editItems((current) => updateStoryBody(current, key, locale, body, path));
+            editItems((current) => updateLocalizedBody(current, key, locale, body, path));
         }}
         onImageChange={(image) => {
           if (!fieldsLocked && draftImages) {

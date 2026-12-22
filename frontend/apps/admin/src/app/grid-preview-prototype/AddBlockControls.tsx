@@ -22,6 +22,7 @@ const OPTIONS = [
   { type: 'spacer', label: '여백 추가' },
   { type: 'hero', label: '히어로 추가' },
   { type: 'story', label: '스토리 추가' },
+  { type: 'detail', label: '디테일 추가' },
   { type: 'image', label: '이미지 추가' },
 ] as const;
 

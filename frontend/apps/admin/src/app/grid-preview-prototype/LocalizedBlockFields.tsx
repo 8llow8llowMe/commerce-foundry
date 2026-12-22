@@ -2,7 +2,7 @@ import { cx, FieldError, TextField, type Locale } from '@cf/ui';
 import { useId, useState } from 'react';
 import {
   heroTitleProblem,
-  storyBodyProblem,
+  localizedBodyProblem,
 } from '@/app/grid-preview-prototype/grid-preview-draft';
 import type { LocalizedBlock, ManagedImage } from '@/app/grid-preview-prototype/grid-preview-model';
 
@@ -58,13 +58,13 @@ export function LocalizedBlockFields({
           />
         );
       })}
-      {block.type === 'story' &&
+      {block.type !== 'hero' &&
         LANGUAGES.map(({ locale, label: language }) => {
           const required = locale === 'ko';
           const value = block.body[locale] ?? '';
           const problem =
             value !== '' || (required && touchedKoreanBody)
-              ? storyBodyProblem(value, required)
+              ? localizedBodyProblem(value, required)
               : null;
           const id = `${bodyId}-${locale}`;
           return (

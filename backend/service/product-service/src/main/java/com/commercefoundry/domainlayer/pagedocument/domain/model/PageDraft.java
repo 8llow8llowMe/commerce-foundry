@@ -31,7 +31,7 @@ public final class PageDraft {
     private static final String[] ALT_LOCALES = {"ko", "en"};
     private static final int MAX_ALT_LENGTH = 160;
     private static final int MAX_TITLE_LENGTH = 100;
-    private static final int MAX_STORY_BODY_LENGTH = 2048;
+    private static final int MAX_BODY_LENGTH = 2048;
     /** 빈칸으로 그려지지만 공백 분류가 아닌 문자(한글 채움 · 반각 한글 채움 · 점자 빈칸) — 대체 텍스트를 이것만으로 채울 수 없다. */
     private static final Set<Integer> INVISIBLE_FILLERS = Set.of(0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800);
     private static final Set<String> MARKS = Set.of("bold", "italic");
@@ -193,7 +193,7 @@ public final class PageDraft {
                     }
                     case "text" -> textRuns(content(block, "runs"));
                     case "hero" -> hero(block);
-                    case "story" -> story(block);
+                    case "story", "detail" -> storyOrDetail(block);
                     case "spacer" -> {
                         JsonNode size = content(block, "size");
                         require(size.isString() && SPACER_SIZES.contains(size.stringValue()));
@@ -216,7 +216,7 @@ public final class PageDraft {
             localizedText(block.get("title"), MAX_TITLE_LENGTH, false);
         }
 
-        private void story(JsonNode block) {
+        private void storyOrDetail(JsonNode block) {
             if (block.has("image")) {
                 layout(block, "title", "body", "image");
                 image(block.get("image"), false);
@@ -224,7 +224,7 @@ public final class PageDraft {
                 layout(block, "title", "body");
             }
             localizedText(block.get("title"), MAX_TITLE_LENGTH, false);
-            localizedText(block.get("body"), MAX_STORY_BODY_LENGTH, true);
+            localizedText(block.get("body"), MAX_BODY_LENGTH, true);
         }
 
         private static void localizedText(JsonNode text, int maxLength, boolean allowLineFeed) {

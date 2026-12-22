@@ -1,5 +1,6 @@
 import {
   cx,
+  PageDocumentDetail,
   PageDocumentHero,
   PageDocumentSpacer,
   PageDocumentStory,
@@ -25,7 +26,7 @@ type ReferencePreviews = {
   looksById?: ReadonlyMap<string, HomeMediaSlot>;
   /** 게시 페이지 slug. 이미지 주소를 만든다 — 없으면(단독 미리보기) 이미지 블록을 그리지 않는다 */
   slug?: string;
-  /** 히어로·스토리와 이미지 대체 텍스트 언어. 없으면 이미지를 그리지 않는다 */
+  /** 페이지 콘텐츠와 이미지 대체 텍스트 언어. 없으면 이미지를 그리지 않는다 */
   locale?: Locale;
 };
 
@@ -105,14 +106,17 @@ function renderContent(block: PageDocumentBlock, previews: RenderState): ReactNo
         />
       );
     case 'story':
+    case 'detail': {
+      const Editorial = block.type === 'story' ? PageDocumentStory : PageDocumentDetail;
       return (
-        <PageDocumentStory
+        <Editorial
           title={block.title}
           body={block.body}
           locale={previews.locale}
           media={block.image && renderPageImage(block.image, previews)}
         />
       );
+    }
     case 'product': {
       const product = previews.productsById?.get(block.productId);
       return product?.productId === block.productId ? <ProductCard product={product} /> : null;

@@ -467,10 +467,10 @@ class PageDocumentAdminFlowTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"hero", "story"})
+    @ValueSource(strings = {"hero", "story", "detail"})
     void savesPublishesAndRestoresLocalizedTextWithTheImageWriteGateClosed(String type) throws Exception {
         String url = PAGES + "/" + create();
-        String body = "story".equals(type) ? ",\"body\":{\"ko\":\"첫 문단\\n두 번째 문단\",\"en\":\"First paragraph\\nSecond paragraph\"}" : "";
+        String body = "hero".equals(type) ? "" : ",\"body\":{\"ko\":\"첫 문단\\n두 번째 문단\",\"en\":\"First paragraph\\nSecond paragraph\"}";
         String document = """
             {"schemaVersion":1,"blocks":[{"type":"group","desktopSpan":12,"mobileSpan":12,"children":[
               {"type":"%s","desktopSpan":8,"mobileSpan":12,"title":{"ko":"겨울 이야기","en":"Winter story"}%s}]}]}

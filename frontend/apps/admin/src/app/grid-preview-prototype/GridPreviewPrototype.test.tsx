@@ -2546,107 +2546,118 @@ it('히어로에 선택한 관리 이미지는 원본 블록을 지워도 저장
   expect(previewImages('[data-block-type="hero"]')[0]?.[1]).toBe(IMAGE_ALT.ko);
 });
 
-it('그룹 스토리의 문단과 독립적인 언어 대체를 미리보고 저장 후 같은 스키마로 연다', async () => {
-  const group = sampleBlocks[3]!;
-  if (group.block.type !== 'group') throw new Error('합성 그룹이 없습니다.');
-  const fetchImpl = vi.fn(createSyntheticDraftFetch([group]));
-  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
-  await click('샘플 그룹에 하위 블록 추가');
-  const options = host.querySelector('[aria-label="추가할 블록 유형"]:not([hidden])')!;
-  await act(async () => button('스토리 추가', options).click());
-  const label = '샘플 그룹 하위 블록 3';
-  await fillReference(`${label} 국문 제목`, '봄 이야기');
-  expect(button('초안 저장').disabled).toBe(true);
-  await fillReference(`${label} 영문 제목`, 'Spring story');
-  await changeText('첫 단락\n\n두 번째 단락', `${label} 국문 본문`);
-  await click('영문');
+const LOCALIZED_BODY_BLOCKS = [
+  { type: 'story', name: '스토리' },
+  { type: 'detail', name: '디테일' },
+] as const;
 
-  const preview = () => host.querySelector('[data-page-document-story]');
-  expect(preview()?.querySelector('h2')?.textContent).toBe('Spring story');
-  expect(preview()?.querySelector('p')?.textContent).toBe('첫 단락\n\n두 번째 단락');
-  expect(preview()?.querySelector('p')?.getAttribute('lang')).toBe('ko');
-  await changeText('\ufeff', `${label} 영문 본문`);
-  expect(textField(`${label} 영문 본문`).getAttribute('aria-invalid')).toBe('true');
-  expect(button('초안 저장').disabled).toBe(true);
-  await changeText('First paragraph\n\nSecond paragraph', `${label} 영문 본문`);
-  await fillReference(`${label} 영문 제목`, '');
-  expect(preview()?.querySelector('h2')?.textContent).toBe('봄 이야기');
-  expect(preview()?.querySelector('p')?.textContent).toBe('First paragraph\n\nSecond paragraph');
-  await changeSpan('8', `${label} PC 칸 수`);
+it.each(LOCALIZED_BODY_BLOCKS)(
+  '그룹 $name의 문단과 독립적인 언어 대체를 미리보고 저장 후 같은 스키마로 연다',
+  async ({ type, name }) => {
+    const group = sampleBlocks[3]!;
+    if (group.block.type !== 'group') throw new Error('합성 그룹이 없습니다.');
+    const fetchImpl = vi.fn(createSyntheticDraftFetch([group]));
+    await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+    await click('샘플 그룹에 하위 블록 추가');
+    const options = host.querySelector('[aria-label="추가할 블록 유형"]:not([hidden])')!;
+    await act(async () => button(`${name} 추가`, options).click());
+    const label = '샘플 그룹 하위 블록 3';
+    await fillReference(`${label} 국문 제목`, '봄 이야기');
+    expect(button('초안 저장').disabled).toBe(true);
+    await fillReference(`${label} 영문 제목`, 'Spring story');
+    await changeText('첫 단락\n\n두 번째 단락', `${label} 국문 본문`);
+    await click('영문');
 
-  const story = {
-    type: 'story',
-    desktopSpan: 8,
-    mobileSpan: 12,
-    title: { ko: '봄 이야기' },
-    body: { ko: '첫 단락\n\n두 번째 단락', en: 'First paragraph\n\nSecond paragraph' },
-  };
-  const expected = {
-    schemaVersion: 1,
-    blocks: [{ ...group.block, children: [...group.block.children, story] }],
-  };
-  await click('초안 저장');
-  await render(null);
-  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
-  expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
-  expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body)).documentJson).toBe(
-    JSON.stringify(expected),
-  );
-  expect(renderedDocument()).toEqual(expected);
-  expect(textField(`${label} 영문 본문`).value).toBe(story.body.en);
-  expect(preview()?.querySelector('p')?.textContent).toBe(story.body.ko);
-  expect(host.querySelector(`[aria-label="${label} 이미지"]`)).toBeNull();
-});
+    const preview = () => host.querySelector(`[data-page-document-${type}]`);
+    expect(preview()?.querySelector('h2')?.textContent).toBe('Spring story');
+    expect(preview()?.querySelector('p')?.textContent).toBe('첫 단락\n\n두 번째 단락');
+    expect(preview()?.querySelector('p')?.getAttribute('lang')).toBe('ko');
+    await changeText('\ufeff', `${label} 영문 본문`);
+    expect(textField(`${label} 영문 본문`).getAttribute('aria-invalid')).toBe('true');
+    expect(button('초안 저장').disabled).toBe(true);
+    await changeText('First paragraph\n\nSecond paragraph', `${label} 영문 본문`);
+    await fillReference(`${label} 영문 제목`, '');
+    expect(preview()?.querySelector('h2')?.textContent).toBe('봄 이야기');
+    expect(preview()?.querySelector('p')?.textContent).toBe('First paragraph\n\nSecond paragraph');
+    await changeSpan('8', `${label} PC 칸 수`);
 
-it('스토리의 기존 관리 이미지 참조를 다른 블록에 다시 사용하고 재조회 후 유지한다', async () => {
-  stubObjectUrls();
-  const image = { assetId: MEANINGFUL_ASSET, decorative: false, alt: IMAGE_ALT } as const;
-  const source = {
-    type: 'story',
-    desktopSpan: 12,
-    mobileSpan: 12,
-    title: { ko: '첫 이야기' },
-    body: { ko: '원본 본문' },
-    image,
-  } as const;
-  const initial: PageDocument = { schemaVersion: 2, blocks: [source] };
-  const saved: PageDocument = {
-    schemaVersion: 2,
-    blocks: [{ ...source, title: { ko: '다음 이야기' }, body: { ko: '새 본문' } }],
-  };
-  const documentRequests = vi
-    .fn<typeof fetch>()
-    .mockResolvedValueOnce(ok(imageDraft(1, initial)))
-    .mockResolvedValueOnce(ok(imageDraft(2, saved)))
-    .mockResolvedValueOnce(ok(imageDraft(2, saved)));
-  const { fetchImpl, assetPaths, uploadPaths } = withUploads(documentRequests);
-  await render(imageEditor(fetchImpl));
-  await click('블록 추가');
-  await click('스토리 추가');
-  await fillReference('스토리 2 국문 제목', '다음 이야기');
-  await changeText('새 본문', '스토리 2 국문 본문');
-  const picker = host.querySelector<HTMLSelectElement>('select[aria-label="스토리 2 이미지"]')!;
-  expect(Array.from(picker.options, ({ value }) => value)).toEqual(['', MEANINGFUL_ASSET]);
-  await act(async () => {
-    picker.value = MEANINGFUL_ASSET;
-    picker.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  await click('스토리 삭제');
-  expect(previewImages('[data-block-type="story"]')[0]?.[1]).toBe(IMAGE_ALT.ko);
-  expect(assetPaths).toEqual([`${LIVE_PATH}/assets/${MEANINGFUL_ASSET}`]);
-  await click('초안 저장');
-  await render(null);
-  await render(imageEditor(fetchImpl));
-  expect(renderedDocument()).toEqual(saved);
-  expect(JSON.parse(String(documentRequests.mock.calls[1]?.[1]?.body)).documentJson).toBe(
-    JSON.stringify(saved),
-  );
-  const reopenedPicker = host.querySelector<HTMLSelectElement>(
-    'select[aria-label="스토리 이미지"]',
-  );
-  expect(reopenedPicker?.value).toBe(MEANINGFUL_ASSET);
-  expect(uploadPaths).toEqual([]);
-});
+    const block = {
+      type,
+      desktopSpan: 8,
+      mobileSpan: 12,
+      title: { ko: '봄 이야기' },
+      body: { ko: '첫 단락\n\n두 번째 단락', en: 'First paragraph\n\nSecond paragraph' },
+    };
+    const expected = {
+      schemaVersion: 1,
+      blocks: [{ ...group.block, children: [...group.block.children, block] }],
+    };
+    await click('초안 저장');
+    await render(null);
+    await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+    expect(methods(fetchImpl)).toEqual(['GET', 'PUT', 'GET']);
+    expect(JSON.parse(String(fetchImpl.mock.calls[1]?.[1]?.body)).documentJson).toBe(
+      JSON.stringify(expected),
+    );
+    expect(renderedDocument()).toEqual(expected);
+    expect(textField(`${label} 영문 본문`).value).toBe(block.body.en);
+    expect(preview()?.querySelector('p')?.textContent).toBe(block.body.ko);
+    expect(host.querySelector(`[aria-label="${label} 이미지"]`)).toBeNull();
+  },
+);
+
+it.each(LOCALIZED_BODY_BLOCKS)(
+  '$name의 기존 관리 이미지 참조를 다른 블록에 다시 사용하고 재조회 후 유지한다',
+  async ({ type, name }) => {
+    stubObjectUrls();
+    const image = { assetId: MEANINGFUL_ASSET, decorative: false, alt: IMAGE_ALT } as const;
+    const source = {
+      type,
+      desktopSpan: 12,
+      mobileSpan: 12,
+      title: { ko: '첫 이야기' },
+      body: { ko: '원본 본문' },
+      image,
+    } as const;
+    const initial: PageDocument = { schemaVersion: 2, blocks: [source] };
+    const saved: PageDocument = {
+      schemaVersion: 2,
+      blocks: [{ ...source, title: { ko: '다음 이야기' }, body: { ko: '새 본문' } }],
+    };
+    const documentRequests = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(ok(imageDraft(1, initial)))
+      .mockResolvedValueOnce(ok(imageDraft(2, saved)))
+      .mockResolvedValueOnce(ok(imageDraft(2, saved)));
+    const { fetchImpl, assetPaths, uploadPaths } = withUploads(documentRequests);
+    await render(imageEditor(fetchImpl));
+    await click('블록 추가');
+    await click(`${name} 추가`);
+    await fillReference(`${name} 2 국문 제목`, '다음 이야기');
+    await changeText('새 본문', `${name} 2 국문 본문`);
+    const picker = host.querySelector<HTMLSelectElement>(`select[aria-label="${name} 2 이미지"]`)!;
+    expect(Array.from(picker.options, ({ value }) => value)).toEqual(['', MEANINGFUL_ASSET]);
+    await act(async () => {
+      picker.value = MEANINGFUL_ASSET;
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click(`${name} 삭제`);
+    expect(previewImages(`[data-block-type="${type}"]`)[0]?.[1]).toBe(IMAGE_ALT.ko);
+    expect(assetPaths).toEqual([`${LIVE_PATH}/assets/${MEANINGFUL_ASSET}`]);
+    await click('초안 저장');
+    await render(null);
+    await render(imageEditor(fetchImpl));
+    expect(renderedDocument()).toEqual(saved);
+    expect(JSON.parse(String(documentRequests.mock.calls[1]?.[1]?.body)).documentJson).toBe(
+      JSON.stringify(saved),
+    );
+    const reopenedPicker = host.querySelector<HTMLSelectElement>(
+      `select[aria-label="${name} 이미지"]`,
+    );
+    expect(reopenedPicker?.value).toBe(MEANINGFUL_ASSET);
+    expect(uploadPaths).toEqual([]);
+  },
+);
 
 it('스키마 1 초안에 이미지를 올려 추가하고 대체 텍스트를 채워 스키마 2로 저장한다', async () => {
   stubObjectUrls();
