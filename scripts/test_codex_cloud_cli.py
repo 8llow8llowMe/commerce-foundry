@@ -135,7 +135,7 @@ class CloudCLIPreflightTests(unittest.TestCase):
         with (
             patch.object(preflight, "codex", return_value="codex"),
             patch.object(preflight.subprocess, "run", side_effect=response) as run,
-            patch("sys.argv", ["codex_cloud_cli.py"]),
+            patch("sys.argv", ["codex_cloud_cli.py", "--legacy"]),
             redirect_stdout(output),
         ):
             self.assertEqual(1, preflight.main())

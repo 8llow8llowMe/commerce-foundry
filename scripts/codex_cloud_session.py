@@ -66,6 +66,56 @@ def check_branch(branch, base):
         raise ValueError("원격 전용 브랜치가 배정 SHA를 가리키는지 확인하세요")
 
 
+def new_cloud_args(executable, command, environment, *, project_default=False):
+    if environment is None:
+        if not project_default:
+            raise ValueError("승인된 Cloud 환경 ID를 확인하세요")
+        return [executable, *command, "--cloud"]
+    if project_default or not ENV_ID.fullmatch(environment):
+        raise ValueError("승인된 Cloud 환경 ID를 확인하세요")
+    return [executable, *command, "--cloud", "--env", environment]
+
+
+def exec_args(*, output, environment=None, thread=None, model=None):
+    """Native Cloud flags only. The saved environment and model are immutable on resume."""
+    if thread is not None:
+        if environment is not None or model is not None or not SESSION_ID.fullmatch(thread):
+            raise ValueError("Cloud exec resume에는 전체 UUID와 입출력 옵션만 지정하세요")
+        executable = check_cli("exec", "resume", options=("--cloud", "--json", "--output-last-message"))
+        return [executable, "exec", "resume", "--cloud", "--json", "-o", str(output), thread, "-"]
+    options = ["--cloud", "--env", "--json", "--output-last-message"]
+    if model:
+        options.append("--model")
+    executable = check_cli("exec", options=options)
+    command = new_cloud_args(executable, ("exec",), environment)
+    if model:
+        command.extend(("--model", model))
+    return [*command, "--json", "-o", str(output), "-"]
+
+
+def start_exec(command, stdout, stderr, *, cwd):
+    """Start the real executable with raw capture files and a separate UTF-8 input pipe."""
+    with stdout.open("xb") as out, stderr.open("xb") as err:
+        return subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=out, stderr=err,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def finish_exec(child, prompt, timeout):
+    with child:
+        try:
+            child.communicate(input=prompt, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.communicate()
+            # The remote turn may still exist. Keep the reservation.
+            return None
+        return child.returncode
+
+
+def run_exec(command, prompt, stdout, stderr, *, cwd, timeout=1800):
+    return finish_exec(start_exec(command, stdout, stderr, cwd=cwd), prompt, timeout)
+
+
 def launch_args(args):
     require_terminal()
     branch_pattern = rf"(?:feature|fix|refactor|chore|docs|style|test)/(?:be|fe|infra|common)/{args.issue}-[a-z0-9]+(?:-[a-z0-9]+)*"
@@ -93,9 +143,8 @@ def launch_args(args):
         f"{RECEIPT_PREFIX}{args.attempt}\n\n"
         f"{body}\n\n배정 전문 수신 표식: {args.attempt}"
     )
-    command = [executable, "--no-daemon", "--cloud"]
-    if args.env is not None:
-        command.extend(("--env", args.env))
+    command = new_cloud_args(executable, ("--no-daemon",), args.env,
+                             project_default=getattr(args, "project_default", args.env is None))
     return [*command, "--", prompt]
 
 
