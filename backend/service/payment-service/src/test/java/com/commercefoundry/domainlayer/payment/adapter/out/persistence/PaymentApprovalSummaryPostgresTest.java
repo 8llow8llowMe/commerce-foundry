@@ -3,28 +3,46 @@ package com.commercefoundry.domainlayer.payment.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import com.commercefoundry.domainlayer.payment.PaymentObservationTestPostgres;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.sql.SQLException;
 import java.time.Duration;
 import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.test.context.TestPropertySource;
-import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @Testcontainers
 @EnabledWithDockerOrOnCi
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(PaymentObservationTestPostgres.RESOURCE_LOCK)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {"spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=payment"})
 class PaymentApprovalSummaryPostgresTest extends PaymentApprovalSummaryQueryContract {
-    @Container @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/payment-schema.sql");
+    @ServiceConnection
+    static final PostgreSQLContainer POSTGRES = PaymentObservationTestPostgres.instance();
+
     @Autowired DataSource dataSource;
+
+    @BeforeAll
+    static void checkBeforeClass(@Autowired DataSource dataSource) {
+        PaymentObservationTestPostgres.assertEmpty(dataSource);
+    }
+
+    @AfterAll
+    static void checkAfterClass(@Autowired DataSource dataSource) {
+        PaymentObservationTestPostgres.assertEmpty(dataSource);
+    }
 
     @Test
     void queryTimeoutCancelsTheActualAggregateWhileItsTableIsLocked() throws Exception {
