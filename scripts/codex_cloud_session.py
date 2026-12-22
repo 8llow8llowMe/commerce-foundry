@@ -1,5 +1,6 @@
 """Use the public Codex Cloud CLI and inspect saved Cloud resume events."""
 
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import re
@@ -12,7 +13,9 @@ from codex_team_local import codex
 
 
 PROJECT_DEFAULT = "@project-default"
-ENV_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
+# Codex 0.179's saved environment can be scoped (e.g. ws~asenvcfg_saved).
+# Preserve the opaque value as one argument but never accept an option token.
+ENV_ID = re.compile(r"(?=.{1,160}\Z)(?!-)[A-Za-z0-9_-]+(?:~(?!-)[A-Za-z0-9_-]+)?")
 SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 ASSIGNMENT_KEY = re.compile(r"[A-Za-z0-9_-]{1,160}")
 SLOT = re.compile(r"S[1-9][0-9]*")
@@ -93,10 +96,12 @@ def exec_args(*, output, environment=None, thread=None, model=None):
     return [*command, "--json", "-o", str(output), "-"]
 
 
-def start_exec(command, stdout, stderr, *, cwd):
-    """Start the real executable with raw capture files and a separate UTF-8 input pipe."""
-    with stdout.open("xb") as out, stderr.open("xb") as err:
-        return subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE, stdout=out, stderr=err,
+def start_exec(command, stdout, stderr, *, cwd, input_file=None):
+    """Open complete immutable input before spawn when a prompt file is available."""
+    with stdout.open("xb") as out, stderr.open("xb") as err, (
+        input_file.open("rb") if input_file is not None else nullcontext(subprocess.PIPE)
+    ) as prompt:
+        return subprocess.Popen(command, cwd=cwd, stdin=prompt, stdout=out, stderr=err,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 

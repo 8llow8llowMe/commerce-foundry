@@ -21,7 +21,8 @@ from codex_cloud_environment import (
 from codex_cloud_result import ORIGIN, REPO
 from codex_cloud_session import ASSIGNMENT_KEY, RECEIPT_PREFIX, exec_args, finish_exec, inspect_resume_events, start_exec
 from codex_pr_rebase import opt_in
-from codex_team import SUPERVISOR, Team, state_path
+from codex_supervisor_ownership import check, current_session, owner, prepared
+from codex_team import Team, state_path
 from codex_team_assignments import (
     cloud_assignment_conflicts, dispatch_key, last_scheduled_job, local_assignment_conflicts,
 )
@@ -94,7 +95,7 @@ def conflict(left, right):
     return any(a == b or a.startswith(b + "/") or b.startswith(a + "/") for a in left for b in right)
 
 
-def plan(db, current, runtime, git_facts):
+def plan(db, current, runtime, git_facts, *, allow_new=True):
     if not current or not current.get("runtime_dir") or Path(current["runtime_dir"]) != runtime.resolve():
         raise ValueError("승인 프로필의 기존 5분 배정 경로를 확인하세요")
     queue, state = runtime_state(current)
@@ -113,7 +114,7 @@ def plan(db, current, runtime, git_facts):
     plans = []
     used = set()
     cutoff = queue.get("dispatch_until")
-    if cutoff and datetime.now(timezone.utc) >= datetime.fromisoformat(cutoff):
+    if not allow_new or (cutoff and datetime.now(timezone.utc) >= datetime.fromisoformat(cutoff)):
         return state, initial_config, plans
     priorities = {issue: order for order, issue in enumerate(current.get("priority_issues", ()))}
     jobs = sorted(queue["queue"], key=lambda job: priorities.get(job["issue"], len(priorities)))
@@ -170,24 +171,30 @@ def apply_plan(runtime, state, config, plans, generation):
     save(runtime / "cloud-slot-state.json", state)
 
 
-def dispatch(root, runtime, dry):
+def dispatch(root, runtime, dry, *, scheduled=False):
     db_path = state_path()
+    with read_db(db_path) as db:
+        observed = owner(db)
     git_facts = facts(root)
     if dry:
         with read_db(db_path) as db:
             current = profile(db) if db is not None else None
-            state, _, plans = plan(db, current, runtime, git_facts)
+            state, _, plans = plan(db, current, runtime, git_facts,
+                                   allow_new=bool(observed and not prepared(db, observed["generation"])))
     else:
         with closing(Team(db_path, existing=True)) as team, team.transaction():
-            actor = team.member(SUPERVISOR)
+            actor = check(team.db, thread=current_session(), allow_prepared=True)
             current = profile(team.db)
-            state, config, plans = plan(team.db, current, runtime, git_facts)
+            same_owner = observed == actor
+            state, config, plans = plan(team.db, current, runtime, git_facts,
+                                        allow_new=same_owner and not prepared(team.db, actor["generation"]))
             apply_plan(runtime, state, config, plans, actor["generation"])
         for job, task_key, _, _ in plans:
             try:
                 subprocess.Popen(
                     [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()),
-                     "--repo-root", str(root), "--runtime-dir", str(runtime), "--run", job["slot"], task_key],
+                     "--repo-root", str(root), "--runtime-dir", str(runtime),
+                     *(["--scheduled"] if scheduled else []), "--run", job["slot"], task_key],
                     cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     creationflags=NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
                 )
@@ -220,13 +227,13 @@ def preflight_failure(results, slot, task_key):
                                             failed=True, rc=None, failure="preflight"))
 
 
-def prepare_dispatch(team, runtime, slot, task_key, prompt_path, response):
+def prepare_dispatch(team, runtime, slot, task_key, prompt_path, response, *, caller=None):
     current = profile(team.db)
     if not current or current["runtime_dir"] != str(runtime):
         raise ValueError("승인한 운영 프로필의 장부와 경로가 다릅니다")
     queue, state = runtime_state(current)
     active = state["active"].get(slot, {})
-    actor = team.member(SUPERVISOR)
+    actor = check(team.db, thread=caller)
     worker = workers(team.db).get(slot)
     gate_worker(current, worker, operations(team.db), slot)
     if (active.get("key") != task_key or active.get("thread") != worker["thread"]
@@ -239,31 +246,34 @@ def prepare_dispatch(team, runtime, slot, task_key, prompt_path, response):
     prompt = make_prompt(job, task_key)
     with prompt_path.open("xb") as capture:
         capture.write(prompt)
-    return command, prompt, worker["thread"]
+    return command, worker["thread"]
 
 
-def run_slot(root, runtime, slot, task_key):
+def run_slot(root, runtime, slot, task_key, *, caller=None):
     if not ASSIGNMENT_KEY.fullmatch(task_key):
         raise ValueError("배정 키 형식을 확인하세요")
     results = runtime / "cloud-slot-results"
-    results.mkdir(exist_ok=True)
     prompt_path = results / (task_key + ".prompt.md")
     response = results / (task_key + ".response.md")
     stdout = results / (task_key + ".events.jsonl")
     stderr = results / (task_key + ".stderr.log")
     with closing(Team(state_path(), existing=True)) as team, team.transaction():
+        check(team.db, thread=caller, allow_prepared=True)
+        results.mkdir(exist_ok=True)
         if prompt_path.exists() or (results / (task_key + ".json")).exists():
             return
         try:
-            command, prompt, thread = prepare_dispatch(team, runtime, slot, task_key, prompt_path, response)
-            child = start_exec(command, stdout, stderr, cwd=root)
+            command, thread = prepare_dispatch(
+                team, runtime, slot, task_key, prompt_path, response, caller=caller,
+            )
+            child = start_exec(command, stdout, stderr, cwd=root, input_file=prompt_path)
         except (ValueError, OSError):
             preflight_failure(results, slot, task_key)
             raise
     rc = None
     evidence = {}
     try:
-        rc = finish_exec(child, prompt, timeout=1800)
+        rc = finish_exec(child, None, timeout=1800)
         with stdout.open("rb") as stream:
             evidence = inspect_resume_events(stream, thread, task_key)
         if evidence["worker_receipt"]:
@@ -279,6 +289,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, required=True)
     parser.add_argument("--runtime-dir", type=Path, required=True)
+    parser.add_argument("--scheduled", action="store_true", help="승인된 Windows 배정 예약에서 사용")
     option = parser.add_mutually_exclusive_group()
     option.add_argument("--dry-run", action="store_true")
     option.add_argument("--run", nargs=2, metavar=("SLOT", "KEY"))
@@ -286,12 +297,16 @@ def main():
     root, runtime = args.repo_root.resolve(), args.runtime_dir.resolve()
     if not ORIGIN.fullmatch(output(root, "git", "remote", "get-url", "origin").strip()):
         raise ValueError("Commerce Foundry 공식 origin을 사용하세요")
-    if runtime.is_relative_to(root):
+    common = Path(output(root, "git", "rev-parse", "--path-format=absolute", "--git-common-dir").strip()).resolve()
+    if runtime.is_relative_to(root) or (common.name == ".git" and runtime.is_relative_to(common.parent)):
         raise ValueError("대기열과 배정 기록은 Git 저장소 밖에 두세요")
+    caller = current_session()
+    if not args.dry_run and not caller and not args.scheduled:
+        raise ValueError("Cloud 발송은 현재 감독 또는 승인된 예약 실행 경로에서 실행하세요")
     if args.run:
-        run_slot(root, runtime, *args.run)
+        run_slot(root, runtime, *args.run, caller=caller)
     else:
-        dispatch(root, runtime, args.dry_run)
+        dispatch(root, runtime, args.dry_run, scheduled=args.scheduled)
 
 
 if __name__ == "__main__":
