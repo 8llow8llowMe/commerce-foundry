@@ -12,7 +12,8 @@ import java.util.regex.Pattern;
  *   <li>SSN: 같은 하이픈 구분자의 3-2-4, 지역 000 · 666 · 9xx · 그룹 00 · 일련 0000 제외. 붙여 쓴 9자리는 'ssn' 문맥이 있어야 한다</li>
  *   <li>카드: 13~19자리 Luhn 통과 + (4자리 묶음 · 4-6-5 표기 또는 '카드' 문맥). 묶음 표기는 주문번호 · 송장 낱말이 숫자에 바로 붙을 때만 뺀다.
  *       연도만 나열한 묶음('2023 2024 2025 2026')은 '카드' 문맥이 있어야 한다</li>
- *   <li>계좌: '계좌' · '예금주' · 'bank account' · 'account number' · 'acct' · 'iban' 문맥 + 숫자 10~16자리(하이픈 허용). 전화번호 · NANP(3-3-4) 모양 제외</li>
+ *   <li>계좌: '계좌' · '예금주' · 'bank account' · 'account number' · 'acct' · 'iban' 문맥 + 숫자 10~16자리(하이픈 또는 가로 공백 허용).
+ *       전화번호 · NANP(3-3-4) 모양 제외. 공백으로 나눈 형태는 전화 · 금액 · 치수 · 수량 표기가 더 가까운 경우도 제외</li>
  *   <li>비밀번호 · 인증번호 · OTP · CVC · PIN: 낱말 바로 뒤(조사 · ':' · 'is' 허용)의 숫자 포함 값. '6자리' · '3분' · '30sec' · '3cm' 같은 단위 표현,
  *       '10:30' 같은 시각과 전화번호는 제외</li>
  * </ul>
@@ -36,8 +37,12 @@ final class SensitiveContentDetector {
     private static final Pattern CARD_CONTIGUOUS = Pattern.compile("(?<!\\d)\\d{13,19}(?!\\d)");
     private static final Pattern YEAR_LIST = Pattern.compile("(?:(?:19|20)\\d{2}" + SEP + ")+(?:19|20)\\d{2}");
     private static final Pattern ACCOUNT = Pattern.compile(START + "(?:\\d{2,6}(?:" + DASH + "\\d{1,8}){1,3}|\\d{10,16})" + END);
+    // 공백 형태만 추가하며, 더 길거나 하이픈이 섞인 숫자열을 잘라 계좌로 보지 않는다.
+    private static final String ACCOUNT_NUMERIC_JOIN = "(?: ?" + DASH + " ?| )";
+    private static final Pattern SPACED_ACCOUNT = Pattern.compile(
+        "(?<!\\d" + ACCOUNT_NUMERIC_JOIN + "?)\\d{2,6}(?: \\d{1,8}){1,3}(?!" + ACCOUNT_NUMERIC_JOIN + "?\\d)");
     // 미국 전화번호 모양(3-3-4). 계좌 후보에서 뺀다
-    private static final Pattern NANP_PHONE = Pattern.compile("\\d{3}" + DASH + "\\d{3}" + DASH + "\\d{4}");
+    private static final Pattern NANP_PHONE = Pattern.compile("\\d{3}" + SEP + "\\d{3}" + SEP + "\\d{4}");
     private static final Pattern CREDENTIAL = Pattern.compile(
         "(?:비밀\\s?번호|비번|패스\\s?워드|암호|인증\\s?(?:번호|코드)|보안\\s?(?:코드|번호)|핀\\s?번호"
             + "|\\b(?:otp|cvc2?|cvv2?|pin|password|passcode|passwd|verification code|security code|auth(?:entication)? code"
@@ -64,6 +69,14 @@ final class SensitiveContentDetector {
     // 영문 'account' 단독은 로그인 계정 · 연락처 문맥과 겹쳐 계좌로 보지 않는다
     private static final Pattern ACCOUNT_CONTEXT = Pattern.compile(
         "계좌|예금주|\\bbank account\\b|\\baccount ?(?:number|num|no\\b|#)|\\bacct\\b|\\biban\\b");
+    private static final Pattern SPACED_ACCOUNT_OTHER_LABEL = Pattern.compile(
+        "연락처|전화|휴대폰|핸드폰|금액|치수|사이즈|높이|길이|너비|수량|개수"
+            + "|(?<![가-힣])(?:가로|세로)[는가를도]?(?![가-힣])"
+            + "|\\b(?:phone|telephone|mobile|contact number|amount|price|total|dimensions?|measurements?|size|width|height|length|quantity|qty)\\b"
+            + "|(?:[+$₩€£¥]|\\b(?:usd|krw|eur|gbp|jpy)) ?\\z");
+    private static final Pattern SPACED_ACCOUNT_UNIT_AFTER = Pattern.compile(
+        " ?(?:(?:[만천] ?원|원|달러|개|센티미터|밀리미터)(?:입니다|이에요|예요|이요|인가요|입니까|인지|으로|[은는이가을를로도에])?(?![\\p{L}\\p{N}])"
+            + "|(?:usd|krw|won|dollars?|pieces?|pcs|mm|cm|m|inches?|ft)\\b)");
     private static final Pattern ORDER_CONTEXT = Pattern.compile(
         "주문|송장|운송장|등기|추적|택배|배송|상품 ?번호|품번|모델 ?번호|사업자|우편 ?번호"
             + "|\\b(?:order|tracking|invoice|waybill|shipment|parcel|reference|ref|sku|item|zip|postal)\\b");
@@ -129,13 +142,21 @@ final class SensitiveContentDetector {
     }
 
     private static boolean accountNumber(String text) {
-        Matcher matcher = ACCOUNT.matcher(text);
+        return accountNumber(text, ACCOUNT, false) || accountNumber(text, SPACED_ACCOUNT, true);
+    }
+
+    private static boolean accountNumber(String text, Pattern pattern, boolean spaced) {
+        Matcher matcher = pattern.matcher(text);
         while (matcher.find()) {
             String digits = digits(matcher.group());
             if (digits.length() < 10 || digits.length() > 16 || phone(digits) || NANP_PHONE.matcher(matcher.group()).matches()) {
                 continue;
             }
             String before = before(text, matcher.start());
+            if (spaced && (lastEnd(SPACED_ACCOUNT_OTHER_LABEL, before) > lastEnd(ACCOUNT_CONTEXT, before)
+                || SPACED_ACCOUNT_UNIT_AFTER.matcher(text).region(matcher.end(), text.length()).lookingAt())) {
+                continue;
+            }
             boolean context = nearest(before, ACCOUNT_CONTEXT) || ACCOUNT_CONTEXT.matcher(after(text, matcher.end())).find();
             if (context && !orderReference(before, ACCOUNT_CONTEXT)) {
                 return true;

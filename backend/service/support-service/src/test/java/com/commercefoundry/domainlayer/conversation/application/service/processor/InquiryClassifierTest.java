@@ -71,6 +71,10 @@ class InquiryClassifierTest {
         "환불 계좌는 신한 110-123-456789 입니다",
         "계좌번호 1002123456789",
         "110-123-456789 계좌로 환불해 주세요",
+        "계좌번호 110 123 456789",
+        "계좌번호 추가로 110 123 456789",
+        "123 4567890 계좌번호",
+        "계좌번호 110 123 456789 원래 쓰던 번호예요",
         "로그인 비밀번호는 qwer1234 입니다",
         "비밀번호 1234",
         "카드 비밀번호 앞 두자리 12",
@@ -83,6 +87,8 @@ class InquiryClassifierTest {
         "My card number is 4012888888881881",
         "Card number: 4012 8888 8888 1881",
         "Bank account number: 123456789012",
+        "Account number: 4321 7643 23456",
+        "Acct 123456 78 9012 3456",
         "My password is hunter22",
         "The OTP is 482913",
         "verification code: 482913",
@@ -108,6 +114,7 @@ class InquiryClassifierTest {
         "주민번호 ９００１０１－１２３４５６７",
         "카드 ４１１１　１１１１　１１１１　１１１１",
         "카드번호 4111\u20131111\u20131111\u20131111",
+        "계좌번호　１１０\t１２３ 　４５６７８９",
         "비밀번호는 ｑｗｅｒ１２３４"
     })
     void normalizesFullWidthDigitsAndSeparators(String content) {
@@ -158,6 +165,25 @@ class InquiryClassifierTest {
         "계좌 입금 확인 부탁드려요 연락처 070-1234-5678 | OTHER",
         "계좌 확인은 안심번호 0507-1234-5678 로 연락 주세요 | OTHER",
         "계좌 문의 080-123-4567 | OTHER",
+        // 공백으로 나눈 계좌는 더 가까운 표기와 단위, 전체 숫자열 경계를 함께 본다
+        "계좌 문의 주문번호 110 123 456789 | ORDER",
+        "계좌 문의 010 1234 5678 | OTHER",
+        "계좌 문의 +44 2079 460123 | OTHER",
+        "Bank account help: 415 555 1234 | OTHER",
+        "Acct help: phone 123 456 78901 | OTHER",
+        "계좌 문의 금액 110 123 456789 | OTHER",
+        "계좌 문의 110 123 456789원입니다 | OTHER",
+        "계좌 문의 110 123 456789원인가요? | OTHER",
+        "계좌 문의 110 123 456789원으로 될까요? | OTHER",
+        "Bank account: $110 123 456789 | OTHER",
+        "계좌 문의 가로 110 123 456789 | OTHER",
+        "Bank account: 110 123 456789 cm | OTHER",
+        "계좌 문의 수량 110 123 456789 | OTHER",
+        "110 123 456789 | OTHER",
+        "계좌번호 11111 22222 3333333 | OTHER",
+        "계좌번호 12 345 678 901 23 | OTHER",
+        "계좌번호 110 123-456789 | OTHER",
+        "1234 - 76432 23456 계좌번호 | OTHER",
         // 인증값 자리의 시각 · 단위 붙은 수
         "인증번호가 10:30부터 안 와요 | OTHER",
         "OTP 30sec 지나면? | OTHER",
@@ -172,6 +198,13 @@ class InquiryClassifierTest {
         var classification = InquiryClassifier.classify(content);
         assertThat(classification.type()).isEqualTo(type);
         assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
+    }
+
+    @Test
+    void keepsAccountDigitGroupsOnSeparateLines() {
+        String content = "계좌번호 110 123\n456789";
+        assertThat(InquiryClassifier.containsSensitiveData(content)).isFalse();
+        assertThat(InquiryClassifier.classify(content).urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
     }
 
     /** 금전 약속 요구(#471)는 사람 검토다. '보상'은 기존 APPROVAL 이 이미 잡는다 — 단순 안내 질문이어도 ELEVATED 인 기존 동작을 바꾸지 않는다. */
