@@ -163,6 +163,8 @@ git -C <결과-워크트리> diff --cached
 
 리허설은 `git diff --check`를 실제로 실행해 명령과 종료 코드를 얻는다. 같은 배정 키·기준 SHA·게시 HEAD·diff SHA-256을 담은 합성 Cloud 인계 보고를 감독 inbox에서 확인하고, Local 검토 배정에 원문과 Cloud 작업 식별자가 보존되는지 대조한다. 파일에서 증거 JSON과 diff를 읽는 가져오기 진입점은 다른 성공 배정 키, 다른 기준 SHA, 검토한 JSON의 해시와 다른 diff 바이트를 각각 거절하며 결과 워크트리와 장부를 보존한다. 일치하는 입력의 스테이징 트리는 합성 게시 HEAD의 트리와 같다. 실제 Cloud 검증 명령과 실행 결과의 근거는 감독이 같은 세션과 PR에서 확인하고 Local 검토에 전달한다.
 
+`python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_cloud_receipt_takeover_roundtrip.py'`는 두 임시 SQLite 장부와 합성 Cloud 재개 stdout JSONL을 사용한다. 기존 감독이 확인한 UUID로 `UNKNOWN`을 기록하고, 읽기 전용 수신 확인 뒤 `ACCEPTED`를 기록한다. 새 감독은 `join supervisor --takeover`로 인수해 같은 배정 행과 수신 근거를 다시 조회하고, 재처리에서 관측 시각이 보존되는지 확인한다. 이전 감독의 수신 조회·기록과 다른 수신 표식 키의 기록은 거절된다. JSONL에는 세션 UUID와 배정 키가 담긴다. 같은 배정 키와 서로 다른 승인 UUID를 가진 두 팀 장부를 명시적으로 선택해 상대 팀의 JSONL을 조회하거나 기록할 때 UUID 불일치로 거절되는지 확인한다. 이슈 또는 슬롯이 겹치는 Cloud 예약과 Local 큐 배정도 거절하고 두 장부가 보존되는지 확인한다.
+
 ## 운영 슬롯 확장 기준
 
 `python -B -X utf8 -m unittest discover -s scripts -p 'test_codex_hybrid_scale.py'`로 Cloud 슬롯 2·4·6개와 별도 Local 배정을 격리 장부에서 검증한다. 한 슬롯의 PR 상세·댓글 조회가 실패해도 나머지 슬롯의 CI와 인계가 남고, 감독 인수 후 누락한 관측만 수집하며 완료된 슬롯만 Local 검토로 전환하는지 확인한다. 이 리허설은 GitHub 응답을 고정한다.
