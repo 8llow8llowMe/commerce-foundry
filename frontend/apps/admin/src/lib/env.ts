@@ -13,6 +13,11 @@ export const legalDraftGenerationEnabled =
  */
 export const pageImageBlockEnabled = process.env.ADMIN_PAGE_IMAGE_BLOCK_ENABLED === 'true';
 
+/** 비공개 멀티파트 검증 화면을 서버에서 열 때만 사용한다. */
+export function multipartLabEnabled(): boolean {
+  return process.env.ADMIN_MULTIPART_LAB_ENABLED === 'true';
+}
+
 /**
  * 서버 전용. 메인 전시 미리보기(#71)가 iframe 으로 여는 스토어프론트 origin(예: https://example.com).
  * 비우면 개발에서는 http://localhost:3000, 운영에서는 미리보기를 끈다. 스토어프론트 `ADMIN_ORIGIN` 과 짝이다.
