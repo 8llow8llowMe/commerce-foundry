@@ -120,6 +120,27 @@ class ConversationSensitiveHandoffWebTest {
     }
 
     @Test
+    void spacedAccountNumberHandsOffFromRawInputWithoutCallingTheModel() throws Exception {
+        // 기존 저장 마스킹은 이 합성 값을 가리지만 카드 검증(Luhn)은 통과하지 않는다.
+        String account = "4321 7643 23456";
+        String question = "Account number " + account;
+        String maskedQuestion = "Account number [CARD]";
+        publishExactFaq(ConversationLocale.EN, maskedQuestion);
+        long memberId = TestTokens.MEMBER_ID + 21;
+        long conversationId = conversations.createForMember(memberId, ConversationLocale.EN).id();
+        String customer = bearer(memberId, MemberRole.CUSTOMER);
+
+        String body = send(post(CUSTOMER + "/messages", conversationId).header("Authorization", customer), question)
+            .andExpect(jsonPath("$.dataBody.content").value(maskedQuestion))
+            .andExpect(jsonPath("$.dataBody.faqAnswer").doesNotHaveJsonPath())
+            .andExpect(jsonPath("$.dataBody.faqNotice").doesNotHaveJsonPath())
+            .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertThat(body).doesNotContain(account);
+        verifyNoInteractions(faqDecision, ledger, metricsLedger, failureLedger, assignments);
+        assertSystemDecisionHandoff(conversationId, question, account);
+    }
+
+    @Test
     void guestCardNumberEntersTheWaitingQueueWithoutCallingTheModel() throws Exception {
         String question = "카드번호 4111 1111 1111 1111 로 결제했어요";
         publishExactFaq(ConversationLocale.KO, stored(question));
@@ -188,7 +209,10 @@ class ConversationSensitiveHandoffWebTest {
         var rows = outbox.findAll().stream().filter(row -> row.getAggregateId().equals(Long.toString(conversationId))).toList();
         assertThat(rows).singleElement().satisfies(row -> {
             assertThat(row.getEventType()).isEqualTo(ConversationHandoffRequestedMessage.EVENT_TYPE);
-            assertThat(JSON.readTree(row.getPayload()).path("payload").path("reason").asString()).isEqualTo("AI_DECISION");
+            var payload = JSON.readTree(row.getPayload()).path("payload");
+            assertThat(payload.propertyNames()).containsExactlyInAnyOrder("conversationId", "handoffId", "reason", "requestedBy", "requestedAt");
+            assertThat(payload.path("reason").asString()).isEqualTo("AI_DECISION");
+            assertThat(payload.path("requestedBy").asString()).isEqualTo("SYSTEM");
             assertThat(row.getPayload()).doesNotContain(excluded);
         });
     }
