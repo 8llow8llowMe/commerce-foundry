@@ -44,6 +44,11 @@ spring:
           sizeChartGenerationInputClient:
             connect-timeout: 2000
             read-timeout: 10000
+          # 상품 본문의 외부 이미지 원본 (product GET /internal/v1/products/{productId}/detail-image-sources, #678). 양쪽 본문을 읽고 해석한 뒤 최대 100건을 준다.
+          # 작업 시도 한 번에 한 번 부른다 — 작업 워커 스레드에서만 부른다
+          cafe24DetailImageSourceClient:
+            connect-timeout: 2000
+            read-timeout: 10000
           # PG 정산 수집 · 대사 (payment POST /internal/v1/settlements/reconcile, #219 PR2). 서버 최악 처리 시간이 약 13분(claim 5초 + PG 수집 12분 + 저장 · 대사 1분)이고
           # 매출일 리스가 15분이라 읽기 타임아웃은 13분 이상 · 15분 이하여야 한다(payment-guide.md §10) — 더 짧으면 호출자가 포기한 뒤에도 서버 실행이 이어져 재호출이 409 가 된다.
           # 작업 시도 한 번에 최대 7번(날짜마다 1번) 부른다 — 작업 워커 스레드에서만 부르고, 그동안 heartbeat 는 별도 스케줄러가 리스를 연장한다
@@ -211,6 +216,34 @@ operations:
   product-draft-generation:
     # 신규 등록만 제어한다. 기존 영수증 재생과 결과 조회는 유지한다.
     enabled: ${PRODUCT_DRAFT_GENERATION_ENABLED:false}
+  # 카페24 상세 이미지 취득 작업 CAFE24_DETAIL_IMAGE_TRANSFER (#678, migration-guide.md D5). 꺼져 있으면 등록은 409, 이미 등록된 작업은 재시도 없는 실패이고
+  # S3 클라이언트도 만들지 않는다. 켠 채로 필수값이 비었거나 작업 결과 저장소(storage.enabled)가 꺼졌거나 시간 예산이 max-run-duration 을 넘으면 기동하지 않는다 (Cafe24DetailImageProperties).
+  # product-service 의 PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED 도 켜야 원본을 읽는다
+  cafe24-detail-image:
+    enabled: ${CAFE24_DETAIL_IMAGE_ENABLED:false}
+    # 원본을 내려받을 정확한 호스트 (쉼표 구분, 비밀 아님) — 정적 이미지 전용 호스트만. API · 관리자 · 쇼핑몰 본 도메인은 넣지 않는다
+    allowed-hosts: ${CAFE24_DETAIL_IMAGE_ALLOWED_HOSTS:}
+    # 관리 객체의 공개 기준 주소 (https, 비밀 아님) — product-service 의 미디어 기준 주소와 같은 값
+    media-base-url: ${CAFE24_DETAIL_IMAGE_MEDIA_BASE_URL:}
+    # 한 작업이 처리하는 원본 수 (60 이하). 원본당 최악 dns 3초 + 취득 20초 + 스토리지 6초 × 10 = 83초, 20건이면 고정 몫 1분을 더해 28분 40초다
+    max-sources: 20
+    max-run-duration: 30m
+    dns-timeout: 3s
+    connect-timeout: 3s
+    read-timeout: 5s
+    # 연결부터 본문 끝까지의 상한
+    call-timeout: 20s
+    # 상품 이미지를 공개하는 버킷 전용 접속. 아래 storage.* 는 비공개 버킷이라 쓰지 않는다
+    storage:
+      endpoint: ${CAFE24_DETAIL_IMAGE_STORAGE_ENDPOINT:}
+      region: ${CAFE24_DETAIL_IMAGE_STORAGE_REGION:}
+      bucket: ${CAFE24_DETAIL_IMAGE_STORAGE_BUCKET:}
+      access-key: ${CAFE24_DETAIL_IMAGE_STORAGE_ACCESS_KEY:}
+      secret-key: ${CAFE24_DETAIL_IMAGE_STORAGE_SECRET_KEY:}
+      path-style-access: true
+      connect-timeout: 2s
+      read-timeout: 5s
+      api-call-timeout: 6s
   marketing-delivery:
     # 마케팅 발송 예약 (#230 PR-C1). 기본 OFF — 트리거 컨슈머 · 실행 모두 멈춘다. 채널 연동(C3) 전에는 켜도 스텁만 받는다(deploy-guide.md)
     enabled: ${MARKETING_DELIVERY_ENABLED:false}

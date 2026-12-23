@@ -141,6 +141,10 @@ product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 
 필요하고, 호출자가 교체를 겹쳐 부르지 않아야 한다(동시 실행 1). `STORAGE_PUBLIC_BASE_URL` 은 `store.media.public-base-url` 도 채운다 — 비면 출처 조회(GET)도 503 `PRODUCT_DETAIL_IMAGE_002` 다. 스토리지가 꺼져 있으면
 본문에 맞는 승인이 있는 교체만 503 이고, 출처 조회와 맞는 승인이 없는 교체는 그대로 200 이다(`migration-guide.md` D5).
 
+operations-service 의 `CAFE24_DETAIL_IMAGE_*`(#678 상세 이미지 취득 작업)도 **compose 가 넘기지 않는다** — 모든 환경에서 꺼짐(등록 409 `MIGRATION_017`)이다.
+켜려면 위 product-service 플래그와 함께 허용 호스트 · 미디어 기준 주소 · 전용 스토리지 키 다섯을 operations-service 의 compose environment 에 더하고 작업 결과 저장소(`STORAGE_ENABLED` 와 `STORAGE_*`)를 켠다.
+하나라도 비었거나 결과 저장소가 꺼져 있으면 기동하지 않는다.
+
 product-service 의 `STORE_SELECTABLE_CURRENCIES`(#20 C1 · C2a 고객 상세 · 목록 `?currency=` 허용 통화, 쉼표 구분 · 비밀 아님)는 `application.yml` 이 `${…:}`(빈 목록 = 꺼짐)로 읽고
 **compose 가 넘기지 않는다**. dev 는 `application-dev.yml` 이 `KRW,USD` 로 켠다. prod 는 항상 꺼짐(`?currency=` → 400 `PRODUCT_009`)이다.
 yml 값은 compose 가 이 키를 넘기지 않는 동안만 적용된다. compose 에 키를 더하면 env 가 프로파일 yml 을 덮으므로 dev .env.runtime 에도 값이 필요하다(Spring 은 OS 환경 변수를 프로파일 yml 보다 먼저 본다).

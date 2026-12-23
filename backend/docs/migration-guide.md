@@ -24,7 +24,7 @@
 - **3단 표현** — 원본 행(`SourceRow`, 문자열 그대로 · 행 번호) → 정규화 레코드(`SourceProductRecord` 등, 이 엔진의 값 규칙을 지킨 값) → 이관 명령(대상 서비스 요청 1건).
 - **정규화 실패는 예외가 아니라 이슈로 쌓는다** — `MigrationIssue(rowNumber, sourceKey, field, code)`. **셀 값을 싣지 않는다**(§6).
 - 1단계 검증에서 거절 이슈가 있으면 쓰기를 하지 않는다(운영자가 원본을 고쳐 다시 올린다). 계속 진행 옵션은 설정으로 둔다.
-- 읽기 · 정규화 · 매핑은 작업 엔진과 분리해 테스트할 수 있다. #212 작업 엔진에는 상품 사전 검증이 연결돼 있다(§8). D5의 이미지 취득·조건부 저장·상품 이관 초안 교체 경계는 합성 검증됐다. 운영 이관 작업과 대상 서비스 호출 연결은 후속 범위다.
+- 읽기 · 정규화 · 매핑은 작업 엔진과 분리해 테스트할 수 있다. #212 작업 엔진에는 상품 사전 검증이 연결돼 있다(§8). D5의 이미지 취득·조건부 저장·상품 이관 초안 교체 경계는 합성 검증됐다. 등록된 상품의 상세 이미지 취득 작업도 연결돼 있고 기본 꺼짐이다(§9 D5). 상품 등록 작업과 본문 반영 작업은 후속 범위다.
 
 ## 3. 결정 대기
 
@@ -236,7 +236,7 @@ Operations의 `Cafe24ManagedImageFetchValidator`는 신뢰된 호출자가 제�
 
 `Cafe24ManagedImageStageProcessor`는 검증된 바이트의 SHA-256과 검출 형식으로 `products/migrated/{64자리 소문자 SHA-256}.{jpg|png|webp}`를 정한다. 조건부 저장 또는 기존 객체 조회 후 강한 ETag, 길이, MIME, 전체 바이트 및 최종 HEAD가 일치한 경우에만 키와 설정된 미디어 기준 주소의 관리 URL을 반환한다. 결과는 객체 대조 근거다. 상품별 원본 `src` → D5 키 승인과 공개 CDN 조회 확인은 별도다. [#1379](https://github.com/8llow8llowMe/commerce-foundry/pull/1379)
 
-`Cafe24ManagedImageTransferProcessor`는 한 상품의 원본 목록을 받아 같은 원본을 처음 나온 순서로 한 번만 취득 검증한 뒤 관리 키로 준비한다. 결과는 원본별 준비 결과(키·관리 URL)와 원본별 실패(취득 `FETCH` 또는 준비 `STAGE` 단계와 그 단계의 고정 사유 이름)로 나뉘며, 한 원본이 거절돼도 다음 원본을 계속 처리한다. 다른 원본이라도 바이트가 같으면 같은 관리 키로 합쳐진다. 다시 실행하면 기존 객체를 대조할 뿐 새로 만들거나 덮어쓰지 않는다. 결과의 문자열 표현에는 원본 주소나 키를 싣지 않는다. 이 묶음은 Operations의 작업·빈 등록에 연결하지 않았고, 준비 결과를 상품별 원본 → 키 승인으로 바꾸는 일과 실패 원본의 처리 기준은 아래 운영 이관 전제를 따른다.
+`Cafe24ManagedImageTransferProcessor`는 한 상품의 원본 목록을 받아 같은 원본을 처음 나온 순서로 한 번만 취득 검증한 뒤 관리 키로 준비한다. 결과는 원본별 준비 결과(키·관리 URL)와 원본별 실패(취득 `FETCH` 또는 준비 `STAGE` 단계와 그 단계의 고정 사유 이름)로 나뉘며, 한 원본이 거절돼도 다음 원본을 계속 처리한다. 다른 원본이라도 바이트가 같으면 같은 관리 키로 합쳐진다. 다시 실행하면 기존 객체를 대조할 뿐 새로 만들거나 덮어쓰지 않는다. 결과의 문자열 표현에는 원본 주소나 키를 싣지 않는다. 이 묶음은 아래 [상세 이미지 취득 작업](#d5-상세-이미지-취득-작업)이 원본 한 건씩 실행한다.
 
 #### D5 승인 참조 치환과 후보 인계
 
@@ -264,7 +264,7 @@ Product의 내부 초안 준비는 신뢰된 호출자가 읽은 초안과 그 �
 
 #### D5 등록된 상품의 교체 실행 경로
 
-product-service는 **이미 등록된 상품**의 현재 본문을 바꾸는 operations-service 전용 internal API 둘을 제공한다(`ProductDetailImageInternalController`). 요청·응답 필드와 오류 코드는 [API 설계 가이드 §1-3](api-design-guide.md#1-3-서비스-간-벌크-조회-internalv1)에 있다. 앞 절의 이관 초안 교체(`ProductDetailImageDraftRewriteProcessor`)와는 별개 경로이고 같은 치환기와 객체 대조 어댑터를 쓴다. **두 API를 부르는 operations-service의 취득·반영 작업은 아직 없다.** 플래그 `product-detail-image-migration.enabled`는 모든 환경에서 꺼져 있다.
+product-service는 **이미 등록된 상품**의 현재 본문을 바꾸는 operations-service 전용 internal API 둘을 제공한다(`ProductDetailImageInternalController`). 요청·응답 필드와 오류 코드는 [API 설계 가이드 §1-3](api-design-guide.md#1-3-서비스-간-벌크-조회-internalv1)에 있다. 앞 절의 이관 초안 교체(`ProductDetailImageDraftRewriteProcessor`)와는 별개 경로이고 같은 치환기와 객체 대조 어댑터를 쓴다. **operations-service의 취득 작업이 GET을 부른다. 교체 API를 부르는 반영 작업은 아직 없다.** 플래그 `product-detail-image-migration.enabled`는 모든 환경에서 꺼져 있다.
 
 1. `GET …/detail-image-sources`는 국문·영문 본문의 `img[src]`에서 이관할 원본을 모은다. https 주소만, 처음 나온 순서로 한 번씩, 2,048자 이하 최대 100건이다. 우리 미디어 기준 주소로 키가 역산되는 이미지는 이관 대상이 아니라 빠진다. 원본마다 앞뒤 공백을 지운 속성 값(UTF-8)의 SHA-256을 함께 준다. 이 해시는 product-service만 계산한다.
 2. 사람이 승인한 (원본 해시, 관리 키) 목록을 `POST …/detail-image-replacement`로 보낸다. 요청에 URL을 싣지 않는다. 관리 URL은 저장소의 공개 주소로 만들고 상품 미디어 기준 주소에서 같은 키로 역산되는지 확인한다.
@@ -284,11 +284,56 @@ product-service는 **이미 등록된 상품**의 현재 본문을 바꾸는 ope
 
 `ProductDetailImageReplacementIntegrationTest`는 합성 주소와 가짜 저장소 클라이언트로 H2·PostgreSQL에서 저장, 재요청, 어드민 선행 커밋(이미지 확인 중 · 버전 확인과 UPDATE 사이), 저장소 호출 중 트랜잭션 부재를 확인한다. 실제 원본 CDN·관리 저장소로 실행한 적은 없다.
 
+#### D5 상세 이미지 취득 작업
+
+operations-service의 `CAFE24_DETAIL_IMAGE_TRANSFER` 작업은 상품 한 개의 본문에서 외부 이미지를 읽어 관리 저장소에 준비한다. 상품 본문은 바꾸지 않는다. 등록 API는 [API 설계 가이드 §7-5](api-design-guide.md#7-5-어드민-카페24-이관-작업-operations-service-19-678)에 있다.
+
+1. `GET …/detail-image-sources`로 현재 원본 목록을 받는다. 필드가 빠졌거나 `sourceSha256`이 `source`의 SHA-256과 다르면 응답 전체를 버리고 실패한다. 취득 검증기의 원본 승인 목록에는 이 조회 결과를 그대로 넣는다. 사람이 따로 승인한 목록이 아니므로 내려받을 곳을 제한하는 것은 `allowed-hosts`와 공인 주소 검사다.
+2. 앞에서부터 `max-sources`건을 한 건씩 취득·대조한다. 원본마다 취소·임차 상실·실행 시간 초과를 확인한다. 이름 해석은 `dns-timeout` 안에 끝나야 한다.
+3. 원본별 실패는 결과에 남기고 작업은 성공으로 끝낸다. 준비된 이미지가 없고 실패 사유가 모두 일시적(`RESOLUTION_FAILED`·`EXCHANGE_FAILED`·`RESPONSE_UNAVAILABLE`·`STORAGE_UNCONFIRMED`)일 때만 재시도하고, 그 전에 단계·사유별 건수를 WARN으로 남긴다. `RESPONSE_UNAVAILABLE`은 원본 서버의 429·5xx다. 3xx는 `REDIRECT`, 그 밖의 200 아닌 응답은 `RESPONSE_STATUS`로 재시도하지 않는다. 원본이 없으면 빈 결과로 성공한다.
+
+활성 작업은 상품마다 하나다. 인스턴스마다 이 종류를 한 건씩 실행한다. 다시 실행해도 기존 객체를 대조할 뿐 덮어쓰지 않는다.
+
+원본을 하나 준비할 때마다 `jobId`와 `storageKey`를 INFO 로그(`cafe24 detail image staged.`)로 남긴다. 취소·임차 상실·시간 초과로 끝난 작업에는 결과가 없으므로, 공개 저장소에 놓인 객체는 이 로그로 찾는다. `STAGE` 단계에서 실패한 원본은 객체가 이미 저장됐을 수 있지만 이 로그에 키가 남지 않는다.
+
+**결과 JSON**(작업 행에 저장, 어드민 응답에는 싣지 않는다). 주소는 없다.
+
+```json
+{
+  "schemaVersion": 1, "productId": "7301", "productVersion": 3,
+  "staged": [{"sourceSha256": "<64자리>", "storageKey": "products/migrated/<64자리>.jpg"}],
+  "failed": [{"sourceSha256": "<64자리>", "step": "FETCH", "reason": "RESPONSE_STATUS"}],
+  "truncated": {"productSources": false, "maxSources": false}
+}
+```
+
+`truncated.productSources`는 product-service의 목록이 이미 잘렸다는 뜻이고, `truncated.maxSources`는 이 작업이 뒤쪽 원본을 처리하지 않았다는 뜻이다.
+
+**결과 파일** `cafe24-detail-image-transfer.json`은 사람이 이미지를 확인하는 자료다. 원본과 관리 주소는 이 파일에만 있다. `sensitive`라 짧게 보관하고, `ADMIN_REPORT_READ`와 `ADMIN_CATALOG_READ`를 가진 운영자가 내려받는다(최초 요청자로 제한하지 않는다).
+
+**설정** `operations.cafe24-detail-image.*`는 기본 꺼짐이다. 켜려면 허용 호스트, 미디어 기준 주소(product-service와 같은 값), 공개 미디어 버킷 전용 접속(`CAFE24_DETAIL_IMAGE_STORAGE_*`)이 모두 있고, 결과 파일을 남길 작업 결과 저장소(`storage.enabled`)도 켜져 있어야 한다. 허용 호스트에는 정적 이미지만 내보내는 호스트를 넣는다. API·관리자·쇼핑몰 본 도메인은 넣지 않는다 — 본문에 적힌 주소로 이 서버가 요청을 보내기 때문이다. 빠진 값이 있거나 결과 저장소가 꺼져 있거나 `max-sources × (dns-timeout + call-timeout + 10 × storage.api-call-timeout) + 1분`이 `max-run-duration`을 넘으면 기동하지 않는다. 객체 본문을 끝까지 읽는 시간은 이 계산 밖이다. 읽기가 끝없이 느리면 실행 상한에서 작업은 실패로 닫히지만, 읽기가 끝날 때까지 실행 칸은 남는다. product-service의 `product-detail-image-migration.enabled`도 켜야 한다.
+
+| 코드 | 상태 | 뜻 | 작업 재시도 |
+|---|---|---|---|
+| `MIGRATION_017` | 409 | 취득 기능 꺼짐. 등록 거절이며, 이미 등록된 작업은 실패 | 안 함 |
+| `MIGRATION_018` | 409 | 같은 상품의 다른 요청이 진행 중 | 등록 전용 |
+| `MIGRATION_019` | 409 | product-service의 플래그가 꺼짐(`PRODUCT_DETAIL_IMAGE_001`) | 안 함 |
+| `MIGRATION_020` | 404 | 상품 없음·삭제(`PRODUCT_001`) | 안 함 |
+| `MIGRATION_104`·`105` | 400 | 상품 아이디 없음 / 1 미만 | 등록 전용 |
+| `MIGRATION_505` | 503 | 작업 등록 장애, 또는 저장된 입력을 읽을 수 없음 | 안 함 |
+| `MIGRATION_506` | 503 | 상품 조회 408·429·5xx·타임아웃·서킷 열림 | 함 |
+| `MIGRATION_507` | 503 | 상품 조회의 그 밖의 4xx, 계약과 다른 응답 | 안 함 |
+| `MIGRATION_508` | 503 | 준비 0건이고 실패가 모두 일시적 | 함 |
+
+합성 원본 전송과 루프백 S3로 확인했다. 실제 카페24 CDN이나 운영 저장소에서 실행한 적은 없다.
+
 #### D5 운영 이관 전제
 
 - 이관 실행 전에 원본 URL·호스트 허용 목록과 대상 미디어 설정의 신뢰된 제공 경로를 확정한다. 허가된 리허설에서 DNS·시간 한도, 원래 호스트의 TLS 인증과 HTTP/1.1 응답 호환성(인코딩 없음 또는 `identity`, `Transfer-Encoding` 없음)을 확인한다. 상품별 원본 참조 → 검증된 D5 키의 승인·조회와 현재 초안의 체크포인트 연결, 미해결 참조의 검토·처리 기준이 필요하다. 승인받고 고객 개인정보 여부를 확인한 이미지만 자동 이관 대상으로 삼는다.
+- **준비한 객체의 회수를 먼저 정한다.** 취득 작업은 사람이 이미지를 확인하기 전에 공개 저장소에 객체를 놓는다. 승인을 거절하거나 작업이 중간에 끝나도 그 객체는 공개 주소로 남고, 이 작업에는 지우는 기능이 없다. 취득 작업을 켜기 전에 회수 절차와 담당을 정하거나, 비공개 위치에 준비하고 승인할 때 공개 위치로 복사하는 방식으로 바꿀지 결정한다.
+- 전용 스토리지 키에는 객체 수준의 `s3:GetObject`·`s3:PutObject`(`products/migrated/*`)와 버킷 수준의 `s3:ListBucket`(`products/migrated/` 접두어 조건)을 준다. `s3:ListBucket`이 없으면 없는 객체의 HEAD가 404가 아니라 403이라 새 이미지가 하나도 저장되지 않는다(`STORAGE_UNCONFIRMED`). HEAD·GET 요청에는 목록 접두어가 실리지 않으므로, 접두어 조건을 건 정책에서도 없는 객체가 404로 오는지 실제 버킷에서 확인한다.
 - 승인한 버킷·endpoint·region에 시간 제한을 둔 전용 클라이언트를 연결한다. 실제 저장소에서 부재 응답과 조건부 쓰기·읽기 의미를 구별할 권한과 접두어 쓰기 제한을 검증한다. URL 사용 기간에는 모든 작성자의 덮어쓰기·삭제와 lifecycle 삭제를 막는다. 상품 미디어 기준 주소는 같은 버킷·접두어를 가리켜야 하며 정규 공개 URL의 실제 읽기, CDN의 MIME·별도 origin 요건도 확인한다.
-- 등록된 상품의 본문 교체·정제·버전 저장은 위 실행 경로의 product-service API가 맡는다. 원본 취득과 승인을 작업으로 만들어 이 API를 부르는 operations-service 연결은 후속이다. 상품 이관 초안(`ProductDetailImageDraftPort`)의 발급·조회와 조건부 저장 어댑터도 아직 없다. 실제 원본 CDN 및 관리 저장소를 사용하는 리허설·대조와 IMAGE의 운영 개방은 각각 승인 후 진행한다.
+- 등록된 상품의 본문 교체·정제·버전 저장은 위 실행 경로의 product-service API가 맡는다. 원본 취득은 위 취득 작업이 맡고, 사람의 승인을 받아 교체 API를 부르는 operations-service 작업은 후속이다. 상품 이관 초안(`ProductDetailImageDraftPort`)의 발급·조회와 조건부 저장 어댑터도 아직 없다. 실제 원본 CDN 및 관리 저장소를 사용하는 리허설·대조와 IMAGE의 운영 개방은 각각 승인 후 진행한다.
 
 ### D9 상품 상세 301 매핑과 FE 인계
 
@@ -370,5 +415,5 @@ Chromium은 `127.0.0.1`의 서로 다른 임시 포트에서 원본과 대상을
 | 1 (머지 #296) | 이 문서의 초안 · 원본 읽기 · 기본 칸 정규화 · 상품 기본 칸 매핑 골격 | — |
 | 2 | product internal import API · 업무 키 테이블 · sanitizer 자리 | #9 와 조율 |
 | 3 | auth internal member import · 쓸 수 없는 해시 | D1 · D2, 비밀번호 재설정 이슈 |
-| 4 | 옵션 → SKU 파싱 · 실제 이관 작업 핸들러 · Feign · D5 운영 저장소 연결 · 매핑 테이블 · 이관 등록 API | D3 · D4 · D5 · D8 |
+| 4 | 옵션 → SKU 파싱 · 상품 등록 작업 핸들러 · D5 본문 반영 작업 · D5 운영 저장소 리허설 · 매핑 테이블 · 이관 등록 API | D3 · D4 · D5 · D8 |
 | 5 | 회원 핸들러 · 대조 리포트 · 301 내보내기 | D9 · D10, #212 결과 파일 |

@@ -135,6 +135,9 @@ final class Cafe24ManagedImageFetchValidator {
             if (response.status() >= 300 && response.status() < 400) {
                 throw new Rejected(Reason.REDIRECT);
             }
+            if (response.status() == 429 || response.status() >= 500) {
+                throw new Rejected(Reason.RESPONSE_UNAVAILABLE);
+            }
             if (response.status() != 200) {
                 throw new Rejected(Reason.RESPONSE_STATUS);
             }
@@ -247,7 +250,7 @@ final class Cafe24ManagedImageFetchValidator {
 
     enum Reason {
         SOURCE_NOT_APPROVED, INVALID_SOURCE_URL, HOST_NOT_ALLOWED, RESOLUTION_FAILED, DESTINATION_NOT_ALLOWED,
-        REDIRECT, RESPONSE_STATUS, BODY_SIZE, UNSUPPORTED_FORMAT, CONTENT_TYPE_MISMATCH, EXCHANGE_FAILED
+        REDIRECT, RESPONSE_UNAVAILABLE, RESPONSE_STATUS, BODY_SIZE, UNSUPPORTED_FORMAT, CONTENT_TYPE_MISMATCH, EXCHANGE_FAILED
     }
 
     static final class Rejected extends RuntimeException {

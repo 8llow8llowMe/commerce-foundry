@@ -31,12 +31,26 @@ public enum MigrationErrorCode {
     PREFLIGHT_NOT_FOUND("MIGRATION_014", "사전 검증 작업을 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     TARGET_CATEGORY_PLAN_MISMATCH("MIGRATION_015", "이관 계획의 원본 또는 대상 카테고리 연결이 변경되었습니다.", HttpStatus.CONFLICT),
     TARGET_CATEGORY_MISSING("MIGRATION_016", "이관 계획의 대상 카테고리가 존재하지 않습니다.", HttpStatus.CONFLICT),
-    INVALID_REQUEST("MIGRATION_100", "사전 검증 요청 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
+    /** operations 의 {@code operations.cafe24-detail-image.enabled} 가 꺼져 있다. */
+    DETAIL_IMAGE_DISABLED("MIGRATION_017", "카페24 상세 이미지 가져오기가 꺼져 있습니다.", HttpStatus.CONFLICT),
+    DETAIL_IMAGE_TRANSFER_IN_PROGRESS("MIGRATION_018", "이 상품의 상세 이미지를 이미 가져오고 있습니다. 작업 목록에서 확인해 주세요.", HttpStatus.CONFLICT),
+    /** product-service 의 {@code product-detail-image-migration.enabled} 가 꺼져 있다. */
+    DETAIL_IMAGE_PRODUCT_DISABLED("MIGRATION_019", "상품 서비스의 상세 이미지 이관이 꺼져 있습니다.", HttpStatus.CONFLICT),
+    DETAIL_IMAGE_PRODUCT_NOT_FOUND("MIGRATION_020", "상품을 찾을 수 없습니다. 삭제된 상품인지 확인해 주세요.", HttpStatus.NOT_FOUND),
+    INVALID_REQUEST("MIGRATION_100", "요청 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     SOURCE_STORAGE_UNAVAILABLE("MIGRATION_501", "비공개 입력 파일을 읽을 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     REGISTER_UNAVAILABLE("MIGRATION_502", "사전 검증 작업을 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     SOURCE_STORAGE_REJECTED("MIGRATION_503", "비공개 입력 파일의 저장소 설정과 접근 권한을 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     TARGET_CATEGORY_LOOKUP_UNAVAILABLE("MIGRATION_504", "대상 카테고리 존재 여부를 확인할 수 없습니다. 잠시 뒤 다시 시도해 주세요.",
-        HttpStatus.SERVICE_UNAVAILABLE);
+        HttpStatus.SERVICE_UNAVAILABLE),
+    /** 등록할 수 없거나 등록된 입력을 읽을 수 없다. */
+    DETAIL_IMAGE_TRANSFER_UNAVAILABLE("MIGRATION_505", "상세 이미지 가져오기 작업을 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /** product-service 장애 · 타임아웃 · 서킷 열림. 작업이 재시도한다. */
+    DETAIL_IMAGE_SOURCES_UNAVAILABLE("MIGRATION_506", "상품 본문의 이미지 목록을 읽을 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /** product-service 가 요청을 거절했거나 응답이 계약과 다르다. 다시 불러도 같아 재시도하지 않는다. */
+    DETAIL_IMAGE_SOURCES_REJECTED("MIGRATION_507", "상품 본문의 이미지 목록을 확인할 수 없습니다. 담당자에게 문의해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /** 하나도 준비하지 못했고 실패가 모두 일시적이다. 작업이 재시도한다. */
+    DETAIL_IMAGE_NOTHING_STAGED("MIGRATION_508", "이미지를 하나도 가져오지 못했습니다. 원본 서버와 저장소 연결을 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE);
 
     private final String code;
     private final String message;

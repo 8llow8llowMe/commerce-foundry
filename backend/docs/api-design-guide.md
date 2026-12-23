@@ -174,7 +174,7 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
 - AI 상품 초안 생성 등록 · 결과(단건 명령 · 단건 조회): operations-service `POST /internal/v1/product-draft-generation-jobs` ·
   `GET /internal/v1/product-draft-generation-jobs/{jobId}/result` (#359 PR-2b-2). 허용 호출자는 product-service 하나다(호출 연결은 PR-3).
   (draftId, generationNo 1~3) 영수증으로 재생하고 hash · 요청자 · 만료가 다르면 409 `PRODUCT_DRAFT_GENERATION_002`. 계약 · 코드 표는 §7-3 "등록 · 결과 조회 internal".
-- 상품 본문의 외부 이미지 출처(단건): product-service `GET /internal/v1/products/{productId}/detail-image-sources` (#678). 허용 호출자는 operations-service 하나다(호출 구현은 후속).
+- 상품 본문의 외부 이미지 출처(단건): product-service `GET /internal/v1/products/{productId}/detail-image-sources` (#678). 허용 호출자는 operations-service 하나이고 상세 이미지 취득 작업이 부른다(`migration-guide.md` D5).
   응답 `{productId, version, sources:[{sourceSha256, source}], unresolvedReferences, truncated}`, `Cache-Control: no-store`. 짝이 되는 쓰기와 필드 뜻 · 오류 코드는 아래 internal 쓰기 목록의 "본문 관리 이미지 교체"다.
 
 - 마케팅 동의 상태(벌크): auth-service `POST /internal/v1/marketing-consents/query` (#230). 허용 호출자는 operations-service 하나다.
@@ -3021,9 +3021,13 @@ commit;
 
 - 상세의 선택 필드 `aiSummary`는 `{lines: string[]}`이다. 기존 `REPORT_READ` 범위에서 정확히 같은 저장 리포트의 성공 요약이 있을 때만 제공한다. 진행 중·부재·실패 시 생략한다. 국문 평문 3~5줄이며 `result`, `definitionVersion`, 목록·CSV 계약과 별도로 제공한다. 생성·비활성화·실패 동작은 [sales-report.md](sales-report.md#7-7-선택적-ai-요약-220)를 따른다.
 
-### 7-5. 어드민 카페24 상품 사전 검증 (operations-service, #19)
+### 7-5. 어드민 카페24 이관 작업 (operations-service, #19, #678)
 
 `POST /api/v1/admin/jobs/cafe24-product-preflights`는 비공개 경로의 상품 CSV 한 개(`sourceId`) 또는 합성 상품·SKU CSV 두 개(`files.productSourceId`, `files.skuSourceId`)를 선택하고 `202 + jobId`를 반환한다. 두 형식 모두 `encoding`을 받는다. 등록에는 카탈로그 관리 권한과 공통 작업의 보고 조회 권한이 필요하다. 작업 목록에는 보고 조회·카탈로그 조회 권한을 모두 가진 호출자 본인의 사전 검증만 표시한다. 상세 및 결과 다운로드에도 동일한 권한과 최초 요청자 조건을 적용한다. 입력과 오류, 만료의 세부 계약은 [이관 가이드](migration-guide.md#8-어드민-상품-csv-사전-검증-작업)를 따른다.
+
+`POST /api/v1/admin/jobs/cafe24-detail-image-transfers`는 `{"productId": "7301"}`을 받아 상세 이미지 취득 작업을 등록하고 `202`, `dataBody.jobId`, `Location: /api/v1/admin/jobs/{jobId}`를 반환한다. 권한은 사전 검증 등록과 같다(`ADMIN_CATALOG_MANAGE` 및 `ADMIN_REPORT_READ`). `Idempotency-Key`(16~80자)는 필수다.
+활성 작업은 상품마다 하나다. 같은 요청자가 같은 키·상품으로 다시 보내면 활성 작업을 돌려주고, 키나 요청자가 다르면 409 `MIGRATION_018`이다. 종료 뒤에는 같은 키로도 새로 등록한다. 키의 범위는 상품별이라, 같은 키를 다른 상품에 쓰면 409가 아니라 별개의 작업이 등록된다. 기능이 꺼져 있으면 409 `MIGRATION_017`이다.
+작업 목록·상세·결과 파일은 `ADMIN_REPORT_READ`와 `ADMIN_CATALOG_READ`를 가진 운영자 모두에게 보인다. 결과 형식과 실패 코드는 [이관 가이드 D5](migration-guide.md#d5-상세-이미지-취득-작업)에 있다.
 
 ### 7-6. 어드민 운영 비서 탐지 결과 (operations-service, #224 P3-1)
 
