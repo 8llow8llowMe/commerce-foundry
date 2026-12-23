@@ -3,6 +3,7 @@
 import { ApiError, createIdempotencyKey } from '@cf/api-client';
 import { useRouter } from 'next/navigation';
 import {
+  useCallback,
   useEffect,
   useEffectEvent,
   useId,
@@ -11,13 +12,16 @@ import {
   useTransition,
   type FormEvent,
 } from 'react';
-import { useSignedIn } from '@/components/auth/SessionProvider';
+import { useSupportMode } from '@/components/auth/SessionProvider';
 import { Link } from '@/components/i18n/Link';
-import { useDictionary, useLocale } from '@/components/i18n/LocaleProvider';
-import { watchSessionChanges } from '@/lib/auth/session-change';
+import { useDictionary, useLocale, useLocalePrefix } from '@/components/i18n/LocaleProvider';
+import { announceToOtherTabs, watchSessionChanges } from '@/lib/auth/session-change';
+import { stripLocalePrefix } from '@/lib/i18n/routing';
 import { DEFAULT_COOLDOWN_SEC } from '@/lib/retry-cooldown';
 import {
   changeSupportHandoff,
+  clearSupportGuestSession,
+  ensureSupportGuestSession,
   getSupportConversation,
   getSupportMessages,
   mergeSupportMessages,
@@ -47,11 +51,22 @@ type Thread = {
 };
 
 type SendAttempt = { id: string; content: string; key: string };
-type ErrorLabel = 'signInAgain' | 'noAccess' | 'tryAgain' | 'rateLimited' | 'statusUnavailable';
+type ErrorLabel =
+  | 'signInAgain'
+  | 'guestEnded'
+  | 'guestUnavailable'
+  | 'agentSignIn'
+  | 'noAccess'
+  | 'tryAgain'
+  | 'rateLimited'
+  | 'statusUnavailable';
 type StatusAction = 'requestingAgent' | 'cancellingAgent' | 'resolving';
-type BusyAction = 'loading' | 'sending' | { label: StatusAction; previous: SupportConversation };
+type BusyAction =
+  'loading' | 'sending' | 'clearing' | { label: StatusAction; previous: SupportConversation };
 
 const draftTopics = ['size', 'exchange', 'order'] as const;
+/** 주문은 로그인해야 볼 수 있어 비회원에게 권하지 않는다 */
+const guestDraftTopics = ['size', 'exchange'] as const;
 const statusReadTimeout = 15_000;
 
 const actionClass = 'min-h-11 px-2 text-sm underline underline-offset-4 disabled:opacity-50';
@@ -68,18 +83,17 @@ export function SupportWidget({
    */
   customerCareHref?: string;
 }) {
-  const signedIn = useSignedIn();
+  const mode = useSupportMode();
   const { refresh } = useRouter();
   const [refreshing, startRefresh] = useTransition();
   const [session, setSession] = useState({ version: 0, changing: false });
+  const refreshSession = useCallback(() => {
+    // 이전 탭의 쿠키 스냅샷을 다시 읽을 때까지 상담을 다시 열지 않는다.
+    startRefresh(() => refresh());
+    setSession(({ version }) => ({ version: version + 1, changing: false }));
+  }, [refresh, startRefresh]);
   useEffect(() => {
     let release: ReturnType<typeof setTimeout> | undefined;
-    function refreshSession() {
-      // 이전 탭의 쿠키 스냅샷을 다시 읽을 때까지 상담을 다시 열지 않는다.
-      startRefresh(() => refresh());
-      setSession(({ version }) => ({ version: version + 1, changing: false }));
-    }
-
     const stop = watchSessionChanges((change) => {
       clearTimeout(release);
       if (change === 'changed') {
@@ -94,20 +108,28 @@ export function SupportWidget({
       clearTimeout(release);
       stop();
     };
-  }, [refresh, startRefresh]);
-  return signedIn && !session.changing && !refreshing ? (
-    <MemberSupportWidget
-      key={session.version}
+  }, [refreshSession]);
+  // 로그인 · 로그아웃하면 key 가 바뀌어 앞 세션의 이력 · 초안 · 소켓을 통째로 버린다.
+  return mode && !session.changing && !refreshing ? (
+    <SupportDialog
+      key={`${mode}-${session.version}`}
+      guest={mode === 'guest'}
+      onSessionChanged={refreshSession}
       realtime={realtime}
       customerCareHref={customerCareHref}
     />
   ) : null;
 }
 
-function MemberSupportWidget({
+function SupportDialog({
+  guest,
+  onSessionChanged,
   realtime,
   customerCareHref,
 }: {
+  guest: boolean;
+  /** 화면이 아는 로그인 상태가 실제 쿠키와 다를 때 — 세션을 다시 읽고 이 위젯은 버려진다 */
+  onSessionChanged: () => void;
   realtime: boolean;
   customerCareHref: string | undefined;
 }) {
@@ -138,6 +160,7 @@ function MemberSupportWidget({
   const [draft, setDraft] = useState('');
   const [showDeliveryGuide, setShowDeliveryGuide] = useState(false);
   const [showExchangeGuide, setShowExchangeGuide] = useState(false);
+  const [showClear, setShowClear] = useState(false);
   const [receipt, setReceipt] = useState(false);
   const [faqNotice, setFaqNotice] = useState<string | null>(null);
   /** 탭을 벗어나 응답을 확인하지 못한 전송. 자동으로 다시 보내지 않고 고객에게 알린다 */
@@ -185,6 +208,7 @@ function MemberSupportWidget({
       setInterruptedSend(null);
       setShowDeliveryGuide(false);
       setShowExchangeGuide(false);
+      setShowClear(false);
       setStatusRecovery(null);
     } else if (previous.status !== conversation.status) {
       setFaqNotice(null);
@@ -226,7 +250,7 @@ function MemberSupportWidget({
     attempt.current = null;
     draftConversationId.current = null;
     setResume(null);
-    setError(error.kind === 'unauthorized' ? 'signInAgain' : 'noAccess');
+    setError(accessErrorLabel(error, guest));
   }
 
   async function syncThread(
@@ -258,6 +282,12 @@ function MemberSupportWidget({
     const [conversation, history] = await withSupportRequest(
       signal,
       async (batchSignal) => {
+        if (guest) {
+          // 같은 비회원의 동시 요청은 서버에서 충돌(409)하므로 하나씩 읽는다.
+          const detail = await read(getSupportConversation(id, batchSignal));
+          const messages = await read(getSupportMessages(id, current.cursor, batchSignal));
+          return [detail, messages] as const;
+        }
         const detail = read(getSupportConversation(id, batchSignal));
         const messages = read(getSupportMessages(id, current.cursor, batchSignal));
         if (!verifyAccess) return Promise.all([detail, messages]);
@@ -342,14 +372,23 @@ function MemberSupportWidget({
       if (controller.signal.aborted) return;
       if (isSupportAccessError(cause)) {
         showAccessError(cause);
+      } else if (cause instanceof ApiError && cause.code === 'SUPPORT_022') {
+        // 비회원 상담원 연결이 꺼져 있다. 다시 눌러도 같으므로 재시도 대신 로그인을 안내한다.
+        setError('agentSignIn');
       } else {
         const limited = readOnly
           ? cause instanceof ApiError && cause.kind === 'rateLimited'
           : cooldown.startFrom(cause);
         // 쓰기 응답을 잃는 동안 실시간 조회가 종료를 먼저 확인했을 수 있다.
         const latest = threadRef.current;
-        const ended = action !== 'loading' && latest && isEnded(latest.conversation.status);
+        const ended =
+          action !== 'loading' &&
+          action !== 'clearing' &&
+          latest &&
+          isEnded(latest.conversation.status);
         setError(limited ? 'rateLimited' : ended ? null : 'tryAgain');
+        // 비회원은 요청 전에 실시간 연결을 끊었을 수 있다. 남은 대화는 새로고침으로 확인한다.
+        if (guest && latest && !live.current) setConnection('fallback');
       }
     } finally {
       if (operation.current === controller) {
@@ -360,13 +399,47 @@ function MemberSupportWidget({
     }
   }
 
+  /** 실시간 연결의 티켓 요청 · 조회 · 폴링을 모두 끊는다 */
+  function disconnect() {
+    live.current?.stop();
+    live.current = null;
+  }
+
+  async function ensureGuestSession(signal: AbortSignal) {
+    try {
+      await ensureSupportGuestSession(signal);
+    } catch (cause) {
+      if (!signal.aborted && cause instanceof ApiError && cause.kind === 'forbidden') {
+        // 다른 탭에서 로그인했다. 권한 오류를 보이지 않고 화면을 다시 읽어 회원 상담으로 바꾼다.
+        abortOperation();
+        onSessionChanged();
+      }
+      throw cause;
+    }
+  }
+
+  async function openConversation(signal: AbortSignal) {
+    if (!guest) return openSupportConversation(locale, signal);
+    // 앞 자격으로 보낸 요청의 늦은 401 은 새로 받은 자격 쿠키까지 지운다. 발급 전에 모두 끊는다.
+    disconnect();
+    await ensureGuestSession(signal);
+    try {
+      return await openSupportConversation(locale, signal);
+    } catch (cause) {
+      if (!(cause instanceof ApiError) || cause.kind !== 'unauthorized') throw cause;
+      // 만료된 자격은 BFF 가 지웠다. 한 번만 다시 발급하고, 또 거절되면 고객이 다시 시도한다.
+      await ensureGuestSession(signal);
+      return openSupportConversation(locale, signal);
+    }
+  }
+
   function open(previousId?: string) {
     if (cooldown.coolingDown) {
       setError('rateLimited');
       return;
     }
     void run(async (signal) => {
-      const conversation = await openSupportConversation(locale, signal);
+      const conversation = await openConversation(signal);
       if (conversation.id === previousId) throw new ApiError('invalidResponse', null, null, null);
       const history = await getSupportMessages(conversation.id, 0, signal);
       signal.throwIfAborted();
@@ -419,6 +492,25 @@ function MemberSupportWidget({
     updateThread(null);
     setResume(null);
     setError(null);
+  }
+
+  /** 이 브라우저의 비회원 자격과 화면을 비운다. 접수된 서버 기록은 그대로다 */
+  function clearGuestConversation() {
+    void run(
+      async (signal) => {
+        disconnect();
+        await clearSupportGuestSession(signal);
+        signal.throwIfAborted();
+        updateThread(null);
+        setDraft('');
+        attempt.current = null;
+        draftConversationId.current = null;
+        dialog.current?.close();
+        // 같은 대화를 연 다른 탭도 화면을 비운다.
+        announceToOtherTabs();
+      },
+      { action: 'clearing' },
+    );
   }
 
   function refresh() {
@@ -680,7 +772,13 @@ function MemberSupportWidget({
                 {labels.signIn}
               </Link>
             )}
-            {!busy && !thread && (error === 'tryAgain' || error === 'rateLimited') && (
+            {error === 'guestUnavailable' && (
+              <GuestSignIn
+                className="mx-4 mb-4 inline-block underline"
+                onNavigate={() => dialog.current?.close()}
+              />
+            )}
+            {!busy && !thread && canReopen(error) && (
               <button
                 type="button"
                 className={`mx-4 mb-4 ${actionClass}`}
@@ -720,7 +818,7 @@ function MemberSupportWidget({
                     {labels.resolve}
                   </button>
                 )}
-                {status === 'AI_ACTIVE' && (
+                {status === 'AI_ACTIVE' && !guest && (
                   <button
                     type="button"
                     ref={handoffAction}
@@ -755,7 +853,35 @@ function MemberSupportWidget({
                     {labels.startNew}
                   </button>
                 )}
+                {guest && (
+                  <button
+                    type="button"
+                    className={actionClass}
+                    disabled={busy}
+                    aria-expanded={showClear}
+                    aria-controls={`${dialogId}-clear`}
+                    onClick={() => setShowClear((open) => !open)}
+                  >
+                    {labels.clearGuest}
+                  </button>
+                )}
               </div>
+              {guest && (
+                <div id={`${dialogId}-clear`} hidden={!showClear} className="text-sm">
+                  <p>{labels.clearGuestNotice}</p>
+                  <button
+                    type="button"
+                    className={actionClass}
+                    disabled={busy}
+                    onClick={(event) => {
+                      preserveDialogFocus(event.currentTarget);
+                      clearGuestConversation();
+                    }}
+                  >
+                    {labels.clearGuestConfirm}
+                  </button>
+                </div>
+              )}
               {status && canSend(status) && (
                 <div ref={composer}>
                   <div
@@ -763,16 +889,18 @@ function MemberSupportWidget({
                     aria-label={labels.quickTopics}
                     className="flex flex-wrap gap-x-2"
                   >
-                    <button
-                      type="button"
-                      className={actionClass}
-                      aria-expanded={showDeliveryGuide}
-                      aria-controls={`${dialogId}-delivery`}
-                      onClick={() => setShowDeliveryGuide((open) => !open)}
-                    >
-                      {labels.delivery}
-                    </button>
-                    {draftTopics.map((topic) => (
+                    {!guest && (
+                      <button
+                        type="button"
+                        className={actionClass}
+                        aria-expanded={showDeliveryGuide}
+                        aria-controls={`${dialogId}-delivery`}
+                        onClick={() => setShowDeliveryGuide((open) => !open)}
+                      >
+                        {labels.delivery}
+                      </button>
+                    )}
+                    {(guest ? guestDraftTopics : draftTopics).map((topic) => (
                       <button
                         type="button"
                         key={topic}
@@ -795,15 +923,17 @@ function MemberSupportWidget({
                     >
                       {labels.exchangeGuide}
                     </button>
-                    <Link
-                      href="/mypage/orders"
-                      prefetch={false}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`inline-flex items-center ${actionClass}`}
-                    >
-                      {labels.viewOrders} ({labels.viewOrdersNewTab})
-                    </Link>
+                    {!guest && (
+                      <Link
+                        href="/mypage/orders"
+                        prefetch={false}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`inline-flex items-center ${actionClass}`}
+                      >
+                        {labels.viewOrders} ({labels.viewOrdersNewTab})
+                      </Link>
+                    )}
                     {customerCareHref && (
                       <Link
                         href={customerCareHref}
@@ -816,26 +946,50 @@ function MemberSupportWidget({
                       </Link>
                     )}
                   </div>
-                  <div id={`${dialogId}-delivery`} hidden={!showDeliveryGuide} className="text-sm">
-                    {showDeliveryGuide && (
-                      <>
-                        <p>{labels.deliveryGuide}</p>
-                        {showDeliveryInquiry && (
-                          <p id={`${dialogId}-delivery-inquiry`}>{labels.deliveryInquiry}</p>
-                        )}
-                      </>
-                    )}
-                  </div>
+                  {!guest && (
+                    <div
+                      id={`${dialogId}-delivery`}
+                      hidden={!showDeliveryGuide}
+                      className="text-sm"
+                    >
+                      {showDeliveryGuide && (
+                        <>
+                          <p>{labels.deliveryGuide}</p>
+                          {showDeliveryInquiry && (
+                            <p id={`${dialogId}-delivery-inquiry`}>{labels.deliveryInquiry}</p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
                   <div id={`${dialogId}-exchange`} hidden={!showExchangeGuide} className="text-sm">
                     {showExchangeGuide && <SupportExchangeGuide key={locale} locale={locale} />}
                   </div>
+                  {guest && (
+                    <div className="mt-2 text-sm text-muted-fg">
+                      <p>
+                        {labels.guestSignIn}{' '}
+                        <GuestSignIn
+                          className="whitespace-nowrap underline underline-offset-4"
+                          onNavigate={() => dialog.current?.close()}
+                        />
+                      </p>
+                      <p id={`${dialogId}-privacy`} className="mt-1">
+                        {labels.guestPrivacy}
+                      </p>
+                    </div>
+                  )}
                   <form onSubmit={send} className="mt-2 flex items-end gap-2">
                     <label className="min-w-0 flex-1 text-sm">
                       {labels.message}
                       <textarea
                         ref={messageInput}
                         aria-describedby={
-                          showDeliveryInquiry ? `${dialogId}-delivery-inquiry` : undefined
+                          guest
+                            ? `${dialogId}-privacy`
+                            : showDeliveryInquiry
+                              ? `${dialogId}-delivery-inquiry`
+                              : undefined
                         }
                         className="mt-1 block w-full resize-none border border-border bg-bg p-2 text-base"
                         maxLength={2000}
@@ -861,6 +1015,32 @@ function MemberSupportWidget({
       </dialog>
     </>
   );
+}
+
+/** 로그인하고 지금 화면으로 돌아오는 링크. 창을 연 뒤에만 그려지므로 브라우저 주소를 바로 읽는다 */
+function GuestSignIn({ className, onNavigate }: { className: string; onNavigate: () => void }) {
+  const { signIn } = useDictionary().support;
+  const returnPath = stripLocalePrefix(window.location.pathname, useLocalePrefix());
+  return (
+    <Link
+      href={`/login?next=${encodeURIComponent(returnPath)}`}
+      className={className}
+      onNavigate={onNavigate}
+    >
+      {signIn}
+    </Link>
+  );
+}
+
+function accessErrorLabel(error: ApiError, guest: boolean): ErrorLabel {
+  if (error.kind === 'unauthorized') return guest ? 'guestEnded' : 'signInAgain';
+  // 화면을 연 뒤 비회원 상담이 꺼졌다.
+  return guest && error.code === 'BFF_001' ? 'guestUnavailable' : 'noAccess';
+}
+
+/** 대화 없이 끝난 요청 가운데 고객이 바로 다시 열 수 있는 것 */
+function canReopen(error: ErrorLabel | null) {
+  return error === 'tryAgain' || error === 'rateLimited' || error === 'guestEnded';
 }
 
 // 이관 상태를 확인하는 동안 일시 오류보다 다른 응답의 권한 상실을 먼저 처리한다.

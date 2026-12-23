@@ -12,6 +12,7 @@ import { hasSession } from '@/lib/auth/session';
 import { CUSTOMER_CARE_PATH, customerCareContact, customerCareLinks } from '@/lib/customer-care';
 import {
   siteUrl,
+  supportGuestEnabled,
   supportRealtimeEnabled,
   supportWidgetEnabled,
   visitAnalyticsEnabled,
@@ -87,7 +88,7 @@ export default async function LocaleLayout({ children, params }: LayoutProps<'/[
       {/* 내용이 짧은 페이지에서도 푸터가 화면 아래에 붙게 한다 */}
       <body className="flex min-h-dvh flex-col bg-bg font-sans text-fg antialiased">
         <LocaleProvider locale={locale} prefix={localePrefix(localeRouting, locale)} dict={dict}>
-          <SessionProvider signedIn={signedIn}>
+          <SessionProvider signedIn={signedIn} supportGuest={supportGuestEnabled()}>
             <SiteHeader
               brandName={brand.name}
               logo={headerLogoOf(brandAssets)}

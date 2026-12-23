@@ -1,6 +1,6 @@
 import { brand } from '@cf/brand';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StoreBrandAssetsState } from '@/lib/store-brand-assets';
 import { loadStoreThemeStyle } from '@/lib/store-theme';
 
@@ -109,5 +109,30 @@ describe('LocaleLayout — 게시 테마', () => {
     expect(loadStoreThemeStyle).toHaveBeenCalledWith(false);
     expect(html).toContain('<html lang="ko">');
     expect(html).toContain('<main>본문</main>');
+  });
+});
+
+describe('LocaleLayout — 비회원 상담 플래그', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it('요청마다 읽어 켜져 있을 때만 비로그인에 상담을 연다', async () => {
+    brandAssets.mockResolvedValue({ kind: 'unpublished' });
+    vi.stubEnv('STOREFRONT_SUPPORT_WIDGET_ENABLED', 'true');
+    vi.resetModules();
+    const { default: Layout } = await import('./layout');
+    const entry = '>고객 상담</button>';
+    const render = async () =>
+      renderToStaticMarkup(
+        await Layout({ params: Promise.resolve({ locale: 'ko' }), children: <main>본문</main> }),
+      );
+
+    expect(await render()).not.toContain(entry);
+    vi.stubEnv('STOREFRONT_SUPPORT_GUEST_ENABLED', 'true');
+    expect(await render()).toContain(entry);
+    vi.stubEnv('STOREFRONT_SUPPORT_GUEST_ENABLED', 'false');
+    expect(await render()).not.toContain(entry);
   });
 });

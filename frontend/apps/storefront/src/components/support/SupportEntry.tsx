@@ -1,6 +1,6 @@
 'use client';
 
-import { useSignedIn } from '@/components/auth/SessionProvider';
+import { useSupportMode } from '@/components/auth/SessionProvider';
 import { Link } from '@/components/i18n/Link';
 import { useDictionary } from '@/components/i18n/LocaleProvider';
 import { fill } from '@/lib/i18n/format';
@@ -16,11 +16,11 @@ export function SupportEntry({
   contactId: string;
   guide?: string;
 }) {
-  const signedIn = useSignedIn();
+  const mode = useSupportMode();
   const labels = useDictionary().customerCare;
   const className = 'inline-flex min-h-11 items-center px-2 underline underline-offset-4';
 
-  if (!signedIn) {
+  if (mode === null) {
     return (
       <Link href={`/login?next=${encodeURIComponent(returnPath)}`} className={className}>
         {guide ? fill(labels.signInToAskAboutGuide, { guide }) : labels.signInForSupport}

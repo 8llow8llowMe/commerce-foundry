@@ -82,6 +82,18 @@ export const en: Dictionary = {
     signIn: 'Sign in',
     signInAgain: 'Sign in again to continue.',
     noAccess: 'This conversation is unavailable. Close this window and open support again.',
+    guestSignIn:
+      'Sign in to check orders and deliveries or to talk to a support agent. This conversation will not carry over after you sign in.',
+    guestPrivacy:
+      'Please do not enter personal information such as order numbers or contact details.',
+    guestEnded: 'Your support session has ended. Try again to start a new conversation.',
+    guestUnavailable: 'Please sign in to contact support right now.',
+    agentSignIn: 'Sign in to talk to a support agent.',
+    clearGuest: 'Remove conversation from this device',
+    clearGuestNotice:
+      'You will no longer be able to see this conversation on this device. The support record we already received is not deleted.',
+    clearGuestConfirm: 'Remove',
+    clearing: 'Removing the conversation from this device.',
     tryAgain: 'The request could not be completed. Try again shortly.',
     rateLimited: 'Too many requests. Try again shortly.',
   },
