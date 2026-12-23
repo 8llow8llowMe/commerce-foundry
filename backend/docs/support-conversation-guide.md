@@ -670,6 +670,8 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 `operatorResolvedCount`는 최초 종료가 운영자(`ADMIN`)의 `HUMAN_ACTIVE → RESOLVED` 전이인 건수다. `terminalWithAgentMessageCount`는 최초 종료 코호트에서 `asOf` 전에 저장된 `AGENT` 메시지가 한 건 이상 있는 대화 수다. 종료 전이 시각 뒤에 저장됐어도 관측 컷오프 전이면 포함한다. 두 건수는 겹칠 수 있고, 운영자가 기록한 해결은 고객의 확인과 구분한다.
 
+`operatorClosedFromHumanActiveCount`와 `operatorClosedFromWaitingAgentCount`는 각각 상담 중 또는 상담원 대기 중에 운영자(`ADMIN`)가 `CLOSED`로 전이한 최초 종료 건수다. 두 건수와 `operatorResolvedCount`는 서로 겹치지 않는다. `terminalWithoutRecognizedOperatorTransitionCount`는 이 세 전이로 분류되지 않은 최초 종료 건수다. `RESOLVED → CLOSED`는 최초 종료 이후의 전이이므로 어느 직접 종료 건수에도 포함되지 않는다.
+
 `terminalWithoutRecordedResolutionCount`는 위 운영자 해결 전이가 없는 최초 종료 건수다. 상담원 답변이 있어도 `CLOSED`에는 해결 확인을 귀속하지 않는다. 종료 이벤트가 없는 무응답은 이 건수에 들어가지 않는다. 고객 해결 확인·정상 종료 사유·실제 이탈을 기록하는 원천은 미지원이다. 기존 AI 미확인 종료 후보와 별도로 읽으며 공개 지표와 일별 스냅숏에는 이 건수를 연결하지 않는다.
 
 ### support 재문의 관측 읽기

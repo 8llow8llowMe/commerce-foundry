@@ -113,6 +113,10 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
         select count(terminal.id) as terminalCount,
             coalesce(sum(case when terminal.fromStatus = HUMAN_ACTIVE and terminal.toStatus = RESOLVED
                 and terminal.actorType = ADMIN then 1 else 0 end), 0) as operatorResolvedCount,
+            coalesce(sum(case when terminal.fromStatus = HUMAN_ACTIVE and terminal.toStatus = CLOSED
+                and terminal.actorType = ADMIN then 1 else 0 end), 0) as operatorClosedFromHumanActiveCount,
+            coalesce(sum(case when terminal.fromStatus = WAITING_AGENT and terminal.toStatus = CLOSED
+                and terminal.actorType = ADMIN then 1 else 0 end), 0) as operatorClosedFromWaitingAgentCount,
             coalesce(sum(case when exists (
                 select 1 from MessageEntity reply
                 where reply.conversationId = terminal.conversationId and reply.authorType = AGENT
@@ -175,6 +179,10 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
         long getTerminalCount();
 
         long getOperatorResolvedCount();
+
+        long getOperatorClosedFromHumanActiveCount();
+
+        long getOperatorClosedFromWaitingAgentCount();
 
         long getTerminalWithAgentMessageCount();
     }

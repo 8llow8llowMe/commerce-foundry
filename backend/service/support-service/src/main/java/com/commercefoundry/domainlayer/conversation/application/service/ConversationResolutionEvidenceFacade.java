@@ -33,7 +33,7 @@ public class ConversationResolutionEvidenceFacade {
         Instant storedTo = ConversationMetricsTime.ceilToMicros(to);
         Instant storedAsOf = ConversationMetricsTime.ceilToMicros(asOf);
         if (!storedFrom.isBefore(storedTo) || !storedFrom.isBefore(storedAsOf)) {
-            return new ConversationResolutionEvidence(0, 0, 0);
+            return new ConversationResolutionEvidence(0, 0, 0, 0, 0);
         }
         return metricsProcessor.readResolutionEvidence(storedFrom, storedTo, storedAsOf);
     }

@@ -400,9 +400,9 @@ class ConversationMetricsPostgresPersistenceTest {
 
     @Test
     void separatesOperatorResolutionFromAgentRepliesAndTerminalsWithoutResolutionEvidence() {
-        conversations(1, 2, 3, 4, 5, 6, 7);
+        conversations(1, 2, 3, 4, 5, 6, 7, 8);
         Instant terminalAt = FROM.plusSeconds(10);
-        for (long conversationId : new long[] {1, 2, 3, 4, 6, 7}) {
+        for (long conversationId : new long[] {1, 2, 3, 4, 6, 7, 8}) {
             message(conversationId, 1, "CUSTOMER", FROM);
         }
 
@@ -422,10 +422,13 @@ class ConversationMetricsPostgresPersistenceTest {
         event(61, 6, "STATUS_CHANGED", "HUMAN_ACTIVE", "RESOLVED", terminalAt, "SYSTEM");
         event(71, 7, "STATUS_CHANGED", "AI_ACTIVE", "RESOLVED", terminalAt);
 
+        event(81, 8, "STATUS_CHANGED", "HUMAN_ACTIVE", "CLOSED", terminalAt, "SYSTEM");
+
         var result = resolutionEvidence.read(FROM, TO, AS_OF);
-        assertThat(result).isEqualTo(new ConversationResolutionEvidence(5, 1, 1));
-        assertThat(result.terminalWithoutRecordedResolutionCount()).isEqualTo(4);
-        assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsCounts(6, 0, 3, 2, 1));
+        assertThat(result).isEqualTo(new ConversationResolutionEvidence(6, 1, 1, 1, 1));
+        assertThat(result.terminalWithoutRecordedResolutionCount()).isEqualTo(5);
+        assertThat(result.terminalWithoutRecognizedOperatorTransitionCount()).isEqualTo(3);
+        assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsCounts(7, 0, 3, 3, 1));
     }
 
     @Test
@@ -446,15 +449,15 @@ class ConversationMetricsPostgresPersistenceTest {
         event(41, 4, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", FROM);
         resolve(42, 4, FROM); // 같은 발생 시각이면 더 작은 id의 첫 종료를 사용한다.
 
-        assertThat(resolutionEvidence.read(FROM, TO, AS_OF)).isEqualTo(new ConversationResolutionEvidence(2, 1, 0));
-        assertThat(resolutionEvidence.read(FROM, TO, AS_OF.plusNanos(100))).isEqualTo(new ConversationResolutionEvidence(2, 1, 1));
-        assertThat(resolutionEvidence.read(FROM, TO.plusNanos(100), TO)).isEqualTo(new ConversationResolutionEvidence(2, 1, 0));
+        assertThat(resolutionEvidence.read(FROM, TO, AS_OF)).isEqualTo(new ConversationResolutionEvidence(2, 1, 0, 0, 1));
+        assertThat(resolutionEvidence.read(FROM, TO, AS_OF.plusNanos(100))).isEqualTo(new ConversationResolutionEvidence(2, 1, 1, 0, 1));
+        assertThat(resolutionEvidence.read(FROM, TO.plusNanos(100), TO)).isEqualTo(new ConversationResolutionEvidence(2, 1, 0, 0, 1));
         assertThat(resolutionEvidence.read(FROM, TO.plusNanos(100), TO.plusNanos(100)))
-            .isEqualTo(new ConversationResolutionEvidence(3, 1, 0));
-        assertThat(resolutionEvidence.read(FROM.plusNanos(100), TO, AS_OF)).isEqualTo(new ConversationResolutionEvidence(0, 0, 0));
+            .isEqualTo(new ConversationResolutionEvidence(3, 1, 0, 0, 2));
+        assertThat(resolutionEvidence.read(FROM.plusNanos(100), TO, AS_OF)).isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0));
         assertThat(resolutionEvidence.read(FROM.plusNanos(100), FROM.plusNanos(900), AS_OF))
-            .isEqualTo(new ConversationResolutionEvidence(0, 0, 0));
-        assertThat(resolutionEvidence.read(FROM, TO, FROM)).isEqualTo(new ConversationResolutionEvidence(0, 0, 0));
+            .isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0));
+        assertThat(resolutionEvidence.read(FROM, TO, FROM)).isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0));
     }
 
     @Test
@@ -472,7 +475,7 @@ class ConversationMetricsPostgresPersistenceTest {
             .isThrownBy(() -> resolutionEvidence.read(FROM, TO, Instant.parse("0000-12-31T23:59:59Z")))
             .satisfies(error -> assertThat(error.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.INVALID_WINDOW));
         assertThat(resolutionEvidence.read(FROM, FROM.plus(31, ChronoUnit.DAYS), AS_OF))
-            .isEqualTo(new ConversationResolutionEvidence(0, 0, 0));
+            .isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0));
     }
 
     @Test
