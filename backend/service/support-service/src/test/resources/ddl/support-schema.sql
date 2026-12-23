@@ -538,6 +538,12 @@
     create index idx_support_conversation_status_handoff_requested_at_id
        on support.support_conversation (status, handoff_requested_at, id);
 
+    create index idx_support_conversation_member_id_id
+       on support.support_conversation (member_id, id);
+
+    create index idx_support_conversation_guest_session_id_id
+       on support.support_conversation (guest_session_id, id);
+
     create index idx_support_conversation_event_conversation_id_id
        on support.support_conversation_event (conversation_id, id);
 

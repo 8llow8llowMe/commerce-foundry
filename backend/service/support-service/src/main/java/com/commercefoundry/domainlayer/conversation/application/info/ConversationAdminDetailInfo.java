@@ -9,8 +9,9 @@ import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDe
 import java.time.Instant;
 import java.util.List;
 
-/** 어드민 상담 상세: 요약 + 상태 전이 기록(오래된 순). */
-public record ConversationAdminDetailInfo(ConversationAdminSummaryInfo conversation, List<Event> events) {
+/** 어드민 상담 상세: 요약 + 상태 전이 기록(오래된 순) + 같은 고객의 직전 대화 요약(없으면 null, #1783). */
+public record ConversationAdminDetailInfo(ConversationAdminSummaryInfo conversation, List<Event> events,
+                                          ConversationAdminSummaryInfo previousConversation) {
     public ConversationAdminDetailInfo {
         events = List.copyOf(events);
     }

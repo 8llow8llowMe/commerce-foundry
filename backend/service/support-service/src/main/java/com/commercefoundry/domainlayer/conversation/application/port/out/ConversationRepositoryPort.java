@@ -28,6 +28,12 @@ public interface ConversationRepositoryPort {
     /** 어드민 상담원 메시지 쓰기 전용 — 소유자 제한 없이 대화 행을 PESSIMISTIC_WRITE NOWAIT 로 잠근다(고객 메시지 쓰기와 같은 잠금). */
     Optional<Conversation> findByIdForUpdate(long id);
 
+    /** 어드민 전용(#1783) — 같은 회원의 대화 중 아이디가 {@code beforeId} 보다 작은 가장 최근 1건. 상태를 가리지 않는다. */
+    Optional<Conversation> findPreviousByMemberId(long memberId, long beforeId);
+
+    /** 어드민 전용(#1783) — 같은 비회원 세션의 대화 중 아이디가 {@code beforeId} 보다 작은 가장 최근 1건. 상태를 가리지 않는다. */
+    Optional<Conversation> findPreviousByGuestSessionId(long guestSessionId, long beforeId);
+
     /** 어드민 상담 큐 — 상태별, 이관 요청 오래된 순 · 아이디 순. 담당자와 요청 시각 범위가 null 이면 해당 조건을 적용하지 않는다. */
     Page<Conversation> findAdminPage(ConversationStatus status, Long assigneeMemberId, int page, int size, HandoffRequestedWindow handoffWindow);
 }

@@ -26,8 +26,13 @@ import lombok.NoArgsConstructor;
 
 @Entity
 @Table(name = "support_conversation", comment = "고객 상담 대화",
-    // 상담원 대기 큐(#471 A2): 상태별 이관 요청 오래된 순
-    indexes = @Index(name = "idx_support_conversation_status_handoff_requested_at_id", columnList = "status, handoff_requested_at, id"),
+    indexes = {
+        // 상담원 대기 큐(#471 A2): 상태별 이관 요청 오래된 순
+        @Index(name = "idx_support_conversation_status_handoff_requested_at_id", columnList = "status, handoff_requested_at, id"),
+        // 어드민 상세의 직전 대화(#1783): 같은 회원 · 비회원 세션의 아이디 내림차순 1건
+        @Index(name = "idx_support_conversation_member_id_id", columnList = "member_id, id"),
+        @Index(name = "idx_support_conversation_guest_session_id_id", columnList = "guest_session_id, id")
+    },
     check = {
         @CheckConstraint(name = "ck_support_conversation_state", constraint = "id > 0 and last_seq >= 0 and "
             + "((member_id is not null and member_id > 0 and guest_session_id is null) or "

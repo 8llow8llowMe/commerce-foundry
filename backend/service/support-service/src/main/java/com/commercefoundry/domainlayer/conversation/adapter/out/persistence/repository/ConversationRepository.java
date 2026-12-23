@@ -28,6 +28,14 @@ public interface ConversationRepository extends JpaRepository<ConversationEntity
     Page<ConversationEntity> findByStatus(ConversationStatus status, Pageable pageable);
     Page<ConversationEntity> findByStatusAndAssigneeMemberId(ConversationStatus status, long assigneeMemberId, Pageable pageable);
 
+    /** 회원의 직전 대화(#1783) — 아이디(Snowflake) 내림차순이라 {@code idx_support_conversation_member_id_id} 를 뒤에서부터 읽는다. */
+    @Query("select c from ConversationEntity c where c.memberId = :memberId and c.id < :beforeId order by c.id desc")
+    List<ConversationEntity> findPreviousByMemberId(long memberId, long beforeId, Limit limit);
+
+    /** 비회원 세션의 직전 대화(#1783) — {@code idx_support_conversation_guest_session_id_id} 를 뒤에서부터 읽는다. */
+    @Query("select c from ConversationEntity c where c.guestSessionId = :guestSessionId and c.id < :beforeId order by c.id desc")
+    List<ConversationEntity> findPreviousByGuestSessionId(long guestSessionId, long beforeId, Limit limit);
+
     /**
      * 장기 미수락 관측(#471) — 아이디 · 이관 요청 시각만 읽는다. 상태 등호 + 요청 시각 범위 + (요청 시각, 아이디) 정렬이라
      * {@code idx_support_conversation_status_handoff_requested_at_id} 를 정렬 없이 앞에서부터 읽는다.

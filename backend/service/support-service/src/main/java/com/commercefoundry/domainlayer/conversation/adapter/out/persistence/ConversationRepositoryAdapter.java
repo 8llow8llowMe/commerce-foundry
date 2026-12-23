@@ -8,6 +8,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Limit;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -95,6 +96,16 @@ public class ConversationRepositoryAdapter implements ConversationRepositoryPort
     @Override
     public Optional<Conversation> findById(long id) {
         return repository.findById(id).map(mapper::toDomain);
+    }
+
+    @Override
+    public Optional<Conversation> findPreviousByMemberId(long memberId, long beforeId) {
+        return repository.findPreviousByMemberId(memberId, beforeId, Limit.of(1)).stream().findFirst().map(mapper::toDomain);
+    }
+
+    @Override
+    public Optional<Conversation> findPreviousByGuestSessionId(long guestSessionId, long beforeId) {
+        return repository.findPreviousByGuestSessionId(guestSessionId, beforeId, Limit.of(1)).stream().findFirst().map(mapper::toDomain);
     }
 
     @Override

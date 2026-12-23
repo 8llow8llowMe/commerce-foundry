@@ -74,7 +74,7 @@ class ConversationAdminFacadeTest {
         audit = new ListAppender<>();
         audit.start();
         logger.addAppender(audit);
-        when(processor.get(ID)).thenReturn(new ConversationAdminDetailInfo(TAKEN, List.of()));
+        when(processor.get(ID)).thenReturn(new ConversationAdminDetailInfo(TAKEN, List.of(), null));
     }
 
     @AfterEach
@@ -171,7 +171,7 @@ class ConversationAdminFacadeTest {
     void statusRetryAfterAnotherTransactionResolvedDoesNotPublishAgain() {
         var target = ConversationStatus.RESOLVED;
         var current = new ConversationAdminSummaryInfo(ID, target, ConversationLocale.KO, 7L, false, ACTOR, HandoffReason.CUSTOMER_REQUEST, NOW, 2);
-        when(processor.get(ID)).thenReturn(new ConversationAdminDetailInfo(current, List.of()));
+        when(processor.get(ID)).thenReturn(new ConversationAdminDetailInfo(current, List.of(), null));
         when(processor.changeStatus(ID, target, ACTOR, NOW)).thenThrow(conflict()).thenReturn(Optional.empty());
 
         assertThat(facade.changeStatus(ID, new ConversationStatusChangeCommand(target), ACTOR).conversation().status().code())

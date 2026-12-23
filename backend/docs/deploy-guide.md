@@ -815,6 +815,17 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - **설정 · Vault 비밀 없음.** 어드민 상세의 처리 이력에 `reasonDetail` 이 더해진다(`support-conversation-guide.md` "AI_DECISION 이관 진입").
 - **롤백** — 앱만 되돌린다. 칸이 nullable 이라 이전 버전도 그대로 동작하고, 그사이 이관 기록은 세부 사유가 null 로 남는다. DDL 은 되돌리지 않는다.
 
+### 어드민 상담 상세의 직전 대화 (#1783)
+
+- **DDL 필요 (앱 배포 전 권장)** — `support.support_conversation` 에 인덱스 `idx_support_conversation_member_id_id (member_id, id)` ·
+  `idx_support_conversation_guest_session_id_id (guest_session_id, id)` 를 더한다. SQL 은 PR 본문 "운영 DDL" 이다. 고객 쓰기를 막지 않게 `create index concurrently` 로
+  **트랜잭션 밖에서** 한 문장씩 실행한다(`psql -1` · `begin` 으로 묶으면 실패한다).
+- **순서** — 인덱스를 먼저 만들고 배포한다. 인덱스가 없어도 앱은 뜨고 응답도 같지만, 상담 상세를 열 때마다 대화 테이블을 넓게 훑어 느릴 수 있다.
+- **확인** — 실행 뒤 `pg_index.indisvalid` 가 두 인덱스 모두 `true` 인지 본다. 실패가 남긴 INVALID 인덱스는 `if not exists` 가 건너뛰므로
+  `drop index concurrently support.<인덱스 이름>` 을 트랜잭션 밖에서 실행한 뒤 다시 만든다.
+- **설정 · Vault 비밀 없음.** 어드민 상세에 `previousConversation` 이 더해진다(`support-conversation-guide.md` "어드민 상담 큐 · 배정 · 상태 변경 API").
+- **롤백** — 앱만 되돌린다. 인덱스는 남겨도 이전 버전 동작에 영향이 없다.
+
 ### 상담 영업시간 (#471)
 
 - **DDL 없음 · Vault 비밀 없음** — 설정값만 더한다. 환경 변수는 `STORE_SUPPORT_BUSINESS_HOURS_ENABLED`(기본 `false`) · `_ZONE`(IANA, 예: `Asia/Seoul`) ·
