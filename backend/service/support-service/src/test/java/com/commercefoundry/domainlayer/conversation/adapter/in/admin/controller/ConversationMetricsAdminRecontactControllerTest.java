@@ -15,9 +15,12 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.client.Conversat
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationDailyMetricsStorePort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationMetricsReadPort;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAutomaticResolutionObservationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAutomaticResolutionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor.RecontactCandidate;
@@ -26,6 +29,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.global.properties.SupportAutomaticResolutionMetricsProperties;
 import com.commercefoundry.global.properties.SupportRecontactMetricsProperties;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.resourceserver.ResourceServerSecurityConfigurer;
@@ -61,8 +65,9 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
     ConversationMetricsAdminFacade.class, ConversationDailyMetricsProcessor.class, ConversationMetricsAdminPresenter.class,
     ConversationAiUsageProcessor.class, ConversationAiUsageClientAdapter.class, ConversationAiResponseProcessor.class,
     ConversationAiFailureClientAdapter.class, ConversationRecontactProcessor.class, ConversationRecontactObservationProcessor.class,
+    ConversationAutomaticResolutionProcessor.class, ConversationAutomaticResolutionObservationProcessor.class,
     ConversationMetricsAdminRecontactControllerTest.Config.class})
-@EnableConfigurationProperties(SupportRecontactMetricsProperties.class)
+@EnableConfigurationProperties({SupportRecontactMetricsProperties.class, SupportAutomaticResolutionMetricsProperties.class})
 @TestPropertySource(properties = {"support.metrics.recontact.enabled=true", "support.metrics.recontact.observation-days=1"})
 class ConversationMetricsAdminRecontactControllerTest {
     private static final String PATH = "/api/v1/admin/support/metrics";
@@ -79,6 +84,7 @@ class ConversationMetricsAdminRecontactControllerTest {
     @Autowired MockMvcTester mvc;
     @MockitoBean ConversationDailyMetricsStorePort store;
     @MockitoBean ConversationMetricsProcessor sourceMetrics;
+    @MockitoBean ConversationMetricsReadPort metricsPort;
     @MockitoBean SupportAiUsageMetricsClient ledger;
     @MockitoBean SupportAiFailureMetricsClient failures;
     @MockitoBean GuestSessionProcessor guestSessions;

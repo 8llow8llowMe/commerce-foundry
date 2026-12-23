@@ -24,6 +24,8 @@ import com.commercefoundry.domainlayer.conversation.application.service.Conversa
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationResolutionEvidenceFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAutomaticResolutionObservationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAutomaticResolutionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactObservationProcessor;
@@ -43,6 +45,7 @@ import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.Gues
 import com.commercefoundry.domainlayer.guestsession.application.mapper.GuestSessionMapperImpl;
 import com.commercefoundry.domainlayer.guestsession.application.port.out.GuestSessionCryptoPort;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.global.properties.SupportAutomaticResolutionMetricsProperties;
 import com.commercefoundry.global.properties.SupportRecontactMetricsProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -95,8 +98,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
     ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class, ConversationAiUsageProcessor.class, ConversationAiResponseProcessor.class,
     ConversationRecontactObservationProcessor.class, ConversationRecontactProcessor.class,
+    ConversationAutomaticResolutionProcessor.class, ConversationAutomaticResolutionObservationProcessor.class,
     GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class, GuestSessionProcessor.class})
-@EnableConfigurationProperties(SupportRecontactMetricsProperties.class)
+@EnableConfigurationProperties({SupportRecontactMetricsProperties.class, SupportAutomaticResolutionMetricsProperties.class})
 class ConversationRecontactObservationPostgresTest {
     @Container
     @ServiceConnection
@@ -123,6 +127,7 @@ class ConversationRecontactObservationPostgresTest {
     @Autowired ConversationResolutionEvidenceFacade resolutionEvidence;
     @Autowired ConversationMetricsProcessor metrics;
     @Autowired ConversationRecontactObservationProcessor recontactObservation;
+    @Autowired ConversationAutomaticResolutionObservationProcessor automaticObservation;
     @Autowired GuestSessionProcessor guestSessions;
     @Autowired ConversationMetricsAdminPresenter presenter;
     @Autowired ConversationAiUsageProcessor aiUsage;
@@ -271,7 +276,7 @@ class ConversationRecontactObservationPostgresTest {
         assertThat(nextBefore.counts()).isEqualTo(new ConversationMetricsCounts(1, 0, 0, 0, 0));
         assertThat(nextBefore.aiFirstResponse()).isEqualTo(new ConversationFirstResponseTiming(0, 1, 0, BigInteger.ZERO));
         assertThat(nextBefore.recontact().recontactRate()).isEmpty();
-        var noResolution = new ConversationResolutionEvidence(0, 0, 0, 0, 0);
+        var noResolution = new ConversationResolutionEvidence(0, 0, 0, 0, 0, 0);
         assertThat(resolutionEvidence.read(DAY_END, nextDayEnd, cutoff)).isEqualTo(noResolution);
 
         Timestamp reviewedAt = Timestamp.from(DAY_END.plusSeconds(50));
@@ -309,7 +314,7 @@ class ConversationRecontactObservationPostgresTest {
         assertThat(nextAfter.aiFirstResponse()).isEqualTo(nextBefore.aiFirstResponse());
         assertThat(nextAfter.recontact().recontactRate()).contains(new ConversationRecontactRate(1, 1));
         assertThat(resolutionEvidence.read(DAY_START, DAY_END, cutoff)).isEqualTo(noResolution);
-        assertThat(resolutionEvidence.read(DAY_END, nextDayEnd, cutoff)).isEqualTo(new ConversationResolutionEvidence(1, 1, 1, 0, 0));
+        assertThat(resolutionEvidence.read(DAY_END, nextDayEnd, cutoff)).isEqualTo(new ConversationResolutionEvidence(1, 1, 1, 0, 0, 0));
         assertThat(storedMetrics.read(SEOUL_DATE, reportEnd)).containsExactly(firstSaved, nextSaved);
         assertThat(adminMetrics.readDaily(SEOUL_DATE, reportEnd).days()).isEqualTo(reportBefore);
 
@@ -686,9 +691,10 @@ class ConversationRecontactObservationPostgresTest {
 
     /** 기본(꺼짐) 설정의 빈과 같은 구성으로 관측을 켠 어드민 일별 지표 Facade — 날짜 반복 · 판정 · 관측을 실제 경로로 지난다. */
     private ConversationMetricsAdminFacade enabledAdminMetrics(int observationDays, Instant now) {
-        return new ConversationMetricsAdminFacade(storedMetrics, aiUsage, aiResponse,
-            new ConversationRecontactProcessor(new SupportRecontactMetricsProperties(true, observationDays)), recontactObservation, guestSessions,
-            presenter, Clock.fixed(now, ZoneOffset.UTC));
+        var properties = new SupportRecontactMetricsProperties(true, observationDays);
+        return new ConversationMetricsAdminFacade(storedMetrics, aiUsage, aiResponse, new ConversationRecontactProcessor(properties),
+            recontactObservation, new ConversationAutomaticResolutionProcessor(new SupportAutomaticResolutionMetricsProperties(null), properties),
+            automaticObservation, guestSessions, presenter, Clock.fixed(now, ZoneOffset.UTC));
     }
 
     private void assertInvalid(Instant from, Instant to, Instant asOf, int days) {

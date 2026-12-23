@@ -32,7 +32,7 @@ public class ConversationMetricsAdminController {
         description = "서울 달력으로 최대 31일의 저장된 지표를 보여준다. 집계가 없는 날은 관측 기준 시각과 지표가 null이다. "
             + "AI 응답 실패율(aiResponse)은 저장된 집계와 무관하게 조회 시점에 끝난 날만 원장에서 읽는다. "
             + "재문의율(recontact)도 저장된 집계와 무관하게 조회 시점에 관측 창이 끝난 날만 읽으며, 설정이 꺼져 있으면 DISABLED 다. "
-            + "AI 자동 해결률은 근거 기록 경로가 없어 항상 null 이다.")
+            + "AI 자동 해결률은 근거 시작일 설정이 있고 관측 창이 끝난 날만 값이 있고, 사유는 automaticResolution.status 로 구분한다.")
     @PreAuthorize(AdminAuthority.CS_READ)
     @GetMapping
     public ResponseEntity<Response<ConversationMetricsAdminResponse>> read(

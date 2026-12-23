@@ -4,9 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
@@ -33,6 +35,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffNoticeProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationResolutionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationStreamTicketPort;
 import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationEventLocalPublishAdapter;
@@ -84,7 +87,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({SupportServiceFeaturesConfig.class, ConversationRepositoryAdapter.class, ConversationEventRepositoryAdapter.class,
     ConversationMapperImpl.class, ConversationProcessor.class, ConversationInternalFacade.class, ConversationHandoffProcessor.class,
-    ConversationAdminProcessor.class,
+    ConversationResolutionProcessor.class, ConversationAdminProcessor.class,
     ConversationWebFacade.class, ConversationWebPresenter.class, GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class,
     GuestSessionCryptoAdapter.class, GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class,
     MessageContentPolicy.class, ConversationMessageProcessor.class, ConversationMessageInternalFacade.class,
@@ -99,6 +102,7 @@ abstract class ConversationHandoffPersistenceContract {
     @Autowired ConversationMessageInternalUseCase messages;
     @Autowired ConversationWebUseCase web;
     @Autowired ConversationAdminProcessor admin;
+    @Autowired ConversationMessageProcessor messageProcessor;
     @Autowired ConversationRepository repository;
     @Autowired ConversationEventRepository eventRepository;
     @Autowired MessageRepository messageRepository;
@@ -228,6 +232,68 @@ abstract class ConversationHandoffPersistenceContract {
         failure(() -> web.cancelHandoff(member.id(), MEMBER, null), ConversationErrorCode.TRANSITION_NOT_ALLOWED);
         assertThat(eventRepository.count()).isZero();
         assertThat(outboxRepository.count()).isZero();
+    }
+
+    @Test
+    void customerResolutionIsStoredWithItsEventAndStopsFurtherAnswers() {
+        long memberId = conversations.createForMember(MEMBER, ConversationLocale.KO).id();
+        long question = messages.appendForMember(memberId, MEMBER, KEY, "hello").id();
+        long answer = storeAnswer(memberId, question);
+        assertThat(web.confirmResolved(memberId, MEMBER, null, answer).status()).isEqualTo("RESOLVED");
+        assertThat(web.confirmResolved(memberId, MEMBER, null, answer).status()).isEqualTo("RESOLVED");
+
+        var credential = guests.issue();
+        long guestId = conversations.createForGuest(credential.token(), ConversationLocale.KO).id();
+        long guestQuestion = messages.appendForGuest(guestId, credential.token(), KEY, "hello").id();
+        long guestAnswer = tx.execute(status -> messageProcessor.storeGroundedAi(
+            messageProcessor.lockForGuest(guestId, guests.resolveForUpdate(credential.token())), guestQuestion, "answer", 10, 1).id());
+        assertThat(web.confirmResolved(guestId, null, credential.token(), guestAnswer).status()).isEqualTo("RESOLVED");
+
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(memberId)).singleElement().satisfies(event -> {
+            assertThat(event.getKind()).isEqualTo(ConversationEventKind.STATUS_CHANGED);
+            assertThat(event.getFromStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+            assertThat(event.getToStatus()).isEqualTo(ConversationStatus.RESOLVED);
+            assertThat(event.getActorType()).isEqualTo(ConversationActorType.CUSTOMER);
+            assertThat(event.getActorMemberId()).isEqualTo(MEMBER);
+            assertThat(event.getOccurredAt()).isEqualTo(NOW);
+        });
+        assertThat(eventRepository.findByConversationIdOrderByIdAsc(guestId)).singleElement().satisfies(event -> {
+            assertThat(event.getActorType()).isEqualTo(ConversationActorType.GUEST);
+            assertThat(event.getActorMemberId()).isNull();
+        });
+        var stored = repository.findById(memberId).orElseThrow();
+        assertThat(stored.getAssigneeMemberId()).isNull();
+        assertThat(stored.getOpenMemberId()).isNull();
+        assertThat(stored.getHandoffReason()).isNull();
+        assertThat(outboxRepository.count()).isZero();
+
+        // 확인 뒤에는 고객 메시지도 AI 답변도 저장되지 않아 확인한 답변이 마지막 순번으로 남는다
+        failure(() -> messages.appendForMember(memberId, MEMBER, "12345678-1234-1234-1234-123456789abd", "more"),
+            ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
+        failure(() -> tx.executeWithoutResult(status -> messageProcessor.appendAiForMember(memberId, MEMBER, question, "late")),
+            ConversationErrorCode.MESSAGE_STATE_UNAVAILABLE);
+        assertThat(repository.findById(memberId).orElseThrow().getLastSeq()).isEqualTo(messageRepository.findById(answer).orElseThrow().getSeq());
+    }
+
+    @Test
+    void callerRollbackUndoesTheResolutionAndItsEvents() {
+        long id = conversations.createForMember(MEMBER, ConversationLocale.KO).id();
+        long answer = storeAnswer(id, messages.appendForMember(id, MEMBER, KEY, "hello").id());
+        clearInvocations(streamEvents);
+
+        tx.executeWithoutResult(status -> {
+            web.confirmResolved(id, MEMBER, null, answer);
+            status.setRollbackOnly();
+        });
+
+        assertThat(repository.findById(id).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(eventRepository.count()).isZero();
+        verifyNoInteractions(streamEvents);
+    }
+
+    protected long storeAnswer(long conversationId, long questionId) {
+        return tx.execute(status -> messageProcessor.storeGroundedAi(messageProcessor.lockForMember(conversationId, MEMBER), questionId, "answer",
+            10, 1).id());
     }
 
     @Test

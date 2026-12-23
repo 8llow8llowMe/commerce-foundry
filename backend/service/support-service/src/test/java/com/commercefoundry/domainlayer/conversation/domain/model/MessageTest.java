@@ -46,4 +46,20 @@ class MessageTest {
     private Message message(long id, long conversation, long seq, Long member, Long guest) {
         return new Message(id, conversation, seq, MessageAuthorType.CUSTOMER, member, guest, MessageStatus.COMPLETED, KEY, "body");
     }
+
+    @Test
+    void publicAiAnswerNeedsPublishedEvidenceOrAMemberShipmentAnswer() {
+        Message grounded = new Message(1, 2, 3, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, "answer", 1L, 10L, 1);
+        Message shipment = new Message(1, 2, 3, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, "answer", 1L, null, null, true);
+        Message internal = new Message(1, 2, 3, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, "answer", 1L);
+        Message customer = new Message(1, 2, 3, MessageAuthorType.CUSTOMER, 5L, null, MessageStatus.COMPLETED,
+            "12345678-1234-1234-1234-123456789abc", "question");
+
+        assertThat(grounded.isPublicAiAnswer(true)).isTrue();
+        assertThat(grounded.isPublicAiAnswer(false)).isTrue();
+        assertThat(shipment.isPublicAiAnswer(true)).isTrue();
+        assertThat(shipment.isPublicAiAnswer(false)).isFalse();
+        assertThat(internal.isPublicAiAnswer(true)).isFalse();
+        assertThat(customer.isPublicAiAnswer(true)).isFalse();
+    }
 }

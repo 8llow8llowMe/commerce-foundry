@@ -12,4 +12,6 @@ public interface ConversationWebUseCase {
     ConversationWebResponses.AppendedMessage appendWithFaq(long conversationId, Long memberId, String guestToken, String key, String content, boolean includeFaqAnswer);
     ConversationWebResponses.Detail requestHandoff(long conversationId, Long memberId, String guestToken);
     ConversationWebResponses.Detail cancelHandoff(long conversationId, Long memberId, String guestToken);
+    /** 마지막 공개 AI 답변으로 해결됐다는 고객 확인(#1783). 같은 답변의 재요청은 무변경이다. */
+    ConversationWebResponses.Detail confirmResolved(long conversationId, Long memberId, String guestToken, long answerMessageId);
 }

@@ -19,9 +19,12 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.Sup
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient.Group;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient.Query;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationDailyMetricsStorePort;
+import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationMetricsReadPort;
 import com.commercefoundry.domainlayer.conversation.application.service.ConversationMetricsAdminFacade;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAutomaticResolutionObservationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAutomaticResolutionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactObservationProcessor;
@@ -30,6 +33,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAiU
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDailyMetrics;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.global.properties.SupportAutomaticResolutionMetricsProperties;
 import com.commercefoundry.global.properties.SupportRecontactMetricsProperties;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.principal.MemberRole;
@@ -69,8 +73,9 @@ import org.springframework.test.web.servlet.assertj.MvcTestResult;
     ConversationMetricsAdminFacade.class, ConversationDailyMetricsProcessor.class, ConversationMetricsAdminPresenter.class,
     ConversationAiUsageProcessor.class, ConversationAiUsageClientAdapter.class, ConversationAiResponseProcessor.class,
     ConversationAiFailureClientAdapter.class, ConversationRecontactProcessor.class, ConversationRecontactObservationProcessor.class,
+    ConversationAutomaticResolutionProcessor.class, ConversationAutomaticResolutionObservationProcessor.class,
     ConversationMetricsAdminControllerTest.Config.class})
-@EnableConfigurationProperties(SupportRecontactMetricsProperties.class)
+@EnableConfigurationProperties({SupportRecontactMetricsProperties.class, SupportAutomaticResolutionMetricsProperties.class})
 class ConversationMetricsAdminControllerTest {
     private static final String PATH = "/api/v1/admin/support/metrics";
     private static final LocalDate FROM = LocalDate.parse("2026-11-28");
@@ -86,6 +91,7 @@ class ConversationMetricsAdminControllerTest {
     @Autowired CircuitBreakerRegistry circuits;
     @MockitoBean ConversationDailyMetricsStorePort store;
     @MockitoBean ConversationMetricsProcessor sourceMetrics;
+    @MockitoBean ConversationMetricsReadPort metricsPort;
     @MockitoBean SupportAiUsageMetricsClient ledger;
     @MockitoBean SupportAiFailureMetricsClient failures;
     @MockitoBean GuestSessionProcessor guestSessions;
@@ -130,9 +136,11 @@ class ConversationMetricsAdminControllerTest {
             .containsEntry("abandonedCount", null).containsEntry("automaticResolutionRate", null).containsEntry("recontactRate", null);
         body.extractingPath("$.dataBody.days[1]").asMap().containsOnlyKeys("metricDate", "asOf", "receivedCount", "handoffRequestedCount",
             "handoffRate", "terminalCount", "resolvedCount", "closedCount", "unconfirmedAiClosureCandidateCount",
-            "unconfirmedClosureCount", "abandonedCount", "automaticResolutionRate", "recontactRate", "aiUsage", "aiResponse", "recontact")
+            "unconfirmedClosureCount", "abandonedCount", "automaticResolutionRate", "recontactRate", "aiUsage", "aiResponse", "recontact",
+            "automaticResolution")
             .allSatisfy((key, value) -> {
-                if (!key.equals("metricDate") && !key.equals("aiUsage") && !key.equals("aiResponse") && !key.equals("recontact")) {
+                if (!key.equals("metricDate") && !key.equals("aiUsage") && !key.equals("aiResponse") && !key.equals("recontact")
+                    && !key.equals("automaticResolution")) {
                     assertThat(value).as(key).isNull();
                 }
             });
@@ -172,7 +180,16 @@ class ConversationMetricsAdminControllerTest {
                     assertThat(value).as(key).isNull();
                 }
             });
-        verifyNoInteractions(sourceMetrics, guestSessions);
+        // 자동 해결 관측도 근거 시작일이 없어 꺼져 있고 저장소를 읽지 않는다 (#1783)
+        body.extractingPath("$.dataBody.days[*].automaticResolution.status").asArray().containsExactly("DISABLED", "DISABLED", "DISABLED", "DISABLED");
+        body.extractingPath("$.dataBody.days[0].automaticResolution").asMap()
+            .containsOnlyKeys("status", "observationDays", "maturedTerminalCount", "confirmedResolutionCount", "rate")
+            .allSatisfy((key, value) -> {
+                if (!key.equals("status")) {
+                    assertThat(value).as(key).isNull();
+                }
+            });
+        verifyNoInteractions(sourceMetrics, metricsPort, guestSessions);
     }
 
     @ParameterizedTest
