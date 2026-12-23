@@ -1037,6 +1037,7 @@
         id bigint not null,
         created_at timestamp(6) with time zone not null,
         updated_at timestamp(6) with time zone not null,
+        campaign_id bigint,
         finished_at timestamp(6) with time zone,
         member_id bigint not null,
         scenario varchar(32) not null check ((scenario in ('ABANDONED_CART','RESTOCK','NEW_PRODUCT','BIRTHDAY_COUPON','FIRST_PURCHASE_COUPON','REPURCHASE_COUPON'))),
@@ -1060,6 +1061,9 @@
 
     comment on column operations.marketing_delivery.updated_at is
         '수정 시각';
+
+    comment on column operations.marketing_delivery.campaign_id is
+        '예약 시점에 진행 중이던 캠페인 (FK: marketing_campaign.id). 없으면 null';
 
     comment on column operations.marketing_delivery.finished_at is
         '자동 실행을 닫은 시각 또는 확정 응답 기록 시각. 예약 중이면 null';
@@ -2304,6 +2308,9 @@
 
     create index idx_marketing_delivery_member_id_finished_at
        on operations.marketing_delivery (member_id, finished_at);
+
+    create index idx_marketing_delivery_campaign_id_created_at_id
+       on operations.marketing_delivery (campaign_id, created_at, id);
 
     create index idx_notification_recipient_member_id_id
        on operations.notification (recipient_member_id, id);

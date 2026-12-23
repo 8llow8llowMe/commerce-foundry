@@ -17,6 +17,9 @@ public interface MarketingCampaignRepositoryPort {
     /** 이 시나리오에 진행 중(ACTIVE)인 다른 캠페인이 있는가. 자기 자신은 빼고 본다 — 같은 캠페인을 겹쳐 활성화한 것은 버전 충돌이다. */
     boolean existsOtherActive(MarketingScenario scenario, long campaignId);
 
+    /** 이 시나리오에서 진행 중(ACTIVE)인 캠페인 아이디. 시나리오당 하나뿐이고, 없으면 비어 있다. */
+    Optional<Long> findActiveId(MarketingScenario scenario);
+
     MarketingCampaignQueryResult insert(MarketingCampaign campaign);
 
     /**

@@ -9,11 +9,14 @@ import com.commercefoundry.domainlayer.campaign.application.port.out.query.Marke
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingCampaign;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingCampaignRuleException;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingCampaignStatus;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.util.Optional;
 import java.util.function.UnaryOperator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 캠페인 조회 · 저장 · 상태 전이 (#230). 읽기와 버전 비교 · 저장이 한 트랜잭션이고, 끝나면 결과가 확정된다 — 감사는 그 뒤 Facade 가 남긴다. */
@@ -33,6 +36,15 @@ public class MarketingCampaignProcessor {
     @Transactional(readOnly = true)
     public MarketingCampaignInfo get(long campaignId) {
         return toInfo(find(campaignId));
+    }
+
+    /**
+     * 발송 예약을 귀속할, 이 시나리오에서 지금 진행 중인 캠페인. 예약과 같은 트랜잭션에서만 부른다({@code MarketingTriggerFacade}) —
+     * 조회가 실패하면 예약도 함께 롤백된다. 비어 있어도 예약은 그대로 만든다. 캠페인 상태는 발송을 켜거나 끄지 않는다.
+     */
+    @Transactional(readOnly = true, propagation = Propagation.MANDATORY)
+    public Optional<Long> findActiveId(MarketingScenario scenario) {
+        return marketingCampaignRepositoryPort.findActiveId(scenario);
     }
 
     @Transactional

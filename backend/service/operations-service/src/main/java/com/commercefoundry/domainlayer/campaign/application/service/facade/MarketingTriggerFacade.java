@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.campaign.application.service.facade;
 
 import com.commercefoundry.domainlayer.campaign.application.command.MarketingTriggerCommand;
 import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingTriggerUseCase;
+import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingCampaignProcessor;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryJobProcessor;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryProcessor;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDelivery;
@@ -26,6 +27,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>예약 시점의 동의는 대상을 거르는 데만 쓴다 — 실행 직전에 다시 확인한다({@link MarketingDeliveryJobProcessor}). 같은 시나리오 · 회원 · 대상은 한 건이고,
  * 같은 트리거가 동시에 와서 유니크 키에 걸리면 다시 읽어 이미 예약됨으로 답한다.
  *
+ * <p>예약은 그 트랜잭션 안에서 읽은 진행 중 캠페인에 귀속한다. 진행 중 캠페인이 없으면 귀속 없이 똑같이 예약하고, 캠페인을 읽지 못하면 예약하지 않고 실패한다 —
+ * 귀속 없는 예약으로 조용히 넘기지 않는다. 재전달은 이미 있는 예약을 그대로 두므로 첫 귀속이 남는다. 캠페인 상태는 예약과 발송을 막거나 켜지 않는다.
+ *
  * <p>미확정 신상품({@code NEW_PRODUCT})과 쿠폰 전제 시나리오({@link MarketingScenario#requiresCouponIssuance()})는 동의 조회 전에 제외한다.
  */
 @Service
@@ -33,6 +37,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class MarketingTriggerFacade implements MarketingTriggerUseCase {
 
     private final MarketingDeliveryProcessor marketingDeliveryProcessor;
+    private final MarketingCampaignProcessor marketingCampaignProcessor;
     private final JobRegistrationProcessor jobRegistrationProcessor;
     private final PlatformTransactionManager transactionManager;
     private final MarketingDeliveryProperties properties;
@@ -61,7 +66,8 @@ public class MarketingTriggerFacade implements MarketingTriggerUseCase {
         TransactionTemplate transaction = new TransactionTemplate(transactionManager);
         try {
             transaction.executeWithoutResult(status -> {
-                MarketingDelivery saved = marketingDeliveryProcessor.schedule(command, scheduledAt);
+                Long campaignId = marketingCampaignProcessor.findActiveId(command.scenario()).orElse(null);
+                MarketingDelivery saved = marketingDeliveryProcessor.schedule(command, scheduledAt, campaignId);
                 jobRegistrationProcessor.register(new JobRequest(MarketingDeliveryJobProcessor.TYPE, MarketingDeliveryJobProcessor.payloadOf(saved.id()),
                     MarketingDeliveryJobProcessor.dedupKeyOf(saved.id()), null, 0, saved.scheduledAt()));
             });

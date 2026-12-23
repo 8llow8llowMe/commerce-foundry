@@ -46,6 +46,11 @@ public class MarketingCampaignRepositoryAdapter implements MarketingCampaignRepo
     }
 
     @Override
+    public Optional<Long> findActiveId(MarketingScenario scenario) {
+        return repository.findIdByActiveScenario(scenario.name());
+    }
+
+    @Override
     public MarketingCampaignQueryResult insert(MarketingCampaign campaign) {
         if (campaign.version() != null) {
             throw new IllegalArgumentException("이미 저장한 캠페인입니다. campaignId=" + campaign.id());
