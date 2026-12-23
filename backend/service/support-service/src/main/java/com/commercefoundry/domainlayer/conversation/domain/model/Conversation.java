@@ -55,9 +55,10 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
 
     /**
      * AI_ACTIVE → WAITING_AGENT. 고객(회원) · 비회원은 CUSTOMER_REQUEST, 시스템은 AI_DECISION · AI_FAILURE 만 쓴다.
+     * 세부 사유는 AI_DECISION 이면 반드시 있고 그 밖에는 없다(#1783).
      * 비회원 허용 플래그 · 소유 확인은 Processor 몫이다.
      */
-    public Transition requestHandoff(ConversationActorType actorType, HandoffReason reason, Instant now) {
+    public Transition requestHandoff(ConversationActorType actorType, HandoffReason reason, HandoffReasonDetail detail, Instant now) {
         Objects.requireNonNull(actorType);
         Objects.requireNonNull(reason);
         Objects.requireNonNull(now);
@@ -67,12 +68,15 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
             || actorType == ConversationActorType.GUEST && guestSessionId == null)) {
             throw new IllegalArgumentException("Handoff actor and reason do not match");
         }
+        if ((reason == HandoffReason.AI_DECISION) != (detail != null)) {
+            throw new IllegalArgumentException("Handoff reason and detail do not match");
+        }
         ensureAllowed(ConversationStatus.WAITING_AGENT, actorType);
         Long actorMemberId = actorType == ConversationActorType.CUSTOMER ? memberId : null;
         Conversation next = new Conversation(id, memberId, guestSessionId, locale, channel, ConversationStatus.WAITING_AGENT, lastSeq, version,
             null, reason, now);
         return new Transition(next, new ConversationEvent(id, ConversationEventKind.HANDOFF_REQUESTED, status, next.status(), actorType,
-            actorMemberId, null, reason, now));
+            actorMemberId, null, reason, detail, now));
     }
 
     /**
@@ -90,7 +94,7 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
         Conversation next = new Conversation(id, memberId, guestSessionId, locale, channel, ConversationStatus.AI_ACTIVE, lastSeq, version,
             null, null, null);
         return new Transition(next, new ConversationEvent(id, ConversationEventKind.HANDOFF_CANCELLED, status, next.status(), actorType,
-            actorMemberId, null, null, now));
+            actorMemberId, null, null, null, now));
     }
 
     /**
@@ -126,7 +130,7 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
         ensureAllowed(ConversationStatus.HUMAN_ACTIVE, ConversationActorType.ADMIN);
         Conversation next = withStatus(ConversationStatus.HUMAN_ACTIVE, assignee);
         return new Transition(next, new ConversationEvent(id, ConversationEventKind.ASSIGNED, status, next.status(), ConversationActorType.ADMIN,
-            actor, assignee, null, now));
+            actor, assignee, null, null, now));
     }
 
     /** HUMAN_ACTIVE → RESOLVED. */
@@ -149,7 +153,7 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
         ensureAllowed(to, actorType);
         Conversation next = withStatus(to, assigneeMemberId);
         return new Transition(next, new ConversationEvent(id, ConversationEventKind.STATUS_CHANGED, status, to, actorType, actorMemberId, null,
-            null, now));
+            null, null, now));
     }
 
     /** 같은 상태 재요청도 표 밖이라 거절한다. 멱등(200 무변경) 판정은 Processor 몫이다. */

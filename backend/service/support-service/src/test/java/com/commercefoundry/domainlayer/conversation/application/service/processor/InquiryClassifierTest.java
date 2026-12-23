@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDetail;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -297,6 +298,54 @@ class InquiryClassifierTest {
     void keepsOrderChangePhrasesOnSeparateLines() {
         var classification = InquiryClassifier.classify("Can you update me\nMy order has not shipped.");
         assertThat(classification.type()).isEqualTo(InquiryClassifier.Type.ORDER);
+        assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
+    }
+
+    /** 세부 사유(#1783). 여러 개에 해당하면 {@link HandoffReasonDetail} 선언 순서로 앞선 하나만 남는다. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "상품이 파손됐어요 | INCIDENT",
+        "결제가 두 번 됐어요 | INCIDENT",
+        "카드번호 4111111111111111 | SENSITIVE_INFO",
+        "로그인이 안 돼요 [SECRET] | SENSITIVE_INFO",
+        "3만원 돌려주세요 | MONETARY",
+        "I will take you to court over this | MONETARY",
+        "예외로 처리해 주세요 | APPROVAL",
+        "환불해 주세요 | RETURN_EXCHANGE",
+        "please process my refund | RETURN_EXCHANGE",
+        "환불 방법 알려주세요. 환불 처리 부탁해요 | RETURN_EXCHANGE",
+        "how do i return this? refund me | RETURN_EXCHANGE",
+        "예외로 환불해 주세요 | APPROVAL",
+        "보상 판매 정책이 뭐예요? | APPROVAL",
+        "Please cancel my order | ORDER_CHANGE",
+        "이 상품을 반품하고 싶어요 | RETURN_EXCHANGE",
+        "상담원 연결 부탁해요 | COMPLAINT",
+        // 겹침 — 바로 다음 순위와 짝지어 순서를 모두 본다
+        "오배송이 왔어요. 카드번호 4111111111111111 로 환불해 주세요 | INCIDENT",
+        "오배송이 왔어요 [SECRET] | INCIDENT",
+        "비밀번호 [SECRET] 입니다. 3만원 돌려주세요 | SENSITIVE_INFO",
+        "환불 승인하고 3만원 돌려주세요 | MONETARY",
+        "주문 취소 승인해 주세요 | APPROVAL",
+        "주문 취소하고 환불 부탁드려요 | ORDER_CHANGE",
+        "불만이 있어요. 이 상품을 반품하고 싶어요 | RETURN_EXCHANGE"
+    })
+    void givesOneDetailByPriority(String content, HandoffReasonDetail expected) {
+        var classification = InquiryClassifier.classify(content);
+        assertThat(classification.detail()).isEqualTo(expected);
+        assertThat(classification.urgency())
+            .isEqualTo(expected == HandoffReasonDetail.INCIDENT ? InquiryClassifier.Urgency.URGENT : InquiryClassifier.Urgency.ELEVATED);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "사이즈표 보여주세요",
+        "반품 신청 방법이 궁금해요",
+        "파손 방지 소재는 무엇인가요?",
+        "연락처 [PHONE]"
+    })
+    void normalInquiryHasNoDetail(String content) {
+        var classification = InquiryClassifier.classify(content);
+        assertThat(classification.detail()).isNull();
         assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
     }
 }

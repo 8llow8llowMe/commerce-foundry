@@ -40,7 +40,8 @@ public class ConversationAdminPresenter {
 
     private ConversationAdminResponses.Event toEvent(ConversationAdminDetailInfo.Event event) {
         return new ConversationAdminResponses.Event(event.kind().toMetadata(), event.fromStatus().toMetadata(), event.toStatus().toMetadata(),
-            event.actorType().toMetadata(), id(event.actorMemberId()), id(event.assigneeMemberId()), metadata(event.reason()), event.occurredAt());
+            event.actorType().toMetadata(), id(event.actorMemberId()), id(event.assigneeMemberId()), metadata(event.reason()),
+            metadata(event.reasonDetail()), event.occurredAt());
     }
 
     private static String id(Long value) {

@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEve
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDetail;
 import java.time.Instant;
 import java.util.List;
 
@@ -15,10 +16,10 @@ public record ConversationAdminDetailInfo(ConversationAdminSummaryInfo conversat
     }
 
     public record Event(ConversationEventKind kind, ConversationStatus fromStatus, ConversationStatus toStatus, ConversationActorType actorType,
-                        Long actorMemberId, Long assigneeMemberId, HandoffReason reason, Instant occurredAt) {
+                        Long actorMemberId, Long assigneeMemberId, HandoffReason reason, HandoffReasonDetail reasonDetail, Instant occurredAt) {
         public static Event from(ConversationEvent event) {
             return new Event(event.kind(), event.fromStatus(), event.toStatus(), event.actorType(), event.actorMemberId(), event.assigneeMemberId(),
-                event.reason(), event.occurredAt());
+                event.reason(), event.reasonDetail(), event.occurredAt());
         }
     }
 }

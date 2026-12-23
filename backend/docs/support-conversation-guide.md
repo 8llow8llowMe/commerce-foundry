@@ -301,7 +301,7 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
 고객은 이전 대화에서 새 메시지를 쓰거나 이관을 다시 요청할 수 없으며, 기존 메시지는 그대로 읽고 같은 멱등 요청을 재생할 수 있다. 새 대화를 연 뒤 같은 열기·이관을 반복해도 새 대화와 이관 기록은 각각 하나다. 상태 변경 감사는 요청별로 남고, 재시도로 상태 이력이나 이관 outbox가 늘어나지 않는다.
 
 이관 사유 `handoffReason` 은 진입 경로 3종(`CUSTOMER_REQUEST` · `AI_DECISION` · `AI_FAILURE`)으로 고정한다. 고객 · 비회원은 CUSTOMER_REQUEST,
-시스템은 AI_* 만 쓴다. AI 세부 사유는 #222-D 범위다 — AI_DECISION 의 세부 분류는 저장하지 않는다([AI_DECISION 이관 진입](#ai_decision-이관-진입--규칙-분류-471)). 사유와 요청 시각은 둘 다 있거나 둘 다 없다(도메인 + `ck_support_conversation_handoff`). 취소하면 둘 다 비운다.
+시스템은 AI_* 만 쓴다. AI_DECISION 의 세부 사유는 대화가 아니라 전이 기록에만 남긴다([AI_DECISION 이관 진입](#ai_decision-이관-진입--규칙-분류-471)). 사유와 요청 시각은 둘 다 있거나 둘 다 없다(도메인 + `ck_support_conversation_handoff`). 취소하면 둘 다 비운다.
 
 FAQ 판정 AI 호출이 예외로 끝나면(타임아웃 · 공급자 오류 · 거절 · 응답 형식 오류 · 입력 · 마스킹 실패 · 사용량 원장 장애 등) SYSTEM · `AI_FAILURE` 로
 WAITING_AGENT 에 넣는다(#471). 새 트랜잭션에서 대화를 다시 잠그고, 이 턴이 아직 현재일 때만 이관한다 — AI_ACTIVE 이고 이 고객 메시지가 마지막이며 버전이 같다.
@@ -323,8 +323,8 @@ WAITING_AGENT 에 올린다(이관 기록 · outbox 도 같은 트랜잭션). �
 | 사고 | 오배송 · 파손 · 분쟁 · 이중/무단 결제, wrong item · damaged · dispute · charged twice | URGENT |
 | 불만 · 상담원 요청 | 불만 · 항의 · 상담원 · 담당자 연결, complaint · live agent | ELEVATED |
 | 주문 변경 | 주문/결제 취소 · 변경, 배송지 · 맞춤 제작 변경, cancel/change order | ELEVATED |
-| 승인 · 예외 · 보상 | 승인 · 예외 · 보상 · 환불 처리, approve · exception · compensat* | ELEVATED |
-| 반품 · 교환 · 환불 요청 | 방법 · 절차 안내 질문이 아니거나 요청 문장이 있는 경우 | ELEVATED |
+| 승인 · 예외 · 보상 | 승인 · 예외 · 보상, approve · exception · compensat* | ELEVATED |
+| 반품 · 교환 · 환불 요청 | 방법 · 절차 안내 질문이 아니거나 요청 문장이 있는 경우, 환불해 주세요 · 환불 처리, refund me · process my refund | ELEVATED |
 | 금전 약속 | 배상 · 손해배상 · 위자료 · 소송 · 고소 · 법적 조치 · 변호사 · 소비자원/소비자보호원 · 공정위 신고, 금액을 특정한 지급 요구("3만원 돌려주세요" · "5,000원 물어 주세요"), 쿠폰 · 적립금 · 포인트 지급 요구, lawsuit · lawyer · sue you · take you to court · chargeback · "give me store credit" · "I want a $20 coupon" · "you owe me $30" · "you must pay me for damages" · claim/seek damages | ELEVATED |
 | 민감 정보 | 주민등록번호 · SSN · 카드번호 · 계좌번호 · 비밀번호/인증번호/OTP/CVC/PIN 원문 | ELEVATED |
 
@@ -366,9 +366,22 @@ WAITING_AGENT 에 올린다(이관 기록 · outbox 도 같은 트랜잭션). �
     자기 문맥보다 숫자에 가까우면 주문번호 · 송장번호로 본다.
   - 전화번호 · 이메일 · 날짜 · 금액 · 치수 숫자만으로는 이관하지 않는다. 문맥 없는 붙여 쓴 주민번호 · 카드번호는 놓친다 — 오탐(큐 적체) 비용을 더 크게 본 선택이다.
   - NANP 모양의 10자리 계좌는 잡지 않는다. FAQ 판정은 게시 제목만 모델에 보낸다.
-- **저장하지 않는 것**: 세부 분류(민감 정보 · 금전 약속 등)는 저장하지 않는다. `support_conversation_event.reason` · `support_conversation.handoff_reason` 은
-  진입 경로 3종의 DB check(`reason in (...)`, `varchar(20)`)가 있어 값을 늘리려면 운영 DDL 이 필요하고, 어드민 Event · 대기열 `handoffReason` · 이관 outbox v1
-  `reason` · 지표가 3종을 전제로 읽는다. 세부 분류 저장은 후속(새 칸 또는 별도 기록 + DDL)이다. 민감 정보 판정은 `MessageAppendInfo` 의 참 · 거짓만 메모리에서 쓴다.
+- **세부 사유 (#1783)**: 왜 사람 검토인지는 `support_conversation_event.reason_detail` 에 코드 하나로 남긴다. 여러 개에 해당하면 아래 표에서 앞선 것 하나다
+  (`HandoffReasonDetail` 선언 순서).
+
+  | 순위 | 코드 | 위 분류 |
+  |------|------|---------|
+  | 1 | `INCIDENT` | 사고 (오배송 · 파손 · 분쟁 · 결제 사고) |
+  | 2 | `SENSITIVE_INFO` | 민감 정보 — 원문에서만 드러난 경우와 저장 본문의 `[SECRET]` 포함 |
+  | 3 | `MONETARY` | 금전 약속 (배상 · 금액을 특정한 지급 요구 · 법적 조치) |
+  | 4 | `APPROVAL` | 승인 · 예외 · 보상 |
+  | 5 | `ORDER_CHANGE` | 주문 변경 · 취소 |
+  | 6 | `RETURN_EXCHANGE` | 반품 · 교환 · 환불 요청 ("환불해 주세요" 포함) |
+  | 7 | `COMPLAINT` | 불만 · 상담원 요청 |
+
+  AI_DECISION 이관에만 있다(도메인 + `ck_support_conversation_event_reason_detail`). 새 AI_DECISION 이관은 반드시 채우고, 이 칸이 생기기 전 기록은 null 로 둔다(소급 판정하지 않는다).
+  `reason` · 대기열 `handoffReason` · 이관 outbox v1 · WebSocket · 지표 · 고객 응답은 진입 경로 3종 그대로이고 세부 사유를 싣지 않는다.
+- **저장하지 않는 것**: 민감 정보 판정은 `MessageAppendInfo` 의 참 · 거짓만 메모리에서 쓴다.
   판정기가 찾은 구간은 저장 전 마스킹에만 쓰고 로그에 남기지 않는다. 이관 기록 · outbox · 알림에는 민감 값 · 일치 구간을 싣지 않는다.
 - **저장 본문**: 비밀번호류 값과 남은 민감 번호는 저장 전에 `[SECRET]`으로 가린다(#1783, "고객 메시지 추가와 재생"). 저장 본문을 다시 분류할 때 `[SECRET]`이 있으면
   사람 검토로 본다. 비회원 이관이 꺼져 이관하지 못한 턴도 가리기 전과 같이 모델을 부르지 않는다.
@@ -376,12 +389,13 @@ WAITING_AGENT 에 올린다(이관 기록 · outbox 도 같은 트랜잭션). �
   비밀번호 가운데 한글이 끼면 한글 앞까지만 가린다. 이 변경 전에 저장된 메시지는 그대로다.
   과거 행의 정리는 데이터 이관이라 별도 승인이 필요하다.
 - **FE 영향 없음**: 고객 위젯은 기존 AI_DECISION 이관과 같은 모양을 받는다 — 메시지 응답에 `faqAnswer` · `faqNotice` 가 없고 상태는 WebSocket 상태 프레임으로
-  WAITING_AGENT 가 온다. 새 필드 · 코드 · 오류는 없다. 어드민도 `handoffReason=AI_DECISION` 그대로다.
+  WAITING_AGENT 가 온다. 새 필드 · 코드 · 오류는 없다. 어드민도 `handoffReason=AI_DECISION` 그대로이고,
+  상세의 처리 이력에만 `reasonDetail` 이 더해진다(#1783).
 
 ### 전이 기록
 
 `support_conversation_event` 는 추가만 한다. 전이 저장과 같은 트랜잭션에 쓰므로 기록 INSERT 가 실패하면 전이도 롤백된다.
-종류는 `HANDOFF_REQUESTED`(사유 필수) · `HANDOFF_CANCELLED` · `ASSIGNED`(담당 필수) · `STATUS_CHANGED` 다.
+종류는 `HANDOFF_REQUESTED`(사유 필수, AI_DECISION 이면 세부 사유도) · `HANDOFF_CANCELLED` · `ASSIGNED`(담당 필수) · `STATUS_CHANGED` 다.
 `ASSIGNED` 의 행위자는 요청한 운영자이고 담당자는 새 운영자다. 재배정은 `HUMAN_ACTIVE → HUMAN_ACTIVE` 로 기록한다.
 고객 · 어드민 행위자는 회원 아이디가 있고, 비회원 · 시스템은 없다. 같은 규칙을 도메인과 `ck_support_conversation_event_state` 가 함께 강제한다.
 
@@ -438,7 +452,7 @@ RESOLVED 뒤에는 메시지가 붙지 않아 확인한 답변은 언제나 마�
 | API | 권한 | 동작 |
 |-----|------|------|
 | `GET ?status=&assignee=ME&page=&size=` | CS_READ | `PageResponse`. 기본 상태 WAITING_AGENT, 이관 요청 오래된 순 · 아이디 순(인덱스 `(status, handoff_requested_at, id)`). `assignee=ME` 면 내가 맡은 대화만 |
-| `GET /{id}` | CS_READ | 요약 + 처리 이력(전이 기록, 오래된 순). 메시지 본문 · 비회원 세션 아이디는 내리지 않는다 |
+| `GET /{id}` | CS_READ | 요약 + 처리 이력(전이 기록, 오래된 순). 이력의 `reasonDetail` 은 AI 판단 이관의 세부 사유이고 없으면 null 이다(#1783). 메시지 본문 · 비회원 세션 아이디는 내리지 않는다 |
 | `POST /{id}/assign` | CS_MANAGE · 감사 `CONVERSATION_ASSIGN` | 본문을 생략하면 본인 수락이다. `{"assigneeMemberId":"9007199254740993"}` 을 보내면 대기 중 대화를 지정 배정하거나 상담 중 담당자를 바꾼다. 이미 요청된 담당자면 200 무변경이다. |
 | `PATCH /{id}/status {status}` | CS_MANAGE · 감사 `CONVERSATION_STATUS_CHANGE` | RESOLVED · CLOSED 만(그 밖은 400 SUPPORT_119). 같은 상태면 200 무변경, 표 밖은 409 SUPPORT_020 |
 
@@ -565,7 +579,6 @@ support 는 이관 요청(AI_ACTIVE → WAITING_AGENT)을 `conversation-handoff-
 
 ### 범위 밖 · 후속
 
-- AI_DECISION 세부 분류(민감 정보 · 금전 약속 등) 저장과, 비밀번호 · 인증번호 · OTP · CVC 값의 저장 마스킹은 후속이다([AI_DECISION 이관 진입](#ai_decision-이관-진입--규칙-분류-471)).
 - AI 스트림 취소 · 상담원 부재 감지는 범위 밖이다. 장기 미수락 재알림은 support 관측 원천(아래 "장기 미수락 관측 internal API")과
   operations 재알림(위 "장기 미수락 재알림 — operations")으로 나뉘어 있다. 둘 다 기본 꺼짐이다.
 - 재알림 상한(`max-count` · `give-up-after`)을 넘긴 오래된 대기가 `page-size × max-pages` 를 넘게 쌓이면 그 뒤 대기는 판정되지 않는다. 관측 API 가 오래 기다린 순이라

@@ -27,11 +27,11 @@ public interface ConversationMapper {
     default ConversationEventEntity toEventEntity(long id, ConversationEvent value) {
         return ConversationEventEntity.builder().id(id).conversationId(value.conversationId()).kind(value.kind()).fromStatus(value.fromStatus())
             .toStatus(value.toStatus()).actorType(value.actorType()).actorMemberId(value.actorMemberId()).assigneeMemberId(value.assigneeMemberId())
-            .reason(value.reason()).occurredAt(value.occurredAt()).build();
+            .reason(value.reason()).reasonDetail(value.reasonDetail()).occurredAt(value.occurredAt()).build();
     }
 
     default ConversationEvent toEventDomain(ConversationEventEntity value) {
         return new ConversationEvent(value.getConversationId(), value.getKind(), value.getFromStatus(), value.getToStatus(), value.getActorType(),
-            value.getActorMemberId(), value.getAssigneeMemberId(), value.getReason(), value.getOccurredAt());
+            value.getActorMemberId(), value.getAssigneeMemberId(), value.getReason(), value.getReasonDetail(), value.getOccurredAt());
     }
 }
