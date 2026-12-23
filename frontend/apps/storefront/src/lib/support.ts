@@ -1,4 +1,7 @@
 import { ApiError, apiFetch } from '@cf/api-client';
+import type { Locale } from '@cf/ui';
+import type { Dictionary } from '@/lib/i18n/dictionaries';
+import { fill } from '@/lib/i18n/format';
 
 const conversationsPath = '/api/v1/support/conversations';
 
@@ -29,8 +32,24 @@ export async function withSupportRequest<T>(
   }
 }
 
-export type SupportConversation = { id: string; status: string };
-export type SupportMessage = { seq: number; authorType: string; content: string };
+/** 상담원 대기 안내. 시각은 UTC ISO-8601 이고, 값이 없는 칸은 키가 없다. */
+export type SupportHandoffNotice = {
+  code: { code: string };
+  nextOpenAt?: string;
+  closesAt?: string;
+  expectedResponseMinutes?: number;
+};
+export type SupportConversation = {
+  id: string;
+  status: string;
+  handoffNotice?: SupportHandoffNotice;
+};
+export type SupportMessage = { id?: string; seq: number; authorType: string; content: string };
+/** 자동 답변은 이 응답으로만 온다. 이력 조회와 실시간 알림에는 없다. */
+export type SentSupportMessage = SupportMessage & {
+  faqAnswer?: { id: string; seq: number; content: string };
+  faqNotice?: string;
+};
 type MessagePage = {
   messages: SupportMessage[];
   hasNext: boolean;
@@ -91,9 +110,9 @@ export function sendSupportMessage(
   idempotencyKey: string,
   signal: AbortSignal,
 ) {
-  return apiFetch<SupportMessage>(`${conversationPath(id)}/messages`, {
+  return apiFetch<SentSupportMessage>(`${conversationPath(id)}/messages`, {
     method: 'POST',
-    json: { content },
+    json: { content, includeFaqAnswer: true },
     idempotencyKey,
     signal,
   });
@@ -105,6 +124,52 @@ export function changeSupportHandoff(id: string, cancel: boolean, signal: AbortS
     method: 'POST',
     signal,
   });
+}
+
+export function resolveSupportConversation(
+  id: string,
+  answerMessageId: string,
+  signal: AbortSignal,
+) {
+  return apiFetch<SupportConversation>(`${conversationPath(id)}/resolve`, {
+    method: 'POST',
+    json: { answerMessageId },
+    signal,
+  });
+}
+
+/** 상담 시간 안내. 안내가 없거나 모르는 코드 · 읽을 수 없는 시각이면 null — 기본 대기 문구만 보인다. */
+export function supportHoursNotice(
+  notice: SupportHandoffNotice | undefined,
+  labels: Dictionary['support']['hours'],
+  locale: Locale,
+  timeZone?: string,
+): string | null {
+  const code = notice?.code?.code;
+  const outside = code === 'RECEIVED_OUTSIDE_HOURS';
+  if (!notice || (!outside && code !== 'RECEIVED_WITHIN_HOURS')) return null;
+  const iso = outside ? notice.nextOpenAt : notice.closesAt;
+  if (iso && Number.isNaN(Date.parse(iso))) return null;
+  // 매장과 고객의 시간대가 다를 수 있어 고객 시간대로 보이고 그 이름을 붙인다.
+  const time =
+    iso &&
+    new Intl.DateTimeFormat(locale === 'ko' ? 'ko-KR' : 'en-US', {
+      month: 'long',
+      day: 'numeric',
+      weekday: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+      timeZone,
+    }).format(new Date(iso));
+  const minutes = notice.expectedResponseMinutes;
+  const sentences = outside
+    ? [labels.outside, time && fill(labels.nextOpen, { time })]
+    : [
+        time && fill(labels.openUntil, { time }),
+        minutes && fill(labels.expectedResponse, { minutes }),
+      ];
+  return sentences.filter(Boolean).join(' ') || null;
 }
 
 export function mergeSupportMessages(

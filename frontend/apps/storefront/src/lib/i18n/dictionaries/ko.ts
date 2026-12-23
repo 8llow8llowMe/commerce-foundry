@@ -35,6 +35,9 @@ export const ko = {
     title: '고객 상담',
     close: '닫기',
     loading: '상담 정보를 불러오는 중입니다.',
+    sending: '메시지를 보내고 있습니다.',
+    /** 자동 상담 중 전송 — 응답이 자동 답변 판단까지 기다릴 수 있다 */
+    sendingForAnswer: '메시지를 보내고 답변을 확인하고 있습니다.',
     empty: '아직 대화가 없습니다.',
     history: '상담 대화',
     customer: '나',
@@ -42,6 +45,13 @@ export const ko = {
     ai: '자동 답변',
     other: '상대방',
     waiting: '상담원 연결을 기다리고 있습니다.',
+    /** 상담원 대기 문구 뒤에 붙는 상담 시간 안내 */
+    hours: {
+      outside: '지금은 상담 운영 시간이 아닙니다.',
+      nextOpen: '다음 상담은 {time}에 시작합니다.',
+      openUntil: '상담 운영은 {time}에 끝납니다.',
+      expectedResponse: '예상 응답 시간은 약 {minutes}분입니다.',
+    },
     connected: '상담원이 연결되었습니다.',
     ended: '상담이 종료되었습니다.',
     startNew: '새 상담 시작',
@@ -64,6 +74,9 @@ export const ko = {
     cancelRequest: '연결 요청 취소',
     cancellingAgent: '상담원 연결 요청을 취소하고 있습니다.',
     checkingHandoff: '상담원 연결 요청 상태를 확인하고 있습니다.',
+    resolve: '해결됐어요(상담 종료)',
+    resolving: '상담을 종료하고 있습니다.',
+    checkingResolution: '상담 상태를 확인하고 있습니다.',
     retry: '다시 시도',
     signIn: '로그인',
     signInAgain: '상담을 계속하려면 다시 로그인해 주세요.',

@@ -22,7 +22,9 @@ import {
   getSupportMessages,
   mergeSupportMessages,
   openSupportConversation,
+  resolveSupportConversation,
   sendSupportMessage,
+  supportHoursNotice,
   withSupportRequest,
   type SupportConversation,
   type SupportMessage,
@@ -46,8 +48,8 @@ type Thread = {
 
 type SendAttempt = { id: string; content: string; key: string };
 type ErrorLabel = 'signInAgain' | 'noAccess' | 'tryAgain' | 'rateLimited' | 'statusUnavailable';
-type BusyAction =
-  'loading' | { label: 'requestingAgent' | 'cancellingAgent'; previous: SupportConversation };
+type StatusAction = 'requestingAgent' | 'cancellingAgent' | 'resolving';
+type BusyAction = 'loading' | 'sending' | { label: StatusAction; previous: SupportConversation };
 
 const draftTopics = ['size', 'exchange', 'order'] as const;
 const statusReadTimeout = 15_000;
@@ -117,6 +119,7 @@ function MemberSupportWidget({
   const resumeRetry = useRef<HTMLButtonElement>(null);
   const threadActions = useRef<HTMLDivElement>(null);
   const handoffAction = useRef<HTMLButtonElement>(null);
+  const resolveAction = useRef<HTMLButtonElement>(null);
   const refreshAction = useRef<HTMLButtonElement>(null);
   const composer = useRef<HTMLDivElement>(null);
   const messageScroll = useRef<HTMLDivElement>(null);
@@ -136,12 +139,17 @@ function MemberSupportWidget({
   const [showDeliveryGuide, setShowDeliveryGuide] = useState(false);
   const [showExchangeGuide, setShowExchangeGuide] = useState(false);
   const [receipt, setReceipt] = useState(false);
+  const [faqNotice, setFaqNotice] = useState<string | null>(null);
+  /** 서버가 마지막 답변이 아니라고 거절한 답변. 해결 확인을 다시 권하지 않는다 */
+  const [staleAnswerId, setStaleAnswerId] = useState<string | null>(null);
   const [latestReply, setLatestReply] = useState<Pick<SupportMessage, 'seq' | 'authorType'> | null>(
     null,
   );
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [readRetryAt, setReadRetryAt] = useState(0);
-  const [handoffRecovery, setHandoffRecovery] = useState<'checking' | 'unavailable' | null>(null);
+  const [statusRecovery, setStatusRecovery] = useState<
+    'checkingHandoff' | 'checkingResolution' | 'unavailable' | null
+  >(null);
   const [error, setError] = useState<ErrorLabel | null>(null);
 
   useEffect(() => () => operation.current?.abort(), []);
@@ -171,13 +179,16 @@ function MemberSupportWidget({
       preserveDialogFocus(threadActions.current);
       setLatestReply(null);
       setReceipt(false);
+      setFaqNotice(null);
       setShowDeliveryGuide(false);
       setShowExchangeGuide(false);
-      setHandoffRecovery(null);
+      setStatusRecovery(null);
     } else if (previous.status !== conversation.status) {
+      setFaqNotice(null);
       preserveDialogFocus(handoffAction.current);
       if (!canSend(conversation.status)) preserveDialogFocus(composer.current);
     }
+    if (!resolvableAnswerId(next)) preserveDialogFocus(resolveAction.current);
     if (conversation && isEnded(conversation.status)) {
       setDraft('');
       attempt.current = null;
@@ -213,7 +224,7 @@ function MemberSupportWidget({
   async function syncThread(
     id: string,
     signal: AbortSignal,
-    verifyAccess = handoffRecovery !== null,
+    verifyAccess = statusRecovery !== null,
   ) {
     const current = threadRef.current;
     if (current?.conversation.id !== id) return;
@@ -263,7 +274,7 @@ function MemberSupportWidget({
       (latestStatus === 'RESOLVED' && !isEnded(nextStatus)) ||
       (latestStatus === 'HUMAN_ACTIVE' &&
         (nextStatus === 'AI_ACTIVE' || nextStatus === 'WAITING_AGENT'));
-    if (statusIsCurrent) setHandoffRecovery(null);
+    if (statusIsCurrent) setStatusRecovery(null);
     const newReply = history.messages.findLast(
       (message) =>
         message.seq > latest.cursor &&
@@ -413,75 +424,88 @@ function MemberSupportWidget({
     const content = draft.trim();
     if (!visibleThread || !content || writesDisabled || !canSend(visibleThread.conversation.status))
       return;
-    void run(async (signal) => {
-      const id = visibleThread.conversation.id;
-      const previous = attempt.current;
-      const current =
-        previous?.id === id && previous.content === content
-          ? previous
-          : { id, content, key: createIdempotencyKey() };
-      attempt.current = current;
-      setReceipt(false);
-      const message = await sendSupportMessage(id, content, current.key, signal);
-      signal.throwIfAborted();
-      // 송신 순번 사이에 들어온 상담원 답변을 건너뛰지 않도록 조회 커서는 그대로 유지한다.
-      const latest = threadRef.current;
-      if (latest?.conversation.id !== id) return;
-      updateThread({ ...latest, messages: mergeSupportMessages(latest.messages, [message]) });
-      setDraft('');
-      attempt.current = null;
-      setReceipt(true);
-
-      // 분류와 자동 이관은 서버에서 확정된다. 저장 응답에는 대화 상태가 없다.
-      statusRevision.current += 1;
-      if (live.current) {
-        live.current.sync();
-        return;
-      }
-      if (readNotBefore.current > Date.now()) {
-        setError('statusUnavailable');
-        return;
-      }
-      try {
-        await syncThread(id, signal);
-      } catch (cause) {
+    void run(
+      async (signal) => {
+        const id = visibleThread.conversation.id;
+        const previous = attempt.current;
+        const current =
+          previous?.id === id && previous.content === content
+            ? previous
+            : { id, content, key: createIdempotencyKey() };
+        attempt.current = current;
+        setReceipt(false);
+        setFaqNotice(null);
+        const message = await sendSupportMessage(id, content, current.key, signal);
         signal.throwIfAborted();
-        if (isSupportAccessError(cause)) throw cause;
-        setError('statusUnavailable');
-      }
-    });
+        // 송신 순번 사이에 들어온 상담원 답변을 건너뛰지 않도록 조회 커서는 그대로 유지한다.
+        const latest = threadRef.current;
+        if (latest?.conversation.id !== id) return;
+        const received: SupportMessage[] = [message];
+        if (message.faqAnswer) {
+          const { id: answerId, seq, content: answer } = message.faqAnswer;
+          received.push({ id: answerId, seq, authorType: 'AI', content: answer });
+          setLatestReply({ seq, authorType: 'AI' });
+        }
+        updateThread({ ...latest, messages: mergeSupportMessages(latest.messages, received) });
+        setDraft('');
+        attempt.current = null;
+        setReceipt(true);
+        if (message.faqNotice && latest.conversation.status === 'AI_ACTIVE') {
+          setFaqNotice(message.faqNotice);
+        }
+        setBusyAction('loading');
+
+        // 분류와 자동 이관은 서버에서 확정된다. 저장 응답에는 대화 상태가 없다.
+        statusRevision.current += 1;
+        if (live.current) {
+          live.current.sync();
+          return;
+        }
+        if (readNotBefore.current > Date.now()) {
+          setError('statusUnavailable');
+          return;
+        }
+        try {
+          await syncThread(id, signal);
+        } catch (cause) {
+          signal.throwIfAborted();
+          if (isSupportAccessError(cause)) throw cause;
+          setError('statusUnavailable');
+        }
+      },
+      { action: 'sending' },
+    );
   }
 
-  function handoff(cancel: boolean) {
+  /** 상담 상태를 바꾸는 쓰기 — 이관 요청 · 취소 · 해결 확인 */
+  function changeStatus(
+    label: StatusAction,
+    trigger: HTMLElement | null,
+    request: (id: string, signal: AbortSignal) => Promise<SupportConversation>,
+  ) {
     const previous = visibleThread?.conversation;
     if (!previous || writesDisabled) return;
     const id = previous.id;
-    preserveDialogFocus(handoffAction.current);
+    preserveDialogFocus(trigger);
     void run(
       async (signal) => {
         // 쓰기보다 먼저 시작한 읽기는 상태 변경의 결과로 간주할 수 없다.
         statusRevision.current += 1;
         let conversation;
         try {
-          conversation = await changeSupportHandoff(id, cancel, signal);
+          conversation = await request(id, signal);
         } catch (cause) {
           signal.throwIfAborted();
-          if (
-            !(cause instanceof ApiError) ||
-            cause.status !== 409 ||
-            cause.code !== 'SUPPORT_020'
-          ) {
-            throw cause;
-          }
+          if (!isStaleConversation(cause)) throw cause;
           // 이미 상태가 바뀐 상담은 같은 요청을 반복하지 않고 현재 상태와 이력을 읽는다.
           statusRevision.current += 1;
-          setHandoffRecovery('checking');
+          setStatusRecovery(label === 'resolving' ? 'checkingResolution' : 'checkingHandoff');
           try {
             await syncThread(id, signal, true);
           } catch (readError) {
             signal.throwIfAborted();
             if (isSupportAccessError(readError)) throw readError;
-            setHandoffRecovery((current) => (current === 'checking' ? 'unavailable' : current));
+            setStatusRecovery((current) => current && 'unavailable');
           }
           return;
         }
@@ -495,8 +519,27 @@ function MemberSupportWidget({
         }
         live.current?.sync();
       },
-      { action: { label: cancel ? 'cancellingAgent' : 'requestingAgent', previous } },
+      { action: { label, previous } },
     );
+  }
+
+  function handoff(cancel: boolean) {
+    changeStatus(
+      cancel ? 'cancellingAgent' : 'requestingAgent',
+      handoffAction.current,
+      (id, signal) => changeSupportHandoff(id, cancel, signal),
+    );
+  }
+
+  function resolve(answerId: string) {
+    changeStatus('resolving', resolveAction.current, async (id, signal) => {
+      try {
+        return await resolveSupportConversation(id, answerId, signal);
+      } catch (cause) {
+        if (cause instanceof ApiError && cause.code === 'SUPPORT_025') setStaleAnswerId(answerId);
+        throw cause;
+      }
+    });
   }
 
   const connectionLabels = {
@@ -507,19 +550,22 @@ function MemberSupportWidget({
   const status = visibleThread?.conversation.status;
   const showDeliveryInquiry = showDeliveryGuide && status === 'AI_ACTIVE';
   const busy = busyAction !== null;
-  const writesDisabled = busy || cooldown.coolingDown || handoffRecovery !== null;
+  const writesDisabled = busy || cooldown.coolingDown || statusRecovery !== null;
   const readCoolingDown = readRetryAt !== 0;
   const recoveryNotice = readCoolingDown ? 'statusRateLimited' : 'statusUnavailable';
-  const alert = handoffRecovery === 'unavailable' ? (visibleThread ? recoveryNotice : null) : error;
-  const handoffNotice =
-    visibleThread && handoffRecovery === 'checking'
-      ? labels.checkingHandoff
-      : handoffRecovery === null &&
-          busyAction &&
-          busyAction !== 'loading' &&
-          busyAction.previous === visibleThread?.conversation
-        ? labels[busyAction.label]
+  const alert = statusRecovery === 'unavailable' ? (visibleThread ? recoveryNotice : null) : error;
+  const statusChange = typeof busyAction === 'object' ? busyAction : null;
+  const actionNotice =
+    visibleThread && statusRecovery !== null && statusRecovery !== 'unavailable'
+      ? labels[statusRecovery]
+      : statusRecovery === null &&
+          statusChange &&
+          statusChange.previous === visibleThread?.conversation
+        ? labels[statusChange.label]
         : undefined;
+  const progress =
+    busyAction === 'sending' && status === 'AI_ACTIVE' ? 'sendingForAnswer' : busyAction;
+  const answerId = resolvableAnswerId(visibleThread);
   return (
     <>
       <button
@@ -553,9 +599,14 @@ function MemberSupportWidget({
             </button>
           </header>
           <SupportStatus
-            status={handoffRecovery === 'unavailable' ? undefined : status}
+            status={statusRecovery === 'unavailable' ? undefined : status}
             labels={labels}
-            notice={handoffNotice}
+            notice={actionNotice}
+            hoursNotice={supportHoursNotice(
+              visibleThread?.conversation.handoffNotice,
+              labels.hours,
+              locale,
+            )}
           />
           <p role="status" className="sr-only">
             {visibleThread && latestReply !== null && (
@@ -587,9 +638,15 @@ function MemberSupportWidget({
             <p role="status" className={receipt && visibleThread ? 'px-4 py-2 text-sm' : 'sr-only'}>
               {receipt && visibleThread ? labels.messageReceived : null}
             </p>
-            {busyAction === 'loading' && (
+            <p
+              role="status"
+              className={faqNotice && visibleThread ? 'px-4 py-2 text-sm' : 'sr-only'}
+            >
+              {visibleThread && faqNotice}
+            </p>
+            {typeof progress === 'string' && (
               <p role="status" className="px-4 py-3 text-sm text-muted-fg">
-                {labels.loading}
+                {labels[progress]}
               </p>
             )}
             {alert && (
@@ -628,6 +685,17 @@ function MemberSupportWidget({
                 >
                   {labels.refresh}
                 </button>
+                {answerId && answerId !== staleAnswerId && (
+                  <button
+                    type="button"
+                    ref={resolveAction}
+                    className={actionClass}
+                    disabled={writesDisabled}
+                    onClick={() => resolve(answerId)}
+                  >
+                    {labels.resolve}
+                  </button>
+                )}
                 {status === 'AI_ACTIVE' && (
                   <button
                     type="button"
@@ -779,6 +847,23 @@ async function captureReadFailure<T>(request: Promise<T>) {
     if (isSupportAccessError(error)) throw error;
     return { ok: false as const, error };
   }
+}
+
+/** 이미 다른 상태인 상담(020)이나 마지막 공개 답변이 아닌 답변(025) — 화면이 서버보다 늦다. */
+function isStaleConversation(cause: unknown) {
+  return (
+    cause instanceof ApiError &&
+    cause.status === 409 &&
+    (cause.code === 'SUPPORT_020' || cause.code === 'SUPPORT_025')
+  );
+}
+
+/** 고객이 해결을 확인할 수 있는 답변 — 자동 상담의 마지막 메시지가 자동 답변일 때만 */
+function resolvableAnswerId(thread: Thread | null) {
+  const last = thread?.messages.at(-1);
+  return thread?.conversation.status === 'AI_ACTIVE' && last?.authorType === 'AI'
+    ? last.id
+    : undefined;
 }
 
 function canSend(status: string) {
