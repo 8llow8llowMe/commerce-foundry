@@ -536,7 +536,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `GATEWAY_001` | 404 | 어느 라우트에도 없는 경로. `/internal` 과 그 아래는 라우팅 · 토큰 검증 전에 명시적으로 이 코드다 (대소문자 · 인코딩 변형 포함) | 경로 오류 |
 | `GATEWAY_002` | 503 | 대상 서비스의 살아 있는 인스턴스가 없거나 연결에 실패했다 (요청이 서비스에 닿지 않았다). 상담 필수 요청 제한(`support-guest-session` · `support-write`)을 셀 수 없을 때(설정 꺼짐 · 주체 불명 · Redis 장애)도 이 코드다 | 잠시 후 재시도 |
 | `GATEWAY_003` | 504 | 서비스가 응답 타임아웃(10초) 안에 답하지 않았다 | 처리 여부 불명 (아래) |
-| `GATEWAY_004` | 400 · 405 · 그 밖의 4xx | 라우팅 전에 거절한 요청 — 정규화되지 않은 경로(400), `Authorization` 헤더가 둘 이상(400), 허용하지 않는 메서드(405 + `Allow`), chunked 본문 수신 시간 초과(408) · 동시 수신 총량 초과(411, `Content-Length` 를 붙여 다시 보낸다) | 요청 수정 |
+| `GATEWAY_004` | 400 · 405 · 그 밖의 4xx | 라우팅 전에 거절한 요청 — 정규화되지 않은 경로(400), `Authorization` 헤더가 둘 이상(400), 허용하지 않는 메서드(405 + `Allow`), chunked 본문(방문 국가 판정을 켠 방문 이벤트는 모든 본문) 수신 시간 초과(408) · 동시 수신 총량 초과(411, `Content-Length` 를 붙여 다시 보낸다) | 요청 수정 |
 | `GATEWAY_005` | 502 | 요청을 보낸 뒤 서비스가 응답 전에 연결을 끊었다 | 처리 여부 불명 (아래) |
 | `GATEWAY_006` | 429 + `Retry-After` | 회원 · 클라이언트 IP 단위 쓰기 요청 한도를 넘었다 — 장바구니 · 주문 · 결제 쓰기(웹훅 제외), 상담 POST · 비회원 상담 자격 발급, 어드민 페이지 초안 생성·편집. 비로그인 IP 계수(`gateway.client-ip.enabled`, 기본 끔)를 켜면 토큰 없는 요청은 클라이언트 IP 단위로 센다 (`security-guide.md` §7-3) | `Retry-After` 초 뒤 재시도. 요청은 서비스에 닿지 않았다. 재발급 · 로그아웃하지 않는다 (#91) |
 | `GATEWAY_007` | 413 | 요청 본문이 상한(2MB)을 넘었다 (`security-guide.md` §7-4) | 요청은 서비스에 닿지 않았다. 본문을 줄여 다시 보낸다 |
@@ -551,7 +551,7 @@ return ResponseEntity.ok().body(Response.success(response));
   원래 예외 · 원문 경로 · 쿼리를 찍는 프레임워크 로거(`HttpWebHandlerAdapter`)는 끈다. 예외 — 요청 가드의 경로 규칙 위반 · internal 경로 거절은 공격 문자열이 판단 근거라 원문(200자까지, DEBUG)을 남긴다.
 - 허용되지 않은 origin 은 preflight 뿐 아니라 **실제 요청도** 라우팅 전에 봉투 없이 `403` 으로 거부된다(브라우저가 막는 응답이다).
   허용 목록에 없는 요청 헤더를 쓴 preflight 도 `403` 이다.
-- 클라이언트가 보낸 `X-Client-Subject` 는 게이트웨이가 늘 지운다. 하류 서비스에는 게이트웨이가 만든 값(클라이언트 IP 의 HMAC)만 닿는다 — 계약은 `security-guide.md` §7-3.
+- 클라이언트가 보낸 `X-Client-Subject` · `X-Visit-Country` 는 게이트웨이가 늘 지운다. 하류 서비스에는 게이트웨이가 만든 값(클라이언트 IP 의 HMAC, 방문 국가 코드)만 닿는다 — 계약은 `security-guide.md` §7-3.
 
 ### 2-2. 부재는 언제 200 + null 이고 언제 404 인가
 

@@ -106,6 +106,9 @@ Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` �
 | `GATEWAY_CORS_ALLOWED_ORIGINS` · `GATEWAY_TRUSTED_PROXIES` | - | `:-` 빈 값 | | O | | | | | | |
 | `GATEWAY_CLIENT_IP_ENABLED` | - | `-false` (미설정만 기본값, 빈 값은 기동 거절) | | O | | | | | | |
 | `GATEWAY_CLIENT_IP_HASH_KEY` | O | `:-` 빈 값 | | O | | | | | | |
+| `GATEWAY_VISIT_COUNTRY_ENABLED` | - | `-false` (미설정만 기본값, 빈 값은 기동 거절) | | O | | | | | | |
+| `GATEWAY_VISIT_COUNTRY_DATABASE_PATH` | - | `:-` 빈 값 (켤 때만 필수, 컨테이너 안 절대 경로) | | O | | | | | | |
+| `GATEWAY_VISIT_COUNTRY_DATABASE_DIR` | - | `volumes` 전용, `:-geoip` (비우면 빈 이름 볼륨) | | O | | | | | | |
 | `ADMIN_SEED_EMAIL` · `ADMIN_SEED_PASSWORD` | O | `:-` 빈 값 | | | O | | | | | |
 | `ADMIN_SEED_NAME` | - | `:-` 빈 값 | | | O | | | | | |
 | `AUTH_LOGIN_GUARD_HASH_KEY` | O | `:-` 빈 값 | | | O | | | | | |
@@ -122,6 +125,12 @@ Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` �
 | `STORE_FEATURES_INTERNATIONAL_SHIPPING` | - | `:-false` | | | | | | | O | |
 | `TIME_ZONE` | - | `:-UTC` | O | O | O | O | O | O | O | O |
 | `COMMERCE_DOCKER_NETWORK` · 포트 · 메모리 (§3) | - | 네트워크 · 포트 `:?`, 메모리 `:-` | O | O | O | O | O | O | O | O |
+
+api-gateway 의 GeoIP(MMDB) 파일(#226)은 저장소 · 이미지에 넣지 않고 배포 호스트의 디렉터리를 컨테이너 `/app/geoip` 에 읽기 전용으로 붙인다.
+`GATEWAY_VISIT_COUNTRY_DATABASE_DIR` 에 호스트 디렉터리의 절대 경로를, `GATEWAY_VISIT_COUNTRY_DATABASE_PATH` 에 `/app/geoip/<파일>` 을 넣는다. 둘 다 비우면 빈 이름 볼륨이 붙고 기능은 꺼진 채 뜬다.
+- 컨테이너의 `app` 사용자가 읽을 수 있어야 한다(디렉터리 `o+rx`, 파일 `o+r`).
+- **교체는 같은 디렉터리에 새 파일을 다 쓴 뒤 `mv` 로 이름을 바꾼다.** 재기동은 필요 없고 5분 안에 반영된다. 제자리에 덮어쓰면 쓰는 도중의 파일을 읽을 수 있다. 디렉터리 자체를 바꿔치우면 컨테이너에 보이지 않는다.
+- 켜는 순서는 `GATEWAY_CLIENT_IP_*` · `GATEWAY_TRUSTED_PROXIES` → 파일 배치 → `GATEWAY_VISIT_COUNTRY_ENABLED=true` 다. 켠 뒤 `visit country database ready` 로그로 확인한다. 헬스는 파일 상태를 보지 않는다(`security-guide.md` §7-3).
 
 product-service 의 `ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED`(#20 B2 어드민 추가 통화 가격 편집, 비밀 아님)는 `application.yml` 이
 `${…:false}` 로 읽지만 **compose 가 아직 넘기지 않는다** — dev · prod 는 항상 꺼짐(GET · PATCH `/currency-prices` 409 `PRODUCT_PRICE_001`)이다.

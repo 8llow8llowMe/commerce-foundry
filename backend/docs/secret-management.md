@@ -47,6 +47,8 @@
 - **클라이언트 IP HMAC 키(`GATEWAY_CLIENT_IP_HASH_KEY`, 게이트웨이 전용, #89 · #135)는 Vault 등록 필요(dev/prod)다.** `openssl rand -base64 32` 로 만들고
   게이트웨이 인스턴스 전부에 같은 값을 넣는다. 비로그인 버킷 키와 하류 `X-Client-Subject` 값(security-guide.md §7-3)을 만든다 — 서비스에는 넣지 않는다.
   스위치 `GATEWAY_CLIENT_IP_ENABLED` 와 `GATEWAY_TRUSTED_PROXIES`(BFF · LB 송신 주소)는 비밀이 아니라 배포 설정의 환경변수다 — Vault 에 등록하지 않는다.
+- 방문 국가 판정(#226)의 `GATEWAY_VISIT_COUNTRY_ENABLED` · `GATEWAY_VISIT_COUNTRY_DATABASE_PATH` · `GATEWAY_VISIT_COUNTRY_DATABASE_DIR` 도 비밀이 아닌 배포 설정이다.
+  GeoIP 데이터 파일은 이용 조건이 있는 외부 데이터라 저장소 · 이미지에 넣지 않는다. 공급자의 내려받기 키가 생기면 게이트웨이가 아니라 파일을 내려받는 배포 작업의 비밀로 다룬다.
 - **Eureka 레지스트리 비밀번호(`EUREKA_PASSWORD`, #248)는 Vault 등록 필요(dev/prod)다.** `openssl rand -hex 32` 로 만들고 service-discovery · 게이트웨이 · 서비스 전부에
   **같은 값**을 넣는다(환경마다 다른 값). 클라이언트 URL 에 실리는 값이라 영문 · 숫자 · `. _ ~ -` 만 쓴다 — 다른 문자가 있으면 Eureka 가 뜨지 않는다.
   호스트 `EUREKA_HOST` 는 비밀이 아니지만 배포 env 로 같이 넣는다. 교체 순서는 [security-guide.md](security-guide.md) §12-4.

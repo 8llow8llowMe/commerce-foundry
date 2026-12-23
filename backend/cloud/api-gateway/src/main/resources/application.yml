@@ -60,7 +60,8 @@ gateway:
     # 2MB 는 가장 큰 정상 요청(장바구니 병합 50줄 × 입력 20개 × 500자, 한글 약 1.5MB)이 들어가는 값이다. 검증 한도를 키우면 이 값도 같이 본다
     # 업로드(#9)는 그 라우트에만 따로 상한을 둔다 — Content-Type 만 바꿔 상한을 올릴 수 없게 전역 multipart 상한을 두지 않는다
     max-size: 2MB
-    # chunked 본문을 동시에 모으는 총량(넘으면 411)과 수신 시간(넘으면 408) — 천천히 보내는 연결로 메모리를 채우는 공격의 상한
+    # chunked 본문을 동시에 모으는 총량(넘으면 411)과 수신 시간(넘으면 408) — 천천히 보내는 연결로 메모리를 채우는 공격의 상한.
+    # 수신 시간은 방문 국가 판정(visit-country)을 켠 수집 API 의 모든 본문에도 걸린다
     buffering-budget: 32MB
     body-read-timeout: 10s
     # 상한을 넘은 본문을 413 전에 읽어 버리는 크기 · 시간 상한(#145). 읽지 않은 본문을 남긴 채 닫으면 클라이언트가 413 대신 연결 리셋을 본다.
@@ -113,6 +114,22 @@ gateway:
     trusted-proxies: ${GATEWAY_TRUSTED_PROXIES:}
     # IP 를 Redis 키로 바꾸는 HMAC 키 (Vault). 켤 때만 필수 — base64 32바이트 이상, 게이트웨이 인스턴스 전부 같은 값. 켰는데 비었거나 풀리지 않으면 기동하지 않는다
     hash-key: ${GATEWAY_CLIENT_IP_HASH_KEY:}
+  visit-country:
+    # 동의한 유입(PAGE_VIEW · landing)의 국가를 판정해 하류에 X-Visit-Country 로 실을지 (security-guide.md §7-3, visit-analytics.md, #226). 기본은 끔이다.
+    # client-ip 를 켜고 trusted-proxies 를 채운 뒤에 켠다 — 신뢰 프록시 뒤에서 확인한 방문자 주소만 조회하므로 그 전에는 모두 국가 미확인이다(기동 때 WARN 한 줄).
+    # 불리언이 아니거나 빈 값이면 기동하지 않는다. 꺼져 있어도 외부가 보낸 X-Visit-Country 는 지운다
+    enabled: ${GATEWAY_VISIT_COUNTRY_ENABLED:false}
+    # MMDB 파일의 절대 경로. 켤 때만 필수 — 비었거나 상대 경로면 기동하지 않는다. 파일이 없거나 손상 · 만료여도 기동은 하고 국가 미확인으로 둔다.
+    # 배포 컨테이너에서는 읽기 전용으로 마운트한 /app/geoip 아래다 (deploy-guide.md §4-1). 데이터 파일은 저장소에 넣지 않는다
+    database-path: ${GATEWAY_VISIT_COUNTRY_DATABASE_PATH:}
+    # 빌드 시각부터 쓸 수 있는 기간. 지나면 국가 미확인이다
+    max-database-age: 45d
+    # 파일이 바뀌었는지 보는 간격. 바뀌면 재기동 없이 새 파일로 바꾼다
+    refresh-interval: 5m
+    # 레코드 안에서 국가 코드가 있는 자리. 공급자마다 달라 공급자를 정하면 맞춘다 — 이 자리에서 국가를 찾지 못하는 파일은 쓰지 않는다
+    record-path: country.iso_code
+    # 파일 전체를 힙에 올린다. 넘으면 읽지 않는다
+    max-file-size: 32MB
   dev-routes:
     # 서비스 헬스 체크(/health/{service-id})와 문서(/docs/{service-id}/v3/api-docs/{group}) 라우트를 연다 (GatewayDevRouteConfig).
     # 기본은 꺼짐이고 local · dev 만 켠다. 운영의 헬스 체크는 게이트웨이를 거치지 않고 내부망에서 서비스에 직접 붙는다.

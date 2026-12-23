@@ -39,6 +39,10 @@ x-api-gateway-environment: &api_gateway_environment
   GATEWAY_CLIENT_IP_ENABLED: ${GATEWAY_CLIENT_IP_ENABLED-false}
   # gateway.client-ip.enabled 를 켤 때만 필수다(기본 꺼짐)
   GATEWAY_CLIENT_IP_HASH_KEY: ${GATEWAY_CLIENT_IP_HASH_KEY:-}
+  # 미설정이면 꺼짐. 명시한 빈 값은 그대로 전달해 애플리케이션의 불리언 검증에서 거절한다
+  GATEWAY_VISIT_COUNTRY_ENABLED: ${GATEWAY_VISIT_COUNTRY_ENABLED-false}
+  # 컨테이너 안의 MMDB 파일 경로(/app/geoip 아래). gateway.visit-country.enabled 를 켤 때만 필수다
+  GATEWAY_VISIT_COUNTRY_DATABASE_PATH: ${GATEWAY_VISIT_COUNTRY_DATABASE_PATH:-}
 
 x-logging: &default_logging
   driver: json-file
@@ -63,6 +67,11 @@ x-api-gateway-common: &api_gateway_common
   stop_grace_period: 40s
   restart: unless-stopped
   logging: *default_logging
+  # GeoIP(MMDB) 디렉터리 (security-guide.md §7-3). GATEWAY_VISIT_COUNTRY_DATABASE_DIR 에 배포 호스트의 절대 경로를 넣는다.
+  # 비우면 빈 이름 볼륨(geoip)이 붙는다 — 호스트에 디렉터리를 준비하지 않은 기존 배포도 그대로 뜬다.
+  # 파일이 아니라 디렉터리를 마운트한다 — 파일 바인드는 처음 inode 에 묶여, 새 파일을 만들어 이름을 바꾸는 교체가 컨테이너에 보이지 않는다
+  volumes:
+    - "${GATEWAY_VISIT_COUNTRY_DATABASE_DIR:-geoip}:/app/geoip:ro"
   networks:
     - backend
 
@@ -104,3 +113,7 @@ networks:
   backend:
     name: ${COMMERCE_DOCKER_NETWORK:?deploy-guide.md 4절}
     external: true
+
+# GATEWAY_VISIT_COUNTRY_DATABASE_DIR 을 비웠을 때만 쓰는 빈 볼륨. compose 프로젝트마다 따로 생긴다
+volumes:
+  geoip:
