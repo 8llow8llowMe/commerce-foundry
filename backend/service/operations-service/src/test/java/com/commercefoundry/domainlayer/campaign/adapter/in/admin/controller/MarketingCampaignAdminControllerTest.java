@@ -12,10 +12,13 @@ import com.commercefoundry.domainlayer.campaign.application.command.MarketingCam
 import com.commercefoundry.domainlayer.campaign.application.exception.CampaignErrorCode;
 import com.commercefoundry.domainlayer.campaign.application.exception.CampaignException;
 import com.commercefoundry.domainlayer.campaign.application.info.MarketingCampaignInfo;
+import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryPage;
 import com.commercefoundry.domainlayer.campaign.application.model.MarketingCampaignStatusFilter;
+import com.commercefoundry.domainlayer.campaign.application.model.MarketingDeliveryStatusFilter;
 import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingCampaignAdminUseCase;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingCampaign;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingCampaignStatus;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliveryStatus;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.principal.MemberRole;
@@ -57,6 +60,9 @@ class MarketingCampaignAdminControllerTest {
     /** 자바스크립트 안전 정수(2^53)를 넘는 값 — 문자열이 아니면 브라우저에서 깨진다. */
     private static final long CAMPAIGN_ID = 9_007_199_254_740_993L;
     private static final String CAMPAIGN = CAMPAIGNS + "/" + CAMPAIGN_ID;
+    private static final String DELIVERIES = CAMPAIGN + "/deliveries";
+    private static final String PERIOD = "?createdFrom=2026-12-01T00:00:00Z&createdTo=2027-01-01T00:00:00Z";
+    private static final long DELIVERY_ID = 9_007_199_254_740_995L;
     private static final Instant CREATED_AT = Instant.parse("2026-12-23T03:00:00Z");
     private static final Instant UPDATED_AT = Instant.parse("2026-12-23T03:10:00Z");
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -72,6 +78,7 @@ class MarketingCampaignAdminControllerTest {
         var detail = presenter.toDetail(INFO, false);
         when(useCase.search(any())).thenReturn(presenter.toPage(new PageImpl<>(List.of(INFO), PageRequest.of(0, 20), 1)));
         when(useCase.detail(anyLong())).thenReturn(detail);
+        when(useCase.deliveries(any())).thenReturn(presenter.toDeliveryPage(deliveryPage(MarketingDeliveryStatus.OUTCOME_UNKNOWN), "next-cursor"));
         when(useCase.create(anyLong(), any())).thenReturn(detail);
         when(useCase.update(anyLong(), any())).thenReturn(detail);
         when(useCase.activate(anyLong(), any())).thenReturn(detail);
@@ -85,6 +92,7 @@ class MarketingCampaignAdminControllerTest {
     void rolesOpenOnlyTheirCapabilities(MemberRole role, boolean read, boolean write, boolean transition) {
         assertAccess(get(CAMPAIGNS, role), read, HttpStatus.OK);
         assertAccess(get(CAMPAIGN, role), read, HttpStatus.OK);
+        assertAccess(get(DELIVERIES + PERIOD, role), read, HttpStatus.OK);
         assertAccess(post(CAMPAIGNS, createBody().toString(), role), write, HttpStatus.CREATED);
         assertAccess(put(updateBody().toString(), role), write, HttpStatus.OK);
         for (String path : List.of("/activation", "/suspension", "/termination")) {
@@ -98,6 +106,7 @@ class MarketingCampaignAdminControllerTest {
     @Test
     void anonymousIsUnauthorized() {
         SecurityEnvelopeAssertions.assertEnvelope(mvc.get().uri(CAMPAIGNS).exchange().getResponse(), SecurityErrorCode.UNAUTHORIZED);
+        SecurityEnvelopeAssertions.assertEnvelope(mvc.get().uri(DELIVERIES + PERIOD).exchange().getResponse(), SecurityErrorCode.UNAUTHORIZED);
         SecurityEnvelopeAssertions.assertEnvelope(
             mvc.post().uri(CAMPAIGNS).contentType(MediaType.APPLICATION_JSON).content(createBody().toString()).exchange().getResponse(), SecurityErrorCode.UNAUTHORIZED);
         SecurityEnvelopeAssertions.assertEnvelope(
@@ -144,13 +153,78 @@ class MarketingCampaignAdminControllerTest {
     }
 
     @Test
+    @DisplayName("발송 이력 항목은 허용한 여섯 칸뿐이다 — 회원 · 대상 키 · 메시지 · 작업 상태가 없다")
+    void deliveriesContract() {
+        JsonNode body = body(get(DELIVERIES + PERIOD, MemberRole.STAFF)).get("dataBody");
+
+        assertThat(body.propertyNames()).containsExactlyInAnyOrder("deliveries", "hasNext", "nextCursor");
+        assertThat(body.get("hasNext").booleanValue()).isTrue();
+        assertThat(body.get("nextCursor").stringValue()).isEqualTo("next-cursor");
+        assertThat(body.get("deliveries")).hasSize(1);
+        JsonNode delivery = body.at("/deliveries/0");
+        assertThat(delivery.propertyNames()).containsExactlyInAnyOrder("deliveryId", "scenario", "status", "createdAt", "scheduledAt", "finishedAt");
+        assertThat(delivery.get("deliveryId").isString()).isTrue();
+        assertThat(delivery.get("deliveryId").stringValue()).isEqualTo("9007199254740995");
+        for (String metadata : List.of("scenario", "status")) {
+            assertThat(delivery.get(metadata).propertyNames()).containsExactlyInAnyOrder("code", "name", "description");
+        }
+        assertThat(delivery.at("/scenario/code").stringValue()).isEqualTo("RESTOCK");
+        assertThat(delivery.at("/status/code").stringValue()).isEqualTo("OUTCOME_UNKNOWN");
+        assertThat(delivery.at("/status/name").stringValue()).isEqualTo("결과 미확정");
+        assertThat(delivery.get("createdAt").stringValue()).isEqualTo("2026-12-23T03:00:00Z");
+        assertThat(delivery.get("scheduledAt").stringValue()).isEqualTo("2026-12-23T03:10:00Z");
+        assertThat(delivery.get("finishedAt").isNull()).isTrue();
+    }
+
+    @Test
+    @DisplayName("발송 이력 조건을 그대로 넘긴다. 상태 · 커서가 없으면 null, 크기는 20 이다")
+    void deliveriesParametersReachTheUseCase() {
+        Instant from = Instant.parse("2026-12-01T00:00:00Z");
+        Instant to = Instant.parse("2027-01-01T00:00:00Z");
+
+        assertThat(get(DELIVERIES + PERIOD, MemberRole.STAFF)).hasStatusOk();
+        verify(useCase).deliveries(new MarketingCampaignCommands.SearchDeliveries(CAMPAIGN_ID, from, to, null, 20, null));
+
+        assertThat(get(DELIVERIES + PERIOD + "&status=STUB_ACCEPTED&size=100&cursor=opaque", MemberRole.STAFF)).hasStatusOk();
+        verify(useCase).deliveries(new MarketingCampaignCommands.SearchDeliveries(CAMPAIGN_ID, from, to, MarketingDeliveryStatusFilter.STUB_ACCEPTED, 100, "opaque"));
+    }
+
+    @ParameterizedTest(name = "{0} → {1}")
+    @CsvSource({
+        "'', CAMPAIGN_199", "createdFrom=2026-12-01T00:00:00Z, CAMPAIGN_199", "createdTo=2026-12-01T00:00:00Z, CAMPAIGN_199",
+        "createdFrom=&createdTo=2026-12-01T00:00:00Z, CAMPAIGN_199",
+        "createdFrom=2026-12-01&createdTo=2026-12-02T00:00:00Z, CAMPAIGN_198", "createdFrom=2026-12-01T00:00:00Z&createdTo=soon, CAMPAIGN_198",
+        "createdFrom=2026-12-01T00:00:00Z&createdTo=2026-12-02T00:00:00Z&status=DELIVERED, CAMPAIGN_198",
+        "createdFrom=2026-12-01T00:00:00Z&createdTo=2026-12-02T00:00:00Z&size=many, CAMPAIGN_198",
+        "createdFrom=2026-12-01T00:00:00Z&createdTo=2026-12-02T00:00:00Z&size=0, CAMPAIGN_110",
+        "createdFrom=2026-12-01T00:00:00Z&createdTo=2026-12-02T00:00:00Z&size=101, CAMPAIGN_110"
+    })
+    @DisplayName("발송 이력의 필수 기간 누락은 199, 형식 오류는 198, 크기는 110 이다")
+    void deliveriesParametersAreValidated(String query, String code) {
+        assertBadRequest(get(DELIVERIES + "?" + query, MemberRole.STAFF), code);
+        verifyNoInteractions(useCase);
+    }
+
+    @ParameterizedTest(name = "{0} → {1} {2}")
+    @CsvSource({"CAMPAIGN_NOT_FOUND, 404, CAMPAIGN_003", "DELIVERY_PERIOD_INVALID, 400, CAMPAIGN_111", "DELIVERY_CURSOR_INVALID, 400, CAMPAIGN_112"})
+    void deliveriesErrorsKeepTheirStatus(CampaignErrorCode errorCode, int status, String code) {
+        when(useCase.deliveries(any())).thenThrow(new CampaignException(errorCode));
+
+        MvcTestResult result = get(DELIVERIES + PERIOD, MemberRole.STAFF);
+
+        assertThat(result).hasStatus(status);
+        assertThat(body(result).at("/dataHeader/resultCode").stringValue()).isEqualTo(code);
+        assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
+    }
+
+    @Test
     @DisplayName("쓰기는 토큰의 회원과 경로의 캠페인으로 유스케이스를 부르고, 성공 응답은 모두 no-store 다")
     void writesReachUseCaseAndAreNotStored() {
         long actor = TestTokens.MEMBER_ID;
         var change = new MarketingCampaignCommands.ChangeStatus(CAMPAIGN_ID, 4L);
 
         for (MvcTestResult result : List.of(
-            get(CAMPAIGNS, MemberRole.OWNER), get(CAMPAIGN, MemberRole.OWNER),
+            get(CAMPAIGNS, MemberRole.OWNER), get(CAMPAIGN, MemberRole.OWNER), get(DELIVERIES + PERIOD, MemberRole.OWNER),
             post(CAMPAIGNS, createBody().toString(), MemberRole.OWNER), put(updateBody().toString(), MemberRole.OWNER),
             post(CAMPAIGN + "/activation", "{\"expectedVersion\": 4}", MemberRole.OWNER),
             post(CAMPAIGN + "/suspension", "{\"expectedVersion\": 4}", MemberRole.OWNER),
@@ -259,6 +333,29 @@ class MarketingCampaignAdminControllerTest {
     void statusFilterCoversEveryStatus(MarketingCampaignStatus status) {
         assertThat(MarketingCampaignStatusFilter.valueOf(status.name()).toStatus()).isEqualTo(status);
         assertThat(MarketingCampaignStatusFilter.values()).hasSameSizeAs(MarketingCampaignStatus.values());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(MarketingDeliveryStatus.class)
+    @DisplayName("발송 이력의 상태 조건은 도메인 상태와 이름이 같고, 상태마다 이름과 설명이 있다")
+    void deliveryStatusFilterCoversEveryStatus(MarketingDeliveryStatus status) {
+        assertThat(MarketingDeliveryStatusFilter.valueOf(status.name()).toStatus()).isEqualTo(status);
+        assertThat(MarketingDeliveryStatusFilter.values()).hasSameSizeAs(MarketingDeliveryStatus.values());
+        assertThat(status.getDisplayName()).isNotBlank();
+        assertThat(status.getDescription()).isNotBlank().isNotEqualTo(status.getDisplayName());
+    }
+
+    @Test
+    @DisplayName("채널이 받은 상태의 설명은 고객 도달이 아니라고, 결과 미확정은 도달 여부를 모른다고 적는다")
+    void deliveryStatusDescriptionsDoNotClaimReceipt() {
+        assertThat(MarketingDeliveryStatus.STUB_ACCEPTED.getDescription()).contains("고객에게 메시지가 나가지 않았습니다");
+        assertThat(MarketingDeliveryStatus.TEST_ACCEPTED.getDescription()).contains("고객에게 메시지가 도달했다는 뜻이 아닙니다");
+        assertThat(MarketingDeliveryStatus.OUTCOME_UNKNOWN.getDescription()).contains("확정하지 못했습니다", "도달했는지 알 수 없");
+    }
+
+    private static MarketingDeliveryHistoryPage deliveryPage(MarketingDeliveryStatus status) {
+        return new MarketingDeliveryHistoryPage(
+            List.of(new MarketingDeliveryHistoryPage.Item(DELIVERY_ID, MarketingScenario.RESTOCK, CREATED_AT, UPDATED_AT, status, null)), null);
     }
 
     private static ObjectNode createBody() {

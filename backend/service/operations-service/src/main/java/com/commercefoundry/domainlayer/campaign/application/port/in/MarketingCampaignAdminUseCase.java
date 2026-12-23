@@ -11,6 +11,9 @@ public interface MarketingCampaignAdminUseCase {
 
     MarketingCampaignAdminResponses.Detail detail(long campaignId);
 
+    /** 이 캠페인에 귀속된 발송 예약. 다음 페이지에서도 캠페인이 있는지부터 다시 확인한다. */
+    MarketingCampaignAdminResponses.DeliveryPage deliveries(MarketingCampaignCommands.SearchDeliveries command);
+
     MarketingCampaignAdminResponses.Detail create(long actorMemberId, MarketingCampaignCommands.Create command);
 
     MarketingCampaignAdminResponses.Detail update(long actorMemberId, MarketingCampaignCommands.Update command);

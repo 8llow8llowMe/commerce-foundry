@@ -2668,6 +2668,8 @@ Info → Presenter → Response
 ```
 
 - 두 타입은 `persistence-core` 의 `SliceResponse` · `PageResponse` 다. Presenter 는 `map(...)` 으로 항목만 바꾼다.
+- **기간이 필수이고 전체 건수가 필요 없는 어드민 이력은 `PageResponse` 대신 불투명 `nextCursor` 를 쓴다** — 계속 쌓이는 원장이라 count 질의와 뒤 페이지 offset 비용을 피한다.
+  예: AI 답변 개선 목록(#472), 캠페인별 발송 이력(#230 — 커서가 캠페인 · 기간 · 상태에 묶여 다른 조건이면 400).
 - **`page` 는 0 부터 센다** (Spring `Pageable` 과 같다). 화면의 "1페이지" 는 프론트가 +1 해서 보여준다.
 - 정렬은 enum `@RequestParam` 으로 받는다. Swagger 에 허용값이 드러난다.
   - **기본은 `sortType` 단일 enum 이다.** 방향을 값에 담는다 — 상품 목록 `NEWEST`(기본) / `PRICE_ASC` / `PRICE_DESC`.
@@ -3310,6 +3312,7 @@ operations-service 의 어드민 API 다. 전이 규칙과 발송과의 관계�
 |---|---|---|---|
 | `GET` (목록) | `CS_READ` | `status?`(`DRAFT\|ACTIVE\|PAUSED\|ENDED`) · `page`(0~1000000, 기본 0) · `size`(1~100, 기본 20) | 200 `PageResponse`, 등록 최신순 |
 | `GET /{campaignId}` | `CS_READ` | — | 200 상세 |
+| `GET /{campaignId}/deliveries` | `CS_READ` | `createdFrom` · `createdTo`(필수) · `status?` · `size`(1~100, 기본 20) · `cursor?` | 200 `{deliveries[], hasNext, nextCursor}`, 예약 생성 최신순 |
 | `POST` (등록) | `CS_MANAGE` | `name` · `scenario` · `messageSubject` · `messageBody` | 201 상세(`DRAFT`) |
 | `PUT /{campaignId}` | `CS_MANAGE` | `expectedVersion` · `name` · `messageSubject` · `messageBody` | 200 상세 |
 | `POST /{campaignId}/activation` · `/suspension` · `/termination` | `SETTINGS_MANAGE` | `expectedVersion` | 200 상세 |
@@ -3319,11 +3322,18 @@ operations-service 의 어드민 API 다. 전이 규칙과 발송과의 관계�
 - `editable` · `activatable` 은 상태와 시나리오만 본 값이다. 보는 사람의 권한과 무관하고, 같은 시나리오에 진행 중 캠페인이 있는지는 활성화 요청에서 판정한다(409 `CAMPAIGN_007`).
   `deliveryEnabled` 는 서버의 발송 기능 설정이며 이 API 로 바꾸지 않는다.
 - 상태 변경은 이미 그 상태면 `expectedVersion` 이 낡아도 변경 없이 200 이다. 등록 `POST` 는 멱등하지 않다 — 응답을 잃으면 목록에서 확인한다.
+- **발송 이력**(`/deliveries`)은 예약할 때 그 캠페인에 귀속된 예약만 내린다. 항목은 `deliveryId`(String) · `scenario` · `status`(둘 다 `code/name/description`) · `createdAt` · `scheduledAt` ·
+  `finishedAt`(예약됨이면 null)뿐이고 회원 · 대상 · 메시지 · 작업 상태는 없다. 규칙의 정본은 [마케팅 가이드](marketing-consent-guide.md#어드민-캠페인별-발송-이력-230)다.
+  - 기간은 예약 생성 시각의 `[createdFrom, createdTo)`(UTC ISO-8601, 예 `2026-12-01T00:00:00Z`) 최대 31일이고 마이크로초까지만 받는다.
+    `status` 는 `SCHEDULED|STUB_ACCEPTED|TEST_ACCEPTED|CHANNEL_REJECTED|OUTCOME_UNKNOWN|SKIPPED_NO_CONSENT|SKIPPED_CART_INACTIVE` 중 하나다.
+  - 다음 페이지는 같은 캠페인 · 기간 · 상태와 `nextCursor` 를 `cursor` 로 그대로 보낸다. 마지막 페이지는 `hasNext=false` · `nextCursor=null` 이다. 전체 건수는 내리지 않는다.
+  - **어느 상태도 고객 도달을 뜻하지 않는다.** `STUB_ACCEPTED` · `TEST_ACCEPTED` 는 모의 · 시험 채널이 받은 기록이고 `OUTCOME_UNKNOWN` 은 결과 미확정이다. 화면은 "발송 완료" · "수신" 으로 바꿔 적지 않고 `status.name` 을 쓴다.
 - 오류: 404 `CAMPAIGN_003`(없는 캠페인) · 409 `004`(버전 충돌, 다시 조회) · 409 `005`(현재 상태에서 불가) · 409 `006`(발송 조건 미확정 시나리오 활성화) ·
   409 `007`(같은 시나리오에 진행 중 캠페인 있음).
   400 은 `104` name(1~100자) · `105` scenario · `106` messageSubject(1~200자) · `107` messageBody(1~2000자, 제어문자는 줄바꿈만 허용 — 세 텍스트 모두 짝 없는 서로게이트를, 이름·제목은 U+2028·U+2029 도 거절) · `108` expectedVersion · `109` page · `110` size ·
-  `198` 파라미터 형식 · `100` 깨진 JSON 과 모르는 시나리오 이름이다.
+  `111` 발송 이력 기간(역전 · 31일 초과 · 정밀도 · 1970~9999년 밖) · `112` 발송 이력 커서(다른 조건 · 깨짐) · `198` 파라미터 형식 · `199` 필수 파라미터 누락 · `100` 깨진 JSON 과 모르는 시나리오 이름이다.
 - FE 영향: 새 화면용 계약이고 기존 미리보기 계약은 그대로다. STAFF 에게는 쓰기 버튼을, MANAGER 에게는 상태 변경 버튼을 숨긴다. 409 `004` 는 다시 불러와 편집을 이어 간다.
+  발송 이력에서 조건을 바꾸거나 400 `112` 를 받으면 커서를 버리고 첫 페이지부터 읽는다.
   계약 검토자 `seonghoho`.
 
 ## 쇼핑몰 공개 정보 (#566)

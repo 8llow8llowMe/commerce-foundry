@@ -343,7 +343,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `GET /api/v1/admin/shipping-policies/domestic` · `.../domestic/histories` · `GET .../international` | `FULFILLMENT_READ` | 200 | 200 | 200 |
 | `PUT /api/v1/admin/shipping-policies/domestic` · `PUT .../international` | `SETTINGS_MANAGE` | 200 | 403 | 403 |
 | `POST /api/v1/admin/campaigns/recipient-previews` | `CS_READ` | 200 | 200 | 200 |
-| `GET /api/v1/admin/campaigns` · `GET .../{campaignId}` (#230) | `CS_READ` | 200 | 200 | 200 |
+| `GET /api/v1/admin/campaigns` · `GET .../{campaignId}` · `GET .../{campaignId}/deliveries`(발송 이력) (#230) | `CS_READ` | 200 | 200 | 200 |
 | `POST /api/v1/admin/campaigns` · `PUT .../{campaignId}` (등록 · 내용 수정, #230) | `CS_MANAGE` | 201 · 200 | 201 · 200 | 403 |
 | `POST /api/v1/admin/campaigns/{campaignId}/activation` · `.../suspension` · `.../termination` (#230) | `SETTINGS_MANAGE` | 200 | 403 | 403 |
 | `GET /api/v1/admin/jobs` · `GET /api/v1/admin/jobs/{jobId}` · `POST .../{jobId}/result-download` | `REPORT_READ` | 200 | 200 | 403 |
@@ -395,9 +395,11 @@ delivery-service · operations-service · support-service 어드민 엔드포인
   역할은 모두 `ORDER_READ` 도 가진다). 포함하지 않는 종류를 더하면 목록에는 보이는데 링크가 403 이 되므로 조회 권한이나 링크를 맞춘다.
 - **캠페인 수신 대상 미리보기는 `CS_READ`** — 회원 아이디별 마케팅 동의 여부만 보이고(회원 목록과 같은 노출 수준) 저장 · 발송하지 않는다.
   응답 차이(없는 아이디가 섞이면 503 `CAMPAIGN_001`)로 아이디 존재 여부를 알 수 있고 운영자 아이디도 거르지 않는다 — 동의 여부만 보이고 호출은 감사에 남아 받아들인다.
-  발송 · 예약 API 를 만들 때 권한을 따로 정한다.
+  발송 · 예약을 바꾸는 API 를 만들 때 권한을 따로 정한다(발송 이력 조회는 아래 캠페인 관리 항목).
 - **캠페인 관리(#230)는 등록 · 수정 `CS_MANAGE`, 활성화 · 일시중지 · 종료 `SETTINGS_MANAGE`(대표만)** 다 — 고객에게 나갈 내용을 확정하는 결정이라 지식 승인 · 게시와 같은 선으로 나눴다.
   매니저가 초안을 쓰고 대표가 활성화한다. 조회는 `CS_READ` 이고 응답에 수신자 정보가 없다. 캠페인 상태는 발송을 켜거나 끄지 않는다 — 발송 기능 설정은 서버 환경 변수다.
+  발송 이력(`/deliveries`)도 `CS_READ` 이고 운영자별 범위는 없다. 페이지마다 권한 · 캠페인 존재(404) · `campaign_id` 조건을 다시 적용하므로 커서는 접근 근거가 아니다.
+  회원 아이디 · 대상 키 · 메시지를 싣지 않아 조회를 감사하지 않는다 — 받는 사람을 알 수 있는 칸을 더하면 감사와 권한을 다시 정한다.
 - **백그라운드 작업은 `REPORT_READ` / `REPORT_MANAGE`** 로 진입을 제한한다. 목록·상세·결과 다운로드는 `JobHandler.permission()`에 선언한
   종류별 READ 권한을 추가로 확인한다(#639). 미등록 종류와 권한 없는 종류는 목록에서 숨기고 상세·다운로드는 404다. 아래 종류별 조회 규칙을 따른다.
   취소는 기존 `REPORT_MANAGE` 계약을 유지한다. `REORDER_EXPLANATION`은 목록·총건수·상세·취소·다운로드가 모두 요청자 본인 범위다(#815 P2b).
@@ -410,6 +412,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 - 이 세 서비스에 `MultipartFile` 핸들러는 없다(`spring.servlet.multipart.*` 설정도 없음 — Boot 기본 한도).
 - 핸들러 전체 표는 `DeliveryAdminAuthorizationMappingTest` · `OperationsAdminAuthorizationMappingTest` · `SupportAdminAuthorizationMappingTest` 가,
   역할별 200 · 403 은 각 `*AdminControllerTest`(송장 · 배송비 정책 · 작업 · 결과 다운로드 · 법적 문서 · 상점 정보 · 알림 · 온보딩 · 캠페인 · 지식 · 운영 비서 탐지 결과) 슬라이스가 고정한다.
+  캠페인별 발송 이력의 캠페인 간 결과 · 커서 격리와 역할별 접근은 `MarketingCampaignDeliveryHistoryPostgresTest` 가 HTTP 부터 PostgreSQL 까지 본다.
 
 **메서드 식은 `AdminAuthority` 상수로 쓴다.** `com.commercefoundry.security.principal.AdminAuthority`에 기능별 상수 22개
 (`ORDER_MANAGE = "hasAuthority('ADMIN_ORDER_MANAGE')"` 등, `AdminPermission`과 1:1)와 운영자 본인 API용 `OPERATOR`

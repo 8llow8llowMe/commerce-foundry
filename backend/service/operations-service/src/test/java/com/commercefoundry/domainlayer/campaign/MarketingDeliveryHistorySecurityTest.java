@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.campaign;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.commercefoundry.security.error.SecurityErrorCode;
@@ -39,12 +40,15 @@ class MarketingDeliveryHistorySecurityTest {
         SecurityEnvelopeAssertions.assertEnvelope(result.getResponse(), SecurityErrorCode.FORBIDDEN);
     }
 
+    /** 매핑이 없을 때의 공통 404 가 아니라 캠페인 조회까지 간 404 다. 있는 캠페인의 결과는 {@code MarketingCampaignDeliveryHistoryPostgresTest} 가 본다. */
     @ParameterizedTest
     @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER", "STAFF"})
-    void existingAdminRolesHaveNoHttpHistoryHandler(MemberRole role) throws Exception {
+    void adminRolesReachTheCampaignLookup(MemberRole role) throws Exception {
         String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, role).tokenValue();
-        mvc.perform(get(ADMIN_HISTORY_PATH).header("Authorization", "Bearer " + token))
-            .andExpect(status().isNotFound());
+        mvc.perform(get(ADMIN_HISTORY_PATH).header("Authorization", "Bearer " + token)
+                .param("createdFrom", "2026-12-01T00:00:00Z").param("createdTo", "2026-12-31T00:00:00Z"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.dataHeader.resultCode").value("CAMPAIGN_003"));
     }
 
     @Test
