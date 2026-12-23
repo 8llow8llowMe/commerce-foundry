@@ -233,12 +233,15 @@ develop 에 Rebase and merge
 동작은 `architecture.md` §2 "비회원 상담 중계"다. 아래를 모두 확인하기 전에는 켜지 않는다 — 근거는
 [security-guide §15 · §7-3](../../backend/docs/security-guide.md) 와 [비회원 세션 가이드](../../backend/docs/support-guest-session-guide.md)다.
 
+- [ ] **서비스 자체 계수기**(#470-C) — 아래 client-ip 를 켜기 **전에** 준비돼야 한다. BE 가 운영에서 client-ip 를 켜는 선행 조건으로 둔 항목이다.
 - [ ] **게이트웨이 요청 제한** — 전역 `gateway.rate-limit` 과 `GATEWAY_CLIENT_IP_ENABLED` 가 켜져 있고 `GATEWAY_TRUSTED_PROXIES` · `GATEWAY_CLIENT_IP_HASH_KEY` · Redis 가 준비됐다.
       상담 두 정책(`support-guest-session` · `support-write`)은 필수라 하나라도 빠지면 발급과 상담 쓰기가 503 `GATEWAY_002` 다.
       신뢰 프록시 없이 켜면 비회원 전체가 BFF 주소 한 버킷을 나눠 쓴다.
 - [ ] **클라이언트 IP 헤더** — `CLIENT_IP_HEADER` 가 앞단이 덮어쓰는 헤더와 같다(§8). 어긋나면 BFF 가 IP 를 넘기지 못해 같은 한 버킷이 되거나, 브라우저가 버킷을 고른다.
 - [ ] **비회원 행 정리와 보존 기간**(#470) — 만료된 비회원 자격 · 대화를 지우는 스케줄러와 보존 기간이 정해졌다. 지금은 없고, 발급 한도가 주체(IP)마다라 분산된 주소로 발급 행이 늘 수 있다.
-      BE 는 이것과 서비스 자체 계수기(#470-C)를 운영에서 client-ip 를 켜기 위한 선행 조건으로 둔다.
+      BE 는 이것도 운영에서 client-ip 를 켜기 위한 선행 조건으로 둔다.
+- [ ] **사설망** — support-service 포트가 외부에 열려 있지 않고 게이트웨이를 거쳐서만 닿는다.
+- [ ] **로그** — CDN · LB · APM 이 `Cookie` · `Set-Cookie` · `X-Support-Guest-Token` 과 비회원 발급 응답 본문을 남기지 않는다.
 - [ ] **실시간을 함께 켤 때** — support-service `SUPPORT_STREAM_ALLOWED_ORIGINS` 에 스토어프론트 Origin 이 있다. 비어 있으면 브라우저 연결을 받지 않는다(위 "회원 상담 WebSocket"과 같은 조건).
 - [ ] **개인정보처리방침** — 비회원 상담의 수집 항목 · 보존 기간 · 쿠키(`cf_gs`) 안내를 운영자가 검토해 게시했다.
 

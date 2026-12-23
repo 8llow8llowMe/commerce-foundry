@@ -60,7 +60,9 @@ describe('hasAuthCookie', () => {
     ['cf_rt=r', true],
     ['cf_at=a; cf_rt=r', true],
     ['cf_at=', true],
-    ['cf_at=%E0%A4%A', false],
+    ['cf_at=%E0%A4%A', true],
+    ['cf_at=%zz; cf_at=a', true],
+    ['cf_rt=%zz', true],
   ])('%j → %s', (header, expected) => {
     expect(hasAuthCookie(header, customer)).toBe(expected);
   });

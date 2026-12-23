@@ -26,13 +26,11 @@ export function readRefreshCookie(
 
 /**
  * 인증 쿠키(access · refresh)가 하나라도 왔는지. 비회원 자격은 둘 다 없을 때만 쓴다 — refresh 만 남은 요청은 access 가 만료된 회원이다.
- * 빈 값도 온 것으로 본다. 깨진 퍼센트 인코딩은 `readCookie` 규칙대로 없는 쿠키다.
+ * 값은 보지 않는다 — 비었거나 디코드할 수 없는 인증 쿠키를 가진 회원도 비회원으로 바꾸지 않는다.
  */
 export function hasAuthCookie(cookieHeader: string | null, config: AuthCookieConfig): boolean {
-  return (
-    readCookie(cookieHeader, config.accessName) !== null ||
-    readRefreshCookie(cookieHeader, config) !== null
-  );
+  const names = (cookieHeader ?? '').split(';').map((part) => part.split('=', 1)[0]!.trim());
+  return names.some((name) => name === config.accessName || name === config.refreshName);
 }
 
 export function readCookie(cookieHeader: string | null, name: string): string | null {

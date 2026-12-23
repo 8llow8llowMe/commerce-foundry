@@ -146,22 +146,37 @@ export function createProxyHandler(options: ProxyOptions): (request: Request) =>
 
 /** 대소문자 · 끝 슬래시 · 퍼센트 인코딩 · 마디별 경로 매개변수(;) 변형도 같은 경로로 본다. 디코드할 수 없는 경로는 막는다 */
 function isDedicatedPath(pathname: string): boolean {
-  let decoded: string;
+  let readings: string[];
   try {
-    decoded = decodeURIComponent(pathname);
+    const decoded = decodeURIComponent(pathname);
+    // 상류가 매개변수(;…)를 디코드 전에 떼는지, '\' 를 구분자로 보는지에 따라 같은 경로가 달리 풀린다 — 하나라도 전용 경로면 막는다
+    readings = [
+      stripPathParams(decoded),
+      stripPathParams(decoded.replaceAll('\\', '/')),
+      decodeURIComponent(stripPathParams(pathname)),
+    ];
   } catch {
     return true;
   }
-  // 상류가 같은 경로로 풀 수 있는 표기를 모두 편다. 디코드 뒤에 남는 '..'(%2f 로 숨긴 것)까지 풀어야 'x/..%2flogin' 이 빠져나가지 않는다
+  return readings.some((reading) => {
+    const path = resolveSegments(reading.toLowerCase());
+    return DEDICATED_PATHS.has(path) || DEDICATED_AUTH_PATTERN.test(path);
+  });
+}
+
+/** 마디마다 붙은 경로 매개변수를 지운다 — 경로 전체를 자르면 '/oauth/kakao;x/login' 이 '/oauth/kakao' 가 돼 빠져나간다 */
+function stripPathParams(path: string): string {
+  return path.replace(/;[^/]*/g, '');
+}
+
+/** 빈 마디와 '.' 을 버리고 '..' 을 푼다. 디코드 뒤에야 드러나는 '..'(%2f 로 숨긴 것)은 URL 파서가 풀지 못한다 */
+function resolveSegments(path: string): string {
   const segments: string[] = [];
-  for (const raw of decoded.toLowerCase().split(/[/\\]/)) {
-    // 마디마다 붙은 경로 매개변수(;…)를 지운다 — 경로 전체를 자르면 '/oauth/kakao;x/login' 이 '/oauth/kakao' 가 돼 빠져나간다
-    const segment = raw.replace(/;.*$/s, '');
+  for (const segment of path.split(/[/\\]/)) {
     if (segment === '..') segments.pop();
     else if (segment !== '' && segment !== '.') segments.push(segment);
   }
-  const normalized = `/${segments.join('/')}`;
-  return DEDICATED_PATHS.has(normalized) || DEDICATED_AUTH_PATTERN.test(normalized);
+  return `/${segments.join('/')}`;
 }
 
 /**
