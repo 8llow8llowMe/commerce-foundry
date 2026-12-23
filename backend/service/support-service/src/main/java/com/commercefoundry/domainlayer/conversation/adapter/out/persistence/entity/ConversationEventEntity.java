@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAct
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEventKind;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDetail;
 import com.commercefoundry.persistence.entity.BaseEntity;
 import jakarta.persistence.CheckConstraint;
 import jakarta.persistence.Column;
@@ -27,12 +28,14 @@ import org.springframework.data.domain.Persistable;
 @Entity
 @Table(name = "support_conversation_event", comment = "상담 대화 상태 전이 기록 (추가만 한다)",
     indexes = @Index(name = "idx_support_conversation_event_conversation_id_id", columnList = "conversation_id, id"),
-    check = @CheckConstraint(name = "ck_support_conversation_event_state", constraint = "id > 0 and conversation_id > 0 and "
+    check = {@CheckConstraint(name = "ck_support_conversation_event_state", constraint = "id > 0 and conversation_id > 0 and "
         + "(from_status <> to_status or (kind = 'ASSIGNED' and actor_type = 'ADMIN' and from_status = 'HUMAN_ACTIVE' and to_status = 'HUMAN_ACTIVE')) and "
         + "((actor_type in ('CUSTOMER', 'ADMIN') and actor_member_id is not null and actor_member_id > 0) or "
         + "(actor_type in ('GUEST', 'SYSTEM') and actor_member_id is null)) and "
         + "((kind = 'HANDOFF_REQUESTED' and reason is not null) or (kind <> 'HANDOFF_REQUESTED' and reason is null)) and "
-        + "((kind = 'ASSIGNED' and assignee_member_id is not null and assignee_member_id > 0) or (kind <> 'ASSIGNED' and assignee_member_id is null))"))
+        + "((kind = 'ASSIGNED' and assignee_member_id is not null and assignee_member_id > 0) or (kind <> 'ASSIGNED' and assignee_member_id is null))"),
+        @CheckConstraint(name = "ck_support_conversation_event_reason_detail",
+            constraint = "reason_detail is null or (kind = 'HANDOFF_REQUESTED' and reason = 'AI_DECISION')")})
 @Getter
 @Builder
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
@@ -70,6 +73,10 @@ public class ConversationEventEntity extends BaseEntity implements Persistable<L
     @Enumerated(EnumType.STRING)
     @Column(length = 20, comment = "상담원 이관 진입 경로, 이관 요청 기록에만 있다")
     private HandoffReason reason;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 30, comment = "AI 판단 이관의 세부 사유, AI_DECISION 이관 기록에만 있다 (세부 사유 저장 전 기록은 null)")
+    private HandoffReasonDetail reasonDetail;
 
     @Column(nullable = false, comment = "전이 시각 (UTC)")
     private Instant occurredAt;

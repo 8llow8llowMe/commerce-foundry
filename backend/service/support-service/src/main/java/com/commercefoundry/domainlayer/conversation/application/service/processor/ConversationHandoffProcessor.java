@@ -14,6 +14,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationEve
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationTransitionException;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDetail;
 import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSessionIdentity;
 import com.commercefoundry.global.properties.SupportStoreProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -56,18 +57,21 @@ public class ConversationHandoffProcessor {
 
     /** 호출자가 잠근 대화에서 자동 답변을 마칠 수 없을 때의 시스템 이관. 비회원 대화면 호출자가 {@link #acceptsAutomationFailure} 를 먼저 확인한다. */
     public ConversationInfo requestForAutomationFailure(Conversation conversation) {
-        return apply(conversation, current -> current.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_FAILURE, clock.instant()));
+        return apply(conversation, current -> current.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_FAILURE, null, clock.instant()));
     }
 
     /**
      * 새 고객 메시지를 저장한 트랜잭션에서만 판정한다. 이관과 알림도 같은 트랜잭션에 기록한다. 자동 답변(FAQ 판정 · 공개 근거 · 배송 조회)보다 먼저 돈다.
      * 저장(마스킹) 본문의 규칙 분류와 마스킹 전 원문의 민감 정보 판정({@link MessageAppendInfo#sensitiveContent()}) 중 하나라도 사람 검토면 AI_DECISION 으로 올린다.
-     * 세부 분류(민감 정보 · 금전 약속 등)는 저장하지 않는다 — 이관 사유는 진입 경로 3종으로 고정이다.
+     * 이관 사유는 진입 경로 3종으로 고정이고, 왜 사람 검토인지는 세부 사유 코드 하나만 전이 기록에 남긴다(#1783). 본문 · 일치 구간은 남기지 않는다.
      */
     public Optional<ConversationInfo> requestForInquiry(Long memberId, GuestSessionIdentity guest, MessageAppendInfo write) {
         MessageInfo source = write.message();
-        if ((guest != null && !store.guestHandoff())
-            || !(write.sensitiveContent() || InquiryClassifier.classify(source.content()).requiresHuman())) {
+        if (guest != null && !store.guestHandoff()) {
+            return Optional.empty();
+        }
+        HandoffReasonDetail detail = detailOf(write);
+        if (detail == null) {
             return Optional.empty();
         }
         Conversation conversation = guest == null ? lockForMember(source.conversationId(), memberId)
@@ -76,7 +80,7 @@ public class ConversationHandoffProcessor {
             return Optional.empty();
         }
         return Optional.of(apply(conversation,
-            current -> current.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_DECISION, clock.instant())));
+            current -> current.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_DECISION, detail, clock.instant())));
     }
 
     public ConversationInfo cancelForMember(long id, long memberId) {
@@ -98,7 +102,7 @@ public class ConversationHandoffProcessor {
         if (actor == ConversationActorType.GUEST && !store.guestHandoff()) {
             throw new ConversationException(ConversationErrorCode.GUEST_HANDOFF_DISABLED);
         }
-        var waiting = apply(conversation, current -> current.requestHandoff(actor, HandoffReason.CUSTOMER_REQUEST, clock.instant()));
+        var waiting = apply(conversation, current -> current.requestHandoff(actor, HandoffReason.CUSTOMER_REQUEST, null, clock.instant()));
         return new HandoffRequestResult(waiting, true);
     }
 
@@ -131,6 +135,12 @@ public class ConversationHandoffProcessor {
             handoffEvents.handoffRequested(eventId, result.event());
         }
         return ConversationInfo.from(saved);
+    }
+
+    /** 원문에서만 드러난 민감 정보도 저장 본문의 {@code [SECRET]} 과 같은 순위다 — 사고만 앞선다. 사람 검토가 아니면 null. */
+    private static HandoffReasonDetail detailOf(MessageAppendInfo write) {
+        HandoffReasonDetail stored = InquiryClassifier.classify(write.message().content()).detail();
+        return write.sensitiveContent() && stored != HandoffReasonDetail.INCIDENT ? HandoffReasonDetail.SENSITIVE_INFO : stored;
     }
 
     private Conversation lockForMember(long id, long memberId) {

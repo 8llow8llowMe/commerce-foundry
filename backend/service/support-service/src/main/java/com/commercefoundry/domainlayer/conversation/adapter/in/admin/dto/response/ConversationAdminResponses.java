@@ -74,6 +74,10 @@ public final class ConversationAdminResponses {
         @Schema(description = "상담원 연결 사유, 연결 요청 이력에만 있다")
         CodeNameDescriptionMetadata reason,
 
+        @Schema(description = "AI 판단으로 연결한 세부 사유 (사고 · 민감 정보 · 지급 요구 등), AI 판단이 아니거나 세부 사유를 남기기 전 이력이면 null",
+            example = "{\"code\":\"SENSITIVE_INFO\",\"name\":\"민감 정보\",\"description\":\"민감 정보\"}")
+        CodeNameDescriptionMetadata reasonDetail,
+
         @Schema(description = "처리 시각 (UTC)")
         Instant occurredAt
     ) {

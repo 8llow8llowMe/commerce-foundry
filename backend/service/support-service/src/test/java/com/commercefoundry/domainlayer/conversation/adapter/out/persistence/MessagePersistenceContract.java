@@ -1006,7 +1006,7 @@ abstract class MessagePersistenceContract {
     protected void requestHandoff(long conversationId, long memberId) {
         tx.executeWithoutResult(status -> {
             var row = conversationPort.findByIdAndMemberIdForUpdate(conversationId, memberId).orElseThrow();
-            conversationPort.saveAndFlush(row.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, NOW).conversation());
+            conversationPort.saveAndFlush(row.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, null, NOW).conversation());
         });
     }
 

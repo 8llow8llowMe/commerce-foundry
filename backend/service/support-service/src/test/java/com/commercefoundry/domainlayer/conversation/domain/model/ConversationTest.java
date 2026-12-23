@@ -49,10 +49,10 @@ class ConversationTest {
 
     private static Conversation.Transition apply(Conversation conversation, Action action) {
         return switch (action) {
-            case HANDOFF_CUSTOMER -> conversation.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, NOW);
-            case HANDOFF_GUEST -> conversation.requestHandoff(ConversationActorType.GUEST, HandoffReason.CUSTOMER_REQUEST, NOW);
-            case HANDOFF_SYSTEM -> conversation.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_FAILURE, NOW);
-            case HANDOFF_ADMIN -> conversation.requestHandoff(ConversationActorType.ADMIN, HandoffReason.AI_DECISION, NOW);
+            case HANDOFF_CUSTOMER -> conversation.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, null, NOW);
+            case HANDOFF_GUEST -> conversation.requestHandoff(ConversationActorType.GUEST, HandoffReason.CUSTOMER_REQUEST, null, NOW);
+            case HANDOFF_SYSTEM -> conversation.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_FAILURE, null, NOW);
+            case HANDOFF_ADMIN -> conversation.requestHandoff(ConversationActorType.ADMIN, HandoffReason.AI_DECISION, HandoffReasonDetail.SENSITIVE_INFO, NOW);
             case CANCEL_CUSTOMER -> conversation.cancelHandoff(ConversationActorType.CUSTOMER, NOW);
             case CANCEL_GUEST -> conversation.cancelHandoff(ConversationActorType.GUEST, NOW);
             case CANCEL_ADMIN -> conversation.cancelHandoff(ConversationActorType.ADMIN, NOW);
@@ -116,7 +116,7 @@ class ConversationTest {
     @Test
     void handoffRecordsReasonTimeAndActor() {
         Conversation.Transition member = inStatus(ConversationStatus.AI_ACTIVE, false)
-            .requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, NOW);
+            .requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, null, NOW);
         assertThat(member.conversation().handoffReason()).isEqualTo(HandoffReason.CUSTOMER_REQUEST);
         assertThat(member.conversation().handoffRequestedAt()).isEqualTo(NOW);
         assertThat(member.conversation().assigneeMemberId()).isNull();
@@ -127,15 +127,48 @@ class ConversationTest {
         assertThat(member.event().assigneeMemberId()).isNull();
 
         Conversation.Transition guest = inStatus(ConversationStatus.AI_ACTIVE, true)
-            .requestHandoff(ConversationActorType.GUEST, HandoffReason.CUSTOMER_REQUEST, NOW);
+            .requestHandoff(ConversationActorType.GUEST, HandoffReason.CUSTOMER_REQUEST, null, NOW);
         assertThat(guest.event().actorType()).isEqualTo(ConversationActorType.GUEST);
         assertThat(guest.event().actorMemberId()).isNull();
 
         Conversation.Transition system = inStatus(ConversationStatus.AI_ACTIVE, false)
-            .requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_DECISION, NOW);
+            .requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_DECISION, HandoffReasonDetail.SENSITIVE_INFO, NOW);
         assertThat(system.event().actorType()).isEqualTo(ConversationActorType.SYSTEM);
         assertThat(system.event().actorMemberId()).isNull();
         assertThat(system.conversation().handoffReason()).isEqualTo(HandoffReason.AI_DECISION);
+        assertThat(system.event().reasonDetail()).isEqualTo(HandoffReasonDetail.SENSITIVE_INFO);
+        assertThat(guest.event().reasonDetail()).isNull();
+    }
+
+    /** 세부 사유는 새 AI_DECISION 이관에 반드시 있고, 다른 사유에는 없다(#1783). */
+    @Test
+    void handoffRequiresADetailExactlyForAiDecisions() {
+        Conversation member = inStatus(ConversationStatus.AI_ACTIVE, false);
+        assertThatThrownBy(() -> member.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_DECISION, null, NOW))
+            .isInstanceOf(IllegalArgumentException.class);
+        for (HandoffReasonDetail detail : HandoffReasonDetail.values()) {
+            assertThatThrownBy(() -> member.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, detail, NOW))
+                .as("%s", detail).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> member.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_FAILURE, detail, NOW))
+                .as("%s", detail).isInstanceOf(IllegalArgumentException.class);
+            assertThat(member.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.AI_DECISION, detail, NOW).event().reasonDetail())
+                .isEqualTo(detail);
+        }
+    }
+
+    /** 기록 레코드는 세부 사유를 저장하기 전 AI_DECISION 행도 읽는다. 다른 종류 · 사유에 세부 사유가 붙은 기록은 거절한다. */
+    @Test
+    void eventAcceptsAMissingDetailButRejectsItOutsideAiDecisions() {
+        assertThat(systemEvent(ConversationEventKind.HANDOFF_REQUESTED, HandoffReason.AI_DECISION, null).reasonDetail()).isNull();
+        assertThatThrownBy(() -> systemEvent(ConversationEventKind.HANDOFF_REQUESTED, HandoffReason.AI_FAILURE, HandoffReasonDetail.INCIDENT))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> systemEvent(ConversationEventKind.STATUS_CHANGED, null, HandoffReasonDetail.INCIDENT))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static ConversationEvent systemEvent(ConversationEventKind kind, HandoffReason reason, HandoffReasonDetail detail) {
+        return new ConversationEvent(10, kind, ConversationStatus.AI_ACTIVE, ConversationStatus.WAITING_AGENT, ConversationActorType.SYSTEM, null,
+            null, reason, detail, NOW);
     }
 
     @Test
@@ -149,10 +182,10 @@ class ConversationTest {
         assertThat(confirmed.conversation().handoffRequestedAt()).isNull();
         assertThat(confirmed.conversation().resolvedByCustomer()).isTrue();
         assertThat(confirmed.event()).isEqualTo(new ConversationEvent(10, ConversationEventKind.STATUS_CHANGED, ConversationStatus.AI_ACTIVE,
-            ConversationStatus.RESOLVED, ConversationActorType.CUSTOMER, 5L, null, null, NOW));
+            ConversationStatus.RESOLVED, ConversationActorType.CUSTOMER, 5L, null, null, null, NOW));
         assertThat(guest.confirmResolved(ConversationActorType.GUEST, NOW).event()).isEqualTo(new ConversationEvent(10,
             ConversationEventKind.STATUS_CHANGED, ConversationStatus.AI_ACTIVE, ConversationStatus.RESOLVED, ConversationActorType.GUEST, null, null,
-            null, NOW));
+            null, null, NOW));
 
         for (ConversationActorType actor : new ConversationActorType[] {ConversationActorType.GUEST, ConversationActorType.ADMIN,
             ConversationActorType.SYSTEM}) {
@@ -176,20 +209,20 @@ class ConversationTest {
     void handoffRejectsMismatchedActorAndReason() {
         Conversation member = inStatus(ConversationStatus.AI_ACTIVE, false);
         Conversation guest = inStatus(ConversationStatus.AI_ACTIVE, true);
-        assertThatThrownBy(() -> member.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.AI_FAILURE, NOW))
+        assertThatThrownBy(() -> member.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.AI_FAILURE, null, NOW))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> member.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.CUSTOMER_REQUEST, NOW))
+        assertThatThrownBy(() -> member.requestHandoff(ConversationActorType.SYSTEM, HandoffReason.CUSTOMER_REQUEST, null, NOW))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> member.requestHandoff(ConversationActorType.GUEST, HandoffReason.CUSTOMER_REQUEST, NOW))
+        assertThatThrownBy(() -> member.requestHandoff(ConversationActorType.GUEST, HandoffReason.CUSTOMER_REQUEST, null, NOW))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> guest.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, NOW))
+        assertThatThrownBy(() -> guest.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, null, NOW))
             .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
     void assignSetsAcceptingAdminAndLaterTransitionsKeepHandoffFields() {
         Conversation waiting = inStatus(ConversationStatus.AI_ACTIVE, false)
-            .requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, NOW).conversation();
+            .requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, null, NOW).conversation();
         Conversation.Transition assigned = waiting.assign(ADMIN, NOW.plusSeconds(60));
         assertThat(assigned.conversation().assigneeMemberId()).isEqualTo(ADMIN);
         assertThat(assigned.conversation().handoffRequestedAt()).isEqualTo(NOW);
@@ -217,7 +250,7 @@ class ConversationTest {
     @Test
     void cancelHandoffReturnsToAiAndClearsHandoffFields() {
         Conversation waiting = inStatus(ConversationStatus.AI_ACTIVE, false)
-            .requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, NOW).conversation();
+            .requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, null, NOW).conversation();
         Conversation.Transition cancelled = waiting.cancelHandoff(ConversationActorType.CUSTOMER, NOW.plusSeconds(30));
         assertThat(cancelled.conversation().status()).isEqualTo(ConversationStatus.AI_ACTIVE);
         assertThat(cancelled.conversation().handoffReason()).isNull();

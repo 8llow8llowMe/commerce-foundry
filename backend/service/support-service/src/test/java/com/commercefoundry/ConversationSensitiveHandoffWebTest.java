@@ -21,6 +21,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.in.Conversa
 import com.commercefoundry.domainlayer.conversation.application.port.out.FaqDecisionPort;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDetail;
 import com.commercefoundry.domainlayer.guestsession.application.port.in.GuestSessionInternalUseCase;
 import com.commercefoundry.domainlayer.knowledge.application.service.processor.KnowledgeProcessor;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeCategory;
@@ -89,17 +90,17 @@ class ConversationSensitiveHandoffWebTest {
 
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
-        "KO | 11 | 본인 확인용 주민번호 900101-1234567 입니다 | 900101-1234567",
-        "KO | 12 | 결제 카드 4111-1111-1111-1111 로 다시 결제해 주세요 | 4111-1111-1111-1111",
-        "KO | 13 | 입금 계좌는 110-123-456789 입니다 | 110-123-456789",
-        "KO | 14 | 로그인 비밀번호는 qwer1234 입니다 | qwer1234",
-        "EN | 15 | My card number is 4012888888881881 | 4012888888881881",
-        "EN | 16 | The OTP is 482913 | 482913",
-        "KO | 17 | 불량 상품 때문에 3만원 돌려주세요 | 3만원",
-        "EN | 18 | I will take you to court over this | court"
+        "KO | 11 | 본인 확인용 주민번호 900101-1234567 입니다 | 900101-1234567 | SENSITIVE_INFO",
+        "KO | 12 | 결제 카드 4111-1111-1111-1111 로 다시 결제해 주세요 | 4111-1111-1111-1111 | SENSITIVE_INFO",
+        "KO | 13 | 입금 계좌는 110-123-456789 입니다 | 110-123-456789 | SENSITIVE_INFO",
+        "KO | 14 | 로그인 비밀번호는 qwer1234 입니다 | qwer1234 | SENSITIVE_INFO",
+        "EN | 15 | My card number is 4012888888881881 | 4012888888881881 | SENSITIVE_INFO",
+        "EN | 16 | The OTP is 482913 | 482913 | SENSITIVE_INFO",
+        "KO | 17 | 불량 상품 때문에 3만원 돌려주세요 | 3만원 | MONETARY",
+        "EN | 18 | I will take you to court over this | court | MONETARY"
     })
     void sensitiveOrMonetaryMessagesEnterTheWaitingQueueWithoutCallingTheModel(
-        ConversationLocale locale, long memberOffset, String question, String excluded
+        ConversationLocale locale, long memberOffset, String question, String excluded, HandoffReasonDetail detail
     ) throws Exception {
         publishExactFaq(locale, stored(question));
         long memberId = TestTokens.MEMBER_ID + memberOffset;
@@ -114,8 +115,9 @@ class ConversationSensitiveHandoffWebTest {
 
         mvc.perform(get(CUSTOMER, conversationId).header("Authorization", customer))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.dataBody.status").value("WAITING_AGENT"));
-        assertSystemDecisionHandoff(conversationId, question, excluded);
+            .andExpect(jsonPath("$.dataBody.status").value("WAITING_AGENT"))
+            .andExpect(jsonPath("$..reasonDetail").isEmpty());
+        assertSystemDecisionHandoff(detail, conversationId, question, excluded);
     }
 
     @Test
@@ -136,7 +138,7 @@ class ConversationSensitiveHandoffWebTest {
             .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         assertThat(body).doesNotContain(account);
         verifyNoInteractions(faqDecision, ledger, metricsLedger, failureLedger, assignments);
-        assertSystemDecisionHandoff(conversationId, question, account);
+        assertSystemDecisionHandoff(HandoffReasonDetail.SENSITIVE_INFO, conversationId, question, account);
     }
 
     /** 비밀번호 · 인증번호 값은 응답 · 고객 이력 · 상담원 화면 어디에도 남지 않는다(#1783). */
@@ -154,7 +156,7 @@ class ConversationSensitiveHandoffWebTest {
         mvc.perform(get(ADMIN + "/{id}/messages", conversationId).header("Authorization", bearer(MANAGER_ID, MemberRole.MANAGER)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.dataBody.messages[0].content").value("인증번호 [SECRET] 이 안 맞아요"));
-        assertSystemDecisionHandoff(conversationId, "482 913");
+        assertSystemDecisionHandoff(HandoffReasonDetail.SENSITIVE_INFO, conversationId, "482 913");
     }
 
     @Test
@@ -169,7 +171,7 @@ class ConversationSensitiveHandoffWebTest {
             .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
         assertThat(body).doesNotContain("4111 1111 1111 1111");
         verifyNoInteractions(faqDecision, ledger, assignments);
-        assertSystemDecisionHandoff(conversationId, question, "4111 1111 1111 1111", guest.token());
+        assertSystemDecisionHandoff(HandoffReasonDetail.SENSITIVE_INFO, conversationId, question, "4111 1111 1111 1111", guest.token());
     }
 
     /** 같은 멱등 키로 다시 보내면 같은 메시지를 재생할 뿐 이관 · 이관 기록 · outbox 는 한 번이다 — 재생은 원문 민감 판정을 다시 쓰지 않는다. */
@@ -192,7 +194,7 @@ class ConversationSensitiveHandoffWebTest {
         assertThat(JSON.readTree(replay).path("dataBody").path("id").asString()).isNotBlank()
             .isEqualTo(JSON.readTree(first).path("dataBody").path("id").asString());
         verifyNoInteractions(faqDecision, ledger, assignments);
-        assertSystemDecisionHandoff(conversationId, question, "5555 5555 5555 4444");
+        assertSystemDecisionHandoff(HandoffReasonDetail.SENSITIVE_INFO, conversationId, question, "5555 5555 5555 4444");
     }
 
     /** 주문번호 · 휴대폰 번호만 있는 문의는 이관하지 않는다 — 게시 FAQ 판정을 그대로 거친다. */
@@ -213,8 +215,24 @@ class ConversationSensitiveHandoffWebTest {
         assertThat(outbox.findAll()).noneMatch(row -> row.getAggregateId().equals(Long.toString(conversationId)));
     }
 
+    /** 고객이 직접 요청한 이관에는 세부 사유가 없다(#1783). */
+    @Test
+    void customerRequestedHandoffHasNoReasonDetail() throws Exception {
+        long memberId = TestTokens.MEMBER_ID + 23;
+        long conversationId = conversations.createForMember(memberId, ConversationLocale.KO).id();
+
+        mvc.perform(post(CUSTOMER + "/handoff", conversationId).header("Authorization", bearer(memberId, MemberRole.CUSTOMER)))
+            .andExpect(status().isOk());
+
+        mvc.perform(get(ADMIN + "/{id}", conversationId).header("Authorization", bearer(MANAGER_ID, MemberRole.MANAGER)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.events").value(hasSize(1)))
+            .andExpect(jsonPath("$.dataBody.events[0].reason.code").value("CUSTOMER_REQUEST"))
+            .andExpect(jsonPath("$.dataBody.events[0].reasonDetail").isEmpty());
+    }
+
     /** 대기열 · 이관 기록은 SYSTEM · AI_DECISION 하나이고, 운영자 알림 이벤트에는 고객 문구 · 민감 값이 없다. */
-    private void assertSystemDecisionHandoff(long conversationId, String... excluded) throws Exception {
+    private void assertSystemDecisionHandoff(HandoffReasonDetail detail, long conversationId, String... excluded) throws Exception {
         mvc.perform(get(ADMIN + "/{id}", conversationId).header("Authorization", bearer(MANAGER_ID, MemberRole.MANAGER)))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.dataBody.conversation.status.code").value("WAITING_AGENT"))
@@ -222,7 +240,9 @@ class ConversationSensitiveHandoffWebTest {
             .andExpect(jsonPath("$.dataBody.events").value(hasSize(1)))
             .andExpect(jsonPath("$.dataBody.events[0].kind.code").value("HANDOFF_REQUESTED"))
             .andExpect(jsonPath("$.dataBody.events[0].actorType.code").value("SYSTEM"))
-            .andExpect(jsonPath("$.dataBody.events[0].reason.code").value("AI_DECISION"));
+            .andExpect(jsonPath("$.dataBody.events[0].reason.code").value("AI_DECISION"))
+            .andExpect(jsonPath("$.dataBody.events[0].reasonDetail.code").value(detail.name()))
+            .andExpect(jsonPath("$.dataBody.events[0].reasonDetail.name").value(detail.getDisplayName()));
         var rows = outbox.findAll().stream().filter(row -> row.getAggregateId().equals(Long.toString(conversationId))).toList();
         assertThat(rows).singleElement().satisfies(row -> {
             assertThat(row.getEventType()).isEqualTo(ConversationHandoffRequestedMessage.EVENT_TYPE);

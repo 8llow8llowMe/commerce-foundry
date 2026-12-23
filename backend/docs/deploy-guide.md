@@ -807,6 +807,14 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - **롤백** — 앱만 되돌리면 새 칸 · 테이블은 남아도 옛 앱이 읽지 않는다(옛 매퍼는 새 칸을 모른다). 다만 그사이 WAITING_AGENT 가 된 대화는 옛 앱에서 비회원 쓰기가 다시 막힌다.
   DDL 은 되돌리지 않는다.
 
+### AI 판단 이관 세부 사유 (#1783)
+
+- **DDL 필요 (앱 배포 전, dev 도 수동)** — `support.support_conversation_event` 에 `reason_detail varchar(30)`(nullable, enum check) · `ck_support_conversation_event_reason_detail` ·
+  컬럼 코멘트를 더한다. SQL 은 PR 본문 "운영 DDL" 이다. **컬럼을 먼저 추가하고 배포한다** — 운영은 `ddl-auto=none` 이라 컬럼 없이 배포하면 전이 기록의 저장과 조회가 모두 실패한다 —
+  이관되는 고객 메시지 저장, 상담원 수락 · 재배정 · 종료, 이관 취소, 고객 해결 확인, 어드민 상세 조회가 멈춘다. 기존 행은 null 로 두고 소급하지 않는다.
+- **설정 · Vault 비밀 없음.** 어드민 상세의 처리 이력에 `reasonDetail` 이 더해진다(`support-conversation-guide.md` "AI_DECISION 이관 진입").
+- **롤백** — 앱만 되돌린다. 칸이 nullable 이라 이전 버전도 그대로 동작하고, 그사이 이관 기록은 세부 사유가 null 로 남는다. DDL 은 되돌리지 않는다.
+
 ### 상담 영업시간 (#471)
 
 - **DDL 없음 · Vault 비밀 없음** — 설정값만 더한다. 환경 변수는 `STORE_SUPPORT_BUSINESS_HOURS_ENABLED`(기본 `false`) · `_ZONE`(IANA, 예: `Asia/Seoul`) ·

@@ -48,6 +48,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLoc
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDetail;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.crypto.GuestSessionCryptoAdapter;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.repository.GuestSessionRepository;
@@ -557,6 +558,50 @@ abstract class ConversationHandoffPersistenceContract {
         assertThat(eventRepository.count()).isEqualTo(1);
     }
 
+    /** 세부 사유는 AI_DECISION 이관 기록에만 저장 · 조회되고, 원문에서만 드러난 민감 정보도 남는다. 사고는 민감 정보보다 앞선다(#1783). */
+    @Test
+    void reasonDetailRoundTripsForAiDecisionsOnly() {
+        long rawOnly = conversations.createForMember(MEMBER, ConversationLocale.EN).id();
+        var stored = web.append(rawOnly, MEMBER, null, KEY, "Account number 4321 7643 23456");
+        assertThat(stored.content()).isEqualTo("Account number [CARD]");
+        assertThat(admin.get(rawOnly).events()).singleElement()
+            .satisfies(event -> assertThat(event.reasonDetail()).isEqualTo(HandoffReasonDetail.SENSITIVE_INFO));
+
+        long incident = conversations.createForMember(12L, ConversationLocale.EN).id();
+        web.append(incident, 12L, null, KEY, "The item arrived damaged. Account number 4321 7643 23456");
+        assertThat(admin.get(incident).events()).singleElement()
+            .satisfies(event -> assertThat(event.reasonDetail()).isEqualTo(HandoffReasonDetail.INCIDENT));
+
+        long requested = requestHandoffForMember(13L);
+        assertThat(admin.get(requested).events()).singleElement().satisfies(event -> {
+            assertThat(event.reason()).isEqualTo(HandoffReason.CUSTOMER_REQUEST);
+            assertThat(event.reasonDetail()).isNull();
+        });
+    }
+
+    @Test
+    void readsAiDecisionRowsWrittenBeforeTheDetailColumn() {
+        long id = conversations.createForMember(MEMBER, ConversationLocale.KO).id();
+        tx.executeWithoutResult(status -> eventRepository.saveAndFlush(
+            event(1, id, ConversationEventKind.HANDOFF_REQUESTED, ConversationActorType.SYSTEM, null, null, HandoffReason.AI_DECISION)));
+
+        assertThat(admin.get(id).events()).singleElement().satisfies(event -> {
+            assertThat(event.reason()).isEqualTo(HandoffReason.AI_DECISION);
+            assertThat(event.reasonDetail()).isNull();
+        });
+    }
+
+    @Test
+    void databaseChecksRejectDetailOutsideAiDecisionHandoffs() {
+        long id = conversations.createForMember(MEMBER, ConversationLocale.KO).id();
+        invalid(() -> eventRepository.saveAndFlush(detailed(1, id, ConversationEventKind.HANDOFF_REQUESTED, HandoffReason.AI_FAILURE)));
+        invalid(() -> eventRepository.saveAndFlush(detailed(2, id, ConversationEventKind.HANDOFF_REQUESTED, HandoffReason.CUSTOMER_REQUEST)));
+        invalid(() -> eventRepository.saveAndFlush(detailed(3, id, ConversationEventKind.STATUS_CHANGED, null)));
+        tx.executeWithoutResult(status ->
+            eventRepository.saveAndFlush(detailed(4, id, ConversationEventKind.HANDOFF_REQUESTED, HandoffReason.AI_DECISION)));
+        assertThat(eventRepository.count()).isEqualTo(1);
+    }
+
     private long requestHandoffForMember(long memberId) {
         long id = conversations.createForMember(memberId, ConversationLocale.KO).id();
         web.requestHandoff(id, memberId, null);
@@ -591,6 +636,12 @@ abstract class ConversationHandoffPersistenceContract {
         return ConversationEntity.builder().id(current.getId()).memberId(current.getMemberId()).guestSessionId(current.getGuestSessionId())
             .locale(current.getLocale()).channel(current.getChannel()).status(state).lastSeq(current.getLastSeq()).version(current.getVersion())
             .assigneeMemberId(assignee).handoffReason(reason).handoffRequestedAt(requestedAt).build();
+    }
+
+    private static ConversationEventEntity detailed(long id, long conversationId, ConversationEventKind kind, HandoffReason reason) {
+        return ConversationEventEntity.builder().id(id).conversationId(conversationId).kind(kind).fromStatus(ConversationStatus.AI_ACTIVE)
+            .toStatus(ConversationStatus.WAITING_AGENT).actorType(ConversationActorType.SYSTEM).reason(reason)
+            .reasonDetail(HandoffReasonDetail.COMPLAINT).occurredAt(NOW).build();
     }
 
     private static ConversationEventEntity event(long id, long conversationId, ConversationEventKind kind, ConversationActorType actor, Long actorMember,

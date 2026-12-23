@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.conversation.application.service.processor;
 
+import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDetail;
 import java.text.Normalizer;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -23,7 +24,8 @@ final class InquiryClassifier {
             + "|\\b(?:please|i (?:want|would like) to)\\s+(?:return|exchange|refund)\\b"
             + "|(?:^|[.!?])\\s*(?:return|exchange|refund)\\s+(?:this|that|it|my|the)\\b");
     private static final Pattern APPROVAL = Pattern.compile(
-        "승인|예외|보상|환불\\s*(?:해\\s*줘|해\\s*주|처리)|\\b(?:approv\\w*|exception|compensat\\w*|process my refund|refund me)\\b");
+        "승인|예외|보상|\\b(?:approv\\w*|exception|compensat\\w*)\\b");
+    private static final Pattern REFUND_DEMAND = Pattern.compile("환불\\s*(?:해\\s*줘|해\\s*주|처리)|\\b(?:process my refund|refund me)\\b");
     // 금전 약속 요구(#471) — 배상 · 위자료 · 법적 조치 · 소비자원 신고 · 금액을 특정한 지급 요구 · 쿠폰/적립금 지급 요구.
     // '보상' · compensat* 는 APPROVAL 이 이미 잡는다(보상 판매 같은 단순 문의도 그대로 ELEVATED). 여기에는 APPROVAL 에 없는 표현만 둔다.
     private static final String KO_AMOUNT = "(?:\\d[\\d,]*+(?:\\.\\d+)? ?(?:만|천)? ?원|[일이삼사오육칠팔구십백천]++ ?만 ?원|(?<![가-힣])만 ?원)";
@@ -79,13 +81,31 @@ final class InquiryClassifier {
         String text = normalize(content);
         boolean orderChange = ORDER_CHANGE.matcher(text).find();
         Type type = typeOf(text, orderChange);
+        return new Classification(type, detailOf(text, type, orderChange));
+    }
+
+    /** 사람 검토가 필요한 까닭 하나. 여러 개에 해당하면 {@link HandoffReasonDetail} 선언 순서로 앞선 것이고, 자동 답변으로 충분하면 null 이다. */
+    private static HandoffReasonDetail detailOf(String text, Type type, boolean orderChange) {
         if (INCIDENT.matcher(DAMAGE_PREVENTION.matcher(text).replaceAll("$1 ")).find()) {
-            return new Classification(type, Urgency.URGENT);
+            return HandoffReasonDetail.INCIDENT;
         }
-        boolean review = COMPLAINT.matcher(text).find() || orderChange || APPROVAL.matcher(text).find() || MONETARY_CLAIM.matcher(text).find()
-            || SensitiveContentDetector.contains(text) || text.contains(MASKED_SECRET)
-            || type == Type.EXCHANGE_RETURN && (RETURN_REQUEST.matcher(text).find() || !RETURN_GUIDANCE.matcher(text).find());
-        return new Classification(type, review ? Urgency.ELEVATED : Urgency.NORMAL);
+        if (SensitiveContentDetector.contains(text) || text.contains(MASKED_SECRET)) {
+            return HandoffReasonDetail.SENSITIVE_INFO;
+        }
+        if (MONETARY_CLAIM.matcher(text).find()) {
+            return HandoffReasonDetail.MONETARY;
+        }
+        if (APPROVAL.matcher(text).find()) {
+            return HandoffReasonDetail.APPROVAL;
+        }
+        if (orderChange) {
+            return HandoffReasonDetail.ORDER_CHANGE;
+        }
+        if (REFUND_DEMAND.matcher(text).find()
+            || type == Type.EXCHANGE_RETURN && (RETURN_REQUEST.matcher(text).find() || !RETURN_GUIDANCE.matcher(text).find())) {
+            return HandoffReasonDetail.RETURN_EXCHANGE;
+        }
+        return COMPLAINT.matcher(text).find() ? HandoffReasonDetail.COMPLAINT : null;
     }
 
     private static String normalize(String content) {
@@ -116,9 +136,17 @@ final class InquiryClassifier {
         NORMAL, ELEVATED, URGENT
     }
 
-    record Classification(Type type, Urgency urgency) {
+    /** {@code detail} 은 사람 검토가 필요한 까닭이고, 자동 답변으로 충분하면(NORMAL) null 이다. 긴급도는 여기서만 정한다. */
+    record Classification(Type type, HandoffReasonDetail detail) {
+        Urgency urgency() {
+            if (detail == null) {
+                return Urgency.NORMAL;
+            }
+            return detail == HandoffReasonDetail.INCIDENT ? Urgency.URGENT : Urgency.ELEVATED;
+        }
+
         boolean requiresHuman() {
-            return urgency != Urgency.NORMAL;
+            return detail != null;
         }
     }
 }

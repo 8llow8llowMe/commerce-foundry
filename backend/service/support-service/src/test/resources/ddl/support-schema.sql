@@ -280,9 +280,11 @@
         kind varchar(30) not null check ((kind in ('HANDOFF_REQUESTED','HANDOFF_CANCELLED','ASSIGNED','STATUS_CHANGED'))),
         occurred_at timestamp(6) with time zone not null,
         reason varchar(20) check ((reason in ('CUSTOMER_REQUEST','AI_DECISION','AI_FAILURE'))),
+        reason_detail varchar(30) check ((reason_detail in ('INCIDENT','SENSITIVE_INFO','MONETARY','APPROVAL','ORDER_CHANGE','RETURN_EXCHANGE','COMPLAINT'))),
         to_status varchar(20) not null check ((to_status in ('AI_ACTIVE','WAITING_AGENT','HUMAN_ACTIVE','RESOLVED','CLOSED'))),
         primary key (id),
-        constraint ck_support_conversation_event_state check (id > 0 and conversation_id > 0 and (from_status <> to_status or (kind = 'ASSIGNED' and actor_type = 'ADMIN' and from_status = 'HUMAN_ACTIVE' and to_status = 'HUMAN_ACTIVE')) and ((actor_type in ('CUSTOMER', 'ADMIN') and actor_member_id is not null and actor_member_id > 0) or (actor_type in ('GUEST', 'SYSTEM') and actor_member_id is null)) and ((kind = 'HANDOFF_REQUESTED' and reason is not null) or (kind <> 'HANDOFF_REQUESTED' and reason is null)) and ((kind = 'ASSIGNED' and assignee_member_id is not null and assignee_member_id > 0) or (kind <> 'ASSIGNED' and assignee_member_id is null)))
+        constraint ck_support_conversation_event_state check (id > 0 and conversation_id > 0 and (from_status <> to_status or (kind = 'ASSIGNED' and actor_type = 'ADMIN' and from_status = 'HUMAN_ACTIVE' and to_status = 'HUMAN_ACTIVE')) and ((actor_type in ('CUSTOMER', 'ADMIN') and actor_member_id is not null and actor_member_id > 0) or (actor_type in ('GUEST', 'SYSTEM') and actor_member_id is null)) and ((kind = 'HANDOFF_REQUESTED' and reason is not null) or (kind <> 'HANDOFF_REQUESTED' and reason is null)) and ((kind = 'ASSIGNED' and assignee_member_id is not null and assignee_member_id > 0) or (kind <> 'ASSIGNED' and assignee_member_id is null))),
+        constraint ck_support_conversation_event_reason_detail check (reason_detail is null or (kind = 'HANDOFF_REQUESTED' and reason = 'AI_DECISION'))
     );
 
     comment on table support.support_conversation_event is
@@ -320,6 +322,9 @@
 
     comment on column support.support_conversation_event.reason is
         '상담원 이관 진입 경로, 이관 요청 기록에만 있다';
+
+    comment on column support.support_conversation_event.reason_detail is
+        'AI 판단 이관의 세부 사유, AI_DECISION 이관 기록에만 있다 (세부 사유 저장 전 기록은 null)';
 
     comment on column support.support_conversation_event.to_status is
         '바뀐 상태';
