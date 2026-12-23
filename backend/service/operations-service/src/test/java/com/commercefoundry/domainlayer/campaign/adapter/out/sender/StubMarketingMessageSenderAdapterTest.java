@@ -20,7 +20,7 @@ class StubMarketingMessageSenderAdapterTest {
     @DisplayName("스텁 채널은 STUB_ACCEPTED로 답하고, 스텁 지표만 올린다. 로그에는 예약 아이디 · 시나리오만 있고 회원 아이디 · 대상 키는 없다")
     void stubIsDistinguishableAndLeaksNothing(CapturedOutput output) {
         var registry = new SimpleMeterRegistry();
-        var delivery = MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, 987654321L, "sku:424242", Instant.parse("2026-11-29T03:00:00Z"));
+        var delivery = MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, 987654321L, "sku:424242", Instant.parse("2026-11-29T03:00:00Z"), null);
 
         assertThat(new StubMarketingMessageSenderAdapter(registry).send(delivery)).isEqualTo(MarketingChannelResult.STUB_ACCEPTED);
 

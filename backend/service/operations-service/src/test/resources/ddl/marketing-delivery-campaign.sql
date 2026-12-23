@@ -4,6 +4,7 @@
 -- 구버전은 이 칸을 모르고 null 로 저장하므로 먼저 적용해도 동작이 같다. 기존 예약은 null 그대로 두고 채우지 않는다.
 set client_encoding = 'UTF8';
 begin;
+set local lock_timeout = '5s';
 
 alter table operations.marketing_delivery
     add column campaign_id bigint;
@@ -13,6 +14,7 @@ comment on column operations.marketing_delivery.campaign_id is
 
 commit;
 
+-- 적용은 psql -v ON_ERROR_STOP=1 -f 로 한다 — 앞 문장이 실패했는데 성공으로 끝나는 일을 막는다.
 -- 트랜잭션 밖에서 실행한다. 실패해 INVALID 인덱스가 남으면 drop index concurrently 뒤 다시 만든다.
 create index concurrently if not exists idx_marketing_delivery_campaign_id_created_at_id
     on operations.marketing_delivery (campaign_id, created_at, id);

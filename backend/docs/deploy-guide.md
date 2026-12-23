@@ -1034,11 +1034,13 @@ auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포
 
 **예약의 캠페인 귀속(#230) DDL 은 새 operations 배포 전에 반드시 적용한다.** 순서: ① 위 `operations.marketing_campaign` 적용 확인 → ② `ddl/marketing-delivery-campaign.sql` 적용 → ③ operations 배포.
 ②는 `operations.marketing_delivery` 에 nullable `campaign_id` 와 코멘트를 트랜잭션으로 더하고, 인덱스는 그 뒤 트랜잭션 밖에서 `CREATE INDEX CONCURRENTLY` 로 만든다(실패해 INVALID 로 남으면 `DROP INDEX CONCURRENTLY` 뒤 다시 만든다).
+`psql -v ON_ERROR_STOP=1 -f` 로 적용한다. 칸 추가는 락을 5초까지만 기다리고, 넘으면 실패하므로 다시 실행한다. 배포 전에 `campaign_id` 칸이 있고
+새 인덱스의 `pg_index.indisvalid` 가 true 인지 확인한다 — `if not exists` 는 INVALID 인덱스가 남아 있어도 성공으로 끝난다.
 구버전은 이 칸을 모르고 null 로 저장하므로 먼저 적용해도 동작이 같다. 기존 예약은 null 로 두고 보정하지 않는다. `marketing_delivery` 를 이 버전의 스냅숏으로 처음 만드는 환경은 칸과 인덱스가 이미 들어 있어 ②가 필요 없다.
 
 - **거꾸로 하면 예약을 읽고 저장하는 SQL 이 모두 실패한다.** 운영은 `ddl-auto: none` 이라 기동은 성공한다 — 기동과 헬스 체크로 확인되지 않으니 배포 전에 칸이 있는지 직접 본다.
 - 트리거는 재시도 뒤 DLT 로 간다. 이미 예약된 발송 작업은 예약을 읽지 못해 시도(3회)가 다하면 작업은 `FAILED`, 예약은 `SCHEDULED` 로 남는다.
-  DDL 을 적용하면 DLT 는 재전송으로 회복되지만 `FAILED` 작업을 다시 실행하는 경로는 없다.
+  DDL 을 적용하면 DLT 는 보존 기간(7일) 안에 재전송하면 회복되지만 `FAILED` 작업을 다시 실행하는 경로는 없다.
 - 게이트가 꺼져 있고 예약이 한 건도 없으면 증상이 드러나지 않는다. 그래도 켜기 전에 ②를 확인한다.
 - 롤백은 앱만 이전 버전으로 되돌린다. 칸과 인덱스는 남겨 둔다 — 지우면 이미 기록한 귀속을 잃는다.
 

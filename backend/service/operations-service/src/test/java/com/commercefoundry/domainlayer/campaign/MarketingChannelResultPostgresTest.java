@@ -328,12 +328,12 @@ class MarketingChannelResultPostgresTest {
     }
 
     private JobExecution reserveAbandonedCart(long id, String subjectKey) {
-        deliveries.insert(MarketingDelivery.schedule(id, MarketingScenario.ABANDONED_CART, MEMBER_ID, subjectKey, Instant.now()));
+        deliveries.insert(MarketingDelivery.schedule(id, MarketingScenario.ABANDONED_CART, MEMBER_ID, subjectKey, Instant.now(), null));
         return jobFor(id);
     }
 
     private JobExecution reserve(long id) {
-        deliveries.insert(MarketingDelivery.schedule(id, MarketingScenario.NEW_PRODUCT, MEMBER_ID, "product:" + id, Instant.now()));
+        deliveries.insert(MarketingDelivery.schedule(id, MarketingScenario.NEW_PRODUCT, MEMBER_ID, "product:" + id, Instant.now(), null));
         return jobFor(id);
     }
 

@@ -285,7 +285,7 @@ class MarketingDeliveryFrequencyCapPostgresTest {
     }
 
     private MarketingDelivery schedule(long id, MarketingScenario scenario) {
-        return deliveries.insert(MarketingDelivery.schedule(id, scenario, MEMBER_ID, "synthetic:" + id, NOW));
+        return deliveries.insert(MarketingDelivery.schedule(id, scenario, MEMBER_ID, "synthetic:" + id, NOW, null));
     }
 
     private JobExecutionException jobFailure(long deliveryId) {
