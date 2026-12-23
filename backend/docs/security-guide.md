@@ -1074,16 +1074,20 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   `SettlementPaymentFeeInternalControllerTest`, `PaymentUnknownCandidateWebTest`).
   정산 대사(#219) · 결제별 수수료(#362)는 operations-service만 부르고, 그 밖의 서비스 토큰은 403, 토큰 없음 · 사용자 토큰은 401 이다 — 컨트롤러 슬라이스 테스트와 `PaymentServiceSecuritySmokeTest` 가 같이 고정한다.
 
-  product-service의 카테고리 내부 API 허용 호출자 목록 (#220, #599):
+  product-service의 카테고리 · 상세 이미지 내부 API 허용 호출자 목록 (#220, #599, #678):
 
   | 엔드포인트 | 허용 호출자 | 비고 |
   |------------|-------------|------|
   | `GET /internal/v1/products/categories?ids=` | `SERVICE_operations-service` | 읽기, 상품별 대표 · 최상위 카테고리 아이디 · 이름만(숨김 · 삭제 상품 포함). 가격 · 재고 · 회원 정보 없음, `no-store` (#220 PR2) |
   | `GET /internal/v1/products/categories/existing?ids=` | `SERVICE_operations-service` | 상단 메뉴 게시 검증용. 숨김을 포함해 존재하는 카테고리 ID만 응답, `no-store` (#599) |
+  | `GET /internal/v1/products/{productId}/detail-image-sources` | `SERVICE_operations-service` | 읽기, 상품 버전과 본문의 외부 https 이미지 주소 · 해시(최대 100건, 숨긴 상품 포함), `no-store`. 본문 원문 없음. 플래그 `product-detail-image-migration.enabled` 기본 OFF (#678) |
+  | `POST /internal/v1/products/{productId}/detail-image-replacement` | `SERVICE_operations-service` | 쓰기(국문 · 영문 본문의 `img[src]`), 버전 불일치 409. 관리 키 `products/migrated/` 만 받고 URL 은 받지 않는다. 응답은 개수와 버전만, `no-store`. 같은 플래그 (#678) |
 
   그 밖의 서비스 토큰은 403이다. 토큰이 없거나 실제 회원 access 토큰을 보내면 서비스 인증에서 401이다
   (`StoreNavigationCategoryInternalIntegrationTest`). 상품 대표 카테고리 컨트롤러 슬라이스는 이미 인증된 회원 권한의 403도 확인한다
   (`ProductCategoryInternalControllerTest`).
+  상세 이미지 두 API 의 원본 주소는 출처 조회의 `source` 필드에만 있다 — 로그 · 오류 메시지 · `toString` · 교체 응답에 원본 주소 · 본문 · 관리 키를 싣지 않는다.
+  교체는 행위자가 없는 서비스 호출이라 어드민 감사 대신 상품 아이디 · 버전 · 건수 한 줄을 로그로 남긴다(`ProductDetailImageInternalControllerTest` · `ProductDetailImageReplacementIntegrationTest`).
 
   support-service 의 허용 호출자 목록:
 

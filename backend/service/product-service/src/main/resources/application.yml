@@ -226,6 +226,13 @@ price-source:
 additional-currency-pricing:
   admin-edit-enabled: ${ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED:false}
 
+# 등록된 상품 본문의 외부 이미지 → D5 관리 이미지 교체 internal API (#678, migration-guide.md D5). 끄면 GET · POST 가 DB · 스토리지를 읽기 전에
+# 409 PRODUCT_DETAIL_IMAGE_001 이다. 켜려면 storage 와 store.media.public-base-url 이 같은 버킷의 공개 주소를 가리켜야 한다
+product-detail-image-migration:
+  enabled: ${PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED:false}
+  # 한 요청이 스토리지 확인을 새로 시작할 수 있는 시간. 지나면 저장하지 않고 503 이다. 이미 시작한 키 하나는 storage.api-call-timeout × 3(HEAD · GET · HEAD)까지 더 걸린다
+  confirm-budget: 60s
+
 security:
   jwt:
     # access 토큰 검증 공개키 — PEM 본문 한 줄 (security-guide.md §5-3 · §6). 비었거나 풀리지 않으면 기동하지 않는다.

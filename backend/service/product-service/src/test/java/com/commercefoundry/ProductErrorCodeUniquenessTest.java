@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.commercefoundry.domainlayer.display.application.exception.DisplayErrorCode;
 import com.commercefoundry.domainlayer.display.application.exception.DisplayValidationMessage;
 import com.commercefoundry.domainlayer.look.application.exception.LookValidationMessage;
+import com.commercefoundry.domainlayer.product.application.exception.ProductDetailImageErrorCode;
+import com.commercefoundry.domainlayer.product.application.exception.ProductDetailImageValidationMessage;
 import com.commercefoundry.domainlayer.product.application.exception.ProductErrorCode;
 import com.commercefoundry.domainlayer.product.application.exception.ProductPriceErrorCode;
 import com.commercefoundry.domainlayer.product.application.exception.ProductPriceValidationMessage;
@@ -30,13 +32,13 @@ import org.junit.jupiter.api.Test;
  * 서비스 공용 코드(page · size 등)는 여러 클래스에 같은 문구로 다시 적어도 된다.
  *
  * <p>#9 E1 에서 승인된 대역이 이미 쓰인 것을 늦게 발견해 더했다. 새 대역을 고를 때는 이 테스트가 먼저 실패한다.
- * 추가 통화 가격(#20 B2)의 하위 접두어 {@code PRODUCT_PRICE_} 도 같은 규칙으로 본다.
+ * 추가 통화 가격(#20 B2) · 관리 이미지 교체(#678)의 하위 접두어 {@code PRODUCT_PRICE_} · {@code PRODUCT_DETAIL_IMAGE_} 도 같은 규칙으로 본다.
  */
 class ProductErrorCodeUniquenessTest {
 
     private static final List<Class<?>> VALIDATION_MESSAGE_CLASSES = List.of(
         ProductValidationMessage.class, DisplayValidationMessage.class, SizeChartValidationMessage.class, LookValidationMessage.class,
-        SkuCostValidationMessage.class, ProductPriceValidationMessage.class
+        SkuCostValidationMessage.class, ProductPriceValidationMessage.class, ProductDetailImageValidationMessage.class
     );
 
     @Test
@@ -47,6 +49,7 @@ class ProductErrorCodeUniquenessTest {
         Stream.of(DisplayErrorCode.values()).forEach(code -> add(messagesByCode, code.getCode(), "error:" + code.getMessage()));
         Stream.of(SizeChartErrorCode.values()).forEach(code -> add(messagesByCode, code.getCode(), "error:" + code.getMessage()));
         Stream.of(ProductPriceErrorCode.values()).forEach(code -> add(messagesByCode, code.getCode(), "error:" + code.getMessage()));
+        Stream.of(ProductDetailImageErrorCode.values()).forEach(code -> add(messagesByCode, code.getCode(), "error:" + code.getMessage()));
         VALIDATION_MESSAGE_CLASSES.forEach(type -> validationMessagesOf(type).forEach(message -> {
             int colon = message.indexOf(':');
             add(messagesByCode, message.substring(0, colon), "validation:" + message.substring(colon + 1));
@@ -67,7 +70,7 @@ class ProductErrorCodeUniquenessTest {
         }
     }
 
-    /** 클래스의 {@code public static final String} 중 {@code "PRODUCT_nnn:문구"} · {@code "PRODUCT_PRICE_nnn:문구"} 모양인 것. */
+    /** 클래스의 {@code public static final String} 중 {@code "PRODUCT_nnn:문구"} · {@code "PRODUCT_PRICE_nnn:문구"} · {@code "PRODUCT_DETAIL_IMAGE_nnn:문구"} 모양인 것. */
     private static List<String> validationMessagesOf(Class<?> type) {
         List<String> messages = new ArrayList<>();
         for (Field field : type.getDeclaredFields()) {
@@ -75,7 +78,7 @@ class ProductErrorCodeUniquenessTest {
             if (Modifier.isStatic(modifiers) && Modifier.isPublic(modifiers) && field.getType() == String.class) {
                 try {
                     String value = (String) field.get(null);
-                    if (value.matches("PRODUCT_(PRICE_)?[0-9]{3}:.*")) {
+                    if (value.matches("PRODUCT_(PRICE_|DETAIL_IMAGE_)?[0-9]{3}:.*")) {
                         messages.add(value);
                     }
                 } catch (IllegalAccessException exception) {
