@@ -464,3 +464,51 @@ test(
       assert.equal(await second.page.getByText(labels.message, { exact: true }).count(), 0);
     }),
 );
+
+test('지우는 중에 창을 닫아도 끝까지 지우고 완료를 알린다', { timeout: 60_000 }, () =>
+  withContext(async (context) => {
+    const labels = cases.ko;
+    const page = await context.newPage();
+    const { dialog, action, entry, input, rows } = widget(page, labels);
+    const hasCookie = async () =>
+      (await context.cookies(origin + guestSessions)).some(({ name }) => name === 'cf_gs');
+    let release;
+    const released = new Promise((done) => (release = done));
+    let deleting;
+    const requested = new Promise((done) => (deleting = done));
+    await page.route('**' + guestSessions, async (route) => {
+      if (route.request().method() === 'DELETE') {
+        deleting();
+        await released;
+      }
+      await route.continue();
+    });
+
+    assert.equal((await page.goto(origin + labels.path)).status(), 200);
+    await entry.click();
+    await input.waitFor();
+    await input.fill(labels.message);
+    await action(labels.send).click();
+    await rows.getByText(labels.message, { exact: true }).waitFor();
+    await dialog.locator('textarea:enabled').fill(labels.message);
+    await action(labels.clear).click();
+    await action(labels.clearConfirm).click();
+    await requested;
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.ok(await hasCookie());
+
+    release();
+    await page
+      .getByRole('status')
+      .filter({ hasText: '이 기기에서 대화를 지웠습니다.' })
+      .waitFor({ state: 'attached' });
+    assert.ok(!(await hasCookie()));
+    await entry.click();
+    await input.waitFor();
+    assert.equal(issued.length, 2);
+    assert.equal(await rows.count(), 0);
+    assert.equal(await input.inputValue(), '');
+    assert.deepEqual(overlaps, []);
+  }),
+);

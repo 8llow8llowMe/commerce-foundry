@@ -43,7 +43,7 @@
 | `server` | 그 밖 | `message` 표시 |
 
 회원 상담의 연결용 1회 티켓 발급(#223)은 예외다. 소켓을 다시 열 때마다 `Retry-After`와 제한된 백오프를 지켜 발급하되, 메시지 송신과 이관 요청은 자동으로 재전송하지 않는다.
-비회원 상담의 읽기(GET)가 409 `GUEST_SESSION_004` 면 약 250ms 뒤 한 번만 다시 읽는다.
+비회원 상담의 읽기(GET)와 상담 열기(`POST /support/conversations`, 열린 대화를 돌려주거나 만든다)가 409 `GUEST_SESSION_004` 면 약 250ms 뒤 한 번만 다시 보낸다.
 
 - `message` 는 서버 `resultMessage` 가 있으면 그것, 없으면 kind 별 기본 문구다.
   단 서버 문구가 기술 용어인 공통 코드(`TECHNICAL_MESSAGE_CODES` — 경로 없음 `COMMON_001` · `GATEWAY_001` · `BFF_001`,

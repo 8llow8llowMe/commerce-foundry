@@ -94,10 +94,29 @@ const caughtUp = (cursor: number) =>
 const expired = () => envelope(null, 401, 'GUEST_SESSION_001');
 const busy = () => envelope(null, 409, 'GUEST_SESSION_004');
 
-/** 요청 순서대로 응답한다. 더 오면 실패시켜 자동 반복을 드러낸다 */
+/** 요청 순서대로 응답한다. 더 오면 실패시켜 자동 반복을 드러낸다. fetch 처럼 취소하면 바로 끝난다 */
 function respond(...responses: (Response | Promise<Response>)[]) {
-  for (const response of responses) request.mockImplementationOnce(async () => response);
+  for (const response of responses) {
+    request.mockImplementationOnce(
+      (_url, init) =>
+        new Promise((resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          void Promise.resolve(response).then(resolve);
+        }),
+    );
+  }
 }
+
+/** 응답을 고르는 때를 정하는 요청 */
+function pending() {
+  let finish!: (response: Response) => void;
+  const response = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  return { response, finish: (value: Response) => act(async () => finish(value)) };
+}
+
+const lastSignal = () => request.mock.calls.at(-1)?.[1]?.signal;
 
 function calls() {
   return request.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${String(url)}`);
@@ -258,6 +277,17 @@ describe('비회원 상담 진입', () => {
     expect(buttons()).toContain(labels.cancelRequest);
   });
 
+  it.each([
+    ['AI_ACTIVE', 'guestSignIn'],
+    ['WAITING_AGENT', 'guestSignInOrders'],
+    ['HUMAN_ACTIVE', 'guestSignInOrders'],
+  ] as const)('%s 상담의 로그인 안내는 %s 다', async (status, expected) => {
+    await openGuest(status);
+    const other = expected === 'guestSignIn' ? 'guestSignInOrders' : 'guestSignIn';
+    expect(container.textContent).toContain(labels[expected]);
+    expect(container.textContent).not.toContain(labels[other]);
+  });
+
   it('회원은 비회원 플래그가 켜져 있어도 자격을 발급하지 않고 401 이면 다시 로그인한다', async () => {
     respond(envelope(null, 401, 'AUTH_001'));
     render({ signedIn: true });
@@ -308,20 +338,44 @@ describe('비회원 자격', () => {
     expect(container.querySelector('textarea')?.value).toBe('');
   });
 
-  it('발급이 403 이면 권한 오류 대신 세션을 다시 읽어 회원 상담으로 바꾼다', async () => {
+  it('발급이 403 이면 화면을 다시 읽고, 로그인한 것이면 회원 상담으로 바꾼다', async () => {
+    let finishRefresh!: () => void;
+    router.refresh.mockReturnValueOnce(new Promise<void>((resolve) => (finishRefresh = resolve)));
     respond(envelope(null, 403, 'BFF_003'));
     render();
     await click(labels.title);
     expect(calls()).toEqual([ensure]);
     expect(router.refresh).toHaveBeenCalledTimes(1);
-    expect(container.textContent).not.toContain(labels.noAccess);
-    expect(container.querySelector('dialog')?.open).toBe(false);
+    // 결과를 알기 전에는 오류도 다시 시도도 보이지 않는다
+    expect(alertText()).toBeUndefined();
+    expect(container.textContent).toContain(labels.loading);
 
-    respond(conversation('AI_ACTIVE'), page('Member'));
     render({ signedIn: true });
+    await act(async () => finishRefresh());
+    respond(conversation('AI_ACTIVE'), page('Member'));
+    expect(container.querySelector('dialog')?.open).toBe(false);
+    expect(container.textContent).not.toContain(labels.guestUnavailable);
     await click(labels.title);
     expect(calls().slice(1)).toEqual([open, readMessages(0)]);
     expect(buttons()).toContain(labels.requestAgent);
+  });
+
+  it('다시 읽어도 비회원이면 창에 이유를 남기고 새로고침을 되풀이하지 않는다', async () => {
+    respond(envelope(null, 403, 'BFF_003'));
+    render();
+    await click(labels.title);
+    render();
+    expect(container.querySelector('dialog')?.open).toBe(true);
+    expect(alertText()).toBe(labels.guestUnavailable);
+    expect(container.querySelector('dialog a')?.textContent).toBe(labels.signIn);
+    expect(buttons()).not.toContain(labels.retry);
+
+    await click(labels.close);
+    respond(envelope(null, 403, 'BFF_003'));
+    await click(labels.title);
+    expect(calls()).toEqual([ensure, ensure]);
+    expect(alertText()).toBe(labels.guestUnavailable);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
   });
 
   it('발급이 404 면 다시 시도 없이 로그인을 안내한다', async () => {
@@ -358,28 +412,84 @@ describe('비회원 자격', () => {
     expect(button(labels.retry).disabled).toBe(false);
   });
 
-  it('잠금이 있는 브라우저에서는 탭들의 발급을 한 번에 하나씩 한다', async () => {
-    let tail: Promise<unknown> = Promise.resolve();
-    const lock = vi.fn((_name: string, _options: LockOptions, work: () => Promise<unknown>) => {
-      const result = tail.then(work);
-      tail = result.catch(() => {});
-      return result;
-    });
+  /** 이름이 같은 잠금을 하나씩 준다. 기다리다 취소되면 줄에서 빠진다 */
+  function stubLocks(tail: Promise<unknown> = Promise.resolve()) {
+    const lock = vi.fn(
+      (_name: string, { signal }: LockOptions, work: () => Promise<unknown>) =>
+        new Promise((resolve, reject) => {
+          let waiting = true;
+          signal?.addEventListener('abort', () => {
+            if (waiting) reject(signal.reason);
+          });
+          tail = tail.then(async () => {
+            if (signal?.aborted) return;
+            waiting = false;
+            await work().then(resolve, reject);
+          });
+        }),
+    );
     vi.stubGlobal('navigator', { locks: { request: lock } });
-    let finishFirst!: (response: Response) => void;
-    respond(new Promise<Response>((resolve) => (finishFirst = resolve)), envelope(null));
+    return lock;
+  }
+
+  it('잠금이 있는 브라우저에서는 탭들의 발급을 한 번에 하나씩 한다', async () => {
+    const lock = stubLocks();
+    const first = pending();
+    respond(first.response, envelope(null));
     const { signal } = new AbortController();
-    const first = ensureSupportGuestSession(signal);
-    const second = ensureSupportGuestSession(signal);
-    await Promise.resolve();
+    const both = [ensureSupportGuestSession(signal), ensureSupportGuestSession(signal)];
+    await vi.waitFor(() => expect(lock).toHaveBeenCalledTimes(2));
     expect(calls()).toEqual([ensure]);
-    finishFirst(envelope(null));
-    await Promise.all([first, second]);
+    await first.finish(envelope(null));
+    await Promise.all(both);
     expect(calls()).toEqual([ensure, ensure]);
-    expect(lock.mock.calls.map(([name, options]) => [name, options.signal])).toEqual([
-      ['cf-support-guest-session', signal],
-      ['cf-support-guest-session', signal],
-    ]);
+    expect(new Set(lock.mock.calls.map(([name]) => name)).size).toBe(1);
+  });
+
+  it('응답 없는 발급은 15초 뒤 잠금을 놓고 다시 시도하게 한다', async () => {
+    vi.useFakeTimers();
+    stubLocks();
+    respond(pending().response);
+    render();
+    await click(labels.title);
+    await advance(14_999);
+    expect(container.textContent).toContain(labels.loading);
+    await advance(1);
+    expect(alertText()).toBe(labels.tryAgain);
+
+    respond(envelope(null), conversation('AI_ACTIVE'), page());
+    await click(labels.retry);
+    expect(calls()).toEqual([ensure, ensure, open, readMessages(0)]);
+    expect(alertText()).toBeUndefined();
+  });
+
+  it('다른 탭이 잠금을 놓지 않으면 15초 뒤 다시 시도하게 한다', async () => {
+    vi.useFakeTimers();
+    stubLocks(new Promise(() => {}));
+    render();
+    await click(labels.title);
+    await advance(14_999);
+    expect(alertText()).toBeUndefined();
+    await advance(1);
+    expect(alertText()).toBe(labels.tryAgain);
+    expect(button(labels.retry).disabled).toBe(false);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('잠금을 기다린 시간은 발급 요청의 시간 제한에 넣지 않는다', async () => {
+    vi.useFakeTimers();
+    let grant!: () => void;
+    stubLocks(new Promise<void>((resolve) => (grant = resolve)));
+    const slow = pending();
+    respond(slow.response, conversation('AI_ACTIVE'), page());
+    render();
+    await click(labels.title);
+    await advance(10_000);
+    await act(async () => grant());
+    await advance(10_000);
+    await slow.finish(envelope(null));
+    expect(calls()).toEqual([ensure, open, readMessages(0)]);
+    expect(alertText()).toBeUndefined();
   });
 });
 
@@ -438,18 +548,52 @@ describe('비회원 요청의 순서와 재시도', () => {
     expect(second?.body).toBe(first?.body);
   });
 
-  it('상담원 연결이 꺼졌다는 409 는 로그인 안내로 바꾸고 재시도 · 쿨다운을 걸지 않는다', async () => {
-    await openGuest('WAITING_AGENT');
-    respond(envelope(null, 409, 'SUPPORT_022'));
-    await click(labels.cancelRequest);
-    expect(alertText()).toBe(labels.agentSignIn);
-    expect(calls()).toHaveLength(4);
-    expect(buttons()).not.toContain(labels.retry);
-    expect(button(labels.cancelRequest).disabled).toBe(false);
+  it('여러 탭이 함께 열어 거절된 상담 열기는 한 번만 다시 보낸다', async () => {
+    vi.useFakeTimers();
+    respond(envelope(null), busy(), conversation('AI_ACTIVE'), page());
+    render();
+    await click(labels.title);
+    expect(calls()).toEqual([ensure, open]);
+    await advance(250);
+    expect(calls()).toEqual([ensure, open, open, readMessages(0)]);
+    expect(alertText()).toBeUndefined();
+
+    await click(labels.close);
+    respond(envelope(null), busy(), busy());
+    await click(labels.title);
+    await advance(10_000);
+    expect(calls().slice(4)).toEqual([ensure, open, open]);
+    expect(alertText()).toBe(labels.tryAgain);
+  });
+
+  it('회원의 상담 열기는 같은 409 라도 다시 보내지 않는다', async () => {
+    vi.useFakeTimers();
+    respond(busy());
+    render({ signedIn: true });
+    await click(labels.title);
+    await advance(10_000);
+    expect(calls()).toEqual([open]);
   });
 });
 
 describe('비회원 대화 비우기', () => {
+  /** 창 밖의 완료 안내 */
+  const clearedStatus = () =>
+    [...container.querySelectorAll('[role="status"]')].find((node) => !node.closest('dialog'))
+      ?.textContent;
+
+  async function closeWhileClearing() {
+    await openGuest('AI_ACTIVE', 'Private');
+    setDraft('Unsent');
+    await click(labels.clearGuest);
+    const deletion = pending();
+    respond(deletion.response);
+    await click(labels.clearGuestConfirm);
+    await click(labels.close);
+    expect(container.querySelector('dialog')?.open).toBe(false);
+    return deletion;
+  }
+
   it('로그인 · 로그아웃하면 이력과 초안을 버린다', async () => {
     await openGuest('AI_ACTIVE', 'Guest message');
     setDraft('Guest draft');
@@ -491,11 +635,80 @@ describe('비회원 대화 비우기', () => {
     expect(history()).toEqual([]);
     expect(channels[0]?.postMessage.mock.calls).toEqual([['changed']]);
     expect(router.refresh).not.toHaveBeenCalled();
+    expect(clearedStatus()).toBe(labels.guestCleared);
 
     // 이어서 열면 새 자격의 새 대화다
     respond(envelope(null), conversation('AI_ACTIVE'), page());
     await click(labels.title);
     expect(calls().slice(4)).toEqual([ensure, open, readMessages(0)]);
+    expect(container.querySelector('textarea')?.value).toBe('');
+    expect(clearedStatus()).toBe('');
+  });
+
+  it('지우는 중에 창을 닫아도 끝까지 지우고 초안을 비우고 다른 탭에 알린다', async () => {
+    const deletion = await closeWhileClearing();
+    expect(calls().slice(3)).toEqual([clear]);
+    expect(lastSignal()?.aborted).toBe(false);
+    expect(request.mock.calls.at(-1)?.[1]?.keepalive).toBe(true);
+    expect(channels[0]?.postMessage).not.toHaveBeenCalled();
+    await deletion.finish(envelope(null));
+    expect(channels[0]?.postMessage.mock.calls).toEqual([['changed']]);
+    expect(clearedStatus()).toBe(labels.guestCleared);
+
+    respond(envelope(null), conversation('AI_ACTIVE'), page());
+    await click(labels.title);
+    expect(container.querySelector('textarea')?.value).toBe('');
+  });
+
+  it('지우는 중에 다시 열면 지우기가 끝난 뒤에 발급하고 새 상담을 연다', async () => {
+    const deletion = await closeWhileClearing();
+    await click(labels.title);
+    expect(calls().slice(3)).toEqual([clear]);
+    expect(container.textContent).toContain(labels.loading);
+
+    respond(envelope(null), conversation('AI_ACTIVE', '456'), page());
+    await deletion.finish(envelope(null));
+    expect(calls().slice(4)).toEqual([ensure, open, `GET ${conversations}/456/messages?cursor=0`]);
+    expect(container.querySelector('dialog')?.open).toBe(true);
+    expect(history()).toEqual([]);
+    expect(container.querySelector('textarea')?.value).toBe('');
+    expect(clearedStatus()).toBe('');
+  });
+
+  it('창을 닫은 뒤 지우기에 실패하면 다음에 열 때 알린다', async () => {
+    vi.useFakeTimers();
+    await closeWhileClearing();
+    // 응답이 없으면 시간 제한으로 실패한다
+    await advance(15_000);
+    expect(channels[0]?.postMessage).not.toHaveBeenCalled();
+    expect(clearedStatus()).toBe('');
+
+    respond(envelope(null), conversation('AI_ACTIVE'), page('Private'));
+    await click(labels.title);
+    expect(alertText()).toBe(labels.clearGuestFailed);
+    expect(history()).toEqual(['YouPrivate']);
+    expect(container.querySelector('textarea')?.value).toBe('Unsent');
+
+    await click(labels.close);
+    respond(envelope(null), conversation('AI_ACTIVE'), page('Private'));
+    await click(labels.title);
+    expect(alertText()).toBeUndefined();
+  });
+
+  it('다른 탭에서 지우거나 로그아웃하면 이 탭의 이력과 초안도 비운다', async () => {
+    await openGuest('AI_ACTIVE', 'Private');
+    setDraft('Unsent');
+    act(() => {
+      channels[0]?.dispatchEvent(new MessageEvent('message', { data: 'changed' }));
+    });
+    expect(container.textContent).not.toContain('Private');
+    expect(container.querySelector('dialog')?.open).toBe(false);
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+
+    render();
+    respond(envelope(null), conversation('AI_ACTIVE', '456'), page());
+    await click(labels.title);
+    expect(history()).toEqual([]);
     expect(container.querySelector('textarea')?.value).toBe('');
   });
 
@@ -506,7 +719,8 @@ describe('비회원 대화 비우기', () => {
       await click(labels.clearGuest);
       respond(envelope(null, 503, 'BFF_002'));
       await click(labels.clearGuestConfirm);
-      expect(alertText()).toBe(labels.tryAgain);
+      expect(alertText()).toBe(labels.clearGuestFailed);
+      expect(clearedStatus()).toBe('');
       expect(history()).toEqual(['YouPrivate']);
       expect(container.querySelector('dialog')?.open).toBe(true);
       expect(channels[0]?.postMessage).not.toHaveBeenCalled();
@@ -517,7 +731,36 @@ describe('비회원 대화 비우기', () => {
 describe('비회원 실시간 연결', () => {
   const issued = () =>
     envelope({ ticket: 'A'.repeat(43), path: '/ws/v1/support', expiresInSeconds: 60 });
-  const sockets: { onmessage?: (event: { data: string }) => void; close: () => void }[] = [];
+  type Socket = {
+    onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    onclose?: (event: { code: number }) => void;
+    send: ReturnType<typeof vi.fn>;
+  };
+  const sockets: Socket[] = [];
+  const receive = (type: string) =>
+    act(() => sockets.at(-1)?.onmessage?.({ data: JSON.stringify({ type }) }));
+  const accepted = () => envelope({ seq: 2, authorType: 'CUSTOMER', content: 'Hello' });
+
+  /** 실시간 연결까지 끝난 비회원 대화 */
+  async function openLive() {
+    respond(envelope(null), conversation('AI_ACTIVE'), page('First'), issued());
+    render({ realtime: true });
+    await click(labels.title);
+    respond(conversation('AI_ACTIVE'), caughtUp(1));
+    receive('snapshot');
+    await advance(100);
+    expect(calls()).toEqual([ensure, open, readMessages(0), ticket, readDetail, readMessages(1)]);
+    request.mockClear();
+  }
+
+  async function sendMessage() {
+    setDraft('Hello');
+    const sending = pending();
+    respond(sending.response);
+    await click(labels.send);
+    return sending;
+  }
 
   beforeEach(() => {
     sockets.length = 0;
@@ -536,26 +779,210 @@ describe('비회원 실시간 연결', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
   });
 
-  const never = () => new Promise<Response>(() => {});
+  it('보내는 동안 알림이 와도 조회를 미뤘다가 끝난 뒤 한 번만 읽는다', async () => {
+    await openLive();
+    const sending = await sendMessage();
+    receive('message.created');
+    await advance(3_000);
+    receive('message.created');
+    await advance(3_000);
+    expect(calls()).toEqual([send]);
+
+    respond(conversation('AI_ACTIVE'), page('First', 'Hello'));
+    await sending.finish(accepted());
+    await advance(4_000);
+    expect(calls()).toEqual([send, readDetail, readMessages(1)]);
+    expect(history()).toEqual(['YouFirst', 'YouHello']);
+  });
+
+  it('보내는 동안 폴링과 티켓 재발급도 미룬다', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    respond(envelope(null), conversation('AI_ACTIVE'), page('First'), busy());
+    render({ realtime: true });
+    await click(labels.title);
+    request.mockClear();
+    const sending = await sendMessage();
+    await advance(11_000);
+    expect(calls()).toEqual([send]);
+
+    respond(issued(), conversation('AI_ACTIVE'), page('First', 'Hello'));
+    await sending.finish(accepted());
+    expect(calls()).toEqual([send, ticket, readDetail, readMessages(1)]);
+  });
+
+  it('조회 중에 보내면 조회를 끊지 않고 응답을 받은 뒤에 보낸다', async () => {
+    await openLive();
+    const reading = pending();
+    respond(reading.response, caughtUp(1));
+    receive('message.created');
+    await advance(100);
+    const readSignal = lastSignal();
+    await sendMessage();
+    expect(calls()).toEqual([readDetail]);
+    expect(readSignal?.aborted).toBe(false);
+    expect(container.textContent).toContain(labels.sendingForAnswer);
+    await reading.finish(conversation('AI_ACTIVE'));
+    expect(calls()).toEqual([readDetail, readMessages(1), send]);
+  });
+
+  it('보내는 요청이 오래 걸리면 15초까지만 기다렸다가 읽는다', async () => {
+    await openLive();
+    await sendMessage();
+    receive('message.created');
+    await advance(100 + 14_999);
+    expect(calls()).toEqual([send]);
+    respond(conversation('AI_ACTIVE'), caughtUp(1));
+    await advance(1);
+    expect(calls()).toEqual([send, readDetail, readMessages(1)]);
+  });
+
+  it('구독의 첫 스냅숏도 보내는 요청과 겹치지 않는다', async () => {
+    respond(envelope(null), conversation('AI_ACTIVE'), page('First'), issued());
+    render({ realtime: true });
+    await click(labels.title);
+    request.mockClear();
+    const sending = await sendMessage();
+    await act(async () => sockets[0]?.onopen?.());
+    expect(sockets[0]?.send).not.toHaveBeenCalled();
+    await sending.finish(accepted());
+    await advance(1_000);
+    expect(sockets[0]?.send).toHaveBeenCalledTimes(1);
+
+    // 구독을 보낸 뒤에는 스냅숏이 올 때까지 조회와 쓰기가 기다린다
+    expect(calls()).toEqual([send]);
+    respond(conversation('AI_ACTIVE'), page('First', 'Hello'));
+    await act(async () => receive('snapshot'));
+    expect(calls()).toEqual([send, readDetail, readMessages(1)]);
+  });
+
+  it('차례를 기다리다 창을 벗어나면 보내지 않고 다시 보내기를 안내한다', async () => {
+    await openLive();
+    respond(pending().response);
+    receive('message.created');
+    await advance(100);
+    setDraft('Hello');
+    await click(labels.send);
+    await act(async () => window.dispatchEvent(new Event('blur')));
+    respond(conversation('AI_ACTIVE'), caughtUp(1));
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    await advance(100);
+    expect(calls()).toEqual([readDetail, readDetail, readMessages(1), ticket]);
+    expect(container.textContent).toContain(labels.sendInterrupted);
+    expect(container.querySelector('textarea')?.value).toBe('Hello');
+  });
+
+  it('보내다가 창을 벗어났다 돌아오면 서버가 끝낸 뒤에 다시 읽는다', async () => {
+    await openLive();
+    const sending = await sendMessage();
+    const sendSignal = lastSignal();
+    await act(async () => window.dispatchEvent(new Event('blur')));
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    await advance(5_000);
+    expect(sendSignal?.aborted).toBe(false);
+    expect(calls()).toEqual([send]);
+
+    respond(conversation('AI_ACTIVE'), page('First', 'Hello'), issued());
+    await sending.finish(accepted());
+    await advance(0);
+    expect(calls()).toEqual([send, readDetail, readMessages(1), ticket]);
+    expect(history()).toEqual(['YouFirst', 'YouHello']);
+  });
+
+  it('보내다가 닫고 다시 열면 서버가 끝낸 뒤에 연다', async () => {
+    await openLive();
+    const sending = await sendMessage();
+    await click(labels.close);
+    await click(labels.title);
+    await advance(5_000);
+    expect(calls()).toEqual([send]);
+    respond(envelope(null), conversation('AI_ACTIVE'), page('First', 'Hello'), issued());
+    await sending.finish(accepted());
+    expect(calls()).toEqual([send, ensure, open, readMessages(0), ticket]);
+    expect(history()).toEqual(['YouFirst', 'YouHello']);
+  });
+
+  it.each(['다시 열기', '지우기', '로그인'])(
+    '앞 자격으로 보낸 메시지가 끝나지 않으면 끊는다: %s',
+    async (next) => {
+      await openLive();
+      await sendMessage();
+      const sendSignal = lastSignal();
+      if (next === '로그인') {
+        render({ signedIn: true, realtime: true });
+        expect(sendSignal?.aborted).toBe(true);
+        return;
+      }
+      if (next === '지우기') {
+        await act(async () => window.dispatchEvent(new Event('blur')));
+        await act(async () => window.dispatchEvent(new Event('focus')));
+        respond(conversation('AI_ACTIVE'), caughtUp(1), issued());
+        await advance(15_000);
+        expect(sendSignal?.aborted).toBe(false);
+        respond(envelope(null));
+        await click(labels.clearGuest);
+        await click(labels.clearGuestConfirm);
+        expect(calls().at(-1)).toBe(clear);
+      } else {
+        await click(labels.close);
+        await click(labels.title);
+        await advance(14_999);
+        expect(calls()).toEqual([send]);
+        respond(envelope(null), conversation('AI_ACTIVE'), page('First'), issued());
+        await advance(1);
+        expect(calls()).toEqual([send, ensure, open, readMessages(0), ticket]);
+      }
+      expect(sendSignal?.aborted).toBe(true);
+    },
+  );
+
+  it('회원은 보내는 동안에도 상태와 이력을 바로 함께 읽는다', async () => {
+    respond(conversation('AI_ACTIVE'), page('First'), issued());
+    render({ signedIn: true, realtime: true });
+    await click(labels.title);
+    respond(conversation('AI_ACTIVE'), caughtUp(1));
+    receive('snapshot');
+    await advance(100);
+    request.mockClear();
+    await sendMessage();
+    respond(pending().response, pending().response);
+    receive('message.created');
+    await advance(100);
+    expect(calls()).toEqual([send, readDetail, readMessages(1)]);
+  });
+
+  it('지우지 못하고 창에 남으면 끊었던 실시간 연결을 다시 잇는다', async () => {
+    await openLive();
+    await click(labels.clearGuest);
+    respond(envelope(null, 503, 'BFF_002'), issued());
+    await click(labels.clearGuestConfirm);
+    expect(calls()).toEqual([clear, ticket]);
+    expect(sockets).toHaveLength(2);
+    respond(conversation('AI_ACTIVE'), caughtUp(1));
+    receive('snapshot');
+    await advance(100);
+    expect(container.textContent).not.toContain(labels.reconnecting);
+    expect(alertText()).toBe(labels.clearGuestFailed);
+  });
 
   // 앞 자격으로 보낸 요청의 늦은 401 은 BFF 가 새로 심은 쿠키까지 지운다
   it.each(['티켓 요청', '이력 조회', '폴링 조회'])(
     '새 자격을 발급하기 전에 진행 중인 요청을 취소한다: %s',
-    async (pending) => {
+    async (inFlightRequest) => {
       respond(envelope(null), conversation('RESOLVED'), page('Old'));
       const failed = () => envelope(null, 503, 'BFF_002');
-      if (pending === '티켓 요청') respond(never());
-      else if (pending === '이력 조회') respond(issued(), conversation('RESOLVED'), never());
-      else respond(failed(), failed(), failed(), conversation('RESOLVED'), never());
+      if (inFlightRequest === '티켓 요청') respond(pending().response);
+      else if (inFlightRequest === '이력 조회')
+        respond(issued(), conversation('RESOLVED'), pending().response);
+      else respond(failed(), failed(), failed(), conversation('RESOLVED'), pending().response);
       vi.spyOn(Math, 'random').mockReturnValue(0);
       render({ realtime: true });
       await click(labels.title);
-      if (pending === '이력 조회') {
+      if (inFlightRequest === '이력 조회') {
         act(() => sockets[0]?.onmessage?.({ data: '{"type":"snapshot"}' }));
         await advance(100);
       }
-      if (pending === '폴링 조회') await advance(5_100);
-      expect(calls().at(-1)).toBe(pending === '티켓 요청' ? ticket : readMessages(1));
+      if (inFlightRequest === '폴링 조회') await advance(5_100);
+      expect(calls().at(-1)).toBe(inFlightRequest === '티켓 요청' ? ticket : readMessages(1));
       const inFlight = request.mock.calls.at(-1)?.[1]?.signal;
       expect(inFlight?.aborted).toBe(false);
 
