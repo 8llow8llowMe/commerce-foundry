@@ -47,11 +47,6 @@ public record MarketingDelivery(
         return subjectKey != null && SUBJECT_KEY.matcher(subjectKey).matches();
     }
 
-    /** 진행 중 캠페인이 없는 새 예약. */
-    public static MarketingDelivery schedule(long id, MarketingScenario scenario, long memberId, String subjectKey, Instant scheduledAt) {
-        return schedule(id, scenario, memberId, subjectKey, scheduledAt, null);
-    }
-
     /**
      * 새 예약.
      *

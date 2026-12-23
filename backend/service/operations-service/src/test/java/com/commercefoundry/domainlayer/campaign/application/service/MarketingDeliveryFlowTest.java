@@ -227,7 +227,7 @@ class MarketingDeliveryFlowTest {
         assertThat(deliveries.findById(100L)).isEmpty();
         verifyNoInteractions(jobs);
 
-        deliveries.insert(MarketingDelivery.schedule(5L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        deliveries.insert(MarketingDelivery.schedule(5L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         consent(true);
         assertThat(facade(true, NOON).receive(TRIGGER)).isEqualTo(Outcome.ALREADY_SCHEDULED);
         verifyNoInteractions(jobs);
@@ -284,7 +284,7 @@ class MarketingDeliveryFlowTest {
     void scheduledCouponScenarioIsHeldWithoutConsentLookupOrChannelCall(MarketingScenario scenario) {
         consent(true);
         given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
-        MarketingDelivery legacy = deliveries.insert(MarketingDelivery.schedule(100L, scenario, MEMBER, "coupon:1", NOON));
+        MarketingDelivery legacy = deliveries.insert(MarketingDelivery.schedule(100L, scenario, MEMBER, "coupon:1", NOON, null));
 
         for (int attempt = 0; attempt < 2; attempt++) {
             assertThatThrownBy(() -> handler(true, NOON).execute(run(legacy.id())))
@@ -368,7 +368,7 @@ class MarketingDeliveryFlowTest {
     void abandonedCartChecksTheCartGenerationRightBeforeSending() {
         String generation = "68287c14-05ee-4292-9511-8205782e62ab";
         consent(true);
-        MarketingDelivery inactive = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:" + generation, NOON));
+        MarketingDelivery inactive = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:" + generation, NOON, null));
         given(carts.isActive(MEMBER, generation)).willReturn(false);
 
         handler(true, NOON).execute(run(inactive.id()));
@@ -382,7 +382,7 @@ class MarketingDeliveryFlowTest {
         verifyNoInteractions(sender);
 
         String retried = "0d6b7e21-93c4-4f5a-8b12-6a7c9e3f4d50";
-        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(101L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:" + retried, NOON));
+        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(101L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:" + retried, NOON, null));
         given(carts.isActive(MEMBER, retried)).willThrow(new CampaignException(CampaignErrorCode.CART_SERVICE_UNAVAILABLE)).willReturn(true);
         assertThatThrownBy(() -> handler(true, NOON).execute(run(pending.id())))
             .isInstanceOfSatisfying(JobExecutionException.class, failure -> {
@@ -405,12 +405,12 @@ class MarketingDeliveryFlowTest {
     void cartLookupIsOnlyForAgreedAbandonedCartReservations() {
         consent(true);
         given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
-        MarketingDelivery restock = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        MarketingDelivery restock = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         handler(true, NOON).execute(run(restock.id()));
         assertThat(deliveries.findById(restock.id())).hasValueSatisfying(delivery ->
             assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.STUB_ACCEPTED));
 
-        MarketingDelivery unreadable = deliveries.insert(MarketingDelivery.schedule(101L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:legacy", NOON));
+        MarketingDelivery unreadable = deliveries.insert(MarketingDelivery.schedule(101L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:legacy", NOON, null));
         assertThatThrownBy(() -> handler(true, NOON).execute(run(unreadable.id())))
             .isInstanceOfSatisfying(JobExecutionException.class, failure -> {
                 assertThat(failure.getErrorCode()).isEqualTo("MARKETING_CART_SUBJECT_INVALID");
@@ -420,7 +420,7 @@ class MarketingDeliveryFlowTest {
 
         consent(false);
         MarketingDelivery withdrawn = deliveries.insert(MarketingDelivery.schedule(102L, MarketingScenario.ABANDONED_CART, MEMBER,
-            "cart:7a1e5c3b-2d4f-4e6a-9b8c-1f0e2d3c4b5a", NOON));
+            "cart:7a1e5c3b-2d4f-4e6a-9b8c-1f0e2d3c4b5a", NOON, null));
         handler(true, NOON).execute(run(withdrawn.id()));
         assertThat(deliveries.findById(withdrawn.id())).hasValueSatisfying(delivery ->
             assertThat(delivery.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_NO_CONSENT));
@@ -432,7 +432,7 @@ class MarketingDeliveryFlowTest {
     @ValueSource(booleans = {true, false})
     @DisplayName("동의 조회 중 21:00이 되면 예약을 보존하고 08:00 실행에서 최신 동의를 다시 확인한다")
     void consentLookupCrossingQuietHoursStartWaitsForFreshConsent(boolean stillAgreed) {
-        MarketingDelivery scheduled = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        MarketingDelivery scheduled = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         AtomicReference<Instant> now = new AtomicReference<>(QUIET_START.minusSeconds(1));
         Clock clock = mock(Clock.class);
         given(clock.instant()).willAnswer(invocation -> now.get());
@@ -468,7 +468,7 @@ class MarketingDeliveryFlowTest {
     @ValueSource(booleans = {false, true})
     @DisplayName("작업 진행 확인 또는 회원별 락 대기 중 21:00이 되면 발송을 선점하지 않는다")
     void checkpointCrossingQuietHoursStartDoesNotClaimDelivery(boolean afterMemberLock) {
-        MarketingDelivery scheduled = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        MarketingDelivery scheduled = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         AtomicReference<Instant> now = new AtomicReference<>(QUIET_START.minusSeconds(1));
         Clock clock = mock(Clock.class);
         given(clock.instant()).willAnswer(invocation -> now.get());
@@ -511,7 +511,7 @@ class MarketingDeliveryFlowTest {
     @Test
     @DisplayName("실행 — 직전에 다시 확인해 동의가 있으면 스텁 채널에 넘기고 STUB_ACCEPTED 로 끝낸다(실제 발송 아님)")
     void runSendsToStubWhenStillAgreed() {
-        deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         consent(true);
         given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
 
@@ -526,7 +526,7 @@ class MarketingDeliveryFlowTest {
     @Test
     @DisplayName("실행 — 예약 뒤 철회했으면 보내지 않고 SKIPPED_NO_CONSENT 로 멈춘다. 다시 실행해도 아무것도 하지 않는다")
     void withdrawnAfterSchedulingStops() {
-        deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         consent(false);
 
         handler(true, NOON).execute(run(100L));
@@ -540,7 +540,7 @@ class MarketingDeliveryFlowTest {
     @Test
     @DisplayName("실행 — 동의 조회 실패는 보내지 않고 재시도, 야간이면 재시도, 기능이 꺼져 있으면 재시도 없이 실패다. 예약은 그대로 남는다")
     void runRefusals() {
-        deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         given(consents.findConsents(any())).willThrow(new CampaignException(CampaignErrorCode.CONSENT_SERVICE_UNAVAILABLE));
 
         assertThatThrownBy(() -> handler(true, NOON).execute(run(100L))).isInstanceOfSatisfying(JobExecutionException.class, e -> {
@@ -569,7 +569,7 @@ class MarketingDeliveryFlowTest {
         for (long id = 1; id <= 5; id++) {
             history(id, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.STUB_ACCEPTED, NOON.minusSeconds(id));
         }
-        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         consent(true);
         given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
 
@@ -586,7 +586,7 @@ class MarketingDeliveryFlowTest {
     void frequencyCapReachedHoldsWithRetry() {
         history(1L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.STUB_ACCEPTED, NOON.minus(CAP_WINDOW));
         history(2L, MEMBER, MarketingScenario.ABANDONED_CART, MarketingDeliveryStatus.OUTCOME_UNKNOWN, NOON.minusSeconds(1));
-        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         consent(true);
         MarketingDeliveryJobProcessor handler = cappedHandler(NOON);
 
@@ -610,8 +610,8 @@ class MarketingDeliveryFlowTest {
         history(5L, MEMBER + 1, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.TEST_ACCEPTED, NOON.minusSeconds(1));
         history(6L, MEMBER + 1, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.TEST_ACCEPTED, NOON.minusSeconds(2));
         history(7L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.TEST_ACCEPTED, NOON.minusSeconds(1));
-        deliveries.insert(MarketingDelivery.schedule(8L, MarketingScenario.NEW_PRODUCT, MEMBER, "history:8", NOON));
-        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        deliveries.insert(MarketingDelivery.schedule(8L, MarketingScenario.NEW_PRODUCT, MEMBER, "history:8", NOON, null));
+        MarketingDelivery pending = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         consent(true);
         given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
 
@@ -627,7 +627,7 @@ class MarketingDeliveryFlowTest {
     void frequencyCapDoesNotPrecedeSkips() {
         history(1L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.STUB_ACCEPTED, NOON.minusSeconds(1));
         history(2L, MEMBER, MarketingScenario.NEW_PRODUCT, MarketingDeliveryStatus.TEST_ACCEPTED, NOON.minusSeconds(1));
-        MarketingDelivery withdrawn = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON));
+        MarketingDelivery withdrawn = deliveries.insert(MarketingDelivery.schedule(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, null));
         consent(false);
 
         cappedHandler(NOON).execute(run(withdrawn.id()));
@@ -635,7 +635,7 @@ class MarketingDeliveryFlowTest {
         assertThat(deliveries.findById(withdrawn.id()).orElseThrow().status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_NO_CONSENT);
 
         String generation = "68287c14-05ee-4292-9511-8205782e62ab";
-        MarketingDelivery inactive = deliveries.insert(MarketingDelivery.schedule(101L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:" + generation, NOON));
+        MarketingDelivery inactive = deliveries.insert(MarketingDelivery.schedule(101L, MarketingScenario.ABANDONED_CART, MEMBER, "cart:" + generation, NOON, null));
         consent(true);
         given(carts.isActive(MEMBER, generation)).willReturn(false);
 
