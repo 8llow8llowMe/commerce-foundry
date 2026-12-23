@@ -40,6 +40,8 @@ public class VisitEventController {
 
     private static final int BODY_LIMIT = 1024;
     private static final String CLIENT_SUBJECT_HEADER = "X-Client-Subject";
+    /** 게이트웨이가 외부 값을 지우고 GeoIP 로 확인한 국가 코드 하나만 싣는다 (docs/visit-analytics.md). */
+    private static final String VISIT_COUNTRY_HEADER = "X-Visit-Country";
     private static final Pattern SUBJECT = Pattern.compile("[A-Za-z0-9_-]{22}");
     private static final Pattern EVENT_ID = Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
     private static final Pattern PRODUCT_ID = Pattern.compile("[1-9][0-9]{0,18}");
@@ -52,14 +54,18 @@ public class VisitEventController {
     private final ObjectReader reader;
     private final boolean enabled;
     private final boolean countryCollection;
+    private final boolean countryGatewayHeader;
 
     public VisitEventController(VisitEventWebUseCase useCase, ObjectMapper mapper,
         @Value("${visit-analytics.enabled:${VISIT_ANALYTICS_ENABLED:false}}") boolean enabled,
-        @Value("${visit-analytics.country-collection.enabled:${VISIT_ANALYTICS_COUNTRY_COLLECTION_ENABLED:false}}") boolean countryCollection) {
+        @Value("${visit-analytics.country-collection.enabled:${VISIT_ANALYTICS_COUNTRY_COLLECTION_ENABLED:false}}") boolean countryCollection,
+        @Value("${visit-analytics.country-collection.gateway-header.enabled:${VISIT_ANALYTICS_COUNTRY_GATEWAY_HEADER_ENABLED:false}}")
+        boolean countryGatewayHeader) {
         this.useCase = useCase;
         this.reader = mapper.readerFor(JsonNode.class).with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
         this.enabled = enabled;
         this.countryCollection = countryCollection;
+        this.countryGatewayHeader = countryGatewayHeader;
     }
 
     @Operation(summary = "동의한 방문 이벤트 수집",
@@ -124,11 +130,25 @@ public class VisitEventController {
         String utmMedium = VisitEventFields.utm(event, "utmMedium");
         String utmCampaign = VisitEventFields.utm(event, "utmCampaign");
         if (consent && !isExcluded(request, member)) {
-            // 신뢰할 국가 출처(GeoIP · 게이트웨이 전달값)는 사용자 결정 전이다 — 요청 헤더 · IP · 본문을 국가 입력으로 읽지 않고 미확인으로만 센다 (docs/visit-analytics.md)
-            VisitCountry country = countryCollection ? VisitCountry.unknown() : null;
             useCase.recordPageView(new RecordPageViewCommand(eventId, page, landing, referrerHost,
-                VisitUtm.ofNullable(utmSource, utmMedium, utmCampaign), country));
+                VisitUtm.ofNullable(utmSource, utmMedium, utmCampaign), country(request, landing)));
         }
+    }
+
+    /**
+     * 국가 수집 OFF 면 null, 아니면 확인된 국가 또는 미확인이다. 국가 입력은 게이트웨이 전달 헤더뿐이고 IP · 본문 · 다른 국가 헤더는 읽지 않는다.
+     * 헤더가 정확히 하나이고 허용 코드와 그대로 같을 때만 인정한다 — 보정(trim · 대문자화)하지 않고, 틀려도 400 대신 미확인으로 센다. 값은 로그하지 않는다.
+     * 유입만 세는 집계 정책은 VisitAnalyticsProcessor 가 정한다. 여기의 landing 조건은 필요 없는 요청의 헤더를 읽지 않기 위한 것이다.
+     */
+    private VisitCountry country(HttpServletRequest request, boolean landing) {
+        if (!countryCollection) {
+            return null;
+        }
+        if (!countryGatewayHeader || !landing) {
+            return VisitCountry.unknown();
+        }
+        var countries = Collections.list(request.getHeaders(VISIT_COUNTRY_HEADER));
+        return countries.size() == 1 ? VisitCountry.of(countries.getFirst()) : VisitCountry.unknown();
     }
 
     private void collectDwell(JsonNode event, HttpServletRequest request, MemberPrincipal member) {

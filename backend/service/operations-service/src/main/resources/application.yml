@@ -699,3 +699,20 @@ storage:
 store:
   footer:
     allowed-external-hosts: ${STORE_FOOTER_ALLOWED_EXTERNAL_HOSTS:}
+
+# 방문 분석 (#226, 비밀 아님). 모두 기본 OFF — 켜는 순서와 선행 조건은 docs/visit-analytics.md 를 따른다.
+visit-analytics:
+  # 이벤트 수집. 끄면 수집 API 가 204 만 돌려주고 기록하지 않는다
+  enabled: ${VISIT_ANALYTICS_ENABLED:false}
+  # 어드민 국가별 유입 조회. 끄면 인증된 어드민도 404 다
+  country-read:
+    enabled: ${VISIT_ANALYTICS_COUNTRY_READ_ENABLED:false}
+  # 국가 집계 400일 보존 삭제. visit_country_daily 운영 DDL 적용 뒤 수집보다 먼저 켠다
+  country-retention:
+    enabled: ${VISIT_ANALYTICS_COUNTRY_RETENTION_ENABLED:false}
+  # 국가 집계 쓰기. country-retention 없이 켜면 기동하지 않는다
+  country-collection:
+    enabled: ${VISIT_ANALYTICS_COUNTRY_COLLECTION_ENABLED:false}
+    # 게이트웨이의 X-Visit-Country 를 국가 입력으로 믿는다. 끄면 모든 유입이 미확인이다. 외부 값을 지우는 게이트웨이가 배포됐는지 확인한 뒤 마지막에 켠다
+    gateway-header:
+      enabled: ${VISIT_ANALYTICS_COUNTRY_GATEWAY_HEADER_ENABLED:false}
