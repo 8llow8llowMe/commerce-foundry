@@ -77,6 +77,10 @@ class InquiryClassifierTest {
         "계좌번호 110 123 456789 원래 쓰던 번호예요",
         "로그인 비밀번호는 qwer1234 입니다",
         "비밀번호 1234",
+        "비밀번호 abc01012345678",
+        // 나눠 쓴 인증값이 전화 · 카드 모양이어도 판정은 유지한다(가리기는 기본 규칙이 한다)
+        "인증번호 1588 1234 안돼요",
+        "비밀번호 1234 5678 9012 3456",
         "카드 비밀번호 앞 두자리 12",
         "인증번호 482913 입니다",
         "인증번호가 482913인데 안 돼요",
@@ -100,6 +104,10 @@ class InquiryClassifierTest {
         "I ordered with card 4111 1111 1111 1111",
         "item paid by card 4012888888881881",
         "카드 4111111111111111 로 결제했어요",
+        // 붙여 쓴 카드번호는 바로 뒤의 이름표도 문맥이다(#1783)
+        "4111111111111111 카드번호로 결제했어요",
+        "4111111111111111 이 카드번호예요",
+        "4012888888881881 is my card number",
         "Bank account 110-123-456789",
         "IBAN 1234567890123456"
     })
@@ -191,13 +199,24 @@ class InquiryClassifierTest {
         // 공백 구분 주민번호 모양은 '주민' 문맥이 있어야 하고, 묶음 뒤 '원' · '개' 는 금액 · 수량, 연도 나열은 카드가 아니다
         "241218 1500000원 결제했는데 | ORDER",
         "2023 2024 2025 2026 | OTHER",
-        "4111 1111 1111 1111원 | OTHER"
+        "4111 1111 1111 1111원 | OTHER",
+        // 숫자 뒤의 '카드' 가 번호를 가리키지 않거나 앞에 주문번호가 있으면 카드가 아니다
+        "4111111111111111 카드로 결제했어요 | ORDER",
+        "주문번호 4111111111111111 카드번호는 나중에 알려드릴게요 | ORDER",
+        "4111111111111112 카드번호 | OTHER"
     })
     void keepsOrderTrackingPhoneDateAmountAndSizeNumbersWithTheAutomaticAnswer(String content, InquiryClassifier.Type type) {
         assertThat(InquiryClassifier.containsSensitiveData(content)).isFalse();
         var classification = InquiryClassifier.classify(content);
         assertThat(classification.type()).isEqualTo(type);
         assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
+    }
+
+    /** 저장 본문은 값이 가려져 있다. 비밀번호 · 계좌가 있던 글이라는 사실은 분류에 남는다(#1783). */
+    @Test
+    void maskedSecretStillRequiresHumanReview() {
+        assertThat(InquiryClassifier.classify("로그인이 안 돼요 [SECRET]").requiresHuman()).isTrue();
+        assertThat(InquiryClassifier.classify("연락처 [PHONE]").requiresHuman()).isFalse();
     }
 
     @Test

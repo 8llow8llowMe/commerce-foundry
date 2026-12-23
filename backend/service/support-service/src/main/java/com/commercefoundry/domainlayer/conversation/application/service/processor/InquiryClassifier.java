@@ -5,7 +5,6 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 final class InquiryClassifier {
-    private static final Pattern HORIZONTAL_WHITESPACE = Pattern.compile("\\h+");
     private static final Pattern INCIDENT = Pattern.compile(
         "오배송(?!\\s*(?:일\\s*(?:경우|때)|이라면|이면))|파손(?!\\s*(?:방지|예방))|분쟁|결제\\s*도용|이중\\s*결제|무단\\s*결제"
             + "|결제[가는를]?\\s*(?:두|2)\\s*번\\s*(?:됐|된|돼|청구됐)"
@@ -62,6 +61,8 @@ final class InquiryClassifier {
     private static final Pattern ORDER = Pattern.compile("주문|결제|\\b(?:order|payment)\\b");
     private static final Pattern SIZE = Pattern.compile("사이즈|치수|\\b(?:size|sizing|measurements)\\b");
 
+    private static final String MASKED_SECRET = MessageContentPolicy.SECRET.toLowerCase(Locale.ROOT);
+
     private InquiryClassifier() {
     }
 
@@ -73,6 +74,7 @@ final class InquiryClassifier {
         return SensitiveContentDetector.contains(normalize(raw));
     }
 
+    /** 저장 본문 분류. 값을 가린 비밀번호 · 계좌({@link MessageContentPolicy#SECRET})도 가리기 전과 같이 사람 검토로 본다. */
     static Classification classify(String content) {
         String text = normalize(content);
         boolean orderChange = ORDER_CHANGE.matcher(text).find();
@@ -81,14 +83,13 @@ final class InquiryClassifier {
             return new Classification(type, Urgency.URGENT);
         }
         boolean review = COMPLAINT.matcher(text).find() || orderChange || APPROVAL.matcher(text).find() || MONETARY_CLAIM.matcher(text).find()
-            || SensitiveContentDetector.contains(text)
+            || SensitiveContentDetector.contains(text) || text.contains(MASKED_SECRET)
             || type == Type.EXCHANGE_RETURN && (RETURN_REQUEST.matcher(text).find() || !RETURN_GUIDANCE.matcher(text).find());
         return new Classification(type, review ? Urgency.ELEVATED : Urgency.NORMAL);
     }
 
     private static String normalize(String content) {
-        String normalized = Normalizer.normalize(content, Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
-        return HORIZONTAL_WHITESPACE.matcher(normalized).replaceAll(" ");
+        return NormalizedInquiryText.of(Normalizer.normalize(content, Normalizer.Form.NFKC)).text();
     }
 
     private static Type typeOf(String text, boolean orderChange) {

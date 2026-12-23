@@ -197,18 +197,19 @@ public class ConversationMessageProcessor {
     private MessageAppendInfo append(Conversation conversation, String key, String raw, MessageAuthorType authorType, Long authorMemberId,
                                Long authorGuestSessionId, Predicate<Conversation> writable, ConversationErrorCode unavailable) {
         contentPolicy.validateKey(key);
-        String content = contentPolicy.canonicalize(raw);
+        contentPolicy.validateRaw(raw);
         var existing = messages.findByConversationIdAndClientMessageId(conversation.id(), key);
         if (existing.isPresent()) {
             Message found = existing.get();
             // 같은 키라도 다른 작성자(고객 ↔ 상담원)의 메시지는 재생하지 않는다
-            if (!found.content().equals(content) || found.authorType() != authorType || !Objects.equals(found.authorMemberId(), authorMemberId)
+            if (!contentPolicy.matchesStored(raw, found.content()) || found.authorType() != authorType || !Objects.equals(found.authorMemberId(), authorMemberId)
                 || !Objects.equals(found.authorGuestSessionId(), authorGuestSessionId)) {
                 throw new ConversationException(ConversationErrorCode.MESSAGE_CONFLICT);
             }
             // 재생 판정은 마스킹된 본문을 비교하므로 원문이 처음과 다를 수 있다. 재생은 이관 · 자동 답변을 다시 열지 않으므로 원문 판정을 싣지 않는다(#471)
             return new MessageAppendInfo(MessageInfo.from(found), false, conversation.version(), false);
         }
+        String content = contentPolicy.canonicalizeAuthored(raw);
         if (!writable.test(conversation)) {
             throw new ConversationException(unavailable);
         }

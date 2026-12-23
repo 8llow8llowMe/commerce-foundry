@@ -12,7 +12,6 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.commercefoundry.ai.masking.PiiMasker;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
@@ -20,6 +19,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.Sup
 import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationHandoffRequestedMessage;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.out.FaqDecisionPort;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.guestsession.application.port.in.GuestSessionInternalUseCase;
 import com.commercefoundry.domainlayer.knowledge.application.service.processor.KnowledgeProcessor;
@@ -33,7 +33,6 @@ import com.commercefoundry.security.support.TestTokens;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -68,7 +67,7 @@ class ConversationSensitiveHandoffWebTest {
     private static final String ADMIN = "/api/v1/admin/support/conversations";
     private static final String GUEST_TOKEN = "X-Support-Guest-Token";
     private static final long MANAGER_ID = TestTokens.MEMBER_ID + 3;
-    private static final PiiMasker STORED = new PiiMasker(Map.of());
+    private static final MessageContentPolicy STORED = new MessageContentPolicy();
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Autowired private MockMvc mvc;
@@ -138,6 +137,24 @@ class ConversationSensitiveHandoffWebTest {
         assertThat(body).doesNotContain(account);
         verifyNoInteractions(faqDecision, ledger, metricsLedger, failureLedger, assignments);
         assertSystemDecisionHandoff(conversationId, question, account);
+    }
+
+    /** 비밀번호 · 인증번호 값은 응답 · 고객 이력 · 상담원 화면 어디에도 남지 않는다(#1783). */
+    @Test
+    void credentialValueIsHiddenFromEveryMessageRead() throws Exception {
+        long memberId = TestTokens.MEMBER_ID + 22;
+        long conversationId = conversations.createForMember(memberId, ConversationLocale.KO).id();
+        String customer = bearer(memberId, MemberRole.CUSTOMER);
+
+        send(post(CUSTOMER + "/messages", conversationId).header("Authorization", customer), "인증번호 482 913 이 안 맞아요")
+            .andExpect(jsonPath("$.dataBody.content").value("인증번호 [SECRET] 이 안 맞아요"));
+        mvc.perform(get(CUSTOMER + "/messages", conversationId).header("Authorization", customer))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.messages[0].content").value("인증번호 [SECRET] 이 안 맞아요"));
+        mvc.perform(get(ADMIN + "/{id}/messages", conversationId).header("Authorization", bearer(MANAGER_ID, MemberRole.MANAGER)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.messages[0].content").value("인증번호 [SECRET] 이 안 맞아요"));
+        assertSystemDecisionHandoff(conversationId, "482 913");
     }
 
     @Test
@@ -219,7 +236,7 @@ class ConversationSensitiveHandoffWebTest {
 
     /** 고객 메시지는 마스킹해 저장되고 FAQ 는 저장 본문과 맞춘다 — 분류가 없었다면 모델 판정까지 갔을 질문이다. */
     private static String stored(String question) {
-        return STORED.mask(question, List.of()).strip();
+        return STORED.canonicalizeAuthored(question);
     }
 
     private void publishExactFaq(ConversationLocale locale, String title) {
