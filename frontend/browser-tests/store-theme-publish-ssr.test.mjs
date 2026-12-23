@@ -368,7 +368,9 @@ async function assertStorefrontDocumentTheme(page, response, url, tokens) {
     assert.deepEqual(theme.tokens, tokens);
     assert.equal(theme.background, rgbFromHex(tokens['--cf-color-bg']));
     assert.equal(theme.foreground, rgbFromHex(tokens['--cf-color-fg']));
-    assert.equal(theme.font, tokens['--cf-font-sans']);
+    if (Object.hasOwn(tokens, '--cf-font-sans')) {
+      assert.equal(theme.font, tokens['--cf-font-sans']);
+    }
   }
   return theme;
 }
@@ -1203,7 +1205,7 @@ const HOME_SERIF_ASSET =
 
 async function assertHomeHeroFonts(page, fontsFor, tokens, useBundledFonts) {
   for (const [selector, role, family] of [
-    [HERO_CTA, 'sans', null],
+    [HERO_CTA, 'sans', 'Pretendard Variable'],
     [HERO_TITLE + ' span:nth-child(1)', 'display', 'Cormorant Garamond'],
     [HERO_TITLE + ' span:nth-child(2)', 'display', 'Cormorant Garamond'],
     [HERO_SUBTITLE, 'serif', 'Noto Serif KR'],
@@ -1507,7 +1509,7 @@ test(
   },
 );
 
-async function readStandaloneFontDocument(page, url, locale, tokens) {
+async function readStandaloneFontDocument(page, url, locale, tokens, unavailableFont) {
   const traffic = observeFontTraffic(page);
   const response = await page.goto(url);
   const theme = await assertStorefrontDocumentTheme(page, response, url, tokens);
@@ -1532,7 +1534,11 @@ async function readStandaloneFontDocument(page, url, locale, tokens) {
   await page.evaluate(async () => {
     await document.fonts.ready;
   });
-  assert.deepEqual(traffic.failures, []);
+  // Chromium can report requestfailed after receiving a font response with status 404.
+  assert.deepEqual(
+    traffic.failures.filter((request) => !unavailableFont?.test(new URL(request).pathname)),
+    [],
+  );
   const origin = new URL(url).origin;
   const assets = traffic.requests.map((request) => {
     const asset = new URL(request);
@@ -1540,7 +1546,10 @@ async function readStandaloneFontDocument(page, url, locale, tokens) {
     assert.match(asset.pathname, /^\/_next\/static\/media\/[^/]+\.woff2?$/);
     return asset.pathname;
   });
-  for (const { status, url } of traffic.responses) assert.equal(status, 200, url);
+  for (const { status, url } of traffic.responses) {
+    const expected = unavailableFont?.test(new URL(url).pathname) ? 404 : 200;
+    assert.equal(status, expected, url);
+  }
   assert.deepEqual(traffic.responses.map(({ url }) => url).sort(), [...traffic.requests].sort());
   return { theme, assets: assets.sort() };
 }
@@ -1661,11 +1670,38 @@ test(
       async (storefront) => {
         for (const locale of ['ko', 'en']) {
           const url = storefront + (locale === 'en' ? '/en' : '/');
-          async function readDocument(revision, tokens, applied, address = url) {
+          async function readDocument(
+            revision,
+            tokens,
+            applied,
+            { address = url, inspectHome = false, unavailableFont } = {},
+          ) {
             publication = { revision, tokens };
             const before = gateway.publicReads.length;
-            const result = await openPage(storefront, { javaScriptEnabled: false }, (page) =>
-              readStandaloneFontDocument(page, address, locale, applied),
+            const result = await openPage(
+              storefront,
+              { javaScriptEnabled: false },
+              async (page, context) => {
+                if (unavailableFont) {
+                  await page.route(
+                    (asset) => asset.origin === storefront && unavailableFont.test(asset.pathname),
+                    (route) => route.fulfill({ status: 404 }),
+                  );
+                }
+                const document = await readStandaloneFontDocument(
+                  page,
+                  address,
+                  locale,
+                  applied,
+                  unavailableFont,
+                );
+                if (inspectHome) {
+                  await withFontInspection(page, context, (fontsFor) =>
+                    assertHomeHeroFonts(page, fontsFor, applied, !unavailableFont),
+                  );
+                }
+                return document;
+              },
             );
             const reads = gateway.publicReads.slice(before);
             assert.ok(reads.length > 0, address + ' reads the selected publication');
@@ -1690,7 +1726,9 @@ test(
           }
           const search = locale === 'ko' ? '/search' : '/en/search';
           const preset = systemPresets[0];
-          const { assets } = await readDocument(1, preset, preset, storefront + search);
+          const { assets } = await readDocument(1, preset, preset, {
+            address: storefront + search,
+          });
           assert.deepEqual(assets, [], search + ' requests no assets for approved system fonts');
           for (const [index, value] of rejectedFonts.entries()) {
             const tokens = { ...systemPresets[0], '--cf-font-sans': value };
@@ -1699,6 +1737,32 @@ test(
               fallback,
               locale + ' falls back to the same local assets for ' + value,
             );
+          }
+          const bundledAssets = {
+            '--cf-font-sans': HOME_SANS_ASSET,
+            '--cf-font-display': HOME_DISPLAY_ASSET,
+            '--cf-font-serif': HOME_SERIF_ASSET,
+          };
+          for (const [index, [slot, assetPattern]] of Object.entries(bundledAssets).entries()) {
+            const tokens = { ...systemPresets[1] };
+            delete tokens[slot];
+            const { assets } = await readDocument(index + 6, tokens, tokens, { inspectHome: true });
+            assert.ok(assets.length > 0, locale + ' requests a bundled asset for ' + slot);
+            assert.ok(
+              assets.every((asset) => assetPattern.test(asset)),
+              locale + ' only requests bundled assets for ' + slot + ': ' + assets.join(', '),
+            );
+            t.diagnostic(locale + ' ' + slot + ': ' + assets.length + ' bundled font responses');
+
+            if (slot === '--cf-font-display') {
+              const { assets: fallbackAssets } = await readDocument(index + 6, tokens, tokens, {
+                inspectHome: true,
+                unavailableFont: HOME_TITLE_ASSET,
+              });
+              assert.ok(fallbackAssets.some((asset) => HOME_TITLE_ASSET.test(asset)));
+              assert.ok(fallbackAssets.every((asset) => HOME_DISPLAY_ASSET.test(asset)));
+              t.diagnostic(locale + ' home title renders system glyphs after a synthetic font 404');
+            }
           }
         }
       },
