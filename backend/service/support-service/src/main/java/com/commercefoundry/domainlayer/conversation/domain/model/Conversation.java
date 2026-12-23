@@ -12,7 +12,8 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
     /** 허용 전이 표: 현재 상태 → 다음 상태 → 허용 행위자. 표 밖은 {@link ConversationTransitionException}. */
     private static final Map<ConversationStatus, Map<ConversationStatus, Set<ConversationActorType>>> TRANSITIONS = Map.of(
         ConversationStatus.AI_ACTIVE, Map.of(ConversationStatus.WAITING_AGENT,
-            Set.of(ConversationActorType.CUSTOMER, ConversationActorType.GUEST, ConversationActorType.SYSTEM)),
+            Set.of(ConversationActorType.CUSTOMER, ConversationActorType.GUEST, ConversationActorType.SYSTEM),
+            ConversationStatus.RESOLVED, Set.of(ConversationActorType.CUSTOMER, ConversationActorType.GUEST)),
         ConversationStatus.WAITING_AGENT, Map.of(ConversationStatus.HUMAN_ACTIVE, Set.of(ConversationActorType.ADMIN),
             ConversationStatus.CLOSED, Set.of(ConversationActorType.ADMIN),
             ConversationStatus.AI_ACTIVE, Set.of(ConversationActorType.CUSTOMER, ConversationActorType.GUEST)),
@@ -90,6 +91,25 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
             null, null, null);
         return new Transition(next, new ConversationEvent(id, ConversationEventKind.HANDOFF_CANCELLED, status, next.status(), actorType,
             actorMemberId, null, null, now));
+    }
+
+    /**
+     * AI_ACTIVE → RESOLVED. 고객(회원) · 비회원이 AI 답변으로 해결됐다고 확인한다(#1783). 담당자와 이관 칸은 비어 있는 채로 둔다.
+     * 소유 · 확인한 답변 판정은 Processor 몫이다.
+     */
+    public Transition confirmResolved(ConversationActorType actorType, Instant now) {
+        Objects.requireNonNull(actorType);
+        boolean owner = actorType == ConversationActorType.CUSTOMER && memberId != null
+            || actorType == ConversationActorType.GUEST && guestSessionId != null;
+        if (!owner) {
+            throw new IllegalArgumentException("Resolution actor does not own the conversation");
+        }
+        return changeStatus(ConversationStatus.RESOLVED, actorType, actorType == ConversationActorType.CUSTOMER ? memberId : null, now);
+    }
+
+    /** 고객 · 비회원이 확인한 해결인지. 운영자 해결은 HUMAN_ACTIVE 를 거치므로 담당자가 항상 있다. */
+    public boolean resolvedByCustomer() {
+        return status == ConversationStatus.RESOLVED && assigneeMemberId == null;
     }
 
     /** WAITING_AGENT → HUMAN_ACTIVE. 담당자는 수락한 어드민 본인이다. */

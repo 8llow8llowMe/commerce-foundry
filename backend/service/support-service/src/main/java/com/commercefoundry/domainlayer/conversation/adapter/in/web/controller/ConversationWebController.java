@@ -4,6 +4,7 @@ import com.commercefoundry.common.config.SwaggerSecurityConfigurer;
 import com.commercefoundry.common.dto.Response;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.request.ConversationMessageRequest;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.request.ConversationOpenRequest;
+import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.request.ConversationResolveRequest;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationWebUseCase;
 import com.commercefoundry.security.principal.MemberPrincipal;
@@ -11,6 +12,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -110,6 +112,21 @@ public class ConversationWebController {
         @Parameter(description = "기존 비회원 자격 증명") @RequestHeader(value = "X-Support-Guest-Token", required = false) String guestToken
     ) {
         return ResponseEntity.ok(Response.success(useCase.cancelHandoff(conversationId, member == null ? null : member.memberId(), guestToken)));
+    }
+
+    @Operation(summary = "해결 확인", description = "AI 답변으로 해결됐다고 고객이 확인하면 대화를 해결로 마친다. answerMessageId 는 대화의 마지막 메시지인 공개 AI 답변이어야 하며, "
+        + "지난 답변이거나 그 뒤에 새 질문이 있으면 409 SUPPORT_025다. 같은 답변으로 다시 보내면 바꾸지 않고 200이다. "
+        + "상담원 대기 · 상담 중이거나 상담원이 마친 대화는 409 SUPPORT_020, 답변 아이디 누락 · 형식 오류는 400 SUPPORT_133이다.")
+    @PreAuthorize("isAnonymous() or hasRole('CUSTOMER')")
+    @PostMapping("/{conversationId}/resolve")
+    public ResponseEntity<Response<ConversationWebResponses.Detail>> confirmResolved(
+        @Parameter(description = "대화 아이디") @PathVariable long conversationId,
+        @AuthenticationPrincipal MemberPrincipal member,
+        @Parameter(description = "기존 비회원 자격 증명") @RequestHeader(value = "X-Support-Guest-Token", required = false) String guestToken,
+        @Valid @RequestBody ConversationResolveRequest request
+    ) {
+        return ResponseEntity.ok(Response.success(useCase.confirmResolved(conversationId, member == null ? null : member.memberId(), guestToken,
+            request.toAnswerMessageId())));
     }
 
     @Operation(summary = "실시간 연결 티켓 발급", description = "본인 대화의 1회용 연결 티켓(기본 60초)을 준다. path?ticket=<티켓> 으로 WebSocket 을 열고 "

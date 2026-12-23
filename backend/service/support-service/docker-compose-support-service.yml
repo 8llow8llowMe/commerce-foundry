@@ -65,6 +65,7 @@ x-support-service-environment: &support_service_environment
   # 어드민 일별 지표의 재문의율 관측(#472, 비밀 아님). FE 파서 반영 뒤에 켠다. 관측 일수는 1~30(기본 7)
   SUPPORT_METRICS_RECONTACT_ENABLED: ${SUPPORT_METRICS_RECONTACT_ENABLED:-false}
   SUPPORT_METRICS_RECONTACT_OBSERVATION_DAYS: ${SUPPORT_METRICS_RECONTACT_OBSERVATION_DAYS:-7}
+  SUPPORT_METRICS_AUTOMATIC_RESOLUTION_EVIDENCE_FROM: ${SUPPORT_METRICS_AUTOMATIC_RESOLUTION_EVIDENCE_FROM:-}
   # Kafka 메시징(#471-B, 상담원 이관 알림 outbox 릴레이). 꺼져 있어도 outbox 에는 쌓이고 릴레이만 멈춘다. 주소는 Vault 값이다
   MESSAGING_ENABLED: ${MESSAGING_ENABLED:-false}
   KAFKA_NAMESPACE: ${KAFKA_NAMESPACE:-}

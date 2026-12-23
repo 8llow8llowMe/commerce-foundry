@@ -223,6 +223,10 @@ support:
     recontact:
       enabled: ${SUPPORT_METRICS_RECONTACT_ENABLED:false}
       observation-days: ${SUPPORT_METRICS_RECONTACT_OBSERVATION_DAYS:7}
+    # AI 자동 해결률 관측(#1783, SupportAutomaticResolutionMetricsProperties). 고객 해결 확인 화면이 배포된 첫 온전한 서울 날짜(yyyy-MM-dd)를 넣는다.
+    # 비어 있으면 꺼짐이다. 값을 넣으면 automaticResolutionRate 가 값을 가지므로 FE 파서가 그 값을 받은 뒤에 넣는다. 관측 일수는 recontact 와 같다
+    automatic-resolution:
+      evidence-from: ${SUPPORT_METRICS_AUTOMATIC_RESOLUTION_EVIDENCE_FROM:}
 
 # 게시 FAQ 선택 전용 설정. support.ai.enabled과 ai.enabled가 모두 켜져야 실제 모델에 닿는다.
 ai:

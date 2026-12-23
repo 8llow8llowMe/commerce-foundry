@@ -26,6 +26,9 @@ public final class ConversationValidationMessage {
     public static final String HANDOFF_OBSERVATION_CURSOR =
         "SUPPORT_132:다음 페이지 커서는 afterHandoffRequestedAt(ISO-8601 시각)과 afterConversationId(양의 정수 문자열)를 함께 보내야 합니다.";
 
+    // 고객 해결 확인 API(#1783)
+    public static final String ANSWER_MESSAGE_ID = "SUPPORT_133:확인할 답변 아이디는 양의 정수 문자열이어야 합니다.";
+
     private ConversationValidationMessage() {
     }
 }

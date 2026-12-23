@@ -27,7 +27,7 @@ public final class ConversationAdminResponses {
         @Schema(description = "회원 아이디, 비회원이면 null", example = "1234567890123456789")
         String memberId,
 
-        @Schema(description = "담당 상담원 아이디, 수락 전이면 null", example = "1234567890123456789")
+        @Schema(description = "담당 상담원 아이디, 수락 전이거나 고객이 상담원 없이 해결을 확인했으면 null", example = "1234567890123456789")
         String assigneeMemberId,
 
         @Schema(description = "상담원 연결 사유, 연결 요청 전이면 null")

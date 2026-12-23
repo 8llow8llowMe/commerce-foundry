@@ -70,13 +70,17 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
         order by receipt.id
         """;
 
-    @Query(RESPONSE_SAMPLE + "candidate.authorType = AGENT " + RESPONSE_COHORT)
-    List<ResponseSample> findAgentResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, Limit limit);
-
-    @Query(RESPONSE_SAMPLE + """
+    /** 고객에게 공개된 AI 답변. 도메인 {@code Message.isPublicAiAnswer} 와 같은 정의다. */
+    String PUBLIC_AI_ANSWER = """
         candidate.authorType = AI and candidate.status = COMPLETED
         and ((candidate.knowledgeDocumentId is not null and candidate.knowledgeRevisionNumber is not null)
              or (candidate.shipmentAnswer = true and conversation.memberId is not null))
+        """;
+
+    @Query(RESPONSE_SAMPLE + "candidate.authorType = AGENT " + RESPONSE_COHORT)
+    List<ResponseSample> findAgentResponseSamples(Instant from, Instant to, Instant asOf, long afterReceiptId, Limit limit);
+
+    @Query(RESPONSE_SAMPLE + PUBLIC_AI_ANSWER + """
         and exists (
             select 1 from MessageEntity source
             where source.id = candidate.sourceCustomerMessageId and source.conversationId = receipt.conversationId
@@ -91,7 +95,7 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
     @Query("""
         select coalesce(sum(case when terminal.toStatus = RESOLVED then 1 else 0 end), 0) as resolvedCount,
             coalesce(sum(case when terminal.toStatus = CLOSED then 1 else 0 end), 0) as closedCount,
-            coalesce(sum(case when terminal.toStatus = RESOLVED
+            coalesce(sum(case when terminal.toStatus = RESOLVED and terminal.actorType not in (CUSTOMER, GUEST)
                 and exists (
                     select 1 from MessageEntity answer
                     where answer.conversationId = terminal.conversationId and answer.authorType = AI
@@ -117,6 +121,8 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
                 and terminal.actorType = ADMIN then 1 else 0 end), 0) as operatorClosedFromHumanActiveCount,
             coalesce(sum(case when terminal.fromStatus = WAITING_AGENT and terminal.toStatus = CLOSED
                 and terminal.actorType = ADMIN then 1 else 0 end), 0) as operatorClosedFromWaitingAgentCount,
+            coalesce(sum(case when terminal.fromStatus = AI_ACTIVE and terminal.toStatus = RESOLVED
+                and terminal.actorType in (CUSTOMER, GUEST) then 1 else 0 end), 0) as customerConfirmedCount,
             coalesce(sum(case when exists (
                 select 1 from MessageEntity reply
                 where reply.conversationId = terminal.conversationId and reply.authorType = AGENT
@@ -127,6 +133,29 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
           and
         """ + TERMINAL_COHORT)
     ResolutionEvidenceCounts countResolutionEvidence(Instant from, Instant to, Instant asOf);
+
+    // 분모는 관측 창이 끝난 첫 종료 전체이고, 분자는 그중 고객이 마지막 공개 AI 답변을 해결로 확인했으며 상담원 메시지가 없는 대화다.
+    @Query("""
+        select count(terminal.id) as maturedTerminalCount,
+            coalesce(sum(case when terminal.fromStatus = AI_ACTIVE and terminal.toStatus = RESOLVED
+                and terminal.actorType in (CUSTOMER, GUEST)
+                and exists (
+                    select 1 from MessageEntity candidate
+                    where candidate.conversationId = conversation.id and candidate.seq = conversation.lastSeq
+                      and candidate.createdAt < :asOf and
+        """ + PUBLIC_AI_ANSWER + """
+                )
+                and not exists (
+                    select 1 from MessageEntity reply
+                    where reply.conversationId = conversation.id and reply.authorType = AGENT and reply.createdAt < :asOf
+                )
+            then 1 else 0 end), 0) as confirmedResolutionCount
+        from ConversationEventEntity terminal
+        join ConversationEntity conversation on conversation.id = terminal.conversationId
+        where terminal.occurredAt <= :latestMatureTerminal
+          and
+        """ + TERMINAL_COHORT)
+    AutomaticResolutionCounts countAutomaticResolution(Instant from, Instant to, Instant asOf, Instant latestMatureTerminal);
 
     // PostgreSQL의 Instant 차이는 달력과 시간대 전환의 영향을 받지 않는 경과 초다.
     @Query("""
@@ -184,7 +213,15 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
 
         long getOperatorClosedFromWaitingAgentCount();
 
+        long getCustomerConfirmedCount();
+
         long getTerminalWithAgentMessageCount();
+    }
+
+    interface AutomaticResolutionCounts {
+        long getMaturedTerminalCount();
+
+        long getConfirmedResolutionCount();
     }
 
     interface TerminalCounts {

@@ -6,16 +6,17 @@ public record ConversationResolutionEvidence(
     long operatorResolvedCount,
     long terminalWithAgentMessageCount,
     long operatorClosedFromHumanActiveCount,
-    long operatorClosedFromWaitingAgentCount
+    long operatorClosedFromWaitingAgentCount,
+    long customerConfirmedCount
 ) {
 
-    /** 관측된 최초 종료 중 운영자가 해결로 전이한 기록이 없는 건수다. */
+    /** 관측된 최초 종료 중 운영자의 해결 전이도 고객의 해결 확인도 없는 건수다. */
     public long terminalWithoutRecordedResolutionCount() {
-        return terminalCount - operatorResolvedCount;
+        return terminalCount - operatorResolvedCount - customerConfirmedCount;
     }
 
-    /** 현재 운영자 종료 전이 분류에 해당하지 않는 최초 종료 건수다. */
+    /** 현재 운영자 종료 전이 분류에 해당하지 않는 최초 종료 건수다. 고객 해결 확인도 포함한다. */
     public long terminalWithoutRecognizedOperatorTransitionCount() {
-        return terminalWithoutRecordedResolutionCount() - operatorClosedFromHumanActiveCount - operatorClosedFromWaitingAgentCount;
+        return terminalCount - operatorResolvedCount - operatorClosedFromHumanActiveCount - operatorClosedFromWaitingAgentCount;
     }
 }

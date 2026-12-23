@@ -36,10 +36,10 @@ class ConversationTest {
 
     private enum Action {
         HANDOFF_CUSTOMER, HANDOFF_GUEST, HANDOFF_SYSTEM, HANDOFF_ADMIN, CANCEL_CUSTOMER, CANCEL_GUEST, CANCEL_ADMIN, ASSIGN, RESOLVE, CLOSE,
-        SYSTEM_CLOSE;
+        SYSTEM_CLOSE, CONFIRM_CUSTOMER, CONFIRM_GUEST;
 
         boolean guest() {
-            return this == HANDOFF_GUEST || this == CANCEL_GUEST;
+            return this == HANDOFF_GUEST || this == CANCEL_GUEST || this == CONFIRM_GUEST;
         }
     }
 
@@ -60,6 +60,8 @@ class ConversationTest {
             case RESOLVE -> conversation.resolve(ADMIN, NOW);
             case CLOSE -> conversation.close(ADMIN, NOW);
             case SYSTEM_CLOSE -> conversation.systemClose(NOW);
+            case CONFIRM_CUSTOMER -> conversation.confirmResolved(ConversationActorType.CUSTOMER, NOW);
+            case CONFIRM_GUEST -> conversation.confirmResolved(ConversationActorType.GUEST, NOW);
         };
     }
 
@@ -67,6 +69,7 @@ class ConversationTest {
         return switch (from) {
             case AI_ACTIVE -> switch (action) {
                 case HANDOFF_CUSTOMER, HANDOFF_GUEST, HANDOFF_SYSTEM -> ConversationStatus.WAITING_AGENT;
+                case CONFIRM_CUSTOMER, CONFIRM_GUEST -> ConversationStatus.RESOLVED;
                 default -> null;
             };
             case WAITING_AGENT -> switch (action) {
@@ -133,6 +136,40 @@ class ConversationTest {
         assertThat(system.event().actorType()).isEqualTo(ConversationActorType.SYSTEM);
         assertThat(system.event().actorMemberId()).isNull();
         assertThat(system.conversation().handoffReason()).isEqualTo(HandoffReason.AI_DECISION);
+    }
+
+    @Test
+    void customerConfirmationResolvesWithoutAssigneeOrHandoffFields() {
+        Conversation member = inStatus(ConversationStatus.AI_ACTIVE, false);
+        Conversation guest = inStatus(ConversationStatus.AI_ACTIVE, true);
+
+        Conversation.Transition confirmed = member.confirmResolved(ConversationActorType.CUSTOMER, NOW);
+        assertThat(confirmed.conversation().assigneeMemberId()).isNull();
+        assertThat(confirmed.conversation().handoffReason()).isNull();
+        assertThat(confirmed.conversation().handoffRequestedAt()).isNull();
+        assertThat(confirmed.conversation().resolvedByCustomer()).isTrue();
+        assertThat(confirmed.event()).isEqualTo(new ConversationEvent(10, ConversationEventKind.STATUS_CHANGED, ConversationStatus.AI_ACTIVE,
+            ConversationStatus.RESOLVED, ConversationActorType.CUSTOMER, 5L, null, null, NOW));
+        assertThat(guest.confirmResolved(ConversationActorType.GUEST, NOW).event()).isEqualTo(new ConversationEvent(10,
+            ConversationEventKind.STATUS_CHANGED, ConversationStatus.AI_ACTIVE, ConversationStatus.RESOLVED, ConversationActorType.GUEST, null, null,
+            null, NOW));
+
+        for (ConversationActorType actor : new ConversationActorType[] {ConversationActorType.GUEST, ConversationActorType.ADMIN,
+            ConversationActorType.SYSTEM}) {
+            assertThatThrownBy(() -> member.confirmResolved(actor, NOW)).as("%s", actor).isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> guest.confirmResolved(ConversationActorType.CUSTOMER, NOW)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(Conversation.isAllowed(ConversationStatus.AI_ACTIVE, ConversationStatus.RESOLVED, ConversationActorType.ADMIN)).isFalse();
+        assertThat(Conversation.isAllowed(ConversationStatus.AI_ACTIVE, ConversationStatus.RESOLVED, ConversationActorType.SYSTEM)).isFalse();
+    }
+
+    @Test
+    void onlyAResolutionWithoutAnAssigneeWasConfirmedByTheCustomer() {
+        Conversation operatorResolved = inStatus(ConversationStatus.WAITING_AGENT, false).assign(ADMIN, NOW).conversation()
+            .resolve(ADMIN, NOW).conversation();
+        assertThat(operatorResolved.resolvedByCustomer()).isFalse();
+        assertThat(inStatus(ConversationStatus.AI_ACTIVE, false).resolvedByCustomer()).isFalse();
+        assertThat(inStatus(ConversationStatus.CLOSED, false).resolvedByCustomer()).isFalse();
     }
 
     @Test

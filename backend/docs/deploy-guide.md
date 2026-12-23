@@ -868,6 +868,17 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - **비용** — 켜면 지표 조회 한 번에 관측이 끝난 날마다 짧은 읽기 트랜잭션이 하나씩(최대 31개, 순차) 열린다(`support-conversation-guide.md` "어드민 일별 지표 조회").
 - **롤백** — 설정만 끄면 된다. 저장하는 값이 없다.
 
+### AI 자동 해결률 (#1783)
+
+- **DDL 없음 · Vault 비밀 없음.** 고객 해결 확인은 기존 전이 기록에 남고, 비율은 조회 시점에 계산한다.
+- **설정** — `SUPPORT_METRICS_AUTOMATIC_RESOLUTION_EVIDENCE_FROM`(서울 날짜 `yyyy-MM-dd`, 기본 빈 값 = 꺼짐). 관측 창은 `SUPPORT_METRICS_RECONTACT_OBSERVATION_DAYS` 를 같이 쓴다.
+- **켜는 순서** — 비어 있으면 `automaticResolution.status=DISABLED` · `automaticResolutionRate=null` 이고 저장소를 읽지 않는다.
+  1. 스토어프론트에 해결 확인 버튼(`POST /api/v1/support/conversations/{id}/resolve`)을 배포한다.
+  2. 어드민 FE 파서가 `null` 이 아닌 `automaticResolutionRate` 를 받도록 배포한다. 먼저 켜면 지금 파서는 **일별 지표 응답 전체를 거절**한다.
+  3. 버튼 배포 뒤 첫 온전한 서울 날짜로 설정하고 재기동한다. 더 이른 날짜를 넣으면 확인할 방법이 없던 날이 0% 로 보인다.
+- **비용** — 관측이 끝난 날마다 짧은 읽기 트랜잭션이 하나씩 더 열린다. 재문의 관측과 함께 켜면 31일 조회에 최대 62개다. 켜기 전 운영 규모에서 응답 시간을 잰다.
+- **롤백** — 설정만 비우면 된다.
+
 ### 고객 상담 실시간 연결 (#470 PR-1a · PR-1b)
 
 - **DDL 없음.** Redis 키 `support:ws-ticket:*`(60초) · 채널 `support:events:conversation` 만 쓴다.

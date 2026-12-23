@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiUsage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AiResponse;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.AutomaticResolution;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Day;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.dto.response.ConversationMetricsAdminResponse.Recontact;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationMetricsAdminPresenter;
@@ -32,6 +33,8 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Convers
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationAiUsagePort;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAutomaticResolutionObservationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAutomaticResolutionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactObservationProcessor;
@@ -45,6 +48,7 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationDai
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationMetricsCounts;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationResolutionEvidence;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.global.properties.SupportAutomaticResolutionMetricsProperties;
 import com.commercefoundry.global.properties.SupportRecontactMetricsProperties;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.math.BigDecimal;
@@ -106,8 +110,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     ConversationMetricsAdminFacade.class, ConversationMetricsAdminPresenter.class,
     ConversationDailyMetricsFacade.class, ConversationDailyMetricsProcessor.class, ConversationDailyMetricsStoreAdapter.class,
     ConversationAiUsageProcessor.class, ConversationAiResponseProcessor.class, ConversationResolutionEvidenceFacade.class, ConversationAgentFirstResponseFacade.class,
-    ConversationRecontactProcessor.class, ConversationRecontactObservationProcessor.class})
-@EnableConfigurationProperties(SupportRecontactMetricsProperties.class)
+    ConversationRecontactProcessor.class, ConversationRecontactObservationProcessor.class,
+    ConversationAutomaticResolutionProcessor.class, ConversationAutomaticResolutionObservationProcessor.class})
+@EnableConfigurationProperties({SupportRecontactMetricsProperties.class, SupportAutomaticResolutionMetricsProperties.class})
 class ConversationMetricsPostgresPersistenceTest {
 
     @ServiceConnection
@@ -425,10 +430,30 @@ class ConversationMetricsPostgresPersistenceTest {
         event(81, 8, "STATUS_CHANGED", "HUMAN_ACTIVE", "CLOSED", terminalAt, "SYSTEM");
 
         var result = resolutionEvidence.read(FROM, TO, AS_OF);
-        assertThat(result).isEqualTo(new ConversationResolutionEvidence(6, 1, 1, 1, 1));
+        assertThat(result).isEqualTo(new ConversationResolutionEvidence(6, 1, 1, 1, 1, 0));
         assertThat(result.terminalWithoutRecordedResolutionCount()).isEqualTo(5);
         assertThat(result.terminalWithoutRecognizedOperatorTransitionCount()).isEqualTo(3);
         assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsCounts(7, 0, 3, 3, 1));
+    }
+
+    @Test
+    void customerConfirmationsAreRecordedResolutionsAndNotUnconfirmedCandidates() {
+        conversations(1, 2, 3, 4);
+        Instant terminalAt = FROM.plusSeconds(10);
+        for (long conversationId = 1; conversationId <= 4; conversationId++) {
+            message(conversationId, 1, "CUSTOMER", FROM);
+            message(conversationId, 2, "AI", FROM.plusSeconds(1));
+        }
+        event(11, 1, "STATUS_CHANGED", "AI_ACTIVE", "RESOLVED", terminalAt, "CUSTOMER");
+        event(21, 2, "STATUS_CHANGED", "AI_ACTIVE", "RESOLVED", terminalAt, "GUEST");
+        resolve(31, 3, terminalAt);
+        event(41, 4, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", terminalAt);
+
+        var result = resolutionEvidence.read(FROM, TO, AS_OF);
+        assertThat(result).isEqualTo(new ConversationResolutionEvidence(4, 1, 0, 0, 1, 2));
+        assertThat(result.terminalWithoutRecordedResolutionCount()).isEqualTo(1);
+        assertThat(result.terminalWithoutRecognizedOperatorTransitionCount()).isEqualTo(2);
+        assertThat(metrics.read(FROM, TO, AS_OF)).isEqualTo(new ConversationMetricsCounts(4, 0, 3, 1, 1));
     }
 
     @Test
@@ -449,15 +474,15 @@ class ConversationMetricsPostgresPersistenceTest {
         event(41, 4, "STATUS_CHANGED", "WAITING_AGENT", "CLOSED", FROM);
         resolve(42, 4, FROM); // 같은 발생 시각이면 더 작은 id의 첫 종료를 사용한다.
 
-        assertThat(resolutionEvidence.read(FROM, TO, AS_OF)).isEqualTo(new ConversationResolutionEvidence(2, 1, 0, 0, 1));
-        assertThat(resolutionEvidence.read(FROM, TO, AS_OF.plusNanos(100))).isEqualTo(new ConversationResolutionEvidence(2, 1, 1, 0, 1));
-        assertThat(resolutionEvidence.read(FROM, TO.plusNanos(100), TO)).isEqualTo(new ConversationResolutionEvidence(2, 1, 0, 0, 1));
+        assertThat(resolutionEvidence.read(FROM, TO, AS_OF)).isEqualTo(new ConversationResolutionEvidence(2, 1, 0, 0, 1, 0));
+        assertThat(resolutionEvidence.read(FROM, TO, AS_OF.plusNanos(100))).isEqualTo(new ConversationResolutionEvidence(2, 1, 1, 0, 1, 0));
+        assertThat(resolutionEvidence.read(FROM, TO.plusNanos(100), TO)).isEqualTo(new ConversationResolutionEvidence(2, 1, 0, 0, 1, 0));
         assertThat(resolutionEvidence.read(FROM, TO.plusNanos(100), TO.plusNanos(100)))
-            .isEqualTo(new ConversationResolutionEvidence(3, 1, 0, 0, 2));
-        assertThat(resolutionEvidence.read(FROM.plusNanos(100), TO, AS_OF)).isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0));
+            .isEqualTo(new ConversationResolutionEvidence(3, 1, 0, 0, 2, 0));
+        assertThat(resolutionEvidence.read(FROM.plusNanos(100), TO, AS_OF)).isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0, 0));
         assertThat(resolutionEvidence.read(FROM.plusNanos(100), FROM.plusNanos(900), AS_OF))
-            .isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0));
-        assertThat(resolutionEvidence.read(FROM, TO, FROM)).isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0));
+            .isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0, 0));
+        assertThat(resolutionEvidence.read(FROM, TO, FROM)).isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0, 0));
     }
 
     @Test
@@ -475,7 +500,7 @@ class ConversationMetricsPostgresPersistenceTest {
             .isThrownBy(() -> resolutionEvidence.read(FROM, TO, Instant.parse("0000-12-31T23:59:59Z")))
             .satisfies(error -> assertThat(error.getErrorCode()).isEqualTo(ConversationMetricsErrorCode.INVALID_WINDOW));
         assertThat(resolutionEvidence.read(FROM, FROM.plus(31, ChronoUnit.DAYS), AS_OF))
-            .isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0));
+            .isEqualTo(new ConversationResolutionEvidence(0, 0, 0, 0, 0, 0));
     }
 
     @Test
@@ -640,13 +665,17 @@ class ConversationMetricsPostgresPersistenceTest {
         var unavailableResponse = new AiResponse(AiResponse.Status.UNAVAILABLE, null, null, null, null, null, null, null, null);
         // 재문의 관측은 기본으로 꺼져 있어 저장소도 비회원 세션도 읽지 않는다.
         var disabled = new Recontact(Recontact.Status.DISABLED, null, null, null, null, null);
+        var automaticDisabled = new AutomaticResolution(AutomaticResolution.Status.DISABLED, null, null, null, null);
         assertThat(report.zone()).isEqualTo("Asia/Seoul");
         assertThat(report.days()).containsExactly(
-            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null, unavailableCost, unavailableResponse, disabled),
-            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null, unavailableCost, unavailableResponse, disabled),
-            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null, unavailableCost, unavailableResponse, disabled),
+            new Day(emptyDate, storedCutoff, 0L, 0L, null, 0L, 0L, 0L, 0L, null, null, null, null, unavailableCost, unavailableResponse, disabled,
+                automaticDisabled),
+            new Day(novemberDate, storedCutoff, 3L, 1L, novemberRate, 2L, 2L, 0L, 1L, null, null, null, null, unavailableCost, unavailableResponse, disabled,
+                automaticDisabled),
+            new Day(decemberDate, storedCutoff, 2L, 0L, decemberRate, 1L, 0L, 1L, 0L, null, null, null, null, unavailableCost, unavailableResponse, disabled,
+                automaticDisabled),
             new Day(missingDate, null, null, null, null, null, null, null, null, null, null, null, null,
-                new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null), unavailableResponse, disabled));
+                new AiUsage(AiUsage.Status.NOT_AGGREGATED, null, null), unavailableResponse, disabled, automaticDisabled));
         verify(aiFailures).read(emptyDate, missingDate.plusDays(1), viewedAt);
         verifyNoInteractions(guestSessions);
     }
@@ -974,6 +1003,6 @@ class ConversationMetricsPostgresPersistenceTest {
                  actor_member_id, reason, occurred_at, created_at, updated_at)
             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, id, conversationId, kind, fromStatus, toStatus, actorType,
-            "SYSTEM".equals(actorType) ? null : conversationId, reason, Timestamp.from(occurredAt), storedAt, storedAt);
+            "SYSTEM".equals(actorType) || "GUEST".equals(actorType) ? null : conversationId, reason, Timestamp.from(occurredAt), storedAt, storedAt);
     }
 }

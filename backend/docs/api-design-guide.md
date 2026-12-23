@@ -3036,7 +3036,7 @@ commit;
 
 ## 어드민 상담 일별 지표 (#472)
 
-`GET /api/v1/admin/support/metrics`는 `support-service`에서 기존 `CS_READ` 권한으로 제공한다. 서울 날짜 범위 `[from, to)`와 `groupBy=DAY`를 받아 저장된 일별 스냅숏을 보여준다. 날짜 행의 AI 응답 실패율 `aiResponse`는 스냅숏과 별개로 조회 시점에 operations 원장에서 읽으며 계약은 같은 절을 따른다. 재문의율 `recontact`(`DISABLED` · `OBSERVING` · `NO_ELIGIBLE_TERMINALS` · `OBSERVED`)도 스냅숏과 별개로 조회 시점에 관측 창이 끝난 날만 읽고, `recontactRate`는 `OBSERVED`일 때만 값이다. 비회원이라 관측 창을 덮지 못해 분모에서 뺀 수는 `recontact.excludedGuestTerminalCount`다. 기본 설정은 꺼짐(`DISABLED`)이며 자동 해결률 `automaticResolutionRate`는 근거 기록 경로가 없어 항상 `null`이다. 저장된 AI 비용 관측의 확인 시각인 `aiUsage.capturedAt`과 미집계·0건의 표시는 [어드민 일별 지표 조회 계약](support-conversation-guide.md#어드민-일별-지표-조회)을 따른다.
+`GET /api/v1/admin/support/metrics`는 `support-service`에서 기존 `CS_READ` 권한으로 제공한다. 서울 날짜 범위 `[from, to)`와 `groupBy=DAY`를 받아 저장된 일별 스냅숏을 보여준다. 날짜 행의 AI 응답 실패율 `aiResponse`는 스냅숏과 별개로 조회 시점에 operations 원장에서 읽으며 계약은 같은 절을 따른다. 재문의율 `recontact`(`DISABLED` · `OBSERVING` · `NO_ELIGIBLE_TERMINALS` · `OBSERVED`)도 스냅숏과 별개로 조회 시점에 관측 창이 끝난 날만 읽고, `recontactRate`는 `OBSERVED`일 때만 값이다. 비회원이라 관측 창을 덮지 못해 분모에서 뺀 수는 `recontact.excludedGuestTerminalCount`다. 기본 설정은 꺼짐(`DISABLED`)이며 자동 해결률 `automaticResolutionRate`는 날짜 행의 `automaticResolution.status`가 `OBSERVED`일 때만 값이고 그 밖에는 `null`이다(기본 설정은 `DISABLED`, #1783). 저장된 AI 비용 관측의 확인 시각인 `aiUsage.capturedAt`과 미집계·0건의 표시는 [어드민 일별 지표 조회 계약](support-conversation-guide.md#어드민-일별-지표-조회)을 따른다.
 
 ## 소셜 로그인 계약 (#5)
 
@@ -3393,6 +3393,7 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 실시간 연결(#470 PR-1a)은 `POST .../{id}/stream-tickets`(본문 없음, 게이트웨이 support-write 요청 제한)로 1회용 티켓
 `{ticket, path:"/ws/v1/support", expiresInSeconds:60}` 을 받아 `wss://<게이트웨이>/ws/v1/support?ticket=<티켓>` 으로 연다(원시 WebSocket, BFF 우회).
 프레임 · 재연결 복원 · 상한은 support-conversation-guide.md "실시간 연결"을 따른다.
+해결 확인 `POST .../{id}/resolve`(#1783)는 `{answerMessageId}` 로 마지막 AI 답변을 지정하고 200 + 대화 Detail 을 돌려준다(멱등 키 없음, 재요청 무변경, 지난 답변 409 SUPPORT_025).
 상담원 연결 요청 `POST .../{id}/handoff` 와 취소 `POST .../{id}/handoff/cancel`(#471)은 본문 · 멱등 키 없이 200 + 대화 Detail 을 돌려준다.
 이미 목표 쪽 상태면 무변경 200, 종료 · 수락된 대화는 409 SUPPORT_020, 비회원 연결이 꺼져 있으면 409 SUPPORT_022다. 판정 순서는 support-conversation-guide.md "상담원 이관 상태 머신".
 대화 Detail(열기 · 조회 · 연결 요청 · 취소 응답과 WS `snapshot` 의 `conversation`)에는 선택 필드 `handoffNotice`(#471)가 있다. 상담 영업시간 설정이 켜져 있고

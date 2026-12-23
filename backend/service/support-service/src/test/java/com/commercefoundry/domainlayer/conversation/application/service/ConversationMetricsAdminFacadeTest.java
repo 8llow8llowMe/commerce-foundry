@@ -18,14 +18,19 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationMetricsException;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiResponseProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAiUsageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAutomaticResolutionObservationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationAutomaticResolutionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationDailyMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMetricsProcessor.RecontactCandidate;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactObservationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactProcessor;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAutomaticResolution;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAutomaticResolutionCounts;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontact;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationRecontactCounts;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
+import com.commercefoundry.global.properties.SupportAutomaticResolutionMetricsProperties;
 import com.commercefoundry.global.properties.SupportRecontactMetricsProperties;
 import java.time.Clock;
 import java.time.Instant;
@@ -53,6 +58,7 @@ class ConversationMetricsAdminFacadeTest {
     private final ConversationAiUsageProcessor aiUsage = mock(ConversationAiUsageProcessor.class);
     private final ConversationAiResponseProcessor aiResponse = mock(ConversationAiResponseProcessor.class);
     private final ConversationRecontactObservationProcessor observation = mock(ConversationRecontactObservationProcessor.class);
+    private final ConversationAutomaticResolutionObservationProcessor automaticObservation = mock(ConversationAutomaticResolutionObservationProcessor.class);
     private final GuestSessionProcessor guestSessions = mock(GuestSessionProcessor.class);
     private final ConversationMetricsAdminPresenter presenter = mock(ConversationMetricsAdminPresenter.class);
 
@@ -79,6 +85,40 @@ class ConversationMetricsAdminFacadeTest {
 
         assertThat(presentedRecontacts()).hasSize(4).allSatisfy((date, recontact) -> assertThat(recontact).isEqualTo(ConversationRecontact.disabled()));
         verifyNoInteractions(observation, guestSessions);
+    }
+
+    @Test
+    void automaticResolutionReadsOnlyMatureDaysFromTheEvidenceDateIndependentlyOfRecontact() {
+        given(automaticObservation.read(SECOND_DAY_START, THIRD_DAY_START, AS_OF, 1)).willReturn(new ConversationAutomaticResolutionCounts(3, 0));
+
+        facade(false, observation, FROM.plusDays(1)).readDaily(FROM, TO);
+
+        assertThat(presentedAutomaticResolutions()).containsExactly(
+            Map.entry(FROM, ConversationAutomaticResolution.beforeEvidence(1)),
+            Map.entry(FROM.plusDays(1), ConversationAutomaticResolution.observed(1, new ConversationAutomaticResolutionCounts(3, 0))),
+            Map.entry(FROM.plusDays(2), ConversationAutomaticResolution.observing(1)),
+            Map.entry(FROM.plusDays(3), ConversationAutomaticResolution.observing(1)));
+        verify(automaticObservation).read(SECOND_DAY_START, THIRD_DAY_START, AS_OF, 1);
+        verifyNoMoreInteractions(automaticObservation);
+        verifyNoInteractions(observation);
+    }
+
+    @Test
+    void anUnsetEvidenceDateReadsNoAutomaticResolutionEvenIfRecontactIsEnabled() {
+        given(observation.read(any(), any(), any(), anyInt(), any())).willReturn(new ConversationRecontactCounts(0, 0, 0));
+
+        facade(true, observation).readDaily(FROM, TO);
+
+        assertThat(presentedAutomaticResolutions()).hasSize(4)
+            .allSatisfy((date, resolution) -> assertThat(resolution).isEqualTo(ConversationAutomaticResolution.disabled()));
+        verifyNoInteractions(automaticObservation);
+    }
+
+    @Test
+    void anAutomaticResolutionReadFailureIsUnavailable() {
+        given(automaticObservation.read(any(), any(), any(), anyInt())).willThrow(new DataAccessResourceFailureException("test database detail"));
+
+        assertUnavailable(facade(false, observation, FROM));
     }
 
     @Test
@@ -117,13 +157,27 @@ class ConversationMetricsAdminFacadeTest {
     @SuppressWarnings("unchecked")
     private Map<LocalDate, ConversationRecontact> presentedRecontacts() {
         ArgumentCaptor<Map<LocalDate, ConversationRecontact>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(presenter).toResponse(eq(FROM), eq(TO), eq(ConversationMetricsTime.DAILY_ZONE), any(), any(), any(), captor.capture());
+        verify(presenter).toResponse(eq(FROM), eq(TO), eq(ConversationMetricsTime.DAILY_ZONE), any(), any(), any(), captor.capture(), any());
+        return captor.getValue();
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<LocalDate, ConversationAutomaticResolution> presentedAutomaticResolutions() {
+        ArgumentCaptor<Map<LocalDate, ConversationAutomaticResolution>> captor = ArgumentCaptor.forClass(Map.class);
+        verify(presenter).toResponse(eq(FROM), eq(TO), eq(ConversationMetricsTime.DAILY_ZONE), any(), any(), any(), any(), captor.capture());
         return captor.getValue();
     }
 
     private ConversationMetricsAdminFacade facade(boolean enabled, ConversationRecontactObservationProcessor recontactObservation) {
+        return facade(enabled, recontactObservation, null);
+    }
+
+    private ConversationMetricsAdminFacade facade(boolean enabled, ConversationRecontactObservationProcessor recontactObservation,
+                                                  LocalDate evidenceFrom) {
+        var recontactProperties = new SupportRecontactMetricsProperties(enabled, 1);
         return new ConversationMetricsAdminFacade(snapshots, aiUsage, aiResponse,
-            new ConversationRecontactProcessor(new SupportRecontactMetricsProperties(enabled, 1)), recontactObservation, guestSessions, presenter,
-            Clock.fixed(NOW, ZoneOffset.UTC));
+            new ConversationRecontactProcessor(recontactProperties), recontactObservation,
+            new ConversationAutomaticResolutionProcessor(new SupportAutomaticResolutionMetricsProperties(evidenceFrom), recontactProperties),
+            automaticObservation, guestSessions, presenter, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 }

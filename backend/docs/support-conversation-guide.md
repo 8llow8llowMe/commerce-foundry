@@ -148,6 +148,7 @@ GuestSessionProcessor.resolveForUpdate → Conversation/MessageProcessor 순서�
 | GET /api/v1/support/conversations/{id} | 인증 헤더 | id(String), locale, channel, status, lastSeq |
 | GET /api/v1/support/conversations/{id}/messages | cursor=0, size=20 기본 | messages, hasNext, nextCursor, lastSeq |
 | POST /api/v1/support/conversations/{id}/messages | Idempotency-Key, {content, includeFaqAnswer?} | id(String), conversationId(String), seq, authorType, status, content, 선택 faqAnswer 또는 faqNotice |
+| POST /api/v1/support/conversations/{id}/resolve (#1783) | 인증 헤더, {answerMessageId: String} | id(String), locale, channel, status, lastSeq |
 
 모두 Response 봉투와 Cache-Control: no-store를 사용한다. POST 신규·동일 키 재생은 모두 200이며
 저장된 마스킹 본문만 반환한다. 소문자 canonical UUID, 본문 2000 UTF-16 상한·NUL 거절·소유 우선 검증은
@@ -272,6 +273,7 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
 | 전이 | 행위자 | 진입 |
 |------|--------|------|
 | AI_ACTIVE → WAITING_AGENT | 고객(회원) · 비회원(플래그 on) · 시스템 | 고객 `POST .../handoff`, 시스템은 #222-D 가 부른다 |
+| AI_ACTIVE → RESOLVED | 고객(회원) · 비회원 | 고객 `POST .../resolve` — 마지막 메시지인 공개 AI 답변을 해결로 확인할 때만(#1783) |
 | WAITING_AGENT → AI_ACTIVE | 고객(회원) · 비회원 | 고객 `POST .../handoff/cancel` — 대기 중일 때만 |
 | WAITING_AGENT → HUMAN_ACTIVE | 어드민(CS_MANAGE), 담당은 수락자 본인 또는 지정 운영자 | 어드민 `POST .../assign` |
 | HUMAN_ACTIVE → HUMAN_ACTIVE | 어드민(CS_MANAGE), 지정 운영자로 담당 변경 | 어드민 `POST .../assign {assigneeMemberId}` |
@@ -393,6 +395,27 @@ WAITING_AGENT 에 올린다(이관 기록 · outbox 도 같은 트랜잭션). �
 트랜잭션은 Facade 하나다: 비회원 자격 잠금(`resolveForUpdate`) → 대화 행 `PESSIMISTIC_WRITE NOWAIT` → 도메인 전이 → `saveAndFlush`(@Version) → 기록 INSERT.
 잠금 순서가 메시지 쓰기와 같아 교착이 없고, 진행 중인 메시지 쓰기와 겹치면 409 SUPPORT_012 로 빨리 실패한다. bulk UPDATE 는 쓰지 않는다.
 
+### 고객 해결 확인 API (#1783)
+
+`POST /api/v1/support/conversations/{id}/resolve` — 본문 `{"answerMessageId": "<메시지 아이디>"}` 는 필수다. 고객이 AI 답변으로 문의가 해결됐다고 직접 확인하는
+경로이며, 인가식 · 비회원 토큰 · `Cache-Control: no-store` · 게이트웨이 정책은 이관 API 와 같다. 응답은 200 + 대화 Detail(`status = RESOLVED`)이다.
+운영자 역할 토큰은 403 이다. 비회원 이관 플래그(`store.support.guest-handoff`)는 해결 확인을 막지 않는다.
+
+판정 순서:
+1. 본문 — 아이디가 없거나 비었거나 양의 정수 문자열이 아니면 400 SUPPORT_133, JSON 이 깨졌거나 아이디를 숫자 등 문자열이 아닌 값으로 보내면 400 SUPPORT_100
+2. 인증 — 비회원 토큰 오류는 401 GUEST_SESSION_001
+3. 소유 — 없는 대화 · 남의 대화 404 SUPPORT_010
+4. 상태 — AI_ACTIVE 이거나 고객이 이미 확인한 해결(RESOLVED 이면서 담당자가 없음)이 아니면 409 SUPPORT_020. 상담원 대기 · 상담 중 · 상담원이 해결하거나 종료한 대화가 여기에 든다
+5. 답변 — `answerMessageId` 가 대화의 마지막 메시지(`seq = lastSeq`)인 공개 AI 답변이 아니면 409 SUPPORT_025. 답변 뒤에 새 질문을 보냈거나, 지난 답변이거나,
+   고객 메시지 · 비공개 AI 답변 · 다른 대화의 메시지면 여기에 든다. 공개 AI 답변은 게시 FAQ 근거(문서 · 리비전)가 저장된 답변과 회원 대화의 배송 자동 답변이다
+6. 이미 확인한 해결이면 200 무변경 (응답 유실 뒤 재요청) — 기록 · 실시간 이벤트를 더하지 않는다
+7. 전이 저장 + 전이 기록(`STATUS_CHANGED`, 행위자 CUSTOMER · GUEST)
+
+트랜잭션과 잠금 순서는 이관과 같고, 실제로 바뀐 때만 커밋 뒤 상태 이벤트를 한 번 보낸다. 상담원에게 알릴 일이 없으므로 outbox 는 쓰지 않는다.
+AI 답변 저장도 같은 대화 행을 잠그고 AI_ACTIVE 를 다시 보므로, 확인 뒤에 끝난 답변 생성은 저장되지 않는다. 확인한 답변의 아이디는 따로 저장하지 않는다 —
+RESOLVED 뒤에는 메시지가 붙지 않아 확인한 답변은 언제나 마지막 순번의 메시지다.
+확인한 대화는 열린 칸을 비우므로 재문의는 새 대화다. 담당자가 없는 RESOLVED 는 이 경로에서만 생기며, 어드민 목록 · 상세에서 `assigneeMemberId` 와 이관 칸이 `null` 이다.
+
 ### 어드민 상담 큐 · 배정 · 상태 변경 API (#471 A2 · #790)
 
 경로는 `/api/v1/admin/support/conversations`, 진입은 `adapter/in/admin` → `ConversationAdminUseCase` → `ConversationAdminFacade` → `ConversationAdminProcessor` 다.
@@ -445,7 +468,8 @@ PostgreSQL에는 승자의 담당자와 `WAITING_AGENT → HUMAN_ACTIVE` 배정 
 ### 오류 코드
 
 `SUPPORT_016` 같은 소유자의 열린 대화를 동시에 만든 요청의 패자(409, #470 B2b-2 — 다시 보내면 열린 대화를 받는다).
-`SUPPORT_020` 표 밖 전이 · `SUPPORT_021` 다른 상담원이 이미 맡음 / 대기 아님 · `SUPPORT_022` 비회원 연결 꺼짐 · `SUPPORT_023` 내가 맡아 상담 중인 대화가 아님(모두 409).
+`SUPPORT_020` 표 밖 전이 · `SUPPORT_021` 다른 상담원이 이미 맡음 / 대기 아님 · `SUPPORT_022` 비회원 연결 꺼짐 · `SUPPORT_023` 내가 맡아 상담 중인 대화가 아님 · `SUPPORT_025` 확인하려는 답변이 마지막 공개 AI 답변이 아님(모두 409).
+고객 해결 확인의 답변 아이디 검증은 `SUPPORT_133` 이다.
 어드민 검증 메시지는 `ConversationValidationMessage` 의 `SUPPORT_116`(대화 아이디) · `117`(페이지) · `118`(크기) · `119`(바꿀 상태) · `120`(담당자 조건)이다.
 장기 미수락 관측 internal 의 검증은 `SUPPORT_130`(최소 대기 분) · `131`(크기) · `132`(다음 페이지 커서)이다.
 
@@ -601,7 +625,7 @@ operations 의 상담 재알림(PR-2b)이 주기 조회하는 읽기 전용 원�
 
 | 지표 | 분자 | 분모 | 기간 귀속 |
 | --- | --- | --- | --- |
-| AI 자동 해결률 | 분모 중 아래 AI 단독 해결 조건을 충족한 대화 수 | 관측이 끝난 종료 대화 수. 상담원 처리와 미확인 종료를 포함한다 | 첫 종료 시각. 근거 기록 경로가 없어 [미산출로 결정](#재문의-기간과-자동-해결률-결정-472)했다 |
+| AI 자동 해결률 | 분모 중 아래 AI 단독 해결 조건을 충족한 대화 수 | 관측이 끝난 종료 대화 수. 상담원 처리와 미확인 종료를 포함한다 | 첫 종료 시각의 서울 날짜. 관측 창 N은 재문의율과 같은 설정값이며 [어드민 일별 지표](#어드민-일별-지표-조회)의 `automaticResolution`으로 노출한다(기본 꺼짐) |
 | 상담원 이관률 | `asOf` 전에 `HANDOFF_REQUESTED`가 한 번 이상 기록된 접수 대화 수 | 기간 내 접수 대화 수 | 첫 고객 메시지 저장 시각 |
 | 재문의율 | 분모 중 종료 후 관측 창 안에 같은 고객이 접수한 새 대화가 한 건 이상 있는 원 대화 수 | 관측이 끝난 종료 대화 중 같은 고객을 관측 창 전체에서 식별할 수 있는 대화 수 | 원 대화의 첫 종료 시각의 서울 날짜. 관측 창 N은 설정값(기본 7일)이며 [어드민 일별 지표](#어드민-일별-지표-조회)의 `recontact`로 노출한다(기본 꺼짐) |
 | AI 응답 실패율 | `UNUSABLE` · `FAILED` · `TIMEOUT`으로 정산된 CS 호출 수 | `COMPLETED` 및 분자의 세 상태로 정산된 CS 호출 수 | 원장 `called_at`의 서울 날짜. [어드민 일별 지표](#어드민-일별-지표-조회)의 `aiResponse`로 노출한다 |
@@ -609,8 +633,8 @@ operations 의 상담 재알림(PR-2b)이 주기 조회하는 읽기 전용 원�
 - 문의 건수와 이관 건수는 각각 이관률의 분모와 분자다. 접수된 대화에 이관 요청 기록이 있으면 접수일에 대화당 한 번 센다. 접수 전이나 조회 기간 뒤에 요청했더라도 `asOf` 전에 기록됐으면 포함한다. 대기 취소·재요청·재배정·알림 억제는 건수를 바꾸지 않는다. 사유는 구분하지 않으므로 AI 장애로 인한 `AI_FAILURE` 이관(#471)도 이관 건수에 들어간다 — AI 장애가 길면 이관률이 오른다. 사유별 분리는 후속이다. 상담원의 실제 수락은 `WAITING_AGENT → HUMAN_ACTIVE`인 `ASSIGNED`로 별도 식별할 수 있다.
 - 재문의 관측 창은 첫 종료 시각 초과, 그 시각에 `N × 24시간`을 더한 시각 미만이다. 이 창에 첫 고객 메시지가 저장된 다른 `conversationId`만 센다. 창 끝이 `asOf` 이하인 종료 건만 자동 해결률·재문의율 분모에 넣고, 그전까지는 관측 중으로 표시한다. 새 대화가 여러 건이어도 원 대화당 한 번만 센다. 조회 기간이 끝난 뒤의 재문의도 관측 창에 있으면 반영한다.
 - 고객 식별은 support 내부의 회원 `member_id` 또는 비회원 `guest_session_id`를 같은 소유자 유형 안에서 비교한다. 동일 비회원 세션 내 재문의만 관측할 수 있다. 세션의 만료 또는 폐기가 창 끝보다 이르면 재문의율 분모에서 제외하고 재문의 없음으로 판정하지 않는다. 창 끝과 같은 시각의 만료·폐기는 창 전체를 관측한 것으로 본다. 다른 비회원 세션이나 회원 전환을 연락처·본문으로 연결하지 않으며, 집계에 고객 식별자를 내보내지 않는다.
-- AI 단독 해결은 첫 종료 상태가 `RESOLVED`이고 종료까지 저장된 `AI` 답변이 있으며 `AGENT` 메시지가 0건인 대화 중 다음 두 경로 중 하나로 해결을 확인한 대화다. 첫째, 고객이 해결을 명시적으로 확인했다. 둘째, 정상 종료를 뒷받침하는 독립 근거가 있고 동일 고객을 창 전체에서 식별할 수 있었으며 재문의가 없었다. 응답 성공·모델 호출 성공·고객 무응답만으로는 해결을 확인할 수 없다.
-- 고객 무응답·중도 이탈로 끝났거나 AI 단독 해결 후보의 종료 근거를 확인할 수 없으면 **미확인 종료**로 따로 센다. 열린 채 무응답인 대화는 종료 이벤트가 있을 때 집계한다. 미확인 종료는 관측이 끝나면 자동 해결률 분모에 남고 분자에서는 빠진다. 80~90%는 장기 목표다.
+- AI 단독 해결은 첫 종료가 고객 또는 비회원의 해결 확인(`AI_ACTIVE → RESOLVED`)이고, 대화의 마지막 메시지가 고객에게 공개된 `AI` 답변이며, `asOf` 전에 저장된 `AGENT` 메시지가 0건인 대화다. 응답 성공·모델 호출 성공·고객 무응답만으로는 해결을 확인할 수 없다.
+- 고객 무응답·중도 이탈로 끝났거나 고객의 해결 확인 없이 종료된 AI 상담은 **미확인 종료**로 따로 센다. 열린 채 무응답인 대화는 종료 이벤트가 있을 때 집계한다. 미확인 종료는 관측이 끝나면 자동 해결률 분모에 남고 분자에서는 빠진다. 80~90%는 장기 목표다.
 - 실패율은 모델 호출 단위다. `NOT_SENT`는 전송 전 종료, `PENDING`은 정산 대기, `ABANDONED`는 응답 결과를 확인하지 못한 예약 회수로 따로 센다. 세 상태는 실패율 분자·분모에서 제외한다. 예산 거절, 예약 실패, 모델 호출 없이 돌려준 고정 안내는 원장 결과 분류로 셀 수 없으므로 호출 실패율에 넣지 않는다.
 
 **support 원천.** `support_conversation.id`와 소유자 키, `support_message.conversation_id`·`author_type`·`seq`·`created_at`, `support_conversation_event.conversation_id`·`kind`·`from_status`·`to_status`·`actor_type`·`occurred_at`를 읽는다. 비회원 관측에는 `support_guest_session.id`·`expires_at`·`revoked_at`를 사용한다. 상태 전이 기록은 상태 저장과 같은 트랜잭션에 추가된다. #470의 실시간 알림은 커밋 뒤 전달되고 #471의 Kafka 알림은 이관 요청만 전달하므로, 전달 건수로 상담 생명주기를 복원하지 않는다. 상담 사실은 support 경계에서 읽고, operations는 상담 DB를 직접 조회하지 않는다.
@@ -633,22 +657,35 @@ operations 의 상담 재알림(PR-2b)이 주기 조회하는 읽기 전용 원�
 **노출 스위치 — 기본 꺼짐.** `support.metrics.recontact.enabled`(환경 변수 `SUPPORT_METRICS_RECONTACT_ENABLED`, 기본 `false`). 켜면 어드민 일별 지표의
 `recontactRate`가 값을 가지는데, 현재 어드민 FE 파서는 이 칸이 `null`이 아니면 응답 전체를 거절하므로 FE 반영 뒤에 켠다. 꺼져 있으면 저장소를 읽지 않는다.
 
-**AI 자동 해결률 — 미산출로 결정.** 현재 전이 기록에는 고객의 해결 확인이나 정상 종료와 이탈을 가르는 근거가 없고, 현행 전이에서 AI 상담을 바로 `RESOLVED`로 끝낼 수 없다.
-근거를 기록하는 경로(고객 해결 확인 · 정상 종료 근거)가 생기기 전에는 `automaticResolutionRate`를 0으로 보고하지 않고 `null`(미산출)로 둔다. AI 미확인 종료 후보 건수를 대용값으로 쓰지 않는다.
-그 근거가 생기면 위 표의 정의대로 분모(관측이 끝난 종료 대화)와 분자(AI 단독 해결)를 재문의와 같은 관측 창 N으로 계산한다. 근거 기록 경로를 만드는 것이 후속 작업이다.
+**AI 자동 해결률 — 고객이 해결을 확인한 대화만 센다(#1783).** 분자의 근거는 [고객 해결 확인 API](#고객-해결-확인-api-1783)가 남긴 전이 기록 하나다.
+분모는 그 날짜에 처음 종료했고 관측 창 N이 끝난 대화 전체이며 상담원 처리와 미확인 종료를 포함한다. N은 재문의율과 같은 `support.metrics.recontact.observation-days`를 쓴다.
+고객 확인 자체는 창이 끝나기를 기다릴 필요가 없지만, 재문의율과 귀속일 · 관측 창을 맞춘다. 단, 모집단은 다르다 — 자동 해결률은 비회원 종료를 포함하고 재문의율은 기본 N에서 뺀다. 재문의는 분자에서 빼지 않고 재문의율로 따로 본다.
+해결 버튼을 누르지 않고 떠난 고객은 종료 기록이 없으면 분모에도 들어가지 않는다. 종료 기록이 있으면 분모에 남고 분자에서 빠진다. 정상 종료를 고객 확인 없이 해결로 추정하지 않으며,
+AI 미확인 종료 후보 건수를 대용값으로 쓰지 않는다.
+
+읽을 때의 한계:
+
+- 버튼을 누르지 않은 해결은 세지 않으므로 하한에 가깝다.
+- 대화 건수 기준이다. 해결 확인이 열린 대화를 끝내므로 한 고객이 `열기 → 질문 → 해결 확인`을 되풀이하면 분자 · 분모와 접수 · 종료 건수가 함께 는다.
+  막는 것은 게이트웨이 `support-write` 한도뿐이고 고객별 상한은 없다. 값을 의사 결정에 쓰기 전에 고객별 상한이나 고유 고객 수 병기를 정한다.
+- 배송 상태를 확인하지 못했다는 회원 배송 답변도 공개 AI 답변이므로 고객이 해결로 확인하면 분자에 든다.
+
+**근거 시작일 — 기본 꺼짐.** `support.metrics.automatic-resolution.evidence-from`(환경 변수 `SUPPORT_METRICS_AUTOMATIC_RESOLUTION_EVIDENCE_FROM`, `yyyy-MM-dd`, 기본 빈 값)은
+고객이 해결 확인을 쓸 수 있게 된 첫 서울 날짜다. 비어 있으면 관측하지 않고 저장소도 읽지 않는다. 그 전 날짜는 확인할 방법이 없던 날이므로 0이 아니라 미산출로 둔다.
+고객 화면에 해결 확인이 배포되고 어드민 FE 파서가 새 칸을 받은 뒤에, 하루 전체가 배포 뒤인 첫 날짜로 설정한다.
 종료 사실 자체가 기록되지 않은 이탈을 언제 종료로 처리할지는 여전히 미확정이다.
 
 ### support 집계 읽기 계약
 
 `ConversationMetricsProcessor.read(from, to, asOf)`는 접수 건수, 그중 이관 요청이 있었던 건수, 최초 종료 상태별 건수(`RESOLVED` · `CLOSED`)와 AI 미확인 종료 후보 건수를 반환한다. 최초 고객 메시지는 관측된 `CUSTOMER` 메시지의 대화 내 순번으로 정하고 집계일은 그 행의 저장 시각으로 정한다. 종료 집계는 접수 집계와 별개이며, 첫 종료 전이는 `occurred_at` · 이벤트 아이디 순으로 판정한다.
 
-AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 종료 시각까지 AI 답변이 저장됐고 `asOf` 전에 저장된 상담원 메시지가 없는 건이다. 종료 요청이 전이 전에 시각을 얻으므로 상담원 메시지를 전이 시각만으로 배제하지 않는다. 이 집계에는 고객 무응답이나 이탈로 종료됐는지 판정할 근거가 없다. 미확인 종료 전체 건수와 자동 해결률, 재문의율에는 별도 관측 근거가 필요하다.
+AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`이고 고객·비회원이 해결을 확인하지 않은 대화 중 종료 시각까지 AI 답변이 저장됐고 `asOf` 전에 저장된 상담원 메시지가 없는 건이다. 종료 요청이 전이 전에 시각을 얻으므로 상담원 메시지를 전이 시각만으로 배제하지 않는다. 이 집계에는 고객 무응답이나 이탈로 종료됐는지 판정할 근거가 없다. 미확인 종료 전체 건수에는 별도 관측 근거가 필요하고, 자동 해결률과 재문의율은 각각의 관측 조회로 읽는다.
 
 두 집계는 독립 읽기 트랜잭션의 같은 DB 스냅숏에서 실행하며 대화·고객 식별자와 메시지 본문을 반환하지 않는다. 호출자는 조회 기간과 관측 기준 시각을 제공한다. 기준 시각은 현재 읽을 수 있는 메시지의 저장 시각과 전이의 발생 시각에 적용한다.
 
 서비스 간 조회는 `GET /internal/v1/support/metrics?from=&to=&asOf=`이며 `SERVICE_operations-service`만 허용한다. 세 파라미터는 필수 ISO-8601 시각이며 UTC 기준 `0001-01-01T00:00:00Z`부터 `9999-12-31T23:59:59.999999Z`까지 받는다. `from < to`이고 기간은 최대 31 × 24시간이다. `asOf`는 독립 컷오프이며 조회 기간의 끝보다 앞서거나 뒤따를 수 있다. 나노초 입력은 원래 경계를 응답에 유지하고 저장된 마이크로초 시각을 그 경계와 비교한다.
 
-성공은 `Cache-Control: no-store`와 공통 응답 봉투를 사용한다. 본문은 UTC `from` · `to` · `asOf`, `receivedCount` · `handoffRequestedCount`, `terminalCount` · `resolvedCount` · `closedCount`, `unconfirmedAiClosureCandidateCount`를 제공한다. `handoffRate`는 이관 수를 접수 수로 나눈 0~1 사이의 비율이며 소수 넷째 자리로 반올림한다. 접수 수가 0이면 `handoffRate`는 `null`이다. `automaticResolutionRate` · `recontactRate` · `unconfirmedClosureCount`는 미산출이므로 명시적으로 `null`이다.
+성공은 `Cache-Control: no-store`와 공통 응답 봉투를 사용한다. 본문은 UTC `from` · `to` · `asOf`, `receivedCount` · `handoffRequestedCount`, `terminalCount` · `resolvedCount` · `closedCount`, `unconfirmedAiClosureCandidateCount`를 제공한다. `handoffRate`는 이관 수를 접수 수로 나눈 0~1 사이의 비율이며 소수 넷째 자리로 반올림한다. 접수 수가 0이면 `handoffRate`는 `null`이다. `automaticResolutionRate` · `recontactRate` · `unconfirmedClosureCount`는 이 조회에서 산출하지 않으므로 명시적으로 `null`이다. 자동 해결률과 재문의율은 [어드민 일별 지표](#어드민-일별-지표-조회)에서만 노출한다.
 
 시각 범위 또는 기간 위반은 400 `SUPPORT_123`, 형식 오류와 누락은 각각 400 `SUPPORT_198` · `SUPPORT_199`다. 지원 서비스용 토큰이 없거나 유효하지 않으면 401 `SECURITY_007`, 시각 형식이 유효한 요청을 보낸 허용 목록 밖 서비스면 403 `SECURITY_005`다. 저장소 조회·트랜잭션 실패는 503 `SUPPORT_504`다.
 
@@ -672,7 +709,9 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`인 대화 중 �
 
 `operatorClosedFromHumanActiveCount`와 `operatorClosedFromWaitingAgentCount`는 각각 상담 중 또는 상담원 대기 중에 운영자(`ADMIN`)가 `CLOSED`로 전이한 최초 종료 건수다. 두 건수와 `operatorResolvedCount`는 서로 겹치지 않는다. `terminalWithoutRecognizedOperatorTransitionCount`는 이 세 전이로 분류되지 않은 최초 종료 건수다. `RESOLVED → CLOSED`는 최초 종료 이후의 전이이므로 어느 직접 종료 건수에도 포함되지 않는다.
 
-`terminalWithoutRecordedResolutionCount`는 위 운영자 해결 전이가 없는 최초 종료 건수다. 상담원 답변이 있어도 `CLOSED`에는 해결 확인을 귀속하지 않는다. 종료 이벤트가 없는 무응답은 이 건수에 들어가지 않는다. 고객 해결 확인·정상 종료 사유·실제 이탈을 기록하는 원천은 미지원이다. 기존 AI 미확인 종료 후보와 별도로 읽으며 공개 지표와 일별 스냅숏에는 이 건수를 연결하지 않는다.
+`customerConfirmedCount`는 최초 종료가 고객(`CUSTOMER`) 또는 비회원(`GUEST`)의 `AI_ACTIVE → RESOLVED` 전이, 즉 [고객 해결 확인](#고객-해결-확인-api-1783)인 건수다. 운영자 전이가 아니므로 `terminalWithoutRecognizedOperatorTransitionCount`에는 그대로 포함된다.
+
+`terminalWithoutRecordedResolutionCount`는 위 운영자 해결 전이와 고객 해결 확인이 모두 없는 최초 종료 건수다. 상담원 답변이 있어도 `CLOSED`에는 해결 확인을 귀속하지 않는다. 종료 이벤트가 없는 무응답은 이 건수에 들어가지 않는다. 고객이 확인하지 않은 정상 종료의 사유와 실제 이탈을 기록하는 원천은 없다. 기존 AI 미확인 종료 후보와 별도로 읽으며 공개 지표와 일별 스냅숏에는 이 건수를 연결하지 않는다.
 
 ### support 재문의 관측 읽기
 
@@ -713,7 +752,7 @@ PostgreSQL 회귀 테스트는 `ConversationDailyQualityObservationTestSupport.r
 
 같은 `asOf`로 재집계하면 상담 건수는 갱신하고 처음 저장된 성공 비용 관측은 유지한다. 빈 그룹도 성공한 관측이다. 원장 장애 또는 응답 불일치는 관측을 만들지 않으므로 같은 컷오프 재시도에서 처음 저장할 수 있다. 더 최신 컷오프가 행을 교체하면 비용도 그 컷오프에서 확인한 값으로 교체하며, 그 조회가 실패했으면 비용 관측은 비워 둔다. 이전 컷오프는 최신 행을 바꾸지 않는다. 상담 저장의 동시 쓰기 충돌은 같은 비용 관측을 사용해 상담 원천 조회부터 새 트랜잭션에서 재시도한다.
 
-이관률의 분모는 접수 건수다. 분모가 양수이고 이관이 0건이면 0이며, 분모가 0이면 미산출이다. 최초 종료 건수는 `RESOLVED + CLOSED`이며, 자동 해결률·재문의율의 관측 완료 분모와는 별개다. 종료 이벤트가 없는 이탈은 종료 건수에 들어가지 않는다. 이탈 건수와 미확인 종료 전체 건수, 자동 해결률은 근거가 마련되기까지 미산출이다. 재문의율은 스냅숏에 저장하지 않고 [어드민 조회 시점](#어드민-일별-지표-조회)에 관측한다. AI 미확인 종료 후보 건수는 이들 지표의 대용값으로 사용하지 않는다.
+이관률의 분모는 접수 건수다. 분모가 양수이고 이관이 0건이면 0이며, 분모가 0이면 미산출이다. 최초 종료 건수는 `RESOLVED + CLOSED`이며, 자동 해결률·재문의율의 관측 완료 분모와는 별개다. 종료 이벤트가 없는 이탈은 종료 건수에 들어가지 않는다. 이탈 건수와 미확인 종료 전체 건수는 근거가 마련되기까지 미산출이다. 자동 해결률과 재문의율은 스냅숏에 저장하지 않고 [어드민 조회 시점](#어드민-일별-지표-조회)에 관측한다. AI 미확인 종료 후보 건수는 이들 지표의 대용값으로 사용하지 않는다.
 
 #### 서비스 간 재집계 명령
 
@@ -751,9 +790,10 @@ Feign 기본 제한은 연결 2초, 읽기 3초다. 활성화 검토 시 승인�
 성공 응답은 공통 응답 봉투와 `Cache-Control: no-store`를 사용한다. `dataBody`에는 `from`, `to`, `zone`(`Asia/Seoul`), 날짜 오름차순의 `days`가 담긴다. 각 `metricDate`에는 저장된 최신 스냅숏의 `asOf`(UTC 관측 제외 경계)가 담긴다. 날짜별 컷오프는 다를 수 있고, 집계가 끝나기 전에 저장된 날은 그 시점까지의 관측값일 수 있다.
 
 - `receivedCount`는 이관률 분모, `handoffRequestedCount`는 분자다. `handoffRate`는 0~1이며 소수 넷째 자리로 반올림한다. 집계 행이 있으면 접수 0건일 때 비율은 `null`이며, 접수는 있고 이관이 0건이면 비율은 0이다.
-- `terminalCount`는 최초 종료 상태별 `resolvedCount + closedCount`다. `unconfirmedAiClosureCandidateCount`는 후보 건수다. `unconfirmedClosureCount`, `abandonedCount`, `automaticResolutionRate`는 미산출이므로 명시적으로 `null`이다.
+- `terminalCount`는 최초 종료 상태별 `resolvedCount + closedCount`다. `unconfirmedAiClosureCandidateCount`는 후보 건수다. `unconfirmedClosureCount`, `abandonedCount`는 미산출이므로 명시적으로 `null`이다.
+  `automaticResolutionRate`는 아래 `automaticResolution.status`가 `OBSERVED`일 때만 `automaticResolution.rate`와 같은 값이고 그 밖에는 `null`이다(기본 설정에서는 항상 `null`).
   `recontactRate`는 아래 `recontact.status`가 `OBSERVED`일 때만 `recontact.rate`와 같은 값이고 그 밖에는 `null`이다(기본 설정에서는 항상 `null`).
-- 요청 기간의 모든 날짜를 담는다. 스냅숏이 없는 날은 `asOf`와 상담 건수·이관률이 `null`이다(`aiResponse` · `recontact`는 스냅숏과 무관하다). 집계가 저장된 빈 날은 `asOf`와 건수 0으로 나타낸다. 상담 건수와 비율은 저장된 스냅숏에서만 읽는다.
+- 요청 기간의 모든 날짜를 담는다. 스냅숏이 없는 날은 `asOf`와 상담 건수·이관률이 `null`이다(`aiResponse` · `recontact` · `automaticResolution`은 스냅숏과 무관하다). 집계가 저장된 빈 날은 `asOf`와 건수 0으로 나타낸다. 상담 건수와 비율은 저장된 스냅숏에서만 읽는다.
 
 각 날짜의 `aiUsage`에는 비용 상태, 모델별 `groups`, `capturedAt`이 붙는다. 저장된 비용 관측은 원장 조회 없이 반환한다. 상담 스냅숏은 있으나 비용 관측이 없는 날짜(기존 데이터 또는 재집계 당시 원장 장애)는 #1237과 같이 각 행의 `asOf`로 원장을 한 번에 조회한다. 상담 DB 조회 트랜잭션은 서비스 호출 전에 끝난다. 이 조회는 저장하지 않으므로 `capturedAt`이 `null`이고, 원장 정리 뒤 같지 않을 수 있다. 저장 관측도 처음 확인할 때 원장에 보존됐던 범위를 나타낸다. 빈 그룹은 원래 호출이 없었거나 이미 정리됐을 수 있다.
 
@@ -792,13 +832,28 @@ Feign 기본 제한은 연결 2초, 읽기 3초다. 활성화 검토 시 승인�
 분모에서 뺀 수다(`DISABLED` · `OBSERVING`이면 `null`). N ≥ 7이면 비회원은 모두 분모에서 빠지므로 `rate`는 회원 기준 재문의율이다. `rate`는 이관률과 같이 0~1 비율을 소수 넷째 자리로 반올림(HALF_UP)한다. 같은 날짜도 이후 조회에서
 늦게 커밋된 원천(컷오프 전 시각의 메시지·전이)이나 비회원 세션 폐기로 값이 바뀔 수 있다.
 
+각 날짜의 `automaticResolution`은 [AI 자동 해결률](#상담-품질-지표)이다(#1783). `recontact`와 같은 귀속일·컷오프로 조회 시점에 관측하고 저장하지 않는다.
+설정은 [결정](#재문의-기간과-자동-해결률-결정-472)을 따르며, `recontact`의 켜짐 여부와 독립이다.
+
+| `automaticResolution.status` | 나머지 칸 | 의미 |
+| --- | --- | --- |
+| `DISABLED` | 모두 `null` | 근거 시작일 `support.metrics.automatic-resolution.evidence-from`이 비어 있어(기본) 관측하지 않았다. 저장소를 읽지 않는다. |
+| `BEFORE_EVIDENCE` | `observationDays`만 값 | 근거 시작일 전의 날짜라 고객이 해결을 확인할 방법이 없었다. 저장소를 읽지 않는다. |
+| `OBSERVING` | `observationDays`만 값 | 그 날짜의 다음 서울 자정 + `observationDays` × 24시간이 조회 시각보다 늦어 관측 창이 다 끝나지 않았다. 저장소를 읽지 않는다. |
+| `NO_ELIGIBLE_TERMINALS` | `observationDays`, 분모·분자 0, `rate = null` | 그 날 종료한 대화가 없다. 비율을 0으로 꾸미지 않는다. |
+| `OBSERVED` | 모두 값 | 분모가 양수다. 고객이 확인한 해결이 없으면 `rate`는 0이다. |
+
+`maturedTerminalCount`는 분모(그 날 처음 종료했고 관측 창이 끝난 대화), `confirmedResolutionCount`는 분자다. `rate`는 0~1 비율을 소수 넷째 자리로 반올림(HALF_UP)한다.
+고객이 버튼을 누르지 않으면 해결됐더라도 분자에 들지 않으므로, 이 값은 고객이 확인한 하한으로 읽는다.
+
 **비용.** `ConversationRecontactProcessor`가 날짜마다 `DISABLED` · `OBSERVING` · 관측 창을 저장소 없이 판정하고, 어드민 지표 Facade가 관측 창이 끝난 날마다
 `ConversationRecontactObservationProcessor.read`의 짧은 읽기 전용 `REPEATABLE_READ` 트랜잭션(`REQUIRES_NEW`)을 하나씩 연다 — 요청당 최대 31개이며 순서대로 실행해 커넥션은 한 번에 하나만 잡는다.
 트랜잭션마다 종료 후보를 500건씩 키셋으로 읽고 배치마다 비회원 세션을 `in` 절 한 번으로 읽는다. 날짜를 한 트랜잭션으로 묶지 않는 것은 31일 전체 스냅숏을 오래 쥐지 않기 위해서다.
+`automaticResolution`도 같은 방식으로 날짜마다 `ConversationAutomaticResolutionObservationProcessor.read`가 짧은 트랜잭션 하나를 열고, 분모와 분자를 질의 하나로 센다(요청당 최대 31개).
 날짜 사이의 스냅숏은 다를 수 있다. 상담 DB 조회는 operations 원장 호출 전에 모두 끝난다.
 
 잘못된 기간은 400 `SUPPORT_124`, 날짜 형식·지원하지 않는 그룹은 400 `SUPPORT_198`, 필수 파라미터 누락은 400 `SUPPORT_199`다. 인증 실패는 401, 권한 부족은 403, 저장소 조회·트랜잭션 실패는 503 `SUPPORT_504`다.
-재문의 관측의 저장소 실패(후보 조회·비회원 세션 조회·트랜잭션 열기 실패)도 스냅숏 조회와 같은 DB라 별도 `UNAVAILABLE` 상태를 두지 않고 503 `SUPPORT_504`로 요청 전체를 실패시킨다 — 원장 장애처럼 칸만 비우지 않는다.
+재문의·자동 해결 관측의 저장소 실패(후보 조회·비회원 세션 조회·트랜잭션 열기 실패)도 스냅숏 조회와 같은 DB라 별도 `UNAVAILABLE` 상태를 두지 않고 503 `SUPPORT_504`로 요청 전체를 실패시킨다 — 원장 장애처럼 칸만 비우지 않는다.
 
 ### 운영자 피드백 개선 목록 읽기
 

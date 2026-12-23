@@ -11,7 +11,7 @@ public enum ConversationStatus implements CodeNameDescribable {
     AI_ACTIVE("AI 상담 중", "AI 가 답하고 있는 대화입니다."),
     WAITING_AGENT("상담원 대기", "고객이 상담원 연결을 기다리고 있습니다."),
     HUMAN_ACTIVE("상담원 상담 중", "담당 상담원이 응대하고 있습니다."),
-    RESOLVED("해결", "상담원이 해결로 마친 대화입니다."),
+    RESOLVED("해결", "상담원이 해결로 마쳤거나 고객이 해결을 확인한 대화입니다."),
     CLOSED("종료", "더 이상 진행하지 않는 대화입니다.");
 
     private final String displayName;

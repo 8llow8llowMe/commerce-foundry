@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.ConversationMetricsRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationMetricsReadPort;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationAutomaticResolutionCounts;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationResolutionEvidence;
 import java.time.Instant;
 import java.util.List;
@@ -48,7 +49,13 @@ public class ConversationMetricsReadAdapter implements ConversationMetricsReadPo
         var counts = metricsRepository.countResolutionEvidence(from, to, asOf);
         return new ConversationResolutionEvidence(counts.getTerminalCount(), counts.getOperatorResolvedCount(),
             counts.getTerminalWithAgentMessageCount(), counts.getOperatorClosedFromHumanActiveCount(),
-            counts.getOperatorClosedFromWaitingAgentCount());
+            counts.getOperatorClosedFromWaitingAgentCount(), counts.getCustomerConfirmedCount());
+    }
+
+    @Override
+    public ConversationAutomaticResolutionCounts countAutomaticResolution(Instant from, Instant to, Instant asOf, Instant latestMatureTerminal) {
+        var counts = metricsRepository.countAutomaticResolution(from, to, asOf, latestMatureTerminal);
+        return new ConversationAutomaticResolutionCounts(counts.getMaturedTerminalCount(), counts.getConfirmedResolutionCount());
     }
 
     @Override

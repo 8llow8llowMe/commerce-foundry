@@ -22,6 +22,7 @@ public enum ConversationErrorCode {
     // 어드민 상담원 메시지 전용 — 업무 언어
     NOT_ASSIGNEE("SUPPORT_023", "내가 맡아 상담 중인 대화에만 답할 수 있습니다.", HttpStatus.CONFLICT),
     ASSIGNEE_INELIGIBLE("SUPPORT_024", "상담을 배정할 수 있는 운영자가 아닙니다.", HttpStatus.BAD_REQUEST),
+    RESOLUTION_ANSWER_MISMATCH("SUPPORT_025", "Only the latest public AI answer can be confirmed as resolved.", HttpStatus.CONFLICT),
     // AI 메시지 피드백(#472) — 대상이 그 대화의 AI 메시지가 아님. 대화 없음 · 메시지 없음 · AI 가 아님 · 다른 대화를 구분하지 않는다(어드민 화면 문구라 업무 언어)
     CS_MESSAGE_FEEDBACK_TARGET_NOT_FOUND("SUPPORT_030", "피드백할 AI 답변을 이 대화에서 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     // AI 메시지 피드백(#472) — 같은 메시지 · 같은 운영자 행이 이미 있고 사유 · 메모가 다름(동시 삽입의 패자 포함). SUPPORT_013 과 달리 낙관 재시도 대상이 아니다.

@@ -66,6 +66,34 @@ class ConversationHandoffPostgresPersistenceTest extends ConversationHandoffPers
     }
 
     @Test
+    void resolutionDuringAnInFlightAnswerWriteFailsFastAndThenSeesTheNewAnswer() throws Exception {
+        long id = conversations.createForMember(MEMBER, ConversationLocale.KO).id();
+        long question = messages.appendForMember(id, MEMBER, KEY, "hello").id();
+        var locked = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        long answer;
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var holder = executor.submit(() -> tx.execute(status -> {
+                long stored = messageProcessor.storeGroundedAi(messageProcessor.lockForMember(id, MEMBER), question, "answer", 10, 1).id();
+                locked.countDown();
+                await(release);
+                return stored;
+            }));
+            try {
+                ready(locked, holder);
+                executor.submit(() -> failure(() -> web.confirmResolved(id, MEMBER, null, question), ConversationErrorCode.LOCK_UNAVAILABLE))
+                    .get(5, TimeUnit.SECONDS);
+            } finally {
+                release.countDown();
+            }
+            answer = holder.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(eventRepository.count()).isZero();
+        assertThat(web.confirmResolved(id, MEMBER, null, answer).status()).isEqualTo("RESOLVED");
+        assertThat(eventRepository.count()).isEqualTo(1);
+    }
+
+    @Test
     void racingAutomaticHandoffsLeaveOneTransitionAfterRetry() throws Exception {
         var conversation = conversations.createForMember(MEMBER, ConversationLocale.KO);
         var locked = new CountDownLatch(1);

@@ -44,6 +44,7 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffNoticeProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactObservationProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationResolutionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqDecisionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
@@ -107,7 +108,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @TestPropertySource(properties = "support.ai.enabled=true")
 @Import({SupportServiceFeaturesConfig.class, ConversationRepositoryAdapter.class, ConversationEventRepositoryAdapter.class,
-    ConversationMapperImpl.class, ConversationProcessor.class, ConversationHandoffProcessor.class, ConversationInternalFacade.class,
+    ConversationMapperImpl.class, ConversationProcessor.class, ConversationHandoffProcessor.class, ConversationResolutionProcessor.class, ConversationInternalFacade.class,
     GuestSessionStoreAdapter.class, GuestSessionMapperImpl.class, GuestSessionCryptoAdapter.class,
     GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class, MessageContentPolicy.class,
     ConversationMessageProcessor.class, ConversationMessageInternalFacade.class, ConversationAiMessageInternalFacade.class,
