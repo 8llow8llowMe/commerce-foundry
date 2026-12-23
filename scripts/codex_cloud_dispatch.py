@@ -19,7 +19,10 @@ from codex_cloud_environment import (
     gate_worker, operations, profile, read_db, read_json, runtime_state, slot_busy, workers,
 )
 from codex_cloud_result import ORIGIN, REPO
-from codex_cloud_session import ASSIGNMENT_KEY, RECEIPT_PREFIX, exec_args, finish_exec, inspect_resume_events, start_exec
+from codex_cloud_session import (
+    ASSIGNMENT_KEY, RECEIPT_PREFIX, WORKSPACE_BLOCK_PREFIX, WORKSPACE_CHECK,
+    exec_args, finish_exec, inspect_resume_events, start_exec,
+)
 from codex_pr_rebase import opt_in
 from codex_supervisor_ownership import check, current_session, owner, prepared
 from codex_team import Team, state_path
@@ -86,7 +89,8 @@ def reconcile(queue, state, results, branches, merged, occupied):
         if job.get("branch") not in merged and not (
             value["exact"] and value["finished"] and value["rc"] == 0 and not value["failed"]
         ):
-            state["held"][slot] = "실행 결과 확인 필요"
+            state["held"][slot] = ("Cloud 사전 확인 실패" if value.get("failure") == "workspace_preflight"
+                                   else "실행 결과 확인 필요")
             occupied.add(job["issue"])
         del state["active"][slot]
 
@@ -207,16 +211,23 @@ def dispatch(root, runtime, dry, *, scheduled=False):
 
 def make_prompt(job, task_key):
     return (
-        f"[Cloud 배정 · supervisor → {job['slot']} · #{job['issue']}]\n{job['scope']}\n"
+        f"[Cloud 배정 · supervisor → {job['slot']} · #{job['issue']}]\n"
+        "권한 — 배정 범위의 파일 읽기·쓰기(생성)·수정·삭제, 명령과 합성 검증, 한국어 커밋, "
+        "이슈 전용 브랜치 일반 푸시, develop PR 작성·갱신을 승인합니다. 허용 여부를 다시 묻지 말고 진행하세요. "
+        "운영 DB·데이터 변경, 배포, 실제 결제·환불, 비밀값, 타인의 작업 변경, "
+        "머지와 GitHub 이슈 편집은 승인 범위 밖입니다.\n"
+        f"{job['scope']}\n"
         f"전용 브랜치: {job['branch']}\n배정 키: {task_key}\n"
+        "작업 전 사전 확인 — 같은 세션의 현재 작업 공간에서 파일 조작과 fetch에 성공한 기록이 있으면 재사용하세요. "
+        f"확인 기록이 없으면 바로 다음 검사를 실행하세요. {WORKSPACE_CHECK} "
+        "성공하면 추가 지시를 기다리지 말고 같은 턴에서 아래 작업을 시작하세요. "
+        f"실패하면 구현과 push를 보류하고, 수신 확인 다음 줄에 '{WORKSPACE_BLOCK_PREFIX}{task_key}'를 "
+        "그대로 적은 뒤 실패한 동작과 실제 오류를 보고하세요.\n"
         "기존 배정이 끝났는지, 실제 Git 루트와 Commerce Foundry origin, 최신 origin/develop, "
         "다른 작업자의 PR·브랜치 점유와 소유 경로를 먼저 확인하세요. "
         "AGENTS.md와 docs/codex-cloud-worker.md를 읽고 $orchestrator로 탐색·구현·검증·리뷰를 진행한 뒤 "
-        "$pr로 develop PR을 작성·갱신하세요. 독립 탐색·리뷰는 하위 에이전트를 사용하세요. "
-        "배정 범위의 파일 읽기·생성·수정·삭제, 명령과 합성 검증, 한국어 커밋, 이슈 전용 브랜치 일반 푸시, "
-        "develop PR 작성·갱신을 승인합니다. 운영 DB·데이터 변경, 배포, 실제 결제·환불, 비밀값, "
-        "타인의 작업 변경, 머지와 GitHub 이슈 편집은 승인 범위 밖입니다.\n"
-        f"수신 응답 첫 비어 있지 않은 줄에 다음 값을 적으세요.\n{RECEIPT_PREFIX}{task_key}\n"
+        "$pr로 develop PR을 작성·갱신하세요. 독립 탐색·리뷰는 하위 에이전트를 사용하세요.\n"
+        f"최종 응답 첫 비어 있지 않은 줄에 다음 값을 적으세요.\n{RECEIPT_PREFIX}{task_key}\n"
         f"배정 전문 수신 표식: {task_key}\n"
     ).encode("utf-8")
 
@@ -280,9 +291,12 @@ def run_slot(root, runtime, slot, task_key, *, caller=None):
             save(results / (task_key + ".receipt.json"),
                  dict(slot=slot, thread=thread, exact=True, accepted=True, worker_receipt=True))
     finally:
-        complete = bool(evidence.get("worker_receipt") and rc == 0)
-        save(results / (task_key + ".json"), dict(slot=slot, exact=complete, finished=complete,
-                                                failed=not complete, rc=rc))
+        blocked = evidence.get("workspace_blocked")
+        complete = bool(evidence.get("worker_receipt") and rc == 0 and not blocked)
+        result = dict(slot=slot, exact=complete, finished=complete, failed=not complete, rc=rc)
+        if blocked:
+            result["failure"] = "workspace_preflight"
+        save(results / (task_key + ".json"), result)
 
 
 def main():

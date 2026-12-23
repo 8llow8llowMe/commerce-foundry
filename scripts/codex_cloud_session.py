@@ -20,6 +20,12 @@ SESSION_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNOR
 ASSIGNMENT_KEY = re.compile(r"[A-Za-z0-9_-]{1,160}")
 SLOT = re.compile(r"S[1-9][0-9]*")
 RECEIPT_PREFIX = "배정 전문 수신 확인: "
+WORKSPACE_BLOCK_PREFIX = "Cloud 사전 확인 차단: "
+WORKSPACE_CHECK = (
+    "Commerce Foundry의 실제 Git 루트와 origin을 확인하세요. Git 루트에 고유한 임시 파일 하나를 생성해 "
+    "읽고, 다른 내용으로 수정해 다시 읽은 뒤 삭제를 확인하세요. 중간에 실패해도 검증에서 생성한 파일만 "
+    "정리하고 Git 상태를 비교해 기존 작업 트리를 보존하세요. git fetch origin 결과와 origin/develop SHA를 확인하세요."
+)
 ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
 # Union of ThreadItemDetails variants from the supported exec JSONL versions.
 ITEM_TYPES = {
@@ -219,6 +225,7 @@ def inspect_resume_events(stream, thread_id, attempt):
     outcome = None
     stream_error = False
     worker_receipt = False
+    workspace_blocked = False
     items = {}
     for event in events:
         kind = event["type"]
@@ -256,15 +263,19 @@ def inspect_resume_events(stream, thread_id, attempt):
                 if (item.keys() - {"type", "id", "text", "phase"} or not isinstance(text, str)
                         or phase not in (None, "commentary", "partial_answer", "final_answer")):
                     raise ValueError("Cloud 작업자 메시지 항목이 올바르지 않습니다")
-                if completed and phase != "partial_answer" and _worker_receipt(text, attempt):
-                    worker_receipt = True
+                if completed and phase != "partial_answer":
+                    worker_receipt = _worker_receipt(text, attempt) or worker_receipt
+                    workspace_blocked = workspace_blocked or f"{WORKSPACE_BLOCK_PREFIX}{attempt}" in text.splitlines()
         else:
             raise ValueError("Cloud 턴 이벤트의 종류 또는 순서가 올바르지 않습니다")
 
     if outcome is None:
         raise ValueError("Cloud 턴 종료 이벤트가 필요합니다")
-    return {"session_reopened": True, "turn_accepted": True, "turn_outcome": outcome,
-            "worker_receipt": outcome == "completed" and worker_receipt}
+    result = {"session_reopened": True, "turn_accepted": True, "turn_outcome": outcome,
+              "worker_receipt": outcome == "completed" and worker_receipt}
+    if result["worker_receipt"] and workspace_blocked:
+        result["workspace_blocked"] = True
+    return result
 
 
 def run_session(command):

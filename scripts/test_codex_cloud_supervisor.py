@@ -18,8 +18,10 @@ from codex_cloud_environment import (
     read_db, table_exists, update, workers,
 )
 from codex_cloud_result import REPO
-from codex_cloud_session import RECEIPT_PREFIX, USAGE_FIELDS, exec_args
-from codex_cloud_supervisor import approve, attest, captured_session, main, preference_snapshot, provision, reject_probe, selected_preference
+from codex_cloud_session import RECEIPT_PREFIX, USAGE_FIELDS, WORKSPACE_BLOCK_PREFIX, exec_args
+from codex_cloud_supervisor import (
+    approve, attest, captured_session, main, preference_snapshot, probe_prompt, provision, reject_probe, selected_preference,
+)
 from codex_team import Team
 from codex_team_assignments import cloud_assignment_conflicts, dispatch_key as key
 
@@ -72,6 +74,8 @@ class SupervisorEnvironmentTest(unittest.TestCase):
         def fake_exec(command, prompt, stdout, stderr, **kwargs):
             self.assertEqual(ENV, command[command.index("--env") + 1])
             self.assertIn("검증".encode("utf-8"), prompt)
+            message = prompt.decode("utf-8")
+            self.assertIn("파일 읽기·쓰기(생성)·수정·삭제와 git fetch origin", message.splitlines()[1])
             if return_code is not None:
                 result = ["thread.started", "turn.started", "turn.completed"]
                 stdout.write_text("\n".join(json.dumps(dict(type=kind, **(
@@ -285,7 +289,17 @@ class SupervisorEnvironmentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CF_CLOUD_REVISION"):
             self.approve(catalog_file=catalog)
 
-    def test_scheduled_worker_receives_exact_utf8_and_saves_receipt(self):
+    def test_only_full_environment_probe_runs_workspace_check(self):
+        self.approve()
+        current = profile(self.team.db)
+        full = probe_prompt("full-probe", current, full=True).decode("utf-8")
+        light = probe_prompt("light-probe", current, full=False).decode("utf-8")
+        self.assertIn("고유한 임시 파일 하나", full)
+        self.assertIn("파일 생성·읽기·수정·삭제와 fetch의 개별 결과", full)
+        self.assertNotIn("고유한 임시 파일 하나", light)
+        self.assertIn("첫 이슈 배정 메시지에서 진행합니다", light)
+
+    def deliver_scheduled_worker_response(self, *, blocked=False):
         self.approve()
         self.launch()
         self.attest()
@@ -294,11 +308,14 @@ class SupervisorEnvironmentTest(unittest.TestCase):
         apply_plan(self.runtime, ledger, config, plans, generation)
         task_key = key(JOB)
         results = self.runtime / "cloud-slot-results"
+        message = f"{RECEIPT_PREFIX}{task_key}"
+        if blocked:
+            message += f"\n{WORKSPACE_BLOCK_PREFIX}{task_key}\n임시 파일 생성: 읽기 전용 파일 시스템"
         events = [
             {"type": "thread.started", "thread_id": THREAD},
             {"type": "turn.started"},
             {"type": "item.completed", "item": {"type": "agent_message", "id": "one",
-                                                "text": f"{RECEIPT_PREFIX}{task_key}"}},
+                                                "text": message}},
             {"type": "turn.completed", "usage": dict.fromkeys(USAGE_FIELDS, 0)},
         ]
         child = (
@@ -313,10 +330,31 @@ class SupervisorEnvironmentTest(unittest.TestCase):
             run_slot(self.root, self.runtime.resolve(), "S1", task_key)
             run_slot(self.root, self.runtime.resolve(), "S1", task_key)
         build.assert_called_once_with(output=results.resolve() / (task_key + ".response.md"), thread=THREAD)
+        return results, task_key
+
+    def test_scheduled_worker_receives_exact_utf8_and_saves_receipt(self):
+        results, task_key = self.deliver_scheduled_worker_response()
         received = (self.root / "received.txt").read_bytes()
-        self.assertIn("합성 작업".encode("utf-8"), received)
+        prompt = received.decode("utf-8")
+        self.assertIn("합성 작업", prompt)
+        self.assertIn("권한 — 배정 범위의 파일 읽기·쓰기(생성)·수정·삭제", prompt.splitlines()[1])
+        self.assertIn("성공한 기록이 있으면 재사용하세요", prompt)
+        self.assertIn("고유한 임시 파일 하나", prompt)
+        self.assertIn("같은 턴에서 아래 작업을 시작하세요", prompt)
+        self.assertIn(f"{WORKSPACE_BLOCK_PREFIX}{task_key}", prompt)
         self.assertEqual(received, (results / (task_key + ".prompt.md")).read_bytes())
         self.assertTrue(json.loads((results / (task_key + ".receipt.json")).read_text())["worker_receipt"])
+
+    def test_blocked_workspace_retains_assignment_despite_successful_receipt_and_exit(self):
+        results, task_key = self.deliver_scheduled_worker_response(blocked=True)
+        self.assertTrue(json.loads((results / (task_key + ".receipt.json")).read_text())["worker_receipt"])
+        result = json.loads((results / (task_key + ".json")).read_text())
+        self.assertEqual(0, result["rc"])
+        self.assertFalse(result["finished"])
+        self.assertEqual("workspace_preflight", result["failure"])
+        ledger, _, plans = plan(self.team.db, profile(self.team.db), self.runtime, (set(), {101}, set(), set()))
+        self.assertEqual("Cloud 사전 확인 실패", ledger["held"]["S1"])
+        self.assertFalse(plans)
 
     def test_malformed_capture_never_confirms_creation(self):
         path = self.root / "invalid.jsonl"
