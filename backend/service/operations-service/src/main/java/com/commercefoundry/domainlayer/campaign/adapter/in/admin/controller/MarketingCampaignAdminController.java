@@ -74,7 +74,7 @@ public class MarketingCampaignAdminController {
     @Operation(
         summary = "캠페인별 발송 이력 조회",
         description = "예약할 때 이 캠페인에 귀속된 발송 예약을 생성 시각 최신순으로 읽는다. 귀속되지 않은 예약은 어느 캠페인에도 나오지 않는다. 없는 캠페인이면 404(CAMPAIGN_003)다. "
-            + "기간은 예약 생성 시각의 [createdFrom, createdTo) 이고 최대 31일이다(400 CAMPAIGN_111). "
+            + "기간은 예약 생성 시각의 [createdFrom, createdTo) 이고 1970~9999년 안에서 최대 31일이다(400 CAMPAIGN_111). "
             + "다음 페이지는 같은 캠페인 · 기간 · 상태와 응답의 nextCursor 를 cursor 로 보낸다 — 조건이 다르거나 깨진 커서는 400(CAMPAIGN_112)이다. "
             + "상태는 고객에게 도달했는지를 뜻하지 않는다. 받는 사람 · 대상 · 메시지 · 자동 작업 상태는 담지 않는다."
     )

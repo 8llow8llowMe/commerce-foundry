@@ -225,6 +225,17 @@ class MarketingCampaignAdminFacadeTest {
         verifyNoInteractions(campaigns, history);
     }
 
+    @ParameterizedTest(name = "{0} ~ {1}")
+    @CsvSource({"1970-01-01T00:00:00Z, 1970-01-02T00:00:00Z", "9999-12-31T00:00:00Z, 9999-12-31T23:59:59.999999Z", "2026-12-01T00:00:00Z, 2027-01-01T00:00:00Z"})
+    @DisplayName("저장할 수 있는 가장 이른 시작 · 가장 늦은 끝과 정확히 31일은 허용한다")
+    void deliveryPeriodBoundariesAreAccepted(Instant from, Instant to) {
+        given(MarketingCampaignStatus.ACTIVE);
+
+        facade.deliveries(deliveries(from, to, null));
+
+        verify(history).findHistoryOfCampaign(CAMPAIGN_ID, new MarketingDeliveryHistoryQuery(from, to, MarketingDeliveryStatus.STUB_ACCEPTED, null, 1));
+    }
+
     @Test
     @DisplayName("컨트롤러가 선언한 감사 행위는 실제로 남기는 행위와 같다")
     void declaredAuditActionsMatch() {
