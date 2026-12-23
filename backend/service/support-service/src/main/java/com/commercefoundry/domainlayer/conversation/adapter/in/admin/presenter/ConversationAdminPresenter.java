@@ -20,7 +20,8 @@ public class ConversationAdminPresenter {
     }
 
     public ConversationAdminResponses.Detail toDetail(ConversationAdminDetailInfo info) {
-        return new ConversationAdminResponses.Detail(toSummary(info.conversation()), info.events().stream().map(this::toEvent).toList());
+        return new ConversationAdminResponses.Detail(toSummary(info.conversation()), info.events().stream().map(this::toEvent).toList(),
+            info.previousConversation() == null ? null : toSummary(info.previousConversation()));
     }
 
     public ConversationAdminResponses.Message toMessage(MessageInfo info) {

@@ -437,6 +437,61 @@ abstract class ConversationAdminPersistenceContract {
         assertThat(messageRepository.count()).isEqualTo(1);
     }
 
+    /** 직전 대화(#1783) — 같은 회원의 앞선 대화 중 가장 최근 1건. 다른 회원 · 이후 대화는 고르지 않는다. */
+    @Test
+    void memberDetailCarriesOnlyTheirClosestEarlierConversation() {
+        long first = ended(conversations.createForMember(11, ConversationLocale.KO).id());
+        long second = waiting(11, NOW.minusSeconds(60));
+        admin.assign(second, ADMIN);
+        changeStatus(second, ConversationStatus.RESOLVED, ADMIN);
+        long other = conversations.createForMember(12, ConversationLocale.KO).id();
+        long third = conversations.createForMember(11, ConversationLocale.EN).id();
+        assertThat(third).isGreaterThan(other);
+
+        assertThat(admin.get(first).previousConversation()).isNull();
+        assertThat(admin.get(second).previousConversation().id()).isEqualTo(Long.toString(first));
+        assertThat(admin.get(other).previousConversation()).isNull();
+        assertThat(admin.get(third).previousConversation()).isEqualTo(admin.get(second).conversation()).satisfies(previous -> {
+            assertThat(previous.id()).isEqualTo(Long.toString(second));
+            assertThat(previous.status().code()).isEqualTo("RESOLVED");
+            assertThat(previous.memberId()).isEqualTo("11");
+            assertThat(previous.assigneeMemberId()).isEqualTo(Long.toString(ADMIN));
+        });
+        // 쓰기 응답도 다시 읽은 상세라 같은 칸을 싣는다
+        setHandoff(third, ConversationStatus.WAITING_AGENT, null, NOW);
+        assertThat(admin.assign(third, ADMIN).previousConversation().id()).isEqualTo(Long.toString(second));
+    }
+
+    /** 비회원은 같은 세션 안에서만 잇는다. 회원 아이디와 비회원 세션 아이디의 숫자가 같아도 서로의 대화를 고르지 않는다(#1783). */
+    @Test
+    void guestDetailStaysInsideItsSessionEvenWhenAMemberHasTheSameNumber() {
+        var guest = guests.issue();
+        var stranger = guests.issue();
+        long guestFirst = ended(conversations.createForGuest(guest.token(), ConversationLocale.KO).id());
+        long sameNumber = repository.findById(guestFirst).orElseThrow().getGuestSessionId();
+        long memberFirst = ended(conversations.createForMember(sameNumber, ConversationLocale.KO).id());
+        long strangerFirst = ended(conversations.createForGuest(stranger.token(), ConversationLocale.KO).id());
+        long guestSecond = conversations.createForGuest(guest.token(), ConversationLocale.KO).id();
+        long memberSecond = conversations.createForMember(sameNumber, ConversationLocale.KO).id();
+        long strangerSecond = conversations.createForGuest(stranger.token(), ConversationLocale.KO).id();
+
+        assertThat(admin.get(guestFirst).previousConversation()).isNull();
+        assertThat(admin.get(memberFirst).previousConversation()).isNull();
+        assertThat(admin.get(guestSecond).previousConversation()).satisfies(previous -> {
+            assertThat(previous.id()).isEqualTo(Long.toString(guestFirst));
+            assertThat(previous.customerType().code()).isEqualTo("GUEST");
+            assertThat(previous.memberId()).isNull();
+        });
+        assertThat(admin.get(memberSecond).previousConversation().id()).isEqualTo(Long.toString(memberFirst));
+        assertThat(admin.get(strangerSecond).previousConversation().id()).isEqualTo(Long.toString(strangerFirst));
+    }
+
+    private long ended(long id) {
+        setHandoff(id, ConversationStatus.WAITING_AGENT, null, NOW);
+        changeStatus(id, ConversationStatus.CLOSED, ADMIN);
+        return id;
+    }
+
     private PageResponse<ConversationAdminResponses.Summary> list(ConversationStatus status, boolean mine, long actor, int page, int size) {
         return admin.list(new ConversationAdminQuery(status, mine, page, size, null), actor);
     }

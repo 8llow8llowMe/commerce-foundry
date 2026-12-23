@@ -41,13 +41,16 @@ public final class ConversationAdminResponses {
     ) {
     }
 
-    @Schema(description = "상담 대화 상세 — 요약과 처리 이력")
+    @Schema(description = "상담 대화 상세 — 요약 · 처리 이력 · 직전 대화")
     public record Detail(
         @Schema(description = "대화 요약")
         Summary conversation,
 
         @Schema(description = "처리 이력 (오래된 순)")
-        List<Event> events
+        List<Event> events,
+
+        @Schema(description = "같은 고객의 바로 앞 대화 요약, 없으면 null. 비회원은 같은 비회원 세션 안에서만 찾고 로그인 전후 대화는 잇지 않는다", nullable = true)
+        Summary previousConversation
     ) {
     }
 

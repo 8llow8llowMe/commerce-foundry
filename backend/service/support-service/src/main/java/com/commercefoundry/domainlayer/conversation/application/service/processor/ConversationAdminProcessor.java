@@ -25,7 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 어드민 상담 큐 · 상세 · 본인 수락 · 상태 변경(#471 A2). 메서드마다 자기 트랜잭션을 연다 — Facade 가 낙관 충돌 재시도를 새 트랜잭션으로 하도록.
  *
- * <p>목록의 페이지와 전체 건수, 상세의 요약과 처리 이력은 각 요청에서 같은 스냅샷으로 읽는다.
+ * <p>목록의 페이지와 전체 건수, 상세의 요약 · 처리 이력 · 직전 대화는 각 요청에서 같은 스냅샷으로 읽는다.
  *
  * <p>대화 행을 잠그지 않는다. 조회 → 도메인 전이 → @Version 저장으로 동시 수락의 승패를 가르고, 전이 기록은 같은 트랜잭션에 쓴다.
  * 고객 글이 쓰일 때마다 version 이 오르므로 어드민이 기대 버전을 보내지 않는다.
@@ -53,7 +53,8 @@ public class ConversationAdminProcessor {
     public ConversationAdminDetailInfo get(long id) {
         Conversation conversation = find(id);
         return new ConversationAdminDetailInfo(ConversationAdminSummaryInfo.from(conversation),
-            events.findByConversationId(id).stream().map(ConversationAdminDetailInfo.Event::from).toList());
+            events.findByConversationId(id).stream().map(ConversationAdminDetailInfo.Event::from).toList(),
+            findPrevious(conversation).map(ConversationAdminSummaryInfo::from).orElse(null));
     }
 
     /** 상담 메시지 읽기(#471 A3) — 고객 쪽과 같은 커서 규칙, 본문은 저장 때 이미 마스킹돼 있다. */
@@ -127,6 +128,13 @@ public class ConversationAdminProcessor {
         Conversation saved = conversations.saveAndFlush(transition.conversation());
         events.append(ids.generateId(), transition.event());
         return ConversationAdminSummaryInfo.from(saved);
+    }
+
+    /** 같은 소유자의 직전 대화(#1783). 회원과 비회원 세션은 아이디 숫자가 같아도 다른 고객이라 칸을 섞지 않는다. */
+    private Optional<Conversation> findPrevious(Conversation conversation) {
+        return conversation.memberId() != null
+            ? conversations.findPreviousByMemberId(conversation.memberId(), conversation.id())
+            : conversations.findPreviousByGuestSessionId(conversation.guestSessionId(), conversation.id());
     }
 
     private Conversation find(long id) {

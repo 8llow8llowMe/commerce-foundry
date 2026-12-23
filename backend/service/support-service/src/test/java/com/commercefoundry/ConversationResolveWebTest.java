@@ -111,6 +111,34 @@ class ConversationResolveWebTest {
         assertThat(JsonPath.<String>read(reopened, "$.dataBody.id")).isNotEqualTo(String.valueOf(id));
     }
 
+    /** 재문의한 대화의 어드민 상세에는 직전 대화가 이어지고, 첫 대화 · 고객 응답에는 없다 (#1783). 권한은 상세 조회와 같다. */
+    @Test
+    void adminDetailLinksTheConversationResolvedBeforeTheNewInquiry() throws Exception {
+        String detail = "/api/v1/admin/support/conversations/{id}";
+        long first = conversations.createForMember(MEMBER, ConversationLocale.KO).id();
+        resolve(first, body(groundedAnswer(first, ask(first, "소재 문의")))).andExpect(status().isOk());
+        long second = conversations.createForMember(MEMBER, ConversationLocale.KO).id();
+
+        mvc.perform(get(detail, second).header("Authorization", bearer(ADMIN, MemberRole.STAFF)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.conversation.id").value(String.valueOf(second)))
+            .andExpect(jsonPath("$.dataBody.previousConversation.id").isString())
+            .andExpect(jsonPath("$.dataBody.previousConversation.id").value(String.valueOf(first)))
+            .andExpect(jsonPath("$.dataBody.previousConversation.status.code").value("RESOLVED"))
+            .andExpect(jsonPath("$.dataBody.previousConversation.messageCount").value(2))
+            .andExpect(jsonPath("$..content").isEmpty());
+        mvc.perform(get(detail, first).header("Authorization", bearer(ADMIN, MemberRole.STAFF)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.previousConversation").hasJsonPath())
+            .andExpect(jsonPath("$.dataBody.previousConversation").value(nullValue()));
+
+        mvc.perform(get(detail, second).header("Authorization", bearer(MEMBER, MemberRole.CUSTOMER))).andExpect(status().isForbidden());
+        mvc.perform(get(detail, second)).andExpect(status().isUnauthorized());
+        mvc.perform(get(OPEN + "/{id}", second).header("Authorization", bearer(MEMBER, MemberRole.CUSTOMER)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$..previousConversation").isEmpty());
+    }
+
     @Test
     void guestConfirmsWithTheirOwnCredentialEvenWhenGuestHandoffIsOff() throws Exception {
         var guest = guests.issue();
