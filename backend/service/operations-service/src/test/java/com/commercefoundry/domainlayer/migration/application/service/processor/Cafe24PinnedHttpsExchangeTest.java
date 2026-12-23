@@ -148,7 +148,7 @@ class Cafe24PinnedHttpsExchangeTest {
         })) {
             var validator = validator(peer, HOST, TARGET, Duration.ofSeconds(2), Duration.ofSeconds(4), new AtomicInteger());
 
-            rejected(validator, url(HOST, TARGET), status.startsWith("3") ? Reason.REDIRECT : Reason.RESPONSE_STATUS);
+            rejected(validator, url(HOST, TARGET), status.startsWith("3") ? Reason.REDIRECT : Reason.RESPONSE_UNAVAILABLE);
             peer.assertOnePinnedDialAndFinish();
         }
     }

@@ -158,11 +158,11 @@ class Cafe24ManagedImageFetchValidatorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {204, 206, 404, 500})
+    @ValueSource(ints = {204, 206, 404, 429, 500, 503})
     void rejectsNonCompleteResponsesWithoutReadingTheBody(int status) throws Exception {
         var body = body(status, null, "image/png", PNG);
 
-        rejected(() -> validator.fetch(SOURCE), Reason.RESPONSE_STATUS);
+        rejected(() -> validator.fetch(SOURCE), status == 429 || status >= 500 ? Reason.RESPONSE_UNAVAILABLE : Reason.RESPONSE_STATUS);
 
         assertThat(body.available()).isEqualTo(PNG.length);
         assertThat(body.closed).isTrue();
