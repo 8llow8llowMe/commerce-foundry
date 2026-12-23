@@ -261,6 +261,7 @@ function SupportDialog({
     attempt.current = null;
     draftConversationId.current = null;
     setResume(null);
+    setClearFailed(false);
     setError(accessErrorLabel(error, guest));
   }
 
@@ -440,6 +441,7 @@ function SupportDialog({
     } catch (cause) {
       if (!(cause instanceof ApiError) || cause.kind !== 'unauthorized') throw cause;
       // 만료된 자격은 BFF 가 지웠다. 한 번만 다시 발급하고, 또 거절되면 고객이 다시 시도한다.
+      setClearFailed(false);
       await ensureGuestSession(signal);
       return request();
     }
