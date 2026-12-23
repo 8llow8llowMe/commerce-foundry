@@ -47,6 +47,7 @@ import {
   appendGroupBlock,
   blockAt,
   childKeysOf,
+  createProductPick,
   createTopLevelBlock,
   descendantCount,
   findChildPath,
@@ -295,11 +296,29 @@ export function GridDraftEditor({
       return ADD_LIMIT;
     }
     if (check) return null;
+    commitAddedBlock(item, next);
+    return null;
+  }
+
+  function addProductPick(productIds: readonly string[]) {
+    if (fieldsLocked) return LOCKED;
+    if (productIds.length === 0) return '상품을 한 개 이상 선택해 주세요.';
+    for (const id of productIds) {
+      const error = referenceProblem('product', id);
+      if (error) return error;
+    }
+    const item = createProductPick(items, productIds);
+    const next = [...items, item];
+    if (!fitsDraftAddLimits(toDocument(next, schemaVersion))) return ADD_LIMIT;
+    commitAddedBlock(item, next);
+    return null;
+  }
+
+  function commitAddedBlock(item: EditorBlock, next: EditorBlock[]) {
     // 끌기 중에 들어온 이미지는 손잡이로 포커스를 옮기지 않는다(키보드 끌기를 끊지 않게)
     if (!isDragging) pendingFocus.current = { key: item.key, control: 'handle' };
     editItems(() => next);
     setAnnouncement(`‘${item.label}’ 블록을 ${next.length}번째에 추가했습니다.`);
-    return null;
   }
 
   function move(from: number, to: number, control: MoveControl) {
@@ -595,6 +614,7 @@ export function GridDraftEditor({
             imageUpload={imageUpload}
             onCheckImage={() => addBlock('image', PLACEHOLDER_ASSET, true)}
             onAdd={addBlock}
+            onAddProductPick={publicationPageId ? addProductPick : undefined}
           />
         </div>
         <DndContext

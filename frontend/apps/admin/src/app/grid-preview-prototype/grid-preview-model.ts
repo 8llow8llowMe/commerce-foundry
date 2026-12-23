@@ -211,9 +211,35 @@ export function createTopLevelBlock(
   referenceId: string | undefined,
   sampleLabels: boolean,
 ): EditorBlock {
+  return createTopLevelItem(items, createBlock(type, referenceId), sampleLabels);
+}
+
+export function createProductPick(
+  items: EditorBlock[],
+  productIds: readonly string[],
+): EditorBlock {
+  return createTopLevelItem(
+    items,
+    {
+      ...NEW_BLOCKS.group,
+      children: productIds.map((productId) => ({
+        ...NEW_BLOCKS.product,
+        productId,
+        desktopSpan: 3,
+        mobileSpan: 6,
+      })),
+    },
+    false,
+  );
+}
+
+function createTopLevelItem(
+  items: EditorBlock[],
+  block: Block,
+  sampleLabels: boolean,
+): EditorBlock {
   // 블록을 지운 뒤에는 같은 유형의 개수와 번호가 어긋날 수 있다. 키(와 이름)가 겹치지 않는 번호를 고른다
-  let count = items.filter(({ block }) => block.type === type).length + 1;
-  const block = createBlock(type, referenceId);
+  let count = items.filter((item) => item.block.type === block.type).length + 1;
   let item = toEditorBlock(block, count, sampleLabels);
   while (items.some(({ key }) => key === item.key)) {
     item = toEditorBlock(block, ++count, sampleLabels);
