@@ -9,7 +9,6 @@ import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobCancelledException;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
-import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesAnswerView.Scope;
@@ -64,7 +63,7 @@ public class AssistantSalesQuestionSourceFacade {
 
     /** 권한 조회 도중 실행을 잃었으면 원천을 읽지 않는다. */
     @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
-    public JobOutcome observeQuestion(JobExecution execution, long requesterId, AssistantSalesQuestionExecutionAccess access) {
+    public AssistantSalesAnswerView observeQuestion(JobExecution execution, long requesterId, AssistantSalesQuestionExecutionAccess access) {
         var question = requireRunningQuestion(execution);
         if (question.requestedByMemberId() != requesterId) {
             throw new JobExecutionException(EXECUTION_INVALID, false);
@@ -79,8 +78,7 @@ public class AssistantSalesQuestionSourceFacade {
         if (source.sourceJobStatus() == SourceJobStatus.UNAVAILABLE) {
             throw new JobExecutionException(SOURCE_UNAVAILABLE, false);
         }
-        execution.checkpoint(90, "연결된 매출 리포트를 확인했습니다.");
-        return JobOutcome.empty();
+        return source;
     }
 
     private Job requireRunningQuestion(JobExecution execution) {

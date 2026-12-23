@@ -1,0 +1,49 @@
+# 운영 비서 전용 OpenAI 분기. 기존 기능들의 공급자 설정을 유지한다.
+# 일반 단가(USD / 1M 토큰), OpenAI 모델별 공식 문서 기준.
+operations:
+  ai:
+    pricing:
+      version: "2026-12-assistant"
+      providers:
+        openai:
+          models:
+            "[gpt-6.1-terra]":
+              input: "1"
+              output: "5"
+              cache-write: "1.25"
+              cache-read: "0.05"
+            "[gpt-6.2-sol]":
+              input: "2"
+              output: "10"
+              cache-write: "2.5"
+              cache-read: "0.1"
+            "[gpt-6.3-astra]":
+              input: "8"
+              output: "40"
+              cache-write: "10"
+              cache-read: "0.4"
+
+ai:
+  openai:
+    model: ${AI_OPENAI_MODEL:gpt-6.1-terra}
+  features:
+    assistant-classification:
+      provider: openai
+      model: gpt-6.1-terra
+      effort: medium
+      max-tokens: 512
+    assistant-routine:
+      provider: openai
+      model: gpt-6.1-terra
+      effort: medium
+      max-tokens: 1024
+    assistant-important:
+      provider: openai
+      model: gpt-6.2-sol
+      effort: high
+      max-tokens: 2048
+    assistant-financial:
+      provider: openai
+      model: gpt-6.3-astra
+      effort: high
+      max-tokens: 2048
