@@ -343,6 +343,9 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `GET /api/v1/admin/shipping-policies/domestic` · `.../domestic/histories` · `GET .../international` | `FULFILLMENT_READ` | 200 | 200 | 200 |
 | `PUT /api/v1/admin/shipping-policies/domestic` · `PUT .../international` | `SETTINGS_MANAGE` | 200 | 403 | 403 |
 | `POST /api/v1/admin/campaigns/recipient-previews` | `CS_READ` | 200 | 200 | 200 |
+| `GET /api/v1/admin/campaigns` · `GET .../{campaignId}` (#230) | `CS_READ` | 200 | 200 | 200 |
+| `POST /api/v1/admin/campaigns` · `PUT .../{campaignId}` (등록 · 내용 수정, #230) | `CS_MANAGE` | 201 · 200 | 201 · 200 | 403 |
+| `POST /api/v1/admin/campaigns/{campaignId}/activation` · `.../suspension` · `.../termination` (#230) | `SETTINGS_MANAGE` | 200 | 403 | 403 |
 | `GET /api/v1/admin/jobs` · `GET /api/v1/admin/jobs/{jobId}` · `POST .../{jobId}/result-download` | `REPORT_READ` | 200 | 200 | 403 |
 | `POST /api/v1/admin/assistant/questions` (질문 접수, #224) | `REPORT_READ` | 202 | 202 | 403 |
 | `GET /api/v1/admin/assistant/questions/{questionId}` (#224) | `REPORT_READ` 및 본인 질문 | 200 | 200 | 403 |
@@ -393,6 +396,8 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 - **캠페인 수신 대상 미리보기는 `CS_READ`** — 회원 아이디별 마케팅 동의 여부만 보이고(회원 목록과 같은 노출 수준) 저장 · 발송하지 않는다.
   응답 차이(없는 아이디가 섞이면 503 `CAMPAIGN_001`)로 아이디 존재 여부를 알 수 있고 운영자 아이디도 거르지 않는다 — 동의 여부만 보이고 호출은 감사에 남아 받아들인다.
   발송 · 예약 API 를 만들 때 권한을 따로 정한다.
+- **캠페인 관리(#230)는 등록 · 수정 `CS_MANAGE`, 활성화 · 일시중지 · 종료 `SETTINGS_MANAGE`(대표만)** 다 — 고객에게 나갈 내용을 확정하는 결정이라 지식 승인 · 게시와 같은 선으로 나눴다.
+  매니저가 초안을 쓰고 대표가 활성화한다. 조회는 `CS_READ` 이고 응답에 수신자 정보가 없다. 캠페인 상태는 발송을 켜거나 끄지 않는다 — 발송 기능 설정은 서버 환경 변수다.
 - **백그라운드 작업은 `REPORT_READ` / `REPORT_MANAGE`** 로 진입을 제한한다. 목록·상세·결과 다운로드는 `JobHandler.permission()`에 선언한
   종류별 READ 권한을 추가로 확인한다(#639). 미등록 종류와 권한 없는 종류는 목록에서 숨기고 상세·다운로드는 404다. 아래 종류별 조회 규칙을 따른다.
   취소는 기존 `REPORT_MANAGE` 계약을 유지한다. `REORDER_EXPLANATION`은 목록·총건수·상세·취소·다운로드가 모두 요청자 본인 범위다(#815 P2b).
@@ -1547,7 +1552,7 @@ action=MEMBER_SEARCH actorMemberId=4611686018427387904 target=members?role=ALL&p
   **operations 부분 통합 (#163 R1, #597, #599)**: `OperationsAdminAuditAction`·`OperationsAdminAuditProcessor`는 프로필 `STORE_PROFILE_UPDATE`, 법적 문서
   `LEGAL_DOCUMENT_DRAFT_SAVE`·`LEGAL_DOCUMENT_PUBLISH`, 푸터 `STORE_FOOTER_DRAFT_SAVE`·`STORE_FOOTER_PUBLISH`, 상단 메뉴 `STORE_NAVIGATION_DRAFT_SAVE`·`STORE_NAVIGATION_PUBLISH`를 소유한다.
   enum은 전체 서비스 선언 집합이 아닌 이관한 네 컨텍스트의 부분집합이다.
-  JOB 취소·결과 다운로드와 CAMPAIGN 미리보기는 기존 경로를 유지하며 서비스 전체 감사 통합은 후속 범위다.
+  JOB 취소·결과 다운로드와 CAMPAIGN 미리보기·관리는 컨텍스트의 기존 경로(`JobAdminAuditProcessor` · `CampaignAdminAuditProcessor`)를 유지하며 서비스 전체 감사 통합은 후속 범위다.
   프로필 입력 검증 400은 감사하지 않으며, 저장 성공·버전 충돌 실패에는 본문 없이 `store-profile:1`만 기록한다.
   행위자는 컨트롤러의 `@AuthenticationPrincipal MemberPrincipal` 에서 꺼낸다 — 감사에만 쓰면 UseCase 마지막 인자 `long actorMemberId`, 업무 데이터(이력 표의 관리자 칸 등)면 Command 에 싣는다.
   요청 본문 값을 행위자로 쓰지 않는다. 컨트롤러의 `@AdminAudited.action()` 집합과 enum 값 집합이 같은지 서비스 테스트가 본다(operations는 이관한 네 컨트롤러만 비교한다).
@@ -1589,6 +1594,7 @@ action=MEMBER_SEARCH actorMemberId=4611686018427387904 target=members?role=ALL&p
 | operations | `ASSISTANT_QUESTION_SUBMIT` (`assistant-question:<id>`) | #224. `REPORT_READ` 의 실제 JWT 관리자, 요청당 한 줄. 접수 · 같은 질문 재요청(동시 등록 승자 합류 포함)은 질문 ID 로 SUCCESS, 플래그 꺼짐 503 · 끝나지 않은 기간 400(104) · 입력 충돌 409 · 작업 엔진 거절 · 저장소 실패는 대상 없이 FAILURE. 트랜잭션 밖 Facade 가 `OperationsAdminAuditProcessor` 로 등록 결과가 확정된 뒤 쓴다. 기간 · 통화 · 요청 키 · 근거 리포트 ID 는 싣지 않는다. 요청 키 400(103) · 본문 형식 400(102) · 401/403 은 업무 미도달이라 무감사 |
 | operations | `JOB_CANCEL` · `JOB_RESULT_DOWNLOAD` | 취소 · 다운로드 발급은 `@AdminAudited` · `AdminAuditLog` 사용. 취소는 `JobAdminAuditProcessor` 직접 호출로 통일(#163 PR-E 일부). 알림 읽음(`markRead` · `markAllRead`) · 온보딩 투어 기록(`updateTour` · `updateTourLegacy`)은 본인 상태라 `@AdminAuditExempt` (#163 PR-E) |
 | operations | `CAMPAIGN_RECIPIENT_PREVIEW` | #230 PR-B. ADMIN의 JWT memberId, 고정 target=`campaign-preview:recipients`, 성공·실패 한 줄. 수신자 ID 목록·원격 본문 없음. 검증400·401/403은 업무 미도달로 감사 없음 |
+| operations | `CAMPAIGN_CREATE` · `CAMPAIGN_UPDATE` · `CAMPAIGN_ACTIVATE` · `CAMPAIGN_PAUSE` · `CAMPAIGN_END` (`campaign:<id>`, 생성 실패는 `-`) | #230. 실제 JWT 관리자, 성공 · 실패(404 · 409 포함) 한 줄. 트랜잭션 밖 Facade 가 커밋 뒤 `CampaignAdminAuditProcessor` 로 쓴다. 이미 목표 상태인 전이도 SUCCESS 한 줄이다. 이름 · 제목 · 본문 · 시나리오 · 상태 값은 싣지 않는다. 검증 400 · 401/403 은 업무 미도달이라 무감사 |
 | operations | `STORE_FOOTER_DRAFT_SAVE` · `STORE_FOOTER_PUBLISH` | #597. SETTINGS_MANAGE의 실제 JWT 관리자, 고정 target=`store-footer:1`, 성공·실패 한 줄. URL·표시명·저작권 문구는 기록하지 않는다. 수정 이력은 푸터 리비전 표가 소유한다 |
 | operations | `STORE_NAVIGATION_DRAFT_SAVE` · `STORE_NAVIGATION_PUBLISH` | #599. SETTINGS_MANAGE의 실제 JWT 관리자, 고정 target=`store-navigation:1`, 성공·실패 한 줄. URL·표시명·설명은 기록하지 않는다. 수정 이력은 상단 메뉴 리비전 표가 소유한다 |
 | operations | `STORE_BRAND_DRAFT_SAVE` · `STORE_BRAND_PUBLISH` · `STORE_BRAND_UPLOAD` | #598. SETTINGS_MANAGE의 실제 JWT 관리자와 고정 target=`store-brand:1`로 유스케이스 성공·실패를 한 줄 기록한다. 게시 감사는 되돌리기 요청에도 적용한다. 복구 출처는 브랜드 리비전에 남긴다 |

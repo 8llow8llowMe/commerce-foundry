@@ -3301,6 +3301,31 @@ FE는 응답의 문서/리비전 버전을 보관해 요청에 포함하고 409�
 중복 제거 후 첫 요청 순서의 `members[{memberId:String,marketingAgreed:boolean}]`와
 `recipientCount/agreedCount/excludedCount`를 공통 봉투로 낸다. 불완전 응답이나 조회 실패는503 `CAMPAIGN_001`이다.
 
+### 캠페인 관리 (#230)
+
+operations-service 의 어드민 API 다. 전이 규칙과 발송과의 관계는 [마케팅 가이드](marketing-consent-guide.md#어드민-캠페인-관리-230)가 정본이다.
+**캠페인 상태는 발송을 켜거나 끄지 않는다** — `PAUSED` · `ENDED` 도 이미 만든 예약과 새 예약을 멈추지 않는다. 화면은 일시중지·종료를 "발송 중단"으로 안내하지 않는다.
+
+| 메서드 · 경로 (`/api/v1/admin/campaigns` 아래) | 권한 | 본문 / 쿼리 | 성공 |
+|---|---|---|---|
+| `GET` (목록) | `CS_READ` | `status?`(`DRAFT\|ACTIVE\|PAUSED\|ENDED`) · `page`(기본 0) · `size`(1~100, 기본 20) | 200 `PageResponse`, 등록 최신순 |
+| `GET /{campaignId}` | `CS_READ` | — | 200 상세 |
+| `POST` (등록) | `CS_MANAGE` | `name` · `scenario` · `messageSubject` · `messageBody` | 201 상세(`DRAFT`) |
+| `PUT /{campaignId}` | `CS_MANAGE` | `expectedVersion` · `name` · `messageSubject` · `messageBody` | 200 상세 |
+| `POST /{campaignId}/activation` · `/suspension` · `/termination` | `SETTINGS_MANAGE` | `expectedVersion` | 200 상세 |
+
+- 목록 항목은 `campaignId`(String) · `name` · `scenario` · `status`(둘 다 `code/name/description`) · `createdAt` · `updatedAt` 이다. 상세는 여기에
+  `messageSubject` · `messageBody` · `version` · `editable` · `activatable` · `deliveryEnabled` 를 더한다. 성공 응답은 모두 `Cache-Control: no-store` 다.
+- `editable` · `activatable` 은 상태와 시나리오만 본 값이다. 보는 사람의 권한과 무관하고, 같은 시나리오에 진행 중 캠페인이 있는지는 활성화 요청에서 판정한다(409 `CAMPAIGN_007`).
+  `deliveryEnabled` 는 서버의 발송 기능 설정이며 이 API 로 바꾸지 않는다.
+- 상태 변경은 이미 그 상태면 `expectedVersion` 이 낡아도 변경 없이 200 이다. 등록 `POST` 는 멱등하지 않다 — 응답을 잃으면 목록에서 확인한다.
+- 오류: 404 `CAMPAIGN_003`(없는 캠페인) · 409 `004`(버전 충돌, 다시 조회) · 409 `005`(현재 상태에서 불가) · 409 `006`(발송 조건 미확정 시나리오 활성화) ·
+  409 `007`(같은 시나리오에 진행 중 캠페인 있음).
+  400 은 `104` name(1~100자) · `105` scenario · `106` messageSubject(1~200자) · `107` messageBody(1~2000자, 줄바꿈만 허용) · `108` expectedVersion · `109` page · `110` size ·
+  `198` 파라미터 형식 · `100` 깨진 JSON 과 모르는 시나리오 이름이다.
+- FE 영향: 새 화면용 계약이고 기존 미리보기 계약은 그대로다. STAFF 에게는 쓰기 버튼을, MANAGER 에게는 상태 변경 버튼을 숨긴다. 409 `004` 는 다시 불러와 편집을 이어 간다.
+  계약 검토자 `seonghoho`.
+
 ## 쇼핑몰 공개 정보 (#566)
 
 - 정본: operations-service `storeprofile`, 배포당 단일 `store_profile` 행(id=1). 다른 고객사는 다른 배포·DB를 사용한다.
