@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isFlagOn } from './env';
+import { isFlagOn, supportGuestEnabled } from './env';
 
 describe('isFlagOn', () => {
   it.each([
@@ -34,5 +34,25 @@ describe('visitAnalyticsEnabled', () => {
     expect(await load('1')).toBe(false);
     expect(await load('')).toBe(false);
     expect(await load(undefined)).toBe(false);
+  });
+});
+
+describe('supportGuestEnabled', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['true', 'true', true],
+    ['true', 'TRUE', false],
+    ['true', '1', false],
+    ['true', ' true', false],
+    ['true', '', false],
+    ['true', undefined, false],
+    ['false', 'true', false],
+    [undefined, 'true', false],
+    [undefined, undefined, false],
+  ])('위젯 %j · 비회원 %j → %s (요청마다 읽는다)', (widget, guest, expected) => {
+    vi.stubEnv('STOREFRONT_SUPPORT_WIDGET_ENABLED', widget);
+    vi.stubEnv('STOREFRONT_SUPPORT_GUEST_ENABLED', guest);
+    expect(supportGuestEnabled()).toBe(expected);
   });
 });

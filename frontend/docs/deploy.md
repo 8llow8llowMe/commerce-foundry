@@ -73,6 +73,7 @@ standalone 의 `node_modules` 에는 `sharp`(이미지 최적화) 네이티브 �
 | `ADMIN_PAGE_IMAGE_BLOCK_ENABLED` | admin | - | `:-false` | 정확히 `true`일 때만 페이지 편집기(`/displays/pages/{pageId}`)에 이미지 블록 추가 · 교체 · 장식 여부 · 국문 · 영문 대체 텍스트 편집을 보인다(#75 FE-2). 꺼져 있어도 스키마 2 문서 열기 · 이미지 미리보기는 동작하고 이미지는 읽기 전용 정보로 보인다. 저장 · 게시는 product-service 스키마 2 쓰기 게이트(`page-document.schema-v2-write-enabled`)가 따로 정하므로 게이트를 연 환경에서만 켠다 — 게이트가 닫힌 채 켜면 업로드는 되지만 저장이 400 `PAGE_DOCUMENT_105`다. 끌 때는 재시작만 하면 되고 저장된 이미지 블록은 그대로 읽힌다. 화면 표시 플래그일 뿐 권한 · 업로드 차단 경계가 아니다. 플래그가 꺼져도 발급 · 확정 API는 BFF로 부를 수 있고, 권한은 product-service `CATALOG_MANAGE`, 스키마 2 저장 허용은 `page-document.schema-v2-write-enabled`가 정본이다. 추가한 이미지는 편집기의 블록 삭제(FE-3, 플래그와 무관)로 빼고 새 버전을 게시해 회수한다. 게이트를 닫은 상태에서는 이미지를 지운 문서도 스키마 2라 저장이 400 `PAGE_DOCUMENT_105`로 거절된다. 그때 회수는 스키마 1 게시본 복원이다 |
 | `VISIT_ANALYTICS_ENABLED` | storefront | - | `:-false` | 방문 분석 수집(#227) — 동의 배너 · 푸터 "방문 분석 설정" · 상품 조회 전송 · BFF 수집 경로. **정확히 `true` 일 때만 켜고 그 밖은 꺼짐**(기본 꺼짐). 서버가 요청 시점에 쓰는 런타임 키라 다시 빌드하지 않고 재시작으로 켜고 끈다. BE `visit-analytics.enabled` 와 짝이며, 켜기 전에 개인정보처리방침의 방문 분석 항목과 운영 동의 · 보존 정책을 확인한다(`architecture.md` §12) |
 | `STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED` | storefront | - | `:-false` | 게시 페이지 공개 렌더러(#75) — `/pages/{slug}` 화면과 그 이미지 BFF 경로(`/api/v1/pages/{slug}/assets/{assetId}`)를 함께 연다. **정확히 `true` 일 때만 켜고 그 밖은 꺼짐**(기본 꺼짐) — 꺼져 있으면 게이트웨이를 부르기 전에 404다. 서버가 요청마다 읽는 런타임 키라 다시 빌드하지 않고 재시작으로 켜고 끈다. 스키마 2(이미지) 게시본을 공개하려면 이 앱을 product-service 스키마 2 쓰기 게이트(`page-document.schema-v2-write-enabled`)보다 먼저 배포하고, 게시된 뒤에는 스키마 2를 읽지 못하는 이전 이미지로 되돌리지 않는다(`page-builder-public-renderer.md`) |
+| `STOREFRONT_SUPPORT_GUEST_ENABLED` | storefront | - | `:-false` | 비회원 상담 자격(쿠키 `cf_gs`)의 발급 · 사용 BFF(#223). **정확히 `true` 일 때만 켜지고 `STOREFRONT_SUPPORT_WIDGET_ENABLED` 도 `true` 여야 유효하다**(기본 꺼짐). 서버가 요청마다 읽는 런타임 키라 재시작으로 켜고 끈다. 켜기 전에 §7 "비회원 상담"의 조건을 갖춘다. 비회원에게 위젯을 여는 화면은 후속이라 지금 켜도 보이는 것은 없지만 발급 경로는 열린다 |
 | `GATEWAY_URL` | 둘 다 | O | **`:?` 필수** | `http://commerce-api-gateway-<env>:8000` (같은 네트워크의 게이트웨이 컨테이너 이름, §3) |
 | `CLIENT_IP_HEADER` | 둘 다 | - | `:-` | 앞단 구성에 맞춘다(§8). 비면 앱 기본값 `x-real-ip` |
 | `COMMERCE_DOCKER_NETWORK` · 포트 · 바인드 · 메모리 | 둘 다 | - | 네트워크 · 자기 포트 `:?` | §3 |
@@ -225,6 +226,24 @@ develop 에 Rebase and merge
 - BE의 `SUPPORT_STREAM_ALLOWED_ORIGINS`에 실제 스토어프론트 Origin을 추가한다. support-service를 여러 대 운영하면 인스턴스 간 전달 설정을 확인한다. 상세 계약은 [상담 대화 가이드](../../backend/docs/support-conversation-guide.md#실시간-연결-470-pr-1a--pr-1b)를 따른다.
 - 브라우저에서 계정을 전환하거나 창을 벗어나면 위젯이 연결을 닫는다. 돌아올 때 현재 세션의 소유권을 확인한 뒤 이력을 다시 표시한다. 서버에서 세션을 강제 폐기해도 이미 열린 WebSocket은 즉시 폐기되지 않으며, 이후 REST 조회에서 접근 실패를 확인하면 위젯이 닫는다.
 - 소켓은 변경 신호로 사용한다. 신호를 모아 현재 세션으로 대화 상세와 커서 이력을 REST 조회하며, 변경 묶음당 상세와 이력 요청이 한 번씩 발생한다. 이력이 여러 페이지면 페이지를 추가로 읽는다. 실시간을 사용할 수 없는 경우 수동 새로고침으로 확인할 수 있다.
+
+### 비회원 상담 (#223 · BE #470)
+
+`STOREFRONT_SUPPORT_GUEST_ENABLED` 와 `STOREFRONT_SUPPORT_WIDGET_ENABLED` 가 둘 다 `true` 여야 비회원 자격 발급 · 사용 경로가 열린다. 지금은 BFF 까지이고 **화면(위젯)은 후속이다.**
+동작은 `architecture.md` §2 "비회원 상담 중계"다. 아래를 모두 확인하기 전에는 켜지 않는다 — 근거는
+[security-guide §15 · §7-3](../../backend/docs/security-guide.md) 와 [비회원 세션 가이드](../../backend/docs/support-guest-session-guide.md)다.
+
+- [ ] **게이트웨이 요청 제한** — 전역 `gateway.rate-limit` 과 `GATEWAY_CLIENT_IP_ENABLED` 가 켜져 있고 `GATEWAY_TRUSTED_PROXIES` · `GATEWAY_CLIENT_IP_HASH_KEY` · Redis 가 준비됐다.
+      상담 두 정책(`support-guest-session` · `support-write`)은 필수라 하나라도 빠지면 발급과 상담 쓰기가 503 `GATEWAY_002` 다.
+      신뢰 프록시 없이 켜면 비회원 전체가 BFF 주소 한 버킷을 나눠 쓴다.
+- [ ] **클라이언트 IP 헤더** — `CLIENT_IP_HEADER` 가 앞단이 덮어쓰는 헤더와 같다(§8). 어긋나면 BFF 가 IP 를 넘기지 못해 같은 한 버킷이 되거나, 브라우저가 버킷을 고른다.
+- [ ] **비회원 행 정리와 보존 기간**(#470) — 만료된 비회원 자격 · 대화를 지우는 스케줄러와 보존 기간이 정해졌다. 지금은 없고, 발급 한도가 주체(IP)마다라 분산된 주소로 발급 행이 늘 수 있다.
+      BE 는 이것과 서비스 자체 계수기(#470-C)를 운영에서 client-ip 를 켜기 위한 선행 조건으로 둔다.
+- [ ] **실시간을 함께 켤 때** — support-service `SUPPORT_STREAM_ALLOWED_ORIGINS` 에 스토어프론트 Origin 이 있다. 비어 있으면 브라우저 연결을 받지 않는다(위 "회원 상담 WebSocket"과 같은 조건).
+- [ ] **개인정보처리방침** — 비회원 상담의 수집 항목 · 보존 기간 · 쿠키(`cf_gs`) 안내를 운영자가 검토해 게시했다.
+
+끄면 재시작 뒤 발급은 404 이고 상담 요청에 비회원 자격을 싣지 않는다. 브라우저에 남은 `cf_gs` 는 만료(최대 7일)까지 있다가 사라지고, 그 전에 로그인 · 로그아웃하면 지워진다 —
+만료 전에 다시 켜면 그 브라우저는 예전 비회원 대화로 이어진다.
 
 ## 8. 앞단 · 클라이언트 IP · `GATEWAY_TRUSTED_PROXIES` (#134 → #135)
 

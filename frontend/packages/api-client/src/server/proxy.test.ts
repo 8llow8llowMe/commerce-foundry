@@ -76,6 +76,10 @@ describe('createProxyHandler', () => {
     '/api/v1/auth/admin/login/otp',
     '/api/v1/auth/Admin/Login/OTP/',
     '/api/v1/auth/admin/login%2Fotp',
+    '/api/v1/auth/x/..%2Flogin',
+    '/api/v1/auth/x%2F..%2Flogin',
+    '/api/v1/auth/admin%5Clogin',
+    '/api/v1/auth/x/..;y%2Flogin',
   ])(
     '토큰을 주는 인증 경로 %s 는 전용 핸들러만 받는다 — 게이트웨이로 보내지 않고 BFF_001 404 다',
     async (path) => {
@@ -826,5 +830,124 @@ describe('createProxyHandler — 동료 OTP 복구(#428, 어드민 쿠키 설정
 
     expect(res.status).toBe(401);
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('createProxyHandler — 비회원 상담(#223)', () => {
+  const GUEST_HEADER = 'x-support-guest-token';
+  const PATH = '/api/v1/support/conversations';
+  const guestOf = (init?: RequestInit) => new Headers(init?.headers).get(GUEST_HEADER);
+  const withGuest = (fetchImpl: typeof fetch) => {
+    const anonymousHeaders = vi.fn(() => ({ [GUEST_HEADER]: 'guest-from-cookie' }));
+    const handler = createProxyHandler({
+      gatewayUrl: GATEWAY,
+      cookies: COOKIES,
+      fetch: fetchImpl,
+      anonymousHeaders,
+    });
+    return { handler, anonymousHeaders };
+  };
+
+  it.each([
+    '/api/v1/support/guest-sessions',
+    '/api/v1/support/guest-sessions/',
+    '/api/v1/support/guest-sessions//',
+    '/api/v1/SUPPORT/Guest-Sessions',
+    '/api/v1/support/guest%2Dsessions',
+    '/api/v1/support%2Fguest-sessions',
+    '/api/v1/support//guest-sessions',
+    '/api/v1/support/guest-sessions;x=1',
+    '/api/v1/support;x/guest-sessions;y/',
+    '/api/v1/support/./guest-sessions',
+    '/api/v1/support/faqs/../guest-sessions',
+    '/api/v1/support/faqs/..%2Fguest-sessions',
+    '/api/v1/support/x%2F.%2F..%2Fguest-sessions',
+    '/api/v1/support%5Cguest-sessions',
+    '/api/v1/support/guest-sessions?x=1',
+  ])('발급 경로는 일반 프록시가 중계하지 않는다 — %s', async (path) => {
+    const fetchImpl = vi.fn<typeof fetch>();
+    const admin: AuthCookieConfig = { ...COOKIES, refreshName: null, refreshMaxAgeSec: undefined };
+    for (const cookies of [COOKIES, admin]) {
+      const handler = createProxyHandler({ gatewayUrl: GATEWAY, cookies, fetch: fetchImpl });
+      const res = await handler(request(path, { method: 'POST' }));
+      expect(res.status).toBe(404);
+      expect(await res.json()).toMatchObject({ dataHeader: { resultCode: 'BFF_001' } });
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('브라우저가 보낸 비회원 헤더는 버린다 — 옵션이 없거나 undefined 를 줘도 같다', async () => {
+    for (const anonymousHeaders of [undefined, () => undefined]) {
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(envelope(200, true));
+      const handler = createProxyHandler({
+        gatewayUrl: GATEWAY,
+        cookies: COOKIES,
+        fetch: fetchImpl,
+        anonymousHeaders,
+      });
+      await handler(request(PATH, { headers: { [GUEST_HEADER]: 'from-browser' } }));
+      expect(guestOf(fetchImpl.mock.calls[0]![1])).toBeNull();
+    }
+  });
+
+  it('인증 쿠키가 둘 다 없으면 헤더를 더하고 브라우저 값을 덮는다. 나머지 헤더 규칙은 같다', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(envelope(200, true));
+    const { handler } = withGuest(fetchImpl);
+    await handler(
+      request(PATH, {
+        method: 'POST',
+        body: '{}',
+        cookie: 'cf_gs=guest',
+        headers: {
+          [GUEST_HEADER]: 'from-browser',
+          authorization: 'Bearer from-browser',
+          'idempotency-key': 'key-1',
+          'x-real-ip': '203.0.113.7',
+          'x-forwarded-for': '198.51.100.1',
+        },
+      }),
+    );
+    const headers = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
+    expect(headers.get(GUEST_HEADER)).toBe('guest-from-cookie');
+    expect(headers.get('authorization')).toBeNull();
+    expect(headers.get('cookie')).toBeNull();
+    expect(headers.get('idempotency-key')).toBe('key-1');
+    expect(headers.get('x-forwarded-for')).toBe('203.0.113.7');
+  });
+
+  it('access 만 있으면 401 이어도 붙이지 않는다', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(unauthorized());
+    const { handler, anonymousHeaders } = withGuest(fetchImpl);
+    await handler(request(PATH, { cookie: 'cf_at=access; cf_gs=guest' }));
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(guestOf(fetchImpl.mock.calls[0]![1])).toBeNull();
+    expect(anonymousHeaders).not.toHaveBeenCalled();
+  });
+
+  it('refresh 만 있으면 재발급 뒤 요청에도 붙이지 않는다', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) =>
+      urlOf(input).endsWith(REISSUE_PATH)
+        ? envelope(200, true, { accessToken: 'guest-a2', refreshToken: 'guest-r2' })
+        : envelope(200, true),
+    );
+    const { handler, anonymousHeaders } = withGuest(fetchImpl);
+    await handler(request(PATH, { cookie: 'cf_rt=guest-refresh-only; cf_gs=guest' }));
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetchImpl.mock.calls) expect(guestOf(init)).toBeNull();
+    expect(anonymousHeaders).not.toHaveBeenCalled();
+  });
+
+  it('재발급이 거절돼 토큰 없이 보내는 요청에도 붙이지 않는다', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async (input) =>
+      urlOf(input).endsWith(REISSUE_PATH) ? envelope(401, false, null, 'AUTH_012') : unauthorized(),
+    );
+    const { handler, anonymousHeaders } = withGuest(fetchImpl);
+    const res = await handler(request(PATH, { cookie: 'cf_rt=guest-refresh-dead; cf_gs=guest' }));
+    const sent = fetchImpl.mock.calls.filter(([input]) => urlOf(input).endsWith(PATH));
+    expect(sent).toHaveLength(1);
+    expect(authOf(sent[0]![1])).toBeNull();
+    expect(guestOf(sent[0]![1])).toBeNull();
+    expect(anonymousHeaders).not.toHaveBeenCalled();
+    expect(res.headers.getSetCookie()).toHaveLength(2);
   });
 });

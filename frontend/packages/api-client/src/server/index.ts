@@ -10,9 +10,24 @@ export {
   type AnonymousGetProxyOptions,
 } from './anonymous-get-proxy';
 export { clientIpHeaderFromEnv, DEFAULT_CLIENT_IP_HEADER, resolveClientIp } from './client-ip';
-export { readCookie, readRefreshCookie, serializeCookie, type AuthCookieConfig } from './cookies';
+export {
+  hasAuthCookie,
+  readCookie,
+  readRefreshCookie,
+  serializeCookie,
+  type AuthCookieConfig,
+  type CookieScope,
+} from './cookies';
 export { createEventStreamProxyHandler, type EventStreamProxyOptions } from './event-stream-proxy';
 export { gatewayRequest, type GatewayRequestOptions } from './gateway-request';
+export {
+  clearGuestSessionCookie,
+  createGuestSessionHandler,
+  GUEST_SESSION_COOKIE,
+  GUEST_SESSION_PATH,
+  readGuestSessionToken,
+  type GuestSessionHandlerOptions,
+} from './guest-session';
 export { checkGateway, healthResponse, type HealthReport, type HealthStatus } from './health';
 export {
   ADMIN_LOGIN_OTP_PATH,

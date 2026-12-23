@@ -33,10 +33,10 @@
 | `network` | fetch 자체 실패 | 일시 오류 안내 |
 | `invalidResponse` | 봉투가 아닌 응답 | 일시 오류 안내 |
 | `validation` | `fieldErrors` 가 비어 있지 않다 | `messagesFor(error, field)` 로 필드별 표시 |
-| `unauthorized` | 401 (BFF 재발급까지 실패) | 로그인 이동 |
+| `unauthorized` | 401 (BFF 재발급까지 실패) | 로그인 이동. 비회원 상담의 `GUEST_SESSION_001`(#223)은 로그인이 아니라 자격을 다시 발급한다 — `cf_gs` 는 BFF 가 이미 지웠다(화면은 후속) |
 | `forbidden` | 403 | 권한 없음 안내 |
 | `notFound` | 404 | not-found |
-| `conflict` | 409 (같은 멱등 키 처리 중) | 잠시 후 결과 조회 |
+| `conflict` | 409 (같은 멱등 키 처리 중, 비회원 상담 동시 요청 `GUEST_SESSION_004`) | 잠시 후 결과 조회 |
 | `unknownOutcome` | 502 · 504 | **쓰기는 자동 재시도 금지.** 같은 키로 재시도하거나 조회 |
 | `unavailable` | 503 | 잠시 후 재시도 안내 |
 | `rateLimited` | 429 (`GATEWAY_006` 등 요청 제한) | 안내 + 같은 버튼을 `retryAfterSec` 동안 막는다 (§3-1). 자동 재시도 금지 |
@@ -51,8 +51,8 @@
 - 요청을 취소하면(`signal` abort) `ApiError` 가 아니라 취소 reason(기본 `AbortError`)이 그대로 던져진다.
   응답 본문을 읽는 중에 취소돼도 같다. 오류 안내를 띄우지 않는다.
 - `retryAfterSec` 은 429 의 `Retry-After`(초)다. 헤더가 없거나 읽을 수 없으면 `null`, 429 가 아니면 항상 `null` 이다.
-- BFF 자체 코드: `BFF_001`(404, `/api/v1` 밖 경로), `BFF_002`(503, 게이트웨이 연결 실패·재발급 일시 장애),
-  `BFF_003`(403, 다른 origin 에서 온 쓰기 요청 — CSRF). 방문 분석 전용 경로(`architecture.md` §12)만 `BFF_004`(415, json · text/plain 이 아니거나 압축 본문) ·
+- BFF 자체 코드: `BFF_001`(404, `/api/v1` 밖 경로 · 전용 핸들러만 받는 경로 · 꺼진 기능), `BFF_002`(503, 게이트웨이 연결 실패·재발급 일시 장애·계약과 다른 토큰 응답),
+  `BFF_003`(403, 다른 origin 에서 온 쓰기 요청 — CSRF. 로그인한 브라우저의 비회원 상담 발급도 이 코드다). 방문 분석 전용 경로(`architecture.md` §12)만 `BFF_004`(415, json · text/plain 이 아니거나 압축 본문) ·
   `BFF_005`(413, 본문 1KiB 초과) · `BFF_006`(400, 본문을 읽다 끊김)을 더 쓴다 — 모두 게이트웨이를 부르지 않고 돌려준다.
   그 경로는 route 가 POST 만 내보내므로 다른 메서드는 핸들러에 닿지 않고 Next 가 405 로 답한다.
   게시 페이지 이미지 익명 중계(`architecture.md` §2 "익명 이미지 중계")만 `BFF_007`(502, 2xx 인데 허용 이미지 형식이 아니거나 3xx)을 더 쓴다.

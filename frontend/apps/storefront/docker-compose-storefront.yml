@@ -31,6 +31,8 @@ x-storefront-environment: &storefront_environment
   # 회원 상담 위젯과 실시간 갱신(#223). WebSocket 운영 경로·로그 점검 뒤에만 실시간을 켠다.
   STOREFRONT_SUPPORT_WIDGET_ENABLED: ${STOREFRONT_SUPPORT_WIDGET_ENABLED:-false}
   STOREFRONT_SUPPORT_REALTIME_ENABLED: ${STOREFRONT_SUPPORT_REALTIME_ENABLED:-false}
+  # 비회원 상담 자격 발급 · 사용(#223). 위젯 플래그와 둘 다 true 여야 켜진다. deploy.md 7절 "비회원 상담"의 조건을 갖춘 뒤에만 켠다.
+  STOREFRONT_SUPPORT_GUEST_ENABLED: ${STOREFRONT_SUPPORT_GUEST_ENABLED:-false}
 
 x-logging: &default_logging
   driver: json-file
