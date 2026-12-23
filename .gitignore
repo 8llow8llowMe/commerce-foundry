@@ -46,6 +46,9 @@ backend/data/
 *.xlsx
 *.csv
 
+# GeoIP 데이터 — 공급자 이용 조건이 있어 배포 호스트에만 둔다 (backend/docs/visit-analytics.md)
+*.mmdb
+
 # Python 개발 도구 캐시
 __pycache__/
 *.pyc

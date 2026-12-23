@@ -552,7 +552,7 @@ public ResponseEntity<Response<OrderDetailResponse>> getOrder(
   `/internal` · `/api/v1/admin` 이 만들어질 수 없다. 예: local · dev 전용 `GatewayDevRouteConfig`(`/health/{service-id}` · `/docs/{service-id}/v3/api-docs/{group}`).
   접두어만 떼는 라우트(`/docs/{service-id}/**` + `StripPrefix`)는 만들지 않는다.
 - 서비스 간 인증은 §9 다(결정 #43, 구현 #51). 1단계는 공용 키라 호출자가 "선언" 이므로 사설망 전제를 걷어 내지 않는다.
-- **게이트웨이가 만드는 하류 헤더(`X-Client-Subject`, §7-3)도 이 전제 위에 있다.** 게이트웨이는 클라이언트가 보낸 같은 이름 헤더를 늘 지우고 자기 값을 싣지만,
+- **게이트웨이가 만드는 하류 헤더(`X-Client-Subject` · `X-Visit-Country`, §7-3)도 이 전제 위에 있다.** 게이트웨이는 클라이언트가 보낸 같은 이름 헤더를 늘 지우고 자기 값을 싣지만,
   게이트웨이를 거치지 않은 요청(사설망 직접 호출)은 누구든 그 헤더를 붙일 수 있다. 서비스는 출처를 구별할 수 없으므로 그 값을 인증 · 인가 · 차단의 근거로 쓰지 않고 남용 완화(시도 계수)의 차원으로만 쓴다.
   서비스 간 호출(internal)은 게이트웨이를 거치지 않으므로 이 헤더를 Feign 으로 전파하지 않고 internal 핸들러에서 읽지 않는다.
 
@@ -699,7 +699,7 @@ auth 는 기동할 때 자기 `JWT_PRIVATE_KEY` 와 `JWT_PUBLIC_KEY` 가 한 쌍
 
 **필터 순서** — `GatewayCorrelationIdFilter`(가장 앞, 상관 id, #284) → `GatewayRequestGuardFilter`(비정규 경로 거절) → `GatewayRequestBodySizeFilter`(본문 크기 상한, §7-4) →
 보안 체인(`WebFilterChainProxy`, -100: CORS → Bearer 인증 → 인가) → 라우트 전역 필터(`GatewayRateLimitFilter` HIGHEST+100 요청 제한 →
-`ClientSubjectHeaderFilter` HIGHEST+200 하류 `X-Client-Subject`, §7-3) → 라우팅.
+`ClientSubjectHeaderFilter` HIGHEST+200 하류 `X-Client-Subject` → `VisitCountryHeaderFilter` HIGHEST+210 하류 `X-Visit-Country`, §7-3) → 라우팅.
 정규화되지 않은 경로로 인가 판정을 하지 않는다.
 
 | 요청 | 게이트웨이 판정 |
@@ -897,6 +897,32 @@ security-core 의 아래 클래스는 서블릿 의존이 없다. 게이트웨�
     `order.creation.completion-margin`(기본 10초) 넘게 남았을 때만 해 완료 커밋이 lease 끝 뒤로 밀려 계수에서 빠지는 틈을 막는다.
     저장 실패를 일부러 만드는 제어 문자 입력은 400 `ORDER_143` 으로 막는다. 계정을 여러 개 만드는 것은 막지 못한다(계정당 상한).
 
+**하류 헤더 계약 — `X-Visit-Country` (#226, `VisitCountryHeaderFilter`)**
+
+| 항목 | 값 |
+|------|----|
+| 이름 | `X-Visit-Country` (`VisitCountryHeaderFilter.HEADER`) |
+| 값 | ISO 3166-1 alpha-2 대문자 코드(`Locale.getISOCountries()` 안). 목록 밖 조회 결과는 싣지 않는다 |
+| 언제 | `gateway.visit-country.enabled=true` 이고 `POST /api/v1/analytics/events` 의 **동의한 유입**(`PAGE_VIEW` · `landing=true` · `consent=true`)이며 신뢰 프록시 뒤에서 **확인한 공인 방문자 주소**의 국가를 찾았을 때. 한 개만 싣는다 |
+| 위조 | 외부가 보낸 같은 이름 헤더는 게이트웨이가 **늘 지운다** — 모든 라우트에서, 꺼져 있어도, 대소문자가 달라도, 여러 개여도 |
+| 하류의 신뢰 | **통계 전용**이다. 출처를 요청마다 증명하지 않고 배포 단위로 확인하므로 사설망 직접 호출 값은 구별할 수 없다(§5-1). **인증 · 인가 · 차단 · 가격 · 배송 판단의 근거로 쓰지 않는다**. operations-service 는 기본적으로 읽지 않으며, 읽는 조건의 정본은 [visit-analytics.md](visit-analytics.md#국가-집계-쓰기-경로) 다 |
+| 전파 | internal 호출로 넘기지 않는다 — Feign 에 싣지 않고 internal 핸들러에서 읽지 않는다 (`X-Client-Subject` 와 같다, §5-1) |
+| 로그 | 남기지 않는다. 게이트웨이는 방문자 주소와 국가 코드를 로그 · exchange 속성 · MDC · 메트릭에 넣지 않고, 하류도 헤더 값을 로그에 쓰지 않는다. 조회 라이브러리의 예외 메시지에 주소가 들어 있어 예외는 클래스 이름만 남긴다 |
+| 없을 때 | 하류는 국가 미확인으로 센다 (꺼짐 · 주소 미확인 · 데이터 없음 · 조회 실패) |
+
+- **방문자 주소는 버킷 주소와 다르게 정한다.** 버킷은 소켓 피어 · 프록시 대체값도 쓰지만, 국가는 `X-Forwarded-For` 에서 신뢰 프록시가 아닌 첫 주소로 확인한 값만 쓴다
+  (`ClientIpResolver.resolveVerifiedVisitor`). 그래서 `gateway.client-ip.enabled` 와 `trusted-proxies` 를 먼저 채운다 — 빠뜨리고 켜면 기동 때 WARN 한 줄을 남기고 모두 국가 미확인이다.
+- 라우트 전역 필터(HIGHEST+210)다 — 요청 제한(HIGHEST+100)과 `X-Client-Subject`(HIGHEST+200) 뒤라 429 · 503 으로 끊긴 요청은 본문을 읽지도 조회하지도 않는다.
+  조건이 맞을 때만 본문(§7-4 가 1KiB 로 묶은 것)을 읽고 같은 바이트를 다시 보낸다. 받는 시간은 `gateway.request-body.body-read-timeout` 을 넘으면 §7-4 와 같은 408 이다 —
+  이 기능을 켜면 수집 API 는 `Content-Length` 본문에도 이 상한이 걸린다.
+- **설정 형식이 틀리면 기동하지 않고, 파일 상태가 나쁘면 기동한다.** 켰는데 `database-path` 가 비었거나 풀리지 않았거나 상대 경로이거나, 기간 · 크기가 0 이하면 기동을 거부한다.
+  파일 없음 · 읽기 불가 · 손상 · 32MB 초과 · 만료(빌드 후 45일) · 미래 빌드 시각 · 조회 예외는 국가 미확인일 뿐이고 헬스에도 넣지 않는다. 상태가 바뀔 때 한 줄, 나쁜 상태가 이어지면 1시간마다 WARN 한 줄로 알린다.
+- MMDB 파일을 메모리로 읽어 조회하고 주소를 밖으로 보내지 않는다. 5분마다 파일이 바뀌었는지 보고 검증을 통과한 새 파일로 바꾼다 — 불량이면 이전 파일을 만료까지 쓴다.
+  검증은 고르게 퍼진 고정 주소 1,024개(IPv4 768 · IPv6 `2000::/3` 256, IPv4 전용 파일은 768개)를 조회해 본다. 파일의 네트워크를 순회하지 않는 것은 1KB 가 안 되는
+  조작된 트리로도 순회가 끝나지 않기 때문이다. 표본에서 예외가 나거나, 레코드는 있는데 국가 자리(`record-path`, 기본 `country.iso_code`)에 ISO 코드가 하나도 없거나,
+  빌드 시각이 지금보다 1일 넘게 앞서면 불량이다. 표본에 레코드가 아예 없는 좁은 대역 파일은 쓰되 `no sampled address has a record` WARN 한 줄로 알린다.
+  파일 교체 · 마운트는 `deploy-guide.md` §4-1 이다.
+
 ### 7-4. 요청 본문 크기 상한 (#90)
 
 서비스(Tomcat)의 `server.tomcat.max-http-form-post-size` 는 폼에만 걸리고 JSON 에는 걸리지 않는다. 요청 수 제한만으로는 한 요청에 큰 본문을 싣는 남용을 막지 못해
@@ -906,7 +932,7 @@ security-core 의 아래 클래스는 서블릿 의존이 없다. 게이트웨�
 |--------------------------------|------|--------|------|
 | `max-size` | 2MB | 413 `GATEWAY_007` | 가장 큰 정상 요청인 장바구니 병합(50줄 × 입력 20개 × 500자)이 한글 UTF-8 로 약 1.5MB 다. 이 검증 한도를 키우면 상한도 같이 본다 |
 | `buffering-budget` | 32MB | 411 `GATEWAY_004` | chunked 본문을 동시에 모으는 총량 — 상한 2MB 면 동시 16개 |
-| `body-read-timeout` | 10초 | 408 `GATEWAY_004` | chunked 본문을 다 받기까지의 시간 |
+| `body-read-timeout` | 10초 | 408 `GATEWAY_004` | chunked 본문을 다 받기까지의 시간. 방문 국가 판정을 켠 수집 API 는 모든 본문에 걸린다(§7-3) |
 | `discard-max-size` | 4MB (`max-size` 이상 100MB 이하) | 배출하지 않고 바로 끊음 | 상한을 넘은 본문을 413 전에 읽어 버리는 전체 크기 상한 (#145) — Tomcat `maxSwallowSize` 와 같은 역할 |
 | `discard-timeout` | 5초 (0 초과 60초 이하) | 그때 413 을 쓰고 끊음 | 배출에 쓰는 시간 상한 (chunked 는 상한을 넘은 때부터 세되 `body-read-timeout` 을 넘지 않는다) |
 

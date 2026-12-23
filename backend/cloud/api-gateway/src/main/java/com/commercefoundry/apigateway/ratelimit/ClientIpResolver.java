@@ -54,25 +54,40 @@ public class ClientIpResolver {
 
     /** @return 클라이언트 IP 문자열(정규화된 표기). 원격 주소조차 모르면 비어 있다 */
     public Optional<String> resolve(ServerHttpRequest request) {
+        return clientAddress(request).map(client -> client.address().getHostAddress());
+    }
+
+    /**
+     * 신뢰 프록시 뒤 {@code X-Forwarded-For} 에서 <b>확인한</b> 방문자 주소만 준다 — 방문 국가 판정용 ({@code visit-analytics.md} "국가 코드의 신뢰 경계").
+     * 소켓 피어와 프록시 대체값은 버킷을 나누는 데는 쓰지만 방문자 주소로 확인된 값이 아니므로 비어 있다.
+     * IP 원문이므로 호출하는 쪽은 저장 · 로그 · exchange 속성 · 하류 헤더로 내보내지 않는다.
+     */
+    public Optional<InetAddress> resolveVerifiedVisitor(ServerHttpRequest request) {
+        return clientAddress(request)
+            .filter(client -> client.source() == AddressSource.FORWARDED)
+            .map(ClientAddress::address);
+    }
+
+    private Optional<ClientAddress> clientAddress(ServerHttpRequest request) {
         InetSocketAddress remote = request.getRemoteAddress();
         if (remote == null || remote.getAddress() == null) {
             return Optional.empty();
         }
         InetAddress remoteAddress = remote.getAddress();
         if (!isTrusted(remoteAddress)) {
-            return Optional.of(remoteAddress.getHostAddress());
+            return Optional.of(new ClientAddress(remoteAddress, AddressSource.DIRECT_PEER));
         }
         List<String> hops = forwardedHops(request);
         for (int index = hops.size() - 1; index >= 0; index--) {
             Optional<InetAddress> hop = CidrBlock.literal(hops.get(index));
             if (hop.isEmpty()) {
-                return Optional.of(remoteAddress.getHostAddress());
+                break;
             }
             if (!isTrusted(hop.get())) {
-                return Optional.of(hop.get().getHostAddress());
+                return Optional.of(new ClientAddress(hop.get(), AddressSource.FORWARDED));
             }
         }
-        return Optional.of(remoteAddress.getHostAddress());
+        return Optional.of(new ClientAddress(remoteAddress, AddressSource.PROXY_FALLBACK));
     }
 
     /**
@@ -107,4 +122,16 @@ public class ClientIpResolver {
         }
         return hops;
     }
+
+    /** 주소를 어디서 얻었는지. 셋 다 버킷 주체가 되지만 방문자 주소로 확인된 것은 {@link #FORWARDED} 뿐이다. */
+    private enum AddressSource {
+        /** 신뢰 프록시가 넘긴 {@code X-Forwarded-For} 의 신뢰 프록시가 아닌 첫 주소(오른쪽부터). */
+        FORWARDED,
+        /** 신뢰 프록시가 아닌 소켓 피어 — 앞단이 있는지 모른다. */
+        DIRECT_PEER,
+        /** 헤더 누락 · 형식 오류 · 전부 신뢰 프록시라 대신 쓴 프록시 자신의 주소. */
+        PROXY_FALLBACK
+    }
+
+    private record ClientAddress(InetAddress address, AddressSource source) { }
 }

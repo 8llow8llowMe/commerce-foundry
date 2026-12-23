@@ -12,6 +12,8 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-security'
     // 서비스 문서를 한 화면에서 고르는 Swagger UI. dev 라우트와 함께 local · dev 에서만 연다 (GatewayDevRouteConfig)
     implementation "org.springdoc:springdoc-openapi-starter-webflux-ui:${rootProject.ext.springdocVersion}"
+    // 방문 국가 판정용 MMDB 판독기 (#226, security-guide.md §7-3). Apache-2.0 이고 전이 의존성이 없다. 데이터 파일은 저장소에 넣지 않는다
+    implementation 'com.maxmind.db:maxmind-db:4.2.0'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-webflux-test'
     // Docker/CI 실행 조건과 모듈별 Testcontainers 조건 검사.

@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.apigateway.GatewayIntegrationTest;
 import com.commercefoundry.apigateway.properties.GatewayClientIpProperties;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.util.Base64;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -97,6 +99,51 @@ class ClientIpResolverTest {
         @DisplayName("원격 주소가 신뢰 프록시가 아니면 헤더를 보지 않는다")
         void untrustedRemoteIgnoresHeader() {
             assertThat(resolver.resolve(request("203.0.113.7", "198.51.100.1"))).contains("203.0.113.7");
+        }
+    }
+
+    /** 방문 국가 판정용 — 신뢰 프록시 뒤 X-Forwarded-For 에서 확인한 주소만 준다 (#226). 버킷 주소({@code resolve})는 위와 같이 그대로다. */
+    @Nested
+    class VerifiedVisitor {
+
+        private final ClientIpResolver resolver = new ClientIpResolver(new GatewayClientIpProperties(true, List.of("10.0.0.0/8", "2001:db8:ffff::/48"), KEY));
+
+        @ParameterizedTest
+        @CsvSource(delimiter = '|', value = {
+            "198.51.100.1                     | 198.51.100.1",
+            "203.0.113.9, 198.51.100.1        | 198.51.100.1",
+            "198.51.100.1, 10.1.1.1           | 198.51.100.1",
+            "::ffff:198.51.100.1              | 198.51.100.1",
+            "2001:db8:1::7, 2001:db8:ffff::1  | 2001:db8:1::7"
+        })
+        @DisplayName("신뢰 프록시 뒤 X-Forwarded-For 에서 신뢰 프록시가 아닌 첫 주소(오른쪽부터)를 준다")
+        void returnsForwardedVisitor(String forwardedFor, String expected) throws UnknownHostException {
+            assertThat(resolver.resolveVerifiedVisitor(request("10.0.0.5", forwardedFor))).contains(InetAddress.getByName(expected));
+        }
+
+        @Test
+        @DisplayName("소켓 피어가 신뢰 프록시가 아니면 비어 있다 — 피어가 보낸 X-Forwarded-For 도, 피어 주소도 쓰지 않는다")
+        void emptyForDirectPeer() {
+            ClientIpResolver withoutProxies = new ClientIpResolver(new GatewayClientIpProperties(true, List.of(), KEY));
+
+            assertThat(resolver.resolveVerifiedVisitor(request("203.0.113.7", "198.51.100.1"))).isEmpty();
+            assertThat(withoutProxies.resolveVerifiedVisitor(request("203.0.113.7", "198.51.100.1"))).isEmpty();
+            assertThat(resolver.resolve(request("203.0.113.7", "198.51.100.1"))).as("버킷 주소는 피어다").contains("203.0.113.7");
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"", "unknown", "198.51.100.1:443", "198.51.100.1, garbage", "10.9.9.9, 10.8.8.8"})
+        @DisplayName("헤더가 비었거나 형식이 틀렸거나 전부 신뢰 프록시면 비어 있다 — 버킷용 프록시 대체값을 방문자로 보지 않는다")
+        void emptyForProxyFallback(String forwardedFor) {
+            assertThat(resolver.resolveVerifiedVisitor(request("10.0.0.5", forwardedFor))).isEmpty();
+            assertThat(resolver.resolve(request("10.0.0.5", forwardedFor))).as("버킷 주소는 프록시다").contains("10.0.0.5");
+        }
+
+        @Test
+        @DisplayName("헤더가 없거나 원격 주소를 모르면 비어 있다")
+        void emptyWithoutHeaderOrRemoteAddress() {
+            assertThat(resolver.resolveVerifiedVisitor(request("10.0.0.5", null))).isEmpty();
+            assertThat(resolver.resolveVerifiedVisitor(MockServerHttpRequest.post("/api/v1/analytics/events").build())).isEmpty();
         }
     }
 

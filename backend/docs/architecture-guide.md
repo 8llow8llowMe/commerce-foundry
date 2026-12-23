@@ -321,6 +321,8 @@ Info → Presenter → Response
 - 게이트웨이는 JWT 유효성 검증과 라우팅에 집중한다. **단 `/api/v1/admin/**` 은 게이트웨이에서도
   운영자 역할(`MemberRole.OPERATOR_ROLES`)을 확인한다(이중 방어).** 서비스 안에서는 `@PreAuthorize` 로 기능 권한(`AdminAuthority` 상수)을 건다 —
   정본은 [security-guide.md](security-guide.md) §3-1.
+- **신뢰 프록시 뒤의 방문자 주소를 해석하는 곳은 게이트웨이 하나다.** 하류에는 주소 원문 대신 게이트웨이가 만든 값만 보낸다 — 요청 제한용 HMAC(`X-Client-Subject`, #135)과
+  동의한 유입의 방문 국가(`X-Visit-Country`, #226, 기본 꺼짐). 외부가 보낸 같은 이름 헤더는 늘 지운다. 정본은 [security-guide.md](security-guide.md) §7-3.
 - 토큰이 없는 요청은 게이트웨이가 거부하지 않는다 — 상품 조회처럼 비로그인으로도 되는 API 가 있다.
   인증 필요 여부는 서비스가 판정한다.
 - **로그아웃 차단 목록(Redis)은 게이트웨이만 본다(#4).** 저장소 장애 시 일반 경로는 통과(fail-open), `/api/v1/admin/**` 만 503 이다.
