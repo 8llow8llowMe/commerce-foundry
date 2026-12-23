@@ -44,7 +44,7 @@ public enum MarketingScenario implements CodeNameDescribable {
 
     /**
      * 트리거가 오면 발송을 예약하는 시나리오인가 (#230) — 캠페인은 이 시나리오만 활성화할 수 있다. 예약 진입점({@code MarketingTriggerFacade})이
-     * 건너뛰는 시나리오의 정확히 반대이고, 두 판정이 갈라지지 않게 시험이 묶는다. 새 시나리오를 더하면 여기서 컴파일이 멈춘다.
+     * 건너뛰는 시나리오의 정확히 반대다. 실제 진입점의 결과와 같은지 {@code MarketingDeliveryFlowTest} 가 전 시나리오로 비교한다. 새 시나리오를 더하면 여기서 컴파일이 멈춘다.
      */
     public boolean reservable() {
         return switch (this) {

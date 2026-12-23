@@ -78,13 +78,6 @@ class MarketingCampaignDomainTest {
         assertThat(draft.end(VERSION).status()).isEqualTo(MarketingCampaignStatus.ENDED);
     }
 
-    @ParameterizedTest(name = "{0}")
-    @EnumSource(MarketingScenario.class)
-    @DisplayName("활성화할 수 있는 시나리오는 트리거가 예약하는 시나리오와 같다 — 신상품과 쿠폰 전제 시나리오는 예약하지 않는다")
-    void reservableMatchesTriggerRule(MarketingScenario scenario) {
-        assertThat(scenario.reservable()).isEqualTo(scenario != MarketingScenario.NEW_PRODUCT && !scenario.requiresCouponIssuance());
-    }
-
     @ParameterizedTest(name = "{0} → editable {1}, activatable {2}")
     @CsvSource({"DRAFT, true, true", "ACTIVE, false, false", "PAUSED, true, true", "ENDED, false, false"})
     void capabilitiesFollowStatus(MarketingCampaignStatus status, boolean editable, boolean activatable) {

@@ -9,7 +9,7 @@ public final class CampaignValidationMessage {
     public static final String MESSAGE_SUBJECT = "CAMPAIGN_106:메시지 제목은 제어문자가 없는 1~200자여야 합니다.";
     public static final String MESSAGE_BODY = "CAMPAIGN_107:메시지 본문은 1~2000자이며 줄바꿈 외 제어문자를 포함할 수 없습니다.";
     public static final String EXPECTED_VERSION = "CAMPAIGN_108:조회한 캠페인 버전(0 이상)이 필요합니다.";
-    public static final String PAGE = "CAMPAIGN_109:page 는 0 이상이어야 합니다.";
+    public static final String PAGE = "CAMPAIGN_109:page 는 0~1000000 이어야 합니다.";
     public static final String SIZE = "CAMPAIGN_110:size 는 1 이상 100 이하여야 합니다.";
 
     private CampaignValidationMessage() {
