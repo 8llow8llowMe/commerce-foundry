@@ -966,6 +966,63 @@ describe('SupportWidget', () => {
     expect(container.querySelector('textarea')?.value).toBe('A new question');
   });
 
+  it.each([
+    ['ko', '배송 상태가 궁금해요.', '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.'],
+    ['en', 'Where is my shipment?', 'Too many requests. Try again shortly.'],
+  ] as const)(
+    '%s 메시지 전송이 제한되면 초안을 보존하고 Retry-After 뒤 같은 키로 재시도한다',
+    async (locale, content, rateLimited) => {
+      vi.useFakeTimers();
+      const copy = getDictionary(locale).support;
+      const draft = `  ${content}  `;
+      const stored = message(1, 'CUSTOMER', content);
+      const limited = envelope(null, 429);
+      limited.headers.set('Retry-After', '3');
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(0))
+        .mockResolvedValueOnce(limited)
+        .mockResolvedValueOnce(envelope(stored))
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(1, [stored]));
+
+      render(true, locale);
+      await click(copy.title);
+      setDraft(draft);
+      await click(copy.send);
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(rateLimited);
+      expect(container.querySelector('textarea')?.value).toBe(draft);
+      expect(container.textContent).not.toContain(copy.messageReceived);
+      expect(textInOrder()).toEqual([]);
+
+      await advance(2_999);
+      expect(button(copy.send).disabled).toBe(true);
+      await click(copy.send);
+      expect(request).toHaveBeenCalledTimes(3);
+
+      await advance(1);
+      expect(request).toHaveBeenCalledTimes(3);
+      expect(button(copy.send).disabled).toBe(false);
+      expect(container.querySelector('textarea')?.value).toBe(draft);
+      await click(copy.send);
+
+      expect(request).toHaveBeenCalledTimes(6);
+      const [firstUrl, firstSend] = request.mock.calls[2]!;
+      const [retryUrl, retrySend] = request.mock.calls[3]!;
+      const key = new Headers(firstSend?.headers).get('Idempotency-Key');
+      expect(key).toMatch(/^[0-9a-f-]{36}$/);
+      expect(firstUrl).toBe(`${path}/123/messages`);
+      expect(retryUrl).toBe(firstUrl);
+      expect(firstSend).toMatchObject({ method: 'POST', body: JSON.stringify({ content }) });
+      expect(retrySend).toMatchObject({ method: 'POST', body: firstSend?.body });
+      expect(new Headers(retrySend?.headers).get('Idempotency-Key')).toBe(key);
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(container.querySelector('textarea')?.value).toBe('');
+      expect(container.textContent).toContain(copy.messageReceived);
+      expect(textInOrder()).toEqual([`${copy.customer}${content}`]);
+    },
+  );
+
   it('중복 송신을 막고 같은 본문의 재시도 키를 유지하며 다음 조회에서 빠진 답장을 채운다', async () => {
     const first = message(1, 'CUSTOMER', 'First');
     const sent = message(3, 'CUSTOMER', 'Next');
