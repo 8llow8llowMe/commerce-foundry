@@ -440,10 +440,10 @@ describe('자동 해결률', () => {
     });
   });
 
-  it('칸이 아예 없으면(배포 전) 미산출이고, 그때 automaticResolutionRate 가 있으면 확인 불가다', () => {
+  it('칸이 아예 없으면(배포 전) 미제공이고, 그때 automaticResolutionRate 가 있으면 확인 불가다', () => {
     expect(parseAutomaticResolution(undefined, null)).toEqual({ status: 'NOT_PROVIDED' });
     expect(automaticResolutionCell({ status: 'NOT_PROVIDED' })).toEqual({
-      value: '미산출',
+      value: '미제공',
       notes: [],
     });
     expect(parseAutomaticResolution(undefined, 0.5)).toEqual({ status: 'INVALID' });

@@ -1654,7 +1654,7 @@ BFF 는 범용 프록시가 넘긴다. 코드는 `lib/claim/`(계약 `types.ts` 
   `message-feedbacks` 개선 목록은 사유 · 메모 · AI 답변 본문(null 이면 "더 읽을 수 없습니다") · 상담 링크 · 시각이고, 불투명 `nextCursor` 를 그대로 돌려보내 "더 보기"로 잇는다.
   두 조회는 따로 실패를 보이고(`SUPPORT_127` 기간 · `129` 커서 · `504` 일시 장애), 401 · 403 은 `AccessNotice`, 404 는 기능 꺼짐 안내다. 메모 · 본문이 담겨 BFF 가 `private, no-store` 를 붙인다(`isSupportQualityRead`).
 - **일별 지표 표** — `days[]` 의 `aiResponse` · `recontact` · `automaticResolution` 을 전용 파서로 읽는다(`parseAiResponse` · `parseRecontact` · `parseAutomaticResolution`). 모두 스냅숏과 무관해 `asOf === null` 인 날에도 붙인다.
-  계약 위반(null · 잘못된 모양)은 응답 전체를 버리지 않고 그 칸만 "조회 불가"(AI) · "확인 불가"(재문의 · 자동 해결)로 격리한다. 칸이 아예 없으면(해당 BE 배포 전) "미제공"이다(자동 해결률은 "미산출"). 비율은 % 소수 1~2자리이고 null 은 0% 가 아니라 "미산출"이다.
+  계약 위반(null · 잘못된 모양)은 응답 전체를 버리지 않고 그 칸만 "조회 불가"(AI) · "확인 불가"(재문의 · 자동 해결)로 격리한다. 칸이 아예 없으면(해당 BE 배포 전) "미제공"이다. 비율은 % 소수 1~2자리이고 null 은 0% 가 아니라 "미산출"이다.
   AI 응답 실패율은 `DAY_OPEN` "당일 집계 전" · `UNAVAILABLE` "조회 불가" · `NO_ELIGIBLE_CALLS` "미산출" · `OBSERVED` 비율에 "실패 n / 대상 m", `provisional` 이면 "잠정 (대기 n건)"을 덧붙인다.
   재문의율 열은 "재문의율"이고 값 아래에 `observationDays` 가 7 이상이면 "회원 기준", 7 미만이면 "비회원 일부 포함"을 붙인다 — 관측 창을 덮지 못한 비회원 종료(`excludedGuestTerminalCount`, 없거나 null 이어도 받는다)가 분모에서 빠진다. `DISABLED` "미산출" · `OBSERVING` "관측 중(N일)" · `NO_ELIGIBLE_TERMINALS` "미산출" · `OBSERVED` 비율이다.
   기존 `recontactRate` 는 0~1 이면 받고, `OBSERVED` 일 때 `rate` 와 같아야 한다. 범위를 벗어나거나 다르면 응답 전체가 아니라 재문의 칸만 확인 불가다.

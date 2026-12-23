@@ -6,7 +6,13 @@ import { authCookies } from '@/lib/auth-cookies';
 import { memberIdOfToken, operatorRoleOfToken } from '@/lib/auth/session-member';
 import { conversationListHref, parseConversationQuery } from '@/lib/support/conversations';
 
-export const metadata: Metadata = { title: '상담 상세' };
+/** 직전 상담으로 옮길 때도 화면이 바뀐 것을 읽어 주도록 제목에 상담 번호를 둔다 */
+export async function generateMetadata({
+  params,
+}: PageProps<'/support/conversations/[conversationId]'>): Promise<Metadata> {
+  const { conversationId } = await params;
+  return { title: `상담 상세 #${conversationId}` };
+}
 
 export default async function ConversationDetailPage({
   params,

@@ -478,7 +478,7 @@ export function automaticResolutionCell(resolution: AutomaticResolutionRate): Me
     case 'INVALID':
       return { value: '확인 불가', notes: [] };
     case 'NOT_PROVIDED':
-      return { value: '미산출', notes: [] };
+      return { value: '미제공', notes: [] };
     case 'BEFORE_EVIDENCE':
       return { value: '미산출', notes: ['고객 확인 기록 전'] };
     case 'OBSERVING':
