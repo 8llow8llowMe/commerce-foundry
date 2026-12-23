@@ -80,6 +80,12 @@ describe('createProxyHandler', () => {
     '/api/v1/auth/x%2F..%2Flogin',
     '/api/v1/auth/admin%5Clogin',
     '/api/v1/auth/x/..;y%2Flogin',
+    '/api/v1/auth/login;a%5Cx',
+    '/api/v1/auth/login;x%2Fy',
+    '/api/v1/auth/login%3Ba%5Cx',
+    '/api/v1/auth/token/reissue;%5Cx',
+    '/api/v1/auth/x;a%5C..%5Clogin',
+    '/api/v1/auth/x;a%2F..%2Flogin',
   ])(
     '토큰을 주는 인증 경로 %s 는 전용 핸들러만 받는다 — 게이트웨이로 보내지 않고 BFF_001 404 다',
     async (path) => {
@@ -98,6 +104,26 @@ describe('createProxyHandler', () => {
       expect(fetchImpl).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    '/api/v1/products/a%5Cb',
+    '/api/v1/products/a%2Fb',
+    '/api/v1/coupons/A..B',
+    '/api/v1/coupons/50%25',
+    '/api/v1/pages/v1.2',
+    '/api/v1/auth/login-history',
+    '/api/v1/support/guest-sessions/x',
+  ])('전용 경로가 아닌 %s 는 특수한 문자가 있어도 그대로 중계한다', async (path) => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(envelope(200, true));
+    const handler = createProxyHandler({
+      gatewayUrl: GATEWAY,
+      cookies: COOKIES,
+      fetch: fetchImpl,
+    });
+
+    expect((await handler(request(path))).status).toBe(200);
+    expect(fetchImpl.mock.calls[0]![0]).toBe(`${GATEWAY}${path}`);
+  });
 
   it('소셜 인가 URL 발급(GET authorize-url)은 토큰을 주지 않으므로 일반 프록시가 중계한다', async () => {
     const issued = { authorizeUrl: 'https://provider.test/authorize', state: 's', verifier: 'v' };
@@ -863,6 +889,8 @@ describe('createProxyHandler — 비회원 상담(#223)', () => {
     '/api/v1/support/faqs/..%2Fguest-sessions',
     '/api/v1/support/x%2F.%2F..%2Fguest-sessions',
     '/api/v1/support%5Cguest-sessions',
+    '/api/v1/support/guest-sessions;a%5Cx',
+    '/api/v1/support/guest-sessions;a%2Fx',
     '/api/v1/support/guest-sessions?x=1',
   ])('발급 경로는 일반 프록시가 중계하지 않는다 — %s', async (path) => {
     const fetchImpl = vi.fn<typeof fetch>();
