@@ -55,6 +55,7 @@ class OperationsAdminAuthorizationMappingTest {
         Map.entry("POST /api/v1/admin/campaigns/recipient-previews", AdminAuthority.CS_READ),
         Map.entry("GET /api/v1/admin/campaigns", AdminAuthority.CS_READ),
         Map.entry("GET /api/v1/admin/campaigns/{campaignId}", AdminAuthority.CS_READ),
+        Map.entry("GET /api/v1/admin/campaigns/{campaignId}/deliveries", AdminAuthority.CS_READ),
         Map.entry("POST /api/v1/admin/campaigns", AdminAuthority.CS_MANAGE),
         Map.entry("PUT /api/v1/admin/campaigns/{campaignId}", AdminAuthority.CS_MANAGE),
         Map.entry("POST /api/v1/admin/campaigns/{campaignId}/activation", AdminAuthority.SETTINGS_MANAGE),

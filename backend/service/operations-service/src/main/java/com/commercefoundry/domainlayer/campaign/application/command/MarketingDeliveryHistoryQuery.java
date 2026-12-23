@@ -13,9 +13,7 @@ public record MarketingDeliveryHistoryQuery(
     private static final int MAX_SIZE = 100;
 
     public MarketingDeliveryHistoryQuery {
-        if (!hasDatabasePrecision(createdFromInclusive) || !hasDatabasePrecision(createdToExclusive)
-            || !createdFromInclusive.isBefore(createdToExclusive)
-            || Duration.between(createdFromInclusive, createdToExclusive).compareTo(MAX_RANGE) > 0) {
+        if (!acceptsPeriod(createdFromInclusive, createdToExclusive)) {
             throw new IllegalArgumentException("발송 예약 생성 시각 범위는 마이크로초 정밀도로 최대 31일까지 지정해야 합니다.");
         }
         if (size < 1 || size > MAX_SIZE) {
@@ -24,6 +22,13 @@ public record MarketingDeliveryHistoryQuery(
         if (after != null && (after.createdAt().isBefore(createdFromInclusive) || !after.createdAt().isBefore(createdToExclusive))) {
             throw new IllegalArgumentException("발송 예약 커서가 조회 기간 밖입니다.");
         }
+    }
+
+    /** 조회할 수 있는 기간인가 — 마이크로초 정밀도의 {@code [from, to)} 이고 최대 31일이다. */
+    public static boolean acceptsPeriod(Instant createdFromInclusive, Instant createdToExclusive) {
+        return hasDatabasePrecision(createdFromInclusive) && hasDatabasePrecision(createdToExclusive)
+            && createdFromInclusive.isBefore(createdToExclusive)
+            && Duration.between(createdFromInclusive, createdToExclusive).compareTo(MAX_RANGE) <= 0;
     }
 
     private static boolean hasDatabasePrecision(Instant instant) {

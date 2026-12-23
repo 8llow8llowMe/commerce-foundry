@@ -1029,7 +1029,7 @@ auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포
 `MARKETING_FREQUENCY_CAP_MAX_COUNT` · `MARKETING_FREQUENCY_CAP_WINDOW` 를 **함께** 넣는다(하나만 넣으면 기동 실패, [marketing-consent-guide.md](marketing-consent-guide.md) "회원별 발송 빈도 제한").
 
 어드민 캠페인 관리(#230)는 위 게이트와 별개다. 운영 DDL(`operations.marketing_campaign` — 스냅숏 `ddl/operations-schema.sql` 의 `create table` · 제약 · 주석, PR 본문)을 먼저 적용하고 operations 를 배포한다.
-신규 테이블 하나라 기존 테이블을 바꾸지 않는다. DDL 전에 배포하면 `/api/v1/admin/campaigns` 의 목록 · 상세 · 쓰기가 500 이고, 게이트가 켜져 있으면 새 예약도 진행 중 캠페인을 읽지 못해 실패한다(아래 귀속).
+신규 테이블 하나라 기존 테이블을 바꾸지 않는다. DDL 전에 배포하면 `/api/v1/admin/campaigns` 의 목록 · 상세 · 발송 이력 · 쓰기가 500 이고, 게이트가 켜져 있으면 새 예약도 진행 중 캠페인을 읽지 못해 실패한다(아래 귀속).
 수신자 미리보기와 예약된 작업의 실행은 이 테이블을 읽지 않는다. DDL 을 적용하면 재기동 없이 회복된다. 롤백은 이전 버전 배포로 충분하며 테이블은 남겨도 무해하다. 새 비밀 · 환경 변수는 없다.
 
 **예약의 캠페인 귀속(#230) DDL 은 새 operations 배포 전에 반드시 적용한다.** 순서: ① 위 `operations.marketing_campaign` 적용 확인 → ② `ddl/marketing-delivery-campaign.sql` 적용 → ③ operations 배포.
@@ -1041,7 +1041,7 @@ auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포
 - **거꾸로 하면 예약을 읽고 저장하는 SQL 이 모두 실패한다.** 운영은 `ddl-auto: none` 이라 기동은 성공한다 — 기동과 헬스 체크로 확인되지 않으니 배포 전에 칸이 있는지 직접 본다.
 - 트리거는 재시도 뒤 DLT 로 간다. 이미 예약된 발송 작업은 예약을 읽지 못해 시도(3회)가 다하면 작업은 `FAILED`, 예약은 `SCHEDULED` 로 남는다.
   DDL 을 적용하면 DLT 는 보존 기간(7일) 안에 재전송하면 회복되지만 `FAILED` 작업을 다시 실행하는 경로는 없다.
-- 게이트가 꺼져 있고 예약이 한 건도 없으면 증상이 드러나지 않는다. 그래도 켜기 전에 ②를 확인한다.
+- 게이트가 꺼져 있고 예약이 한 건도 없으면 캠페인별 발송 이력(`GET /api/v1/admin/campaigns/{campaignId}/deliveries`)의 500 으로만 드러난다. 게이트를 켜기 전에 ②를 확인한다.
 - 롤백은 앱만 이전 버전으로 되돌린다. 칸과 인덱스는 남겨 둔다 — 지우면 이미 기록한 귀속을 잃는다.
 
 ### 품절 임박 정기 점검 활성화 (#229 PR-3a · PR-3b)

@@ -3,24 +3,33 @@ package com.commercefoundry.domainlayer.campaign.application.service.facade;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.campaign.adapter.in.admin.controller.MarketingCampaignAdminController;
 import com.commercefoundry.domainlayer.campaign.adapter.in.admin.dto.response.MarketingCampaignAdminResponses;
 import com.commercefoundry.domainlayer.campaign.adapter.in.admin.presenter.MarketingCampaignAdminPresenter;
 import com.commercefoundry.domainlayer.campaign.application.command.MarketingCampaignCommands;
+import com.commercefoundry.domainlayer.campaign.application.command.MarketingDeliveryHistoryQuery;
 import com.commercefoundry.domainlayer.campaign.application.exception.CampaignErrorCode;
 import com.commercefoundry.domainlayer.campaign.application.exception.CampaignException;
+import com.commercefoundry.domainlayer.campaign.application.model.MarketingDeliveryStatusFilter;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingCampaignRepositoryPort;
+import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryHistoryQueryPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.query.MarketingCampaignQueryResult;
+import com.commercefoundry.domainlayer.campaign.application.port.out.query.MarketingDeliveryHistoryQueryResult;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.CampaignAdminAuditProcessor;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingCampaignProcessor;
+import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryHistoryProcessor;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingCampaign;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingCampaignStatus;
+import com.commercefoundry.domainlayer.campaign.domain.model.MarketingDeliveryStatus;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingScenario;
 import com.commercefoundry.global.properties.MarketingDeliveryProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -36,6 +45,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -49,6 +59,8 @@ class MarketingCampaignAdminFacadeTest {
     private static final long CAMPAIGN_ID = 230L;
     private static final long VERSION = 4L;
     private static final Instant NOW = Instant.parse("2026-12-23T03:00:00Z");
+    private static final Instant FROM = Instant.parse("2026-12-01T00:00:00Z");
+    private static final Instant TO = Instant.parse("2027-01-01T00:00:00Z");
     private static final String NAME = "NAME_SENTINEL";
     private static final String SUBJECT = "SUBJECT_SENTINEL";
     private static final String BODY = "BODY_SENTINEL";
@@ -56,8 +68,10 @@ class MarketingCampaignAdminFacadeTest {
     private final MarketingCampaignRepositoryPort campaigns = mock(MarketingCampaignRepositoryPort.class);
     private final SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
     private final MarketingDeliveryProperties delivery = mock(MarketingDeliveryProperties.class);
+    private final MarketingDeliveryHistoryQueryPort history = mock(MarketingDeliveryHistoryQueryPort.class);
     private final MarketingCampaignAdminFacade facade = new MarketingCampaignAdminFacade(
-        new MarketingCampaignProcessor(campaigns, ids), new MarketingCampaignAdminPresenter(), new CampaignAdminAuditProcessor(), delivery);
+        new MarketingCampaignProcessor(campaigns, ids), new MarketingDeliveryHistoryProcessor(history), new MarketingCampaignAdminPresenter(),
+        new CampaignAdminAuditProcessor(), delivery);
 
     /** 쓰기 5종 — 감사 행위와, 그 쓰기가 성공하는 시작 상태. */
     private enum Write {
@@ -171,6 +185,47 @@ class MarketingCampaignAdminFacadeTest {
     }
 
     @Test
+    @DisplayName("발송 이력은 페이지마다 캠페인이 있는지 확인하고 그 캠페인으로만 읽는다. 조회라 감사하지 않는다")
+    void deliveriesAreReadWithinTheCampaign(CapturedOutput output) {
+        given(MarketingCampaignStatus.ENDED);
+        when(history.findHistoryOfCampaign(anyLong(), any())).thenReturn(List.of(delivery(12L), delivery(11L)));
+
+        var first = facade.deliveries(deliveries(FROM, TO, null));
+
+        assertThat(first.deliveries()).extracting(MarketingCampaignAdminResponses.Delivery::deliveryId).containsExactly("12");
+        assertThat(first.hasNext()).isTrue();
+        verify(history).findHistoryOfCampaign(CAMPAIGN_ID, new MarketingDeliveryHistoryQuery(FROM, TO, MarketingDeliveryStatus.STUB_ACCEPTED, null, 1));
+
+        when(history.findHistoryOfCampaign(anyLong(), any())).thenReturn(List.of(delivery(11L)));
+        var last = facade.deliveries(deliveries(FROM, TO, first.nextCursor()));
+
+        assertThat(last.deliveries()).extracting(MarketingCampaignAdminResponses.Delivery::deliveryId).containsExactly("11");
+        assertThat(last.hasNext()).isFalse();
+        assertThat(last.nextCursor()).isNull();
+        verify(history).findHistoryOfCampaign(
+            CAMPAIGN_ID, new MarketingDeliveryHistoryQuery(FROM, TO, MarketingDeliveryStatus.STUB_ACCEPTED, new MarketingDeliveryHistoryQuery.Cursor(NOW, 12L), 1));
+
+        when(campaigns.findById(CAMPAIGN_ID)).thenReturn(Optional.empty());
+        assertCode(() -> facade.deliveries(deliveries(FROM, TO, first.nextCursor())), CampaignErrorCode.CAMPAIGN_NOT_FOUND);
+        verifyNoMoreInteractions(history);
+        assertThat(auditLines(output)).isEmpty();
+    }
+
+    @ParameterizedTest(name = "{0} ~ {1}")
+    @CsvSource({
+        "2026-12-02T00:00:00Z, 2026-12-01T00:00:00Z", "2026-12-01T00:00:00Z, 2026-12-01T00:00:00Z",
+        "2026-12-01T00:00:00Z, 2027-01-01T00:00:00.000001Z", "2026-12-01T00:00:00.000000001Z, 2026-12-02T00:00:00Z",
+        "2026-12-01T00:00:00Z, 2026-12-02T00:00:00.000000999Z",
+        "1969-12-31T23:59:59.999999Z, 1970-01-02T00:00:00Z", "9999-12-31T00:00:00Z, +10000-01-01T00:00:00Z",
+        "-1000000000-01-01T00:00:00Z, -1000000000-01-02T00:00:00Z", "+1000000000-12-30T00:00:00Z, +1000000000-12-31T00:00:00Z"
+    })
+    @DisplayName("뒤집힌 기간 · 빈 기간 · 31일 초과 · 마이크로초보다 세밀한 시각 · 저장할 수 없는 시각은 저장소를 읽지 않고 111 이다")
+    void deliveryPeriodIsValidated(Instant from, Instant to) {
+        assertCode(() -> facade.deliveries(deliveries(from, to, null)), CampaignErrorCode.DELIVERY_PERIOD_INVALID);
+        verifyNoInteractions(campaigns, history);
+    }
+
+    @Test
     @DisplayName("컨트롤러가 선언한 감사 행위는 실제로 남기는 행위와 같다")
     void declaredAuditActionsMatch() {
         assertThat(Arrays.stream(MarketingCampaignAdminController.class.getDeclaredMethods())
@@ -187,6 +242,14 @@ class MarketingCampaignAdminFacadeTest {
         if (status != null) {
             when(campaigns.findById(CAMPAIGN_ID)).thenReturn(Optional.of(saved(new MarketingCampaign(CAMPAIGN_ID, NAME, scenario, status, SUBJECT, BODY, VERSION))));
         }
+    }
+
+    private static MarketingCampaignCommands.SearchDeliveries deliveries(Instant from, Instant to, String cursor) {
+        return new MarketingCampaignCommands.SearchDeliveries(CAMPAIGN_ID, from, to, MarketingDeliveryStatusFilter.STUB_ACCEPTED, 1, cursor);
+    }
+
+    private static MarketingDeliveryHistoryQueryResult delivery(long id) {
+        return new MarketingDeliveryHistoryQueryResult(id, MarketingScenario.RESTOCK, NOW, NOW, MarketingDeliveryStatus.STUB_ACCEPTED, NOW);
     }
 
     private static MarketingCampaignQueryResult saved(MarketingCampaign campaign) {
