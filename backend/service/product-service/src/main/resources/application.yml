@@ -142,6 +142,7 @@ storage:
 multipart-upload:
   enabled: ${MULTIPART_UPLOAD_ENABLED:false}
   issue-enabled: ${MULTIPART_UPLOAD_ISSUE_ENABLED:false}
+  scan-request-enabled: ${MULTIPART_UPLOAD_SCAN_REQUEST_ENABLED:false}
   endpoint: ${MULTIPART_UPLOAD_ENDPOINT:}
   presign-endpoint: ${MULTIPART_UPLOAD_PRESIGN_ENDPOINT:}
   region: ${MULTIPART_UPLOAD_REGION:}

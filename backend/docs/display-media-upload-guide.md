@@ -208,3 +208,18 @@ Docker 없는 로컬은 건너뛰고 CI에서는 Docker가 필수다. 스토리�
 `MultipartUploadRoundTripTest`는 PostgreSQL 17, 기존 테스트에 고정한 MinIO 이미지, 테스트용 서명 JWT로 어드민 API를 검증한다. 세션과 URL을 발급하고 5 MiB 조각과 작은 마지막 조각을 서명된 PUT으로 전송한다. 첫 조각을 전송한 뒤 조회에서 받은 ETag로 업로드를 재개하고, 완료·재완료·상태 조회, 조립 바이트, 격리 객체 익명 조회 403, 요청 권한과 세션 소유자, 취소 후 MinIO Abort와 할당량 재사용을 확인한다.
 
 Docker가 있는 환경에서 `./gradlew :service:product-service:test --tests '*MultipartUploadRoundTripTest' --no-build-cache`로 실행한다. 개발 배포에서는 브라우저의 CORS·ETag 노출·중단 재개와 800 MiB·1 GiB 실제 미디어 전송을 게이트웨이 경유로 확인한다.
+
+### 격리 검사 요청 Outbox
+
+`MULTIPART_UPLOAD_SCAN_REQUEST_ENABLED`는 기본값이 `false`이며 현재 운영 Compose는 `false`로 고정한다. 켜면 검증된 객체의 첫 `UPLOADED` 전이와 같은 DB 트랜잭션에서 `product.outbox` 행을 기록한다. 정상 완료와 조립 응답 유실 후 객체 확인은 같은 경로를 쓰며, 이미 완료된 세션을 조회하거나 완료 요청을 재전송해도 새 행을 만들지 않는다. Outbox 기록 실패 시 세션 전이를 롤백한다. MinIO에 이미 조립된 객체는 격리 공간에 남아 이후 재조정에서 처리된다.
+
+| 항목 | 값 |
+| --- | --- |
+| Kafka 토픽 | `commerce-foundry.<env>.product.multipart-upload-scan-requested` |
+| Kafka 키 및 집계 ID | 업로드 세션 UUID |
+| 이벤트 | `multipart-upload-scan-requested`, 스키마 버전 `1` |
+| 페이로드 | `sessionId`, `objectKey` (`quarantine/<sessionId>`), `expectedContentType`, `expectedBytes` |
+
+Worker는 실행 환경의 격리 버킷 설정으로 객체를 찾는다. 예상 타입은 업로드 시 검증한 선언 값으로, Worker가 검사한 실제 파일 형식을 보장하지 않는다. 중복 전달은 세션 UUID로 멱등 처리한다. 서명 URL, S3 multipart upload ID, 사용자 식별자나 인증정보는 전송하지 않는다.
+
+활성화 전 같은 환경의 토픽과 DLT, 쓰기 ACL, 메시징 릴레이를 확인한다. Worker 소비·재처리 및 `READY` 공개는 [Infra #84](https://github.com/8llow8llowMe/infra/issues/84)의 후속 범위다. 이 플래그는 활성화 전 완료 세션을 역발행하지 않는다. 비활성화 후에도 이미 커밋된 Outbox 행은 릴레이 정책에 따라 전달된다.

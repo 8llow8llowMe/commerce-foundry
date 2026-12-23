@@ -32,7 +32,7 @@ class MultipartUploadPropertiesTest {
     }
 
     private static MultipartUploadProperties properties(String bucket, String accessKey) {
-        return new MultipartUploadProperties(true, true, "https://minio-internal.example", "https://upload.example", "us-east-1", bucket,
+        return new MultipartUploadProperties(true, true, false, "https://minio-internal.example", "https://upload.example", "us-east-1", bucket,
             accessKey, "test-secret", 838860800L, 1073741824L, 33554432L, Duration.ofMinutes(10), Duration.ofHours(24), 3,
             3221225472L, 21474836480L, 10);
     }
