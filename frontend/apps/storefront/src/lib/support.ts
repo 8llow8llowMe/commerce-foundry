@@ -66,7 +66,8 @@ export async function clearSupportGuestSession(): Promise<void> {
 /**
  * 비회원의 상담 요청을 한 번에 하나씩 보낸다. 서버는 같은 비회원의 요청이 겹치면 기다리지 않고 거절하고,
  * 메시지를 저장한 뒤 자동 답변을 만들 때도 같은 잠금을 다시 잡아 그사이 겹친 조회가 답변을 잃게 한다.
- * BFF 는 취소를 상류로 전하지 않아 끊어도 서버의 잠금은 남으므로 앞 요청의 응답까지 기다린다.
+ * BFF 는 취소를 상류로 전하지 않아 끊어도 서버의 잠금은 남으므로 쓰기는 끊지 않고 응답까지 기다린다.
+ * 끊긴 조회는 바로 차례를 놓는다 — 그 뒤의 조회가 겹쳐 거절되면 `retryWhenBusy` 가 한 번 다시 보낸다.
  */
 export function createGuestTurns() {
   let last: Promise<unknown> = Promise.resolve();

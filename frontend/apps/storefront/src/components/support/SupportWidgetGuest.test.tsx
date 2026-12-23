@@ -695,6 +695,33 @@ describe('비회원 대화 비우기', () => {
     expect(alertText()).toBeUndefined();
   });
 
+  it.each(['대화 중', '다시 열 때'])(
+    '지우기에 실패한 자격이 끝나면 지우지 못했다는 안내도 거둔다: %s',
+    async (when) => {
+      await openGuest('AI_ACTIVE', 'Private');
+      await click(labels.clearGuest);
+      if (when === '대화 중') {
+        respond(envelope(null, 503, 'BFF_002'));
+        await click(labels.clearGuestConfirm);
+        expect(alertText()).toBe(labels.clearGuestFailed);
+        respond(expired());
+        await click(labels.refresh);
+        expect(alertText()).toBe(labels.guestEnded);
+        expect(container.textContent).not.toContain(labels.clearGuestFailed);
+        return;
+      }
+      const clearing = pending();
+      respond(clearing.response);
+      await click(labels.clearGuestConfirm);
+      await click(labels.close);
+      await clearing.finish(envelope(null, 503, 'BFF_002'));
+      respond(envelope(null), expired(), envelope(null), conversation('AI_ACTIVE', '456'), page());
+      await click(labels.title);
+      expect(history()).toEqual([]);
+      expect(alertText()).toBeUndefined();
+    },
+  );
+
   it('다른 탭에서 지우거나 로그아웃하면 이 탭의 이력과 초안도 비운다', async () => {
     await openGuest('AI_ACTIVE', 'Private');
     setDraft('Unsent');
