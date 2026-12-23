@@ -47,7 +47,8 @@ public class ConversationMetricsReadAdapter implements ConversationMetricsReadPo
     public ConversationResolutionEvidence countResolutionEvidence(Instant from, Instant to, Instant asOf) {
         var counts = metricsRepository.countResolutionEvidence(from, to, asOf);
         return new ConversationResolutionEvidence(counts.getTerminalCount(), counts.getOperatorResolvedCount(),
-            counts.getTerminalWithAgentMessageCount());
+            counts.getTerminalWithAgentMessageCount(), counts.getOperatorClosedFromHumanActiveCount(),
+            counts.getOperatorClosedFromWaitingAgentCount());
     }
 
     @Override

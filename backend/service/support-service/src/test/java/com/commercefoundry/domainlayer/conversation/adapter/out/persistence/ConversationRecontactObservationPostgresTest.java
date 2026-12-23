@@ -271,7 +271,7 @@ class ConversationRecontactObservationPostgresTest {
         assertThat(nextBefore.counts()).isEqualTo(new ConversationMetricsCounts(1, 0, 0, 0, 0));
         assertThat(nextBefore.aiFirstResponse()).isEqualTo(new ConversationFirstResponseTiming(0, 1, 0, BigInteger.ZERO));
         assertThat(nextBefore.recontact().recontactRate()).isEmpty();
-        var noResolution = new ConversationResolutionEvidence(0, 0, 0);
+        var noResolution = new ConversationResolutionEvidence(0, 0, 0, 0, 0);
         assertThat(resolutionEvidence.read(DAY_END, nextDayEnd, cutoff)).isEqualTo(noResolution);
 
         Timestamp reviewedAt = Timestamp.from(DAY_END.plusSeconds(50));
@@ -309,7 +309,7 @@ class ConversationRecontactObservationPostgresTest {
         assertThat(nextAfter.aiFirstResponse()).isEqualTo(nextBefore.aiFirstResponse());
         assertThat(nextAfter.recontact().recontactRate()).contains(new ConversationRecontactRate(1, 1));
         assertThat(resolutionEvidence.read(DAY_START, DAY_END, cutoff)).isEqualTo(noResolution);
-        assertThat(resolutionEvidence.read(DAY_END, nextDayEnd, cutoff)).isEqualTo(new ConversationResolutionEvidence(1, 1, 1));
+        assertThat(resolutionEvidence.read(DAY_END, nextDayEnd, cutoff)).isEqualTo(new ConversationResolutionEvidence(1, 1, 1, 0, 0));
         assertThat(storedMetrics.read(SEOUL_DATE, reportEnd)).containsExactly(firstSaved, nextSaved);
         assertThat(adminMetrics.readDaily(SEOUL_DATE, reportEnd).days()).isEqualTo(reportBefore);
 
