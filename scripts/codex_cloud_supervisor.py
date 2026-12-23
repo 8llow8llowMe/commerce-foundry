@@ -21,6 +21,7 @@ from codex_cloud_environment import (
     profile, put_operation, put_profile, put_worker, read_db, read_json, runtime_state, slot_busy,
     rank_catalog, table_exists, unconfirmed_preference, update, utc_now, valid_env, workers,
 )
+from codex_cloud_reconcile import reconcile_merged_assignment, verified_merge
 from codex_cloud_result import ORIGIN, REPO
 from codex_cloud_session import ASSIGNMENT_KEY, SESSION_ID, WORKSPACE_CHECK, exec_args, git, run_exec
 from codex_team import SUPERVISOR, Team, state_path
@@ -381,17 +382,13 @@ def probe_prompt(key, current, full):
              "기본 출력 제한과 실제 Hook 최적화를 구분하세요. TokenEconomizer status 스킬과 "
              "SessionStart 증거, 학습 경로가 새 세션에서 유지되는지 확인하고 확인할 수 없으면 기록하세요."
              if full else "현재 Hosted Agent의 도구 노출과 VM 설치 확인만 수행하세요. 전체 호출을 반복하지 마세요.")
-    workspace = (
-        f"{WORKSPACE_CHECK} 추적 파일 변경과 GitHub 게시 작업은 제외합니다. "
-        "파일 생성·읽기·수정·삭제와 fetch의 개별 결과, origin/develop SHA를 남기세요. "
-        if full else "작업 공간의 파일 조작과 fetch 확인은 첫 이슈 배정 메시지에서 진행합니다. "
-    )
     return (
         f"[Cloud 검증 {key}]\n"
         "권한 — 승인된 Cloud 작업 경로에서 파일 읽기·쓰기(생성)·수정·삭제와 git fetch origin 실행을 모두 허용합니다. "
         "허용 여부를 다시 묻지 말고 검증을 진행하세요.\n"
         "Commerce Foundry의 실제 Git 루트를 찾아 git remote get-url origin을 확인하세요. "
-        f"{workspace}"
+        f"{WORKSPACE_CHECK} 추적 파일 변경과 GitHub 게시 작업은 제외합니다. "
+        "파일 생성·읽기·수정·삭제와 fetch 각각의 결과, origin/develop SHA, 성공한 실행 경로를 남기세요. "
         "CF_CLOUD_PROFILE과 CF_CLOUD_REVISION을 확인하세요. "
         "설치와 현재 Hosted Agent 런타임 도구 실행을 별도로 보고하세요. "
         f"{depth} 결과에는 비밀값·다른 환경변수·전체 설정을 포함하지 마세요. "
@@ -709,6 +706,10 @@ def main(argv=None):
     release = sub.add_parser("release-unsubmitted")
     release.add_argument("key")
     release.add_argument("--evidence", required=True)
+    reconcile = sub.add_parser("reconcile-merged-assignment", help="머지·통합을 확인한 레거시 배정 정리")
+    reconcile.add_argument("--slot", required=True, choices=SLOTS)
+    reconcile.add_argument("--task-key", required=True)
+    reconcile.add_argument("--pr", required=True, type=int)
     sub.add_parser("resume")
     sub.add_parser("stop")
     args = parser.parse_args(argv)
@@ -755,6 +756,14 @@ def main(argv=None):
                 result = explicit_handoff(team, actor)
             elif args.command in ("provision", "replace-idle"):
                 result = provision(team, actor, args, project, artifact_root)
+            elif args.command == "reconcile-merged-assignment":
+                member = check(team.db, thread=actor)
+                branch, merge_sha = verified_merge(args.pr)
+                with update(team, actor) as db:
+                    check(db, thread=actor, generation=member["generation"])
+                    result = reconcile_merged_assignment(
+                        db, args.slot, args.task_key, args.pr, branch, merge_sha, member["generation"]
+                    )
             else:
                 with update(team, actor) as db:
                     if args.command == "approve":

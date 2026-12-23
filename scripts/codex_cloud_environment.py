@@ -372,7 +372,7 @@ def runtime_state(current):
 
 
 def slot_busy(db, slot, state):
-    from codex_team_assignments import ACTIVE_CLOUD_SQL
+    from codex_team_assignments import ACTIVE_CLOUD_SQL, local_assignment_conflicts
 
     if slot in state.get("active", {}) or slot in state.get("held", {}):
         return True
@@ -380,7 +380,4 @@ def slot_busy(db, slot, state):
         f"SELECT 1 FROM cloud_task_attempts WHERE slot=? AND {ACTIVE_CLOUD_SQL}", (slot,)
     ).fetchone():
         return True
-    return table_exists(db, "messages") and db.execute(
-        """SELECT 1 FROM messages WHERE recipient=? AND task_key IS NOT NULL
-           AND state!='completed'""", (slot,)
-    ).fetchone() is not None
+    return table_exists(db, "messages") and local_assignment_conflicts(db, slot, None, cloud=True)

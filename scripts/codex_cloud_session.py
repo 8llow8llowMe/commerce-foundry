@@ -22,6 +22,8 @@ SLOT = re.compile(r"S[1-9][0-9]*")
 RECEIPT_PREFIX = "배정 전문 수신 확인: "
 WORKSPACE_BLOCK_PREFIX = "Cloud 사전 확인 차단: "
 WORKSPACE_CHECK = (
+    "기본 셸에서 읽기 전용 오류가 나면 같은 명령을 Cloud가 제공하는 공식 승인·자동 심사 경로로 요청하세요. "
+    "해당 경로가 없거나 승인되지 않으면 실패한 동작과 오류를 보고하세요. "
     "Commerce Foundry의 실제 Git 루트와 origin을 확인하세요. Git 루트에 고유한 임시 파일 하나를 생성해 "
     "읽고, 다른 내용으로 수정해 다시 읽은 뒤 삭제를 확인하세요. 중간에 실패해도 검증에서 생성한 파일만 "
     "정리하고 Git 상태를 비교해 기존 작업 트리를 보존하세요. git fetch origin 결과와 origin/develop SHA를 확인하세요."
@@ -200,7 +202,7 @@ def _worker_receipt(text, attempt):
         if not stripped:
             continue
         if first_line is None:
-            first_line = line
+            first_line = line.rstrip(" \t")
         if stripped.startswith(RECEIPT_PREFIX.rstrip()):
             key = stripped.removeprefix(RECEIPT_PREFIX)
             if not ASSIGNMENT_KEY.fullmatch(key):
@@ -265,7 +267,10 @@ def inspect_resume_events(stream, thread_id, attempt):
                     raise ValueError("Cloud 작업자 메시지 항목이 올바르지 않습니다")
                 if completed and phase != "partial_answer":
                     worker_receipt = _worker_receipt(text, attempt) or worker_receipt
-                    workspace_blocked = workspace_blocked or f"{WORKSPACE_BLOCK_PREFIX}{attempt}" in text.splitlines()
+                    marker = f"{WORKSPACE_BLOCK_PREFIX}{attempt}"
+                    workspace_blocked = workspace_blocked or any(
+                        line.rstrip(" \t") == marker for line in text.splitlines()
+                    )
         else:
             raise ValueError("Cloud 턴 이벤트의 종류 또는 순서가 올바르지 않습니다")
 

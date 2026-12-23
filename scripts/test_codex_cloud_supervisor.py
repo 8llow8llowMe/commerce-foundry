@@ -15,15 +15,16 @@ from uuid import uuid4
 from codex_cloud_dispatch import apply_plan, plan, run_slot
 from codex_cloud_environment import (
     PLUGINS, candidates, codex_home, gate_worker, identity, operations, preferences, profile, put_profile,
-    read_db, table_exists, update, workers,
+    read_db, slot_busy, table_exists, update, workers,
 )
+from codex_cloud_reconcile import reconcile_merged_assignment, verified_merge
 from codex_cloud_result import REPO
 from codex_cloud_session import RECEIPT_PREFIX, USAGE_FIELDS, WORKSPACE_BLOCK_PREFIX, exec_args
 from codex_cloud_supervisor import (
     approve, attest, captured_session, main, preference_snapshot, probe_prompt, provision, reject_probe, selected_preference,
 )
 from codex_team import Team
-from codex_team_assignments import cloud_assignment_conflicts, dispatch_key as key
+from codex_team_assignments import cloud_assignment_conflicts, dispatch_key as key, local_assignment_conflicts
 
 
 THREAD = "01900000-0000-8000-8000-000000000001"
@@ -289,15 +290,16 @@ class SupervisorEnvironmentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CF_CLOUD_REVISION"):
             self.approve(catalog_file=catalog)
 
-    def test_only_full_environment_probe_runs_workspace_check(self):
+    def test_full_and_light_probe_check_workspace_using_cloud_approval(self):
         self.approve()
         current = profile(self.team.db)
         full = probe_prompt("full-probe", current, full=True).decode("utf-8")
         light = probe_prompt("light-probe", current, full=False).decode("utf-8")
         self.assertIn("고유한 임시 파일 하나", full)
-        self.assertIn("파일 생성·읽기·수정·삭제와 fetch의 개별 결과", full)
-        self.assertNotIn("고유한 임시 파일 하나", light)
-        self.assertIn("첫 이슈 배정 메시지에서 진행합니다", light)
+        self.assertIn("파일 생성·읽기·수정·삭제와 fetch 각각의 결과", full)
+        self.assertIn("고유한 임시 파일 하나", light)
+        self.assertIn("공식 승인·자동 심사 경로", light)
+        self.assertNotIn("합성 로그로", light)
 
     def deliver_scheduled_worker_response(self, *, blocked=False):
         self.approve()
@@ -310,7 +312,7 @@ class SupervisorEnvironmentTest(unittest.TestCase):
         results = self.runtime / "cloud-slot-results"
         message = f"{RECEIPT_PREFIX}{task_key}"
         if blocked:
-            message += f"\n{WORKSPACE_BLOCK_PREFIX}{task_key}\n임시 파일 생성: 읽기 전용 파일 시스템"
+            message += f"  \n{WORKSPACE_BLOCK_PREFIX}{task_key}  \n임시 파일 생성: 읽기 전용 파일 시스템"
         events = [
             {"type": "thread.started", "thread_id": THREAD},
             {"type": "turn.started"},
@@ -340,6 +342,7 @@ class SupervisorEnvironmentTest(unittest.TestCase):
         self.assertIn("권한 — 배정 범위의 파일 읽기·쓰기(생성)·수정·삭제", prompt.splitlines()[1])
         self.assertIn("성공한 기록이 있으면 재사용하세요", prompt)
         self.assertIn("고유한 임시 파일 하나", prompt)
+        self.assertIn("공식 승인·자동 심사 경로", prompt)
         self.assertIn("같은 턴에서 아래 작업을 시작하세요", prompt)
         self.assertIn(f"{WORKSPACE_BLOCK_PREFIX}{task_key}", prompt)
         self.assertEqual(received, (results / (task_key + ".prompt.md")).read_bytes())
@@ -355,6 +358,46 @@ class SupervisorEnvironmentTest(unittest.TestCase):
         ledger, _, plans = plan(self.team.db, profile(self.team.db), self.runtime, (set(), {101}, set(), set()))
         self.assertEqual("Cloud 사전 확인 실패", ledger["held"]["S1"])
         self.assertFalse(plans)
+
+    def test_merged_legacy_receipt_unblocks_only_the_exact_cloud_assignment(self):
+        branch = "feature/be/220-sales-report-ai-summary"
+        task = "20261203-220-sales-report-ai-summary"
+        db = self.team.db
+        db.execute("""INSERT INTO messages (id,sender,recipient,body,task_key,state,created,updated)
+                      VALUES (?, 'supervisor', ?, ?, ?, 'started', 1, 1)""",
+                   ("message-s1", "S1", f"전용 브랜치 {branch}.", task))
+        db.execute("""INSERT INTO messages (id,sender,recipient,body,task_key,state,created,updated)
+                      VALUES ('old-message', 'supervisor', 'S1', '이전 기록', ?, 'completed', 0, 0)""", (task,))
+        self.assertTrue(slot_busy(db, "S1", self.state))
+        with self.assertRaises(ValueError):
+            reconcile_merged_assignment(db, "S1", task, 1024, "feature/be/220-another-task", "a"*40, 1)
+        self.assertTrue(slot_busy(db, "S1", self.state))
+        reconcile_merged_assignment(db, "S1", task, 1024, branch, "a"*40, 1)
+        reconcile_merged_assignment(db, "S1", task, 1024, branch, "a"*40, 1)
+        self.assertFalse(slot_busy(db, "S1", self.state))
+        self.assertFalse(local_assignment_conflicts(db, "S1", 220, cloud=True))
+        self.assertTrue(local_assignment_conflicts(db, "S1", 220))
+        self.assertEqual("started", db.execute("SELECT state FROM messages WHERE id='message-s1'").fetchone()[0])
+        self.assertTrue(slot_busy(db, "S1", {"active": {"S1": {}}}))
+
+    def test_merged_pr_requires_matching_branch_history(self):
+        branch = "feature/be/220-sales-report-ai-summary"
+        sha = "a"*40
+        pr = dict(number=1024, state="MERGED", baseRefName="develop", headRefName=branch,
+                  headRefOid="b"*40, mergeCommit={"oid": sha}, isCrossRepository=False)
+        with patch("codex_cloud_reconcile.subprocess.check_output", return_value=json.dumps(pr)), patch(
+            "codex_cloud_reconcile.git", side_effect=["", f"{'c'*40}\trefs/heads/{branch}"]
+        ) as git:
+            with self.assertRaises(ValueError):
+                verified_merge(1024)
+            git.assert_any_call("merge-base", "--is-ancestor", sha, "origin/develop")
+        pr["baseRefName"] = "main"
+        with patch("codex_cloud_reconcile.subprocess.check_output", return_value=json.dumps(pr)), patch(
+            "codex_cloud_reconcile.git"
+        ) as git:
+            with self.assertRaises(ValueError):
+                verified_merge(1024)
+            git.assert_not_called()
 
     def test_malformed_capture_never_confirms_creation(self):
         path = self.root / "invalid.jsonl"
