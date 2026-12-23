@@ -24,6 +24,17 @@ export function readRefreshCookie(
   return config.refreshName === null ? null : readCookie(cookieHeader, config.refreshName);
 }
 
+/**
+ * 인증 쿠키(access · refresh)가 하나라도 왔는지. 비회원 자격은 둘 다 없을 때만 쓴다 — refresh 만 남은 요청은 access 가 만료된 회원이다.
+ * 빈 값도 온 것으로 본다. 깨진 퍼센트 인코딩은 `readCookie` 규칙대로 없는 쿠키다.
+ */
+export function hasAuthCookie(cookieHeader: string | null, config: AuthCookieConfig): boolean {
+  return (
+    readCookie(cookieHeader, config.accessName) !== null ||
+    readRefreshCookie(cookieHeader, config) !== null
+  );
+}
+
 export function readCookie(cookieHeader: string | null, name: string): string | null {
   if (!cookieHeader) return null;
   for (const part of cookieHeader.split(';')) {
@@ -39,17 +50,21 @@ export function readCookie(cookieHeader: string | null, name: string): string | 
   return null;
 }
 
+/** 쿠키가 실리는 범위. 생략하면 인증 쿠키 기본값(`Path=/; SameSite=Lax`)이다 */
+export type CookieScope = { path?: string; sameSite?: 'Lax' | 'Strict' };
+
 export function serializeCookie(
   name: string,
   value: string,
   maxAgeSec: number,
   secure: boolean,
+  { path = '/', sameSite = 'Lax' }: CookieScope = {},
 ): string {
   const attributes = [
     `${name}=${encodeURIComponent(value)}`,
-    'Path=/',
+    `Path=${path}`,
     'HttpOnly',
-    'SameSite=Lax',
+    `SameSite=${sameSite}`,
     `Max-Age=${maxAgeSec}`,
   ];
   if (secure) attributes.push('Secure');

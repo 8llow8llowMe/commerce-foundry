@@ -63,5 +63,16 @@ export const secureCatalogCurrencyCookie = process.env.NODE_ENV === 'production'
 /** 서버 런타임 플래그. 회원 고객 상담 위젯의 기본값은 꺼짐이다. */
 export const supportWidgetEnabled = isFlagOn(process.env.STOREFRONT_SUPPORT_WIDGET_ENABLED);
 
+/**
+ * 서버 런타임 플래그. 비회원 상담 자격(쿠키 `cf_gs`)의 발급 · 사용(#223). 기본 꺼짐이고, 상담 위젯 플래그와 **둘 다** 켜져야 유효하다.
+ * 요청마다 읽는다. 켜기 전 조건은 `docs/deploy.md` "비회원 상담"을 따른다.
+ */
+export function supportGuestEnabled(): boolean {
+  return (
+    isFlagOn(process.env.STOREFRONT_SUPPORT_WIDGET_ENABLED) &&
+    isFlagOn(process.env.STOREFRONT_SUPPORT_GUEST_ENABLED)
+  );
+}
+
 /** 지원 WebSocket 앞단이 준비된 환경에서만 켠다. */
 export const supportRealtimeEnabled = isFlagOn(process.env.STOREFRONT_SUPPORT_REALTIME_ENABLED);

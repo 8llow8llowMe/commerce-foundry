@@ -1,6 +1,12 @@
 import { errorEnvelope } from '../envelope';
 import { resolveClientIp, setClientIp } from './client-ip';
-import { readCookie, readRefreshCookie, serializeCookie, type AuthCookieConfig } from './cookies';
+import {
+  hasAuthCookie,
+  readCookie,
+  readRefreshCookie,
+  serializeCookie,
+  type AuthCookieConfig,
+} from './cookies';
 import { reissueTokens, type TokenPair } from './reissue';
 import { joinUrl } from './url';
 
@@ -12,21 +18,27 @@ export type ProxyOptions = {
   clientIpHeader?: string | null;
   /** 켜면 게이트웨이 API 요청에 들어온 Request의 취소 신호를 전달한다 */
   forwardRequestSignal?: boolean;
+  /**
+   * 인증 쿠키(access · refresh)가 **둘 다 없는** 요청에만 더하는 게이트웨이행 헤더(비회원 상담 자격, #223).
+   * 하나라도 있으면 부르지 않는다 — 재발급이 거절돼 토큰 없이 보내는 요청에도 붙지 않는다.
+   */
+  anonymousHeaders?: (request: Request) => Record<string, string> | undefined;
 };
 
 const API_PREFIX = '/api/v1/';
 /**
- * 일반 프록시가 받지 않는 인증 경로. 토큰을 응답 본문으로 주거나(로그인 · 재발급) refresh 쿠키가 필요한(로그아웃) 경로는
+ * 일반 프록시가 받지 않는 경로. 토큰을 응답 본문으로 주거나(로그인 · 재발급 · 비회원 상담 자격 발급) refresh 쿠키가 필요한(로그아웃) 경로는
  * 전용 route handler 만 받는다 — 일반 프록시가 중계하면 토큰이 브라우저 JS 로 간다. 전용 핸들러가 없는 앱(스토어프론트의
- * 관리자 로그인, 어드민의 고객 로그인 · 재발급)에서는 이 목록이 그 경로를 404 로 막는다.
+ * 관리자 로그인, 어드민의 고객 로그인 · 재발급 · 비회원 상담 발급)에서는 이 목록이 그 경로를 404 로 막는다.
  */
-const DEDICATED_AUTH_PATHS = new Set([
+const DEDICATED_PATHS = new Set([
   '/api/v1/auth/login',
   '/api/v1/auth/admin/login',
   '/api/v1/auth/admin/login/otp',
   '/api/v1/auth/token/reissue',
   '/api/v1/auth/logout',
   '/api/v1/auth/sign-up',
+  '/api/v1/support/guest-sessions',
 ]);
 // 소셜 로그인(BE #5)도 토큰을 본문으로 준다 — 제공자 값과 상관없이 막는다(전용 핸들러가 없는 어드민 · 모르는 제공자 포함)
 const DEDICATED_AUTH_PATTERN = /^\/api\/v1\/auth\/oauth\/[^/]+\/login$/;
@@ -56,7 +68,7 @@ export function createProxyHandler(options: ProxyOptions): (request: Request) =>
 
   return async (request) => {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith(API_PREFIX) || isDedicatedAuthPath(url.pathname)) {
+    if (!url.pathname.startsWith(API_PREFIX) || isDedicatedPath(url.pathname)) {
       return Response.json(errorEnvelope('BFF_001', '존재하지 않는 경로입니다.'), { status: 404 });
     }
 
@@ -75,16 +87,22 @@ export function createProxyHandler(options: ProxyOptions): (request: Request) =>
     const refreshToken = readRefreshCookie(cookieHeader, cookies);
     const target = joinUrl(options.gatewayUrl, url.pathname + url.search);
     const clientIp = resolveClientIp(request, options.clientIpHeader);
+    const anonymousHeaders = hasAuthCookie(cookieHeader, cookies)
+      ? undefined
+      : options.anonymousHeaders?.(request);
 
-    const send = (token: string | null) =>
-      fetchImpl(target, {
+    const send = (token: string | null) => {
+      const headers = forwardHeaders(request.headers, token);
+      for (const [name, value] of Object.entries(anonymousHeaders ?? {})) headers.set(name, value);
+      return fetchImpl(target, {
         method: request.method,
-        headers: setClientIp(forwardHeaders(request.headers, token), clientIp),
+        headers: setClientIp(headers, clientIp),
         body,
         redirect: 'manual',
         cache: 'no-store',
         ...(options.forwardRequestSignal ? { signal: request.signal } : {}),
       });
+    };
 
     let issued: TokenPair | null = null;
     try {
@@ -127,20 +145,23 @@ export function createProxyHandler(options: ProxyOptions): (request: Request) =>
 }
 
 /** 대소문자 · 끝 슬래시 · 퍼센트 인코딩 · 마디별 경로 매개변수(;) 변형도 같은 경로로 본다. 디코드할 수 없는 경로는 막는다 */
-function isDedicatedAuthPath(pathname: string): boolean {
+function isDedicatedPath(pathname: string): boolean {
   let decoded: string;
   try {
     decoded = decodeURIComponent(pathname);
   } catch {
     return true;
   }
-  const normalized = decoded
-    .toLowerCase()
+  // 상류가 같은 경로로 풀 수 있는 표기를 모두 편다. 디코드 뒤에 남는 '..'(%2f 로 숨긴 것)까지 풀어야 'x/..%2flogin' 이 빠져나가지 않는다
+  const segments: string[] = [];
+  for (const raw of decoded.toLowerCase().split(/[/\\]/)) {
     // 마디마다 붙은 경로 매개변수(;…)를 지운다 — 경로 전체를 자르면 '/oauth/kakao;x/login' 이 '/oauth/kakao' 가 돼 빠져나간다
-    .replace(/;[^/]*/g, '')
-    .replace(/\/{2,}/g, '/')
-    .replace(/\/+$/, '');
-  return DEDICATED_AUTH_PATHS.has(normalized) || DEDICATED_AUTH_PATTERN.test(normalized);
+    const segment = raw.replace(/;.*$/s, '');
+    if (segment === '..') segments.pop();
+    else if (segment !== '' && segment !== '.') segments.push(segment);
+  }
+  const normalized = `/${segments.join('/')}`;
+  return DEDICATED_PATHS.has(normalized) || DEDICATED_AUTH_PATTERN.test(normalized);
 }
 
 /**

@@ -130,12 +130,36 @@ pnpm workspace + Turborepo. 앱 둘과 패키지 넷이다.
   503 `PAGE_DOCUMENT_030` + `Retry-After`)는 봉투 그대로 중계하되 `no-store` 로 둔다. 연결 실패는 `BFF_002` 503 이다.
 - 화면은 `next/image` 를 쓰지 않는다 — 최적화기가 BE 의 "현재 게시본 참조" 판정과 무관하게 사본을 보관해 회수 목표(5분)를 깬다.
 
+### 비회원 상담 중계 (#223 · BE #470)
+
+BFF 만 있다 — **비회원에게 위젯을 여는 화면은 후속 PR 이다.** BE 계약은 `backend/docs/support-guest-session-guide.md`, 켜기 전 조건은 `deploy.md` §7 "비회원 상담"이다.
+플래그는 `supportGuestEnabled()`(`lib/env.ts`) — `STOREFRONT_SUPPORT_WIDGET_ENABLED` 와 `STOREFRONT_SUPPORT_GUEST_ENABLED` 가 둘 다 정확히 `true` 일 때만 켜지고 요청마다 읽는다.
+
+- **발급** `POST /api/v1/support/guest-sessions` 는 전용 route handler(`createGuestSessionHandler`)다. BE 가 토큰을 응답 본문으로 주므로 `cf_gs` 쿠키(§3)로 심고
+  브라우저에는 토큰 없는 성공 봉투(200, `dataBody: null`)만 준다. 판정 순서는 아래와 같고, 게이트웨이는 마지막에만 부른다.
+
+  | 순서 | 조건 | 응답 |
+  |------|------|------|
+  | 1 | 플래그 꺼짐 | 404 `BFF_001` |
+  | 2 | 같은 origin 이 아님 | 403 `BFF_003` |
+  | 3 | 인증 쿠키(access · refresh)가 하나라도 있음 | 403 `BFF_003` — access 가 만료된 회원이 비회원 자격을 받지 않게 |
+  | 4 | 형식이 맞는 `cf_gs` 가 이미 있음 | 200, 쿠키 그대로 — 다시 발급하면 진행 중인 대화를 잃는다 |
+  | 5 | 게이트웨이 201 + 토큰 형식 일치 + 만료가 미래 | 200 + `Set-Cookie` |
+  | 6 | 게이트웨이 4xx · 5xx 봉투 | 상태 · `resultCode` · `resultMessage` · `Retry-After` 만 옮긴다(상류 본문을 그대로 넘기지 않는다) |
+  | 7 | 그 밖(연결 실패 · 봉투 아님 · 201 아닌 2xx · 만료 과거) | 503 `BFF_002`, 쿠키 없음 |
+
+  `DELETE` 는 1 · 2 를 본 뒤 `cf_gs` 만 지우고 200 이다. BE 에 공개 폐기 API 가 없어 게이트웨이를 부르지 않는다 — 서버의 자격은 만료(발급 + 7일)까지 남는다.
+- **사용** — 그 밖의 `/api/v1/support/**` 는 상담 전용 프록시(`app/api/v1/support/[...path]`)가 받는다. 일반 프록시와 같은 `createProxyHandler` · 같은 옵션이라
+  회원 상담(재발급 · 쿠키 회전 · 멱등 키)과 공개 FAQ 조회는 그대로고, 다른 것은 `anonymousHeaders` 하나다:
+  **인증 쿠키가 둘 다 없는 요청에만** `cf_gs` 를 `X-Support-Guest-Token` 으로 바꿔 싣는다. refresh 만 있는 요청과 재발급이 거절돼 토큰 없이 보내는 요청에는 싣지 않는다.
+  브라우저가 보낸 `X-Support-Guest-Token` 은 요청 헤더 허용 목록에 없어 버린다.
+
 ### 클라이언트 IP (#134)
 
 게이트웨이는 토큰 없는 쓰기 요청을 클라이언트 IP 로 센다(`backend/docs/security-guide.md` §7-3, 켜는 일은 #135). BFF 뒤에서는
 게이트웨이가 보는 원격 주소가 늘 BFF 라서, BFF 가 클라이언트 IP 를 `X-Forwarded-For` 로 넘긴다.
 
-- **게이트웨이를 부르는 BFF 의 모든 경로**(중계 · 로그인 · 회원가입 · 재발급 · 로그아웃)가 같은 규칙을 쓴다 — `resolveClientIp` · `setClientIp`(`@cf/api-client/server`).
+- **게이트웨이를 부르는 BFF 의 모든 경로**(중계 · 로그인 · 회원가입 · 재발급 · 로그아웃 · 비회원 상담 발급)가 같은 규칙을 쓴다 — `resolveClientIp` · `setClientIp`(`@cf/api-client/server`).
 - 브라우저가 보낸 `X-Forwarded-For` 는 **버린다**(누구나 정할 수 있다). 앞단(호스팅 플랫폼 · LB)이 정한 헤더 하나에서 IP 를 읽어
   게이트웨이행 `X-Forwarded-For` 를 **그 한 값으로 덮어쓴다**. 읽을 헤더는 `CLIENT_IP_HEADER`(기본 `x-real-ip`, `none` 이면 끔)다.
 - 그 헤더 값에 쉼표가 있으면 맨 오른쪽(바로 앞 프록시가 붙인 값)만 쓴다. 주소가 아닌 값이거나 헤더가 없으면 `X-Forwarded-For` 를 보내지 않는다
@@ -177,9 +201,16 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
 
 ## 3. 쿠키
 
-- `HttpOnly; SameSite=Lax; Path=/`, 운영은 `Secure`.
+- `HttpOnly; SameSite=Lax; Path=/`, 운영은 `Secure`. 예외는 비회원 상담 자격 `cf_gs` 하나다(아래).
 - 고객 `cf_at` / `cf_rt`, 어드민 `cf_admin_at`(refresh 없음, §9) — 세션을 섞지 않는다.
-- 쿠키를 지우는 조건은 **재발급 명시적 거절**(4xx 또는 `success=false`)뿐이다. 재발급 5xx · 연결 실패 · 봉투 아님 ·
+- **비회원 상담 자격 `cf_gs`**(#223)는 `HttpOnly; SameSite=Strict; Path=/api/v1/support`, 운영은 `Secure` 다. 상담 요청에만 실리고 다른 사이트에서 온 요청에는 실리지 않는다.
+  수명은 BE 가 준 `expiresAt` 까지(최대 7일)이고 사용해도 늘지 않는다. 심기와 지우기를 한 함수(`guest-session.ts`)에서 만든다 — Path 가 다르면 지워지지 않는다. 지우는 경우는 넷이다.
+  - 로그인 · 가입 · 소셜 로그인 **성공** 응답과 로그아웃 응답(`clearsSupportGuest`). 좁은 Path 때문에 이 경로에는 `cf_gs` 가 오지 않아 조건 없이 지운다.
+    플래그가 꺼져 있어도 지운다 — 껐다 켠 뒤 예전 비회원 대화가 되살아나지 않게.
+  - 상담 프록시에 인증 쿠키와 함께 왔을 때(플래그와 무관).
+  - 상담 프록시가 실어 보낸 자격이 401 `GUEST_SESSION_001`(없음 · 만료 · 폐기)로 거절됐을 때. 다른 401 · 409 `GUEST_SESSION_004`(동시 요청) · 429 · 503 은 지우지 않는다.
+  - 브라우저가 `DELETE /api/v1/support/guest-sessions` 를 불렀을 때(플래그가 꺼져 있으면 404 다).
+- 인증 쿠키를 지우는 조건은 **재발급 명시적 거절**(4xx 또는 `success=false`)뿐이다. 재발급 5xx · 연결 실패 · 봉투 아님 ·
   토큰 누락은 일시 장애로 보고 쿠키를 그대로 둔 채 BFF_002 503 을 준다(일시 장애로 세션을 날리지 않는다).
 - **로그인**은 전용 route handler(`app/api/v1/auth/login`, `createLoginHandler`)가 받는다 — 일반 프록시보다 구체적인 경로라 먼저 잡힌다.
   BE 는 토큰을 응답 본문으로 주므로(Set-Cookie 없음) BFF 가 쿠키로 심고, 브라우저에는 토큰을 뺀 성공 봉투(`dataBody: null`)만 준다.
@@ -201,8 +232,8 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
   인가 URL 발급(`GET /api/v1/auth/oauth/{provider}/authorize-url`)은 토큰이 없는 응답이라 일반 프록시가 중계한다. 화면 흐름은 §3-1.
 - 고객 쿠키 이름 `cf_at` / `cf_rt` 와 대체 수명(30분 / 14일, BE 설정과 같다)은 `apps/storefront/src/lib/auth-cookies.ts`.
   어드민은 `apps/admin/src/lib/auth-cookies.ts` — `cf_admin_at` 하나, 대체 수명 30분이다(#204, §9).
-- **토큰을 주는 인증 경로는 전용 route handler 만 받는다** — 로그인 · 관리자 로그인(2단계 `/login/otp` 포함) · 재발급 · 로그아웃 · 가입(`DEDICATED_AUTH_PATHS`), 소셜 로그인(`/api/v1/auth/oauth/*/login`, 제공자 값 무관)은 일반 프록시가 404 `BFF_001` 로 막는다
-  (대소문자 · 끝 슬래시 · 퍼센트 인코딩 · 마디마다 붙은 경로 매개변수 `;…` 변형 포함). 전용 핸들러가 없는 앱(스토어프론트의 관리자 로그인, 어드민의 고객 로그인 · 재발급)에서 토큰이 JS 로 새지 않게 한다.
+- **토큰을 주는 경로는 전용 route handler 만 받는다** — 로그인 · 관리자 로그인(2단계 `/login/otp` 포함) · 재발급 · 로그아웃 · 가입 · 비회원 상담 자격 발급(`DEDICATED_PATHS`), 소셜 로그인(`/api/v1/auth/oauth/*/login`, 제공자 값 무관)은 일반 프록시가 404 `BFF_001` 로 막는다
+  (대소문자 · 끝 슬래시 · 퍼센트 인코딩 · 마디마다 붙은 경로 매개변수 `;…` 변형 포함). 전용 핸들러가 없는 앱(스토어프론트의 관리자 로그인, 어드민의 고객 로그인 · 재발급 · 비회원 상담 발급)에서 토큰이 JS 로 새지 않게 한다.
 - **refresh 쿠키가 없는 설정**(`AuthCookieConfig.refreshName: null`)이면 프록시 · 로그아웃은 refresh 쿠키를 읽지 않고(같은 이름 쿠키가 와도 무시) 재발급하지 않는다
   — 401 은 그대로 중계하고, 로그아웃은 Bearer + 본문 `{}` 로 access 만 막는다(BE `LogoutRequest.refreshToken` 은 선택). 쿠키 정리도 access 하나다.
 - 인증 계약은 BE PR #99 기준이다(머지 전): 재발급 `{ refreshToken }` → 로그인과 같은 모양. 로그인 · 재발급 모두 응답의 `*ExpiresIn` 을
@@ -712,7 +743,7 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
   — 쿠키 · localStorage · sessionStorage · URL · 폼 칸 · 로그 · 분석 이벤트에 두지 않는다. 새로 고치면 사라져 1단계부터다. 2단계 성공은 access 쿠키 하나를 심고 토큰 없는 봉투를 준다.
   코드 칸 하나가 6자리와 복구 코드를 받는다(최대 32자). `challengeExpiresIn` 이 지나거나 `AUTH_034` · `AUTH_044` · 챌린지 칸 검증이면 1단계로 돌아가 안내하고(이메일은 남긴다),
   `AUTH_035` 는 칸을 비우고 다시 입력, 429 `AUTH_043` 은 1단계와 같은 `useLoginCooldown` 으로 `Retry-After` 동안 막는다(`lib/auth/otp-login.ts`).
-  2단계 경로도 일반 프록시의 `DEDICATED_AUTH_PATHS` 라 전용 핸들러가 없는 스토어프론트에서는 404 `BFF_001` 이다.
+  2단계 경로도 일반 프록시의 `DEDICATED_PATHS` 라 전용 핸들러가 없는 스토어프론트에서는 404 `BFF_001` 이다.
 - **진입 확인** — `src/proxy.ts` 가 `cf_admin_at` 쿠키가 없으면 `/login?next=<경로>` 로 보낸다(`/api` · `/_next` · 정적 파일 · `/login` 은 제외).
   쿠키 수명이 토큰 수명이라 만료된 세션은 다음 화면 이동에서 여기 걸린다. 쿠키가 있어도 토큰이 무효일 수 있어(로그아웃 · 차단) 그때는 API 401 → `AccessNotice` 가 보낸다.
   토큰 유효성 · 권한의 정본은 게이트웨이 · BE 다.
