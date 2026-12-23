@@ -984,6 +984,55 @@
     comment on column operations.manual_refund_alert_state.version is
         '낙관적 락 버전';
 
+    create table operations.marketing_campaign (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        active_scenario varchar(32),
+        message_body varchar(2000) not null,
+        message_subject varchar(200) not null,
+        name varchar(100) not null,
+        scenario varchar(32) not null check ((scenario in ('ABANDONED_CART','RESTOCK','NEW_PRODUCT','BIRTHDAY_COUPON','FIRST_PURCHASE_COUPON','REPURCHASE_COUPON'))),
+        status varchar(16) not null check ((status in ('DRAFT','ACTIVE','PAUSED','ENDED'))),
+        version bigint not null,
+        primary key (id),
+        constraint uk_marketing_campaign_active_scenario unique (active_scenario),
+        constraint ck_marketing_campaign_active_scenario check ((status = 'ACTIVE' and active_scenario is not null and active_scenario = scenario) or (status <> 'ACTIVE' and active_scenario is null))
+    );
+
+    comment on table operations.marketing_campaign is
+        '마케팅 캠페인';
+
+    comment on column operations.marketing_campaign.id is
+        '캠페인 아이디 (Snowflake)';
+
+    comment on column operations.marketing_campaign.created_at is
+        '생성 시각';
+
+    comment on column operations.marketing_campaign.updated_at is
+        '수정 시각';
+
+    comment on column operations.marketing_campaign.active_scenario is
+        '진행 중일 때만 시나리오 이름, 그 밖에는 null — 시나리오당 진행 중 하나를 유니크 키로 보장한다';
+
+    comment on column operations.marketing_campaign.message_body is
+        '메시지 본문 (단순 텍스트, 고객 개인정보 없음)';
+
+    comment on column operations.marketing_campaign.message_subject is
+        '메시지 제목 (단순 텍스트)';
+
+    comment on column operations.marketing_campaign.name is
+        '운영자가 구분하는 캠페인 이름';
+
+    comment on column operations.marketing_campaign.scenario is
+        '시나리오 (생성 뒤 바꾸지 않는다)';
+
+    comment on column operations.marketing_campaign.status is
+        '캠페인 상태 — 발송을 켜거나 끄지 않는다';
+
+    comment on column operations.marketing_campaign.version is
+        '낙관적 락 버전';
+
     create table operations.marketing_delivery (
         id bigint not null,
         created_at timestamp(6) with time zone not null,

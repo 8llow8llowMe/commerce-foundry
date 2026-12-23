@@ -39,6 +39,7 @@ class OperationsAdminAuthorizationMappingTest {
     /**
      * <ul>
      *   <li>캠페인 수신 대상 미리보기 = CS_READ — 회원 목록과 같은 노출 수준이고 저장 · 발송하지 않는다.</li>
+     *   <li>캠페인 관리 — 조회 CS_READ, 등록 · 수정 CS_MANAGE. 활성화 · 일시중지 · 종료는 대표만(SETTINGS_MANAGE) — 고객에게 나갈 내용을 확정하는 결정이다.</li>
      *   <li>백그라운드 작업 = REPORT. 지금 등록되는 작업 종류는 리포트 · 집계다. 정산 · 원가 · 개인정보를 담는 작업 종류가 생기면 종류별로 따로 정한다.</li>
      *   <li>법적 문서 · 상점 프로필 · 푸터 · 상단 메뉴 = SETTINGS — 공개 설정 변경은 대표만(SETTINGS_MANAGE).</li>
      *   <li>알림 · 온보딩 = OPERATOR — 본인 수신함 · 본인 진행만 다룬다(유스케이스가 토큰의 memberId 로 거른다).</li>
@@ -52,6 +53,13 @@ class OperationsAdminAuthorizationMappingTest {
     private static final Map<String, String> EXPECTED = Map.ofEntries(
         // 캠페인
         Map.entry("POST /api/v1/admin/campaigns/recipient-previews", AdminAuthority.CS_READ),
+        Map.entry("GET /api/v1/admin/campaigns", AdminAuthority.CS_READ),
+        Map.entry("GET /api/v1/admin/campaigns/{campaignId}", AdminAuthority.CS_READ),
+        Map.entry("POST /api/v1/admin/campaigns", AdminAuthority.CS_MANAGE),
+        Map.entry("PUT /api/v1/admin/campaigns/{campaignId}", AdminAuthority.CS_MANAGE),
+        Map.entry("POST /api/v1/admin/campaigns/{campaignId}/activation", AdminAuthority.SETTINGS_MANAGE),
+        Map.entry("POST /api/v1/admin/campaigns/{campaignId}/suspension", AdminAuthority.SETTINGS_MANAGE),
+        Map.entry("POST /api/v1/admin/campaigns/{campaignId}/termination", AdminAuthority.SETTINGS_MANAGE),
         // 정산 재대사 등록
         Map.entry("POST /api/v1/admin/settlement-reconcile-jobs", AdminAuthority.SETTLEMENT_MANAGE),
         // 방문 분석 — ADMIN과 OWNER 전용

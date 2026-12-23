@@ -1028,6 +1028,10 @@ auth A1 활성 관리자 API와 payment A3a 관측 API(PR #548)를 먼저 배포
 회원별 발송 빈도 제한(#230, 기본 OFF)은 운영 인덱스 `idx_marketing_delivery_member_id_finished_at` 를 `CREATE INDEX CONCURRENTLY` 로 먼저 적용한 뒤
 `MARKETING_FREQUENCY_CAP_MAX_COUNT` · `MARKETING_FREQUENCY_CAP_WINDOW` 를 **함께** 넣는다(하나만 넣으면 기동 실패, [marketing-consent-guide.md](marketing-consent-guide.md) "회원별 발송 빈도 제한").
 
+어드민 캠페인 관리(#230)는 위 게이트와 별개다. 운영 DDL(`operations.marketing_campaign` — 스냅숏 `ddl/operations-schema.sql` 의 `create table` · 제약 · 주석, PR 본문)을 먼저 적용하고 operations 를 배포한다.
+신규 테이블 하나라 기존 테이블을 바꾸지 않는다. DDL 전에 배포하면 `/api/v1/admin/campaigns` 의 목록 · 상세 · 쓰기만 500 이고, 수신자 미리보기와 예약 · 실행은 이 테이블을 읽지 않아 영향이 없다.
+DDL 을 적용하면 재기동 없이 회복된다. 롤백은 이전 버전 배포로 충분하며 테이블은 남겨도 무해하다. 새 비밀 · 환경 변수는 없다.
+
 ### 품절 임박 정기 점검 활성화 (#229 PR-3a · PR-3b)
 
 operations 스키마 스냅숏(`ddl/operations-schema.sql`)에서 신규 `operations.low_stock_alert_state`(점검 워터마크 단일 행, `source='PRODUCT'`)와
