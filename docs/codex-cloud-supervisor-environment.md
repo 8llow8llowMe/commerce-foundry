@@ -61,6 +61,7 @@ python -B -X utf8 scripts/codex_cloud_supervisor.py approve --candidate <후보-
 ## 환경 전체 검증과 슬롯 등록
 
 먼저 승인 환경에 검증용 세션 하나를 생성한다. 기존 작업자에게 보낼 이슈는 이 단계에서 사용하지 않는다.
+전체 검증은 최초 등록과 승인 구성 변경 시 수행하며, 저장소 작업 경로의 읽기·쓰기(생성)·수정·삭제와 `git fetch origin`을 허용하고 동작을 확인한다. 같은 구성의 추가 슬롯은 등록에 필요한 근거만 경량 확인한다. 파일 권한·`fetch` 확인과 이슈 작업은 한 배정 메시지에 함께 넣는다. 작업자는 해당 세션의 현재 작업 공간에서 성공한 결과가 있으면 재사용하고, 없으면 임시 파일로 확인한 뒤 바로 착수한다. 실패하면 배정 키와 오류를 보고하고 해당 슬롯과 이슈의 점유를 유지한다. [첫 메시지와 파일 권한 확인](../.agents/skills/cloud-supervisor/references/operations.md#첫-메시지와-파일-권한-확인)
 
 ```powershell
 python -B -X utf8 scripts/codex_cloud_supervisor.py provision probe-first --slot S1
