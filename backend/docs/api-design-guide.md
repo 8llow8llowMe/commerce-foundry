@@ -3308,7 +3308,7 @@ operations-service 의 어드민 API 다. 전이 규칙과 발송과의 관계�
 
 | 메서드 · 경로 (`/api/v1/admin/campaigns` 아래) | 권한 | 본문 / 쿼리 | 성공 |
 |---|---|---|---|
-| `GET` (목록) | `CS_READ` | `status?`(`DRAFT\|ACTIVE\|PAUSED\|ENDED`) · `page`(기본 0) · `size`(1~100, 기본 20) | 200 `PageResponse`, 등록 최신순 |
+| `GET` (목록) | `CS_READ` | `status?`(`DRAFT\|ACTIVE\|PAUSED\|ENDED`) · `page`(0~1000000, 기본 0) · `size`(1~100, 기본 20) | 200 `PageResponse`, 등록 최신순 |
 | `GET /{campaignId}` | `CS_READ` | — | 200 상세 |
 | `POST` (등록) | `CS_MANAGE` | `name` · `scenario` · `messageSubject` · `messageBody` | 201 상세(`DRAFT`) |
 | `PUT /{campaignId}` | `CS_MANAGE` | `expectedVersion` · `name` · `messageSubject` · `messageBody` | 200 상세 |
@@ -3321,7 +3321,7 @@ operations-service 의 어드민 API 다. 전이 규칙과 발송과의 관계�
 - 상태 변경은 이미 그 상태면 `expectedVersion` 이 낡아도 변경 없이 200 이다. 등록 `POST` 는 멱등하지 않다 — 응답을 잃으면 목록에서 확인한다.
 - 오류: 404 `CAMPAIGN_003`(없는 캠페인) · 409 `004`(버전 충돌, 다시 조회) · 409 `005`(현재 상태에서 불가) · 409 `006`(발송 조건 미확정 시나리오 활성화) ·
   409 `007`(같은 시나리오에 진행 중 캠페인 있음).
-  400 은 `104` name(1~100자) · `105` scenario · `106` messageSubject(1~200자) · `107` messageBody(1~2000자, 줄바꿈만 허용) · `108` expectedVersion · `109` page · `110` size ·
+  400 은 `104` name(1~100자) · `105` scenario · `106` messageSubject(1~200자) · `107` messageBody(1~2000자, 제어문자는 줄바꿈만 허용 — 세 텍스트 모두 짝 없는 서로게이트를, 이름·제목은 U+2028·U+2029 도 거절) · `108` expectedVersion · `109` page · `110` size ·
   `198` 파라미터 형식 · `100` 깨진 JSON 과 모르는 시나리오 이름이다.
 - FE 영향: 새 화면용 계약이고 기존 미리보기 계약은 그대로다. STAFF 에게는 쓰기 버튼을, MANAGER 에게는 상태 변경 버튼을 숨긴다. 409 `004` 는 다시 불러와 편집을 이어 간다.
   계약 검토자 `seonghoho`.

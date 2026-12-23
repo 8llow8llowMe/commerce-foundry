@@ -169,8 +169,11 @@ class MarketingCampaignAdminControllerTest {
     @ParameterizedTest(name = "{0} {1} → {2}")
     @CsvSource({
         "name, NULL, CAMPAIGN_104", "name, BLANK, CAMPAIGN_104", "name, 101, CAMPAIGN_104", "name, LINE_BREAK, CAMPAIGN_104",
+        "name, LINE_SEPARATOR, CAMPAIGN_104", "name, LONE_SURROGATE, CAMPAIGN_104",
         "messageSubject, NULL, CAMPAIGN_106", "messageSubject, BLANK, CAMPAIGN_106", "messageSubject, 201, CAMPAIGN_106", "messageSubject, LINE_BREAK, CAMPAIGN_106",
-        "messageBody, NULL, CAMPAIGN_107", "messageBody, BLANK, CAMPAIGN_107", "messageBody, 2001, CAMPAIGN_107", "messageBody, TAB, CAMPAIGN_107"
+        "messageSubject, LINE_SEPARATOR, CAMPAIGN_106", "messageSubject, LONE_SURROGATE, CAMPAIGN_106",
+        "messageBody, NULL, CAMPAIGN_107", "messageBody, BLANK, CAMPAIGN_107", "messageBody, 2001, CAMPAIGN_107", "messageBody, TAB, CAMPAIGN_107",
+        "messageBody, LONE_SURROGATE, CAMPAIGN_107"
     })
     @DisplayName("이름 · 제목 · 본문의 길이와 제어문자는 등록과 수정에서 같은 코드로 거절한다")
     void textFieldsAreValidated(String field, String invalid, String code) {
@@ -178,12 +181,15 @@ class MarketingCampaignAdminControllerTest {
             case "NULL" -> null;
             case "BLANK" -> "  ";
             case "LINE_BREAK" -> "한 줄\n두 줄";
+            case "LINE_SEPARATOR" -> "한 줄\u2028두 줄";
+            case "LONE_SURROGATE" -> "앞@@뒤";
             case "TAB" -> "본문\t탭";
             default -> "가".repeat(Integer.parseInt(invalid));
         };
 
-        assertBadRequest(post(CAMPAIGNS, createBody().put(field, value).toString(), MemberRole.OWNER), code);
-        assertBadRequest(put(updateBody().put(field, value).toString(), MemberRole.OWNER), code);
+        // 짝 없는 서로게이트는 UTF-8 로 보낼 수 없어 JSON 이스케이프로만 들어온다
+        assertBadRequest(post(CAMPAIGNS, createBody().put(field, value).toString().replace("@@", "\\ud800"), MemberRole.OWNER), code);
+        assertBadRequest(put(updateBody().put(field, value).toString().replace("@@", "\\ud800"), MemberRole.OWNER), code);
         verifyNoInteractions(useCase);
     }
 
@@ -214,7 +220,7 @@ class MarketingCampaignAdminControllerTest {
     }
 
     @ParameterizedTest(name = "{0} → {1}")
-    @CsvSource({"page=-1, CAMPAIGN_109", "size=0, CAMPAIGN_110", "size=101, CAMPAIGN_110", "status=DONE, CAMPAIGN_198", "page=first, CAMPAIGN_198"})
+    @CsvSource({"page=-1, CAMPAIGN_109", "page=1000001, CAMPAIGN_109", "size=0, CAMPAIGN_110", "size=101, CAMPAIGN_110", "status=DONE, CAMPAIGN_198", "page=first, CAMPAIGN_198"})
     void searchParametersAreValidated(String query, String code) {
         assertBadRequest(get(CAMPAIGNS + "?" + query, MemberRole.STAFF), code);
         verifyNoInteractions(useCase);

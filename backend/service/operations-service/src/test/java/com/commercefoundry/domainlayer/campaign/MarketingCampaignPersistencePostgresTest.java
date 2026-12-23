@@ -156,6 +156,17 @@ class MarketingCampaignPersistencePostgresTest {
     }
 
     @Test
+    @DisplayName("같은 캠페인을 동시에 활성화하면 하나만 저장되고 나머지는 다른 캠페인 충돌(007)이 아니라 버전 충돌 004 다")
+    void concurrentActivationsOfTheSameCampaignConflictOnVersion() throws Exception {
+        create(1, MarketingScenario.RESTOCK);
+
+        List<CampaignErrorCode> errors = raceAfter("existsByActiveScenarioAndIdNot", () -> campaigns.activate(change(1, 0)), () -> campaigns.activate(change(1, 0)));
+
+        assertThat(errors).containsExactly(CampaignErrorCode.CAMPAIGN_VERSION_CONFLICT);
+        assertThat(campaigns.get(1).campaign().version()).isEqualTo(1);
+    }
+
+    @Test
     @DisplayName("같은 캠페인을 같은 버전으로 동시에 고치면 하나만 저장되고 나머지는 004 다")
     void concurrentEditsHaveOneWinner() throws Exception {
         create(1, MarketingScenario.RESTOCK);

@@ -39,16 +39,14 @@ public class MarketingCampaignAdminFacade implements MarketingCampaignAdminUseCa
     @Override
     public MarketingCampaignAdminResponses.Detail create(long actorMemberId, MarketingCampaignCommands.Create command) {
         MarketingCampaignInfo created;
-        MarketingCampaignAdminResponses.Detail response;
         try {
             created = marketingCampaignProcessor.create(command);
-            response = toDetail(created);
         } catch (RuntimeException exception) {
             auditProcessor.campaignCreated(actorMemberId, null, false);
             throw exception;
         }
         auditProcessor.campaignCreated(actorMemberId, created.campaign().id(), true);
-        return response;
+        return toDetail(created);
     }
 
     @Override
@@ -76,15 +74,15 @@ public class MarketingCampaignAdminFacade implements MarketingCampaignAdminUseCa
     }
 
     private MarketingCampaignAdminResponses.Detail audited(Supplier<MarketingCampaignInfo> change, AuditLine audit) {
-        MarketingCampaignAdminResponses.Detail response;
+        MarketingCampaignInfo changed;
         try {
-            response = toDetail(change.get());
+            changed = change.get();
         } catch (RuntimeException exception) {
             audit.write(false);
             throw exception;
         }
         audit.write(true);
-        return response;
+        return toDetail(changed);
     }
 
     private MarketingCampaignAdminResponses.Detail toDetail(MarketingCampaignInfo campaign) {

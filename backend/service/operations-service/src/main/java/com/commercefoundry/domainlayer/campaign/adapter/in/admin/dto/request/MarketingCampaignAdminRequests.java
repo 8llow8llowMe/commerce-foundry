@@ -13,8 +13,9 @@ import jakarta.validation.constraints.Size;
 /** 어드민 캠페인 쓰기 요청 (#230). 메시지는 단순 텍스트다. */
 public final class MarketingCampaignAdminRequests {
 
-    private static final String NO_CONTROL = "[^\\p{Cc}]*";
-    private static final String LINE_BREAK_ONLY = "[\\P{Cc}\\r\\n]*";
+    /** 한 줄 텍스트 — 제어문자와 줄 · 문단 구분자(U+2028 · U+2029)를 막는다. 짝 없는 서로게이트는 저장할 때 다른 글자로 바뀌므로 함께 막는다. */
+    private static final String NO_CONTROL = "[^\\p{Cc}\\p{Cs}\\p{Zl}\\p{Zp}]*";
+    private static final String LINE_BREAK_ONLY = "[\\r\\n[^\\p{Cc}\\p{Cs}]]*";
 
     private MarketingCampaignAdminRequests() {
     }

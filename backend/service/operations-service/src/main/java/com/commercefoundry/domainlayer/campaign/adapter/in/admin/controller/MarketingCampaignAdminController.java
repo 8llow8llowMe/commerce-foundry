@@ -19,7 +19,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.PositiveOrZero;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -55,7 +54,8 @@ public class MarketingCampaignAdminController {
     @GetMapping
     public ResponseEntity<Response<PageResponse<MarketingCampaignAdminResponses.Summary>>> search(
         @Parameter(description = "상태. 없으면 전체") @RequestParam(required = false) MarketingCampaignStatusFilter status,
-        @Parameter(description = "페이지 (0부터)") @RequestParam(defaultValue = "0") @PositiveOrZero(message = CampaignValidationMessage.PAGE) int page,
+        @Parameter(description = "페이지 (0~1000000)") @RequestParam(defaultValue = "0")
+        @Min(value = 0, message = CampaignValidationMessage.PAGE) @Max(value = 1_000_000, message = CampaignValidationMessage.PAGE) int page,
         @Parameter(description = "페이지 크기 (1~100)") @RequestParam(defaultValue = "20")
         @Min(value = 1, message = CampaignValidationMessage.SIZE) @Max(value = 100, message = CampaignValidationMessage.SIZE) int size
     ) {

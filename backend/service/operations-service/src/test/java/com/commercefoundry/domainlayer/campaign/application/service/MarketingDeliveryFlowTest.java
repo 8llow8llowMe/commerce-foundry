@@ -53,6 +53,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -162,6 +163,17 @@ class MarketingDeliveryFlowTest {
 
         assertThat(facade(false, NOON).receive(new MarketingTriggerCommand(MarketingScenario.NEW_PRODUCT, MEMBER, "product:1"))).isEqualTo(Outcome.DISABLED);
         verifyNoInteractions(jobs);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(MarketingScenario.class)
+    @DisplayName("동의 고객의 트리거를 예약하는 시나리오와 캠페인을 활성화할 수 있는 시나리오(reservable)는 같다")
+    void reservableMatchesTriggerIntake(MarketingScenario scenario) {
+        consent(true);
+
+        Outcome outcome = facade(true, NOON).receive(new MarketingTriggerCommand(scenario, MEMBER, "subject:1"));
+
+        assertThat(outcome == Outcome.SCHEDULED).isEqualTo(scenario.reservable());
     }
 
     @Test
