@@ -1,5 +1,10 @@
 import { ApiError } from '@cf/api-client';
-import { getSupportStreamTicket, withSupportRequest, type SupportStreamTicket } from './support';
+import {
+  getSupportStreamTicket,
+  isGuestSessionBusy,
+  withSupportRequest,
+  type SupportStreamTicket,
+} from './support';
 
 const streamPath = '/ws/v1/support';
 const handshakeTimeout = 15_000;
@@ -59,6 +64,7 @@ function isTransientTicketFailure(error: unknown) {
     return (
       error.kind === 'network' ||
       error.kind === 'rateLimited' ||
+      isGuestSessionBusy(error) ||
       (error.status !== null && error.status >= 500)
     );
   }

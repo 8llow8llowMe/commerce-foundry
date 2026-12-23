@@ -16,6 +16,11 @@ function openChannel() {
 export function announceSessionChange(change: SessionChange = 'changed') {
   // 수신 중인 채널에서 발행해야 같은 탭은 아래 이벤트만 받는다.
   window.dispatchEvent(new CustomEvent(sessionEvent, { detail: change }));
+  announceToOtherTabs(change);
+}
+
+/** 이 탭은 스스로 정리했고 다른 탭만 따라오면 될 때 쓴다 */
+export function announceToOtherTabs(change: SessionChange = 'changed') {
   const channel = currentChannel ?? openChannel();
   try {
     channel?.postMessage(change);

@@ -33,7 +33,7 @@
 | `network` | fetch 자체 실패 | 일시 오류 안내 |
 | `invalidResponse` | 봉투가 아닌 응답 | 일시 오류 안내 |
 | `validation` | `fieldErrors` 가 비어 있지 않다 | `messagesFor(error, field)` 로 필드별 표시 |
-| `unauthorized` | 401 (BFF 재발급까지 실패) | 로그인 이동. 비회원 상담의 `GUEST_SESSION_001`(#223)은 로그인이 아니라 자격을 다시 발급한다 — `cf_gs` 는 BFF 가 이미 지웠다(화면은 후속) |
+| `unauthorized` | 401 (BFF 재발급까지 실패) | 로그인 이동. 비회원 상담의 `GUEST_SESSION_001`(#223)은 로그인이 아니라 자격을 다시 발급한다 — `cf_gs` 는 BFF 가 이미 지웠다(`architecture.md` §2 "비회원 상담 화면") |
 | `forbidden` | 403 | 권한 없음 안내 |
 | `notFound` | 404 | not-found |
 | `conflict` | 409 (같은 멱등 키 처리 중, 비회원 상담 동시 요청 `GUEST_SESSION_004`) | 잠시 후 결과 조회 |
@@ -43,6 +43,7 @@
 | `server` | 그 밖 | `message` 표시 |
 
 회원 상담의 연결용 1회 티켓 발급(#223)은 예외다. 소켓을 다시 열 때마다 `Retry-After`와 제한된 백오프를 지켜 발급하되, 메시지 송신과 이관 요청은 자동으로 재전송하지 않는다.
+비회원 상담의 읽기(GET)가 409 `GUEST_SESSION_004` 면 약 250ms 뒤 한 번만 다시 읽는다.
 
 - `message` 는 서버 `resultMessage` 가 있으면 그것, 없으면 kind 별 기본 문구다.
   단 서버 문구가 기술 용어인 공통 코드(`TECHNICAL_MESSAGE_CODES` — 경로 없음 `COMMON_001` · `GATEWAY_001` · `BFF_001`,

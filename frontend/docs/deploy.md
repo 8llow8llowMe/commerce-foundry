@@ -229,7 +229,7 @@ develop 에 Rebase and merge
 
 ### 비회원 상담 (#223 · BE #470)
 
-`STOREFRONT_SUPPORT_GUEST_ENABLED` 와 `STOREFRONT_SUPPORT_WIDGET_ENABLED` 가 둘 다 `true` 여야 비회원 자격 발급 · 사용 경로가 열린다. 지금은 BFF 까지이고 **화면(위젯)은 후속이다.**
+`STOREFRONT_SUPPORT_GUEST_ENABLED` 와 `STOREFRONT_SUPPORT_WIDGET_ENABLED` 가 둘 다 `true` 여야 비회원 자격 발급 · 사용 경로와 비회원 위젯이 열린다.
 동작은 `architecture.md` §2 "비회원 상담 중계"다. 아래를 모두 확인하기 전에는 켜지 않는다 — 근거는
 [security-guide §15 · §7-3](../../backend/docs/security-guide.md) 와 [비회원 세션 가이드](../../backend/docs/support-guest-session-guide.md)다.
 
