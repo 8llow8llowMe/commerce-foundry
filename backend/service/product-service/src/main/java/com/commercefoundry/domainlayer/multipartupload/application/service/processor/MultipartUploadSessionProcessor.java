@@ -17,6 +17,7 @@ import static com.commercefoundry.domainlayer.multipartupload.domain.model.Multi
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADING;
 
 import com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadException;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadScanEventPort;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadSessionPort;
 import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadSession;
 import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus;
@@ -38,6 +39,7 @@ public class MultipartUploadSessionProcessor {
     private final MultipartUploadSessionPort sessions;
     private final MultipartUploadProperties properties;
     private final Clock clock;
+    private final MultipartUploadScanEventPort scanEvents;
 
     @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 5)
     public Operation reserve(long owner, UUID idempotencyKey, String contentType, long contentLength, long maximumBytes) {
@@ -172,6 +174,9 @@ public class MultipartUploadSessionProcessor {
         var session = leased(id, token);
         session.uploaded();
         sessions.save(session);
+        if (properties.scanRequestEnabled()) {
+            scanEvents.requestScan(id, session.objectKey(), session.getContentType(), session.getContentLength());
+        }
         return session;
     }
 

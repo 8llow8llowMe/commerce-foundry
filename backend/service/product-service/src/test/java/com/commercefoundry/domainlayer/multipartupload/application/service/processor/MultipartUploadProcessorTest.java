@@ -25,6 +25,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.multipartupload.adapter.out.persistence.entity.MultipartUploadSessionEntity;
@@ -32,6 +33,7 @@ import com.commercefoundry.domainlayer.multipartupload.application.command.Multi
 import com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode;
 import com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadException;
 import com.commercefoundry.domainlayer.multipartupload.application.model.MultipartUploadInfo;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadScanEventPort;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadSessionPort;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort.Head;
@@ -63,6 +65,7 @@ class MultipartUploadProcessorTest {
 
     private final Clock clock = mock(Clock.class);
     private final MultipartUploadStoragePort storage = mock(MultipartUploadStoragePort.class);
+    private final MultipartUploadScanEventPort scanEvents = mock(MultipartUploadScanEventPort.class);
     private final MemorySessions sessions = new MemorySessions();
     private Instant now = Instant.parse("2026-01-01T12:00:00Z");
     private MultipartUploadProcessor processor;
@@ -127,7 +130,7 @@ class MultipartUploadProcessorTest {
 
     @Test
     void completionUsesStoredPartFieldsAndKeepsCompletedBytesReserved() {
-        processor = configuredProcessor(true, true, 3, 3 * 1024 * MIB);
+        processor = configuredProcessor(true, true, true, 3, 3 * 1024 * MIB);
         var session = create(1, "video/mp4", PART_SIZE + 50);
         UUID id = session.sessionId();
         processor.issuePart(1, id, 1, CHECKSUM);
@@ -139,6 +142,7 @@ class MultipartUploadProcessorTest {
         when(storage.listParts(key, "upload-id")).thenReturn(List.of(stored.getFirst(), new Part(2, 50, "second", CHECKSUM)));
         expect(PARTS_MISMATCH, () -> processor.complete(1, id, requested));
         verify(storage, never()).complete(anyString(), anyString(), any());
+        verifyNoInteractions(scanEvents);
         assertThat(processor.get(1, id).status()).isEqualTo(UPLOADING);
 
         when(storage.listParts(key, "upload-id")).thenReturn(stored);
@@ -147,11 +151,13 @@ class MultipartUploadProcessorTest {
         assertThat(processor.complete(1, id, requested).status()).isEqualTo(UPLOADED);
         expect(STATE, () -> processor.cancel(1, id));
         verify(storage, times(1)).complete(key, "upload-id", stored);
+        verify(scanEvents, times(1)).requestScan(id, key, "video/mp4", PART_SIZE + 50);
         assertThat(sessions.environmentReservedBytes()).isEqualTo(PART_SIZE + 50);
     }
 
     @Test
     void expiredCompletionRecoversObjectFromHeadBeforeConsideringAbort() {
+        processor = configuredProcessor(true, true, true, 3, 20 * 1024 * MIB);
         var session = create(1, "image/png", 20);
         UUID id = session.sessionId();
         processor.issuePart(1, id, 1, CHECKSUM);
@@ -160,13 +166,29 @@ class MultipartUploadProcessorTest {
         when(storage.listParts(key, "upload-id")).thenReturn(stored);
         when(storage.head(key)).thenReturn(Optional.empty());
         expect(STORAGE, () -> processor.complete(1, id, List.of(new MultipartUploadPartCommand(1, "first"))));
+        verifyNoInteractions(scanEvents);
 
         now = session.expiresAt().plusSeconds(1);
         when(storage.head(key)).thenReturn(Optional.of(new Head(20, "image/png")));
         processor.cleanupExpired();
         assertThat(processor.get(1, id).status()).isEqualTo(UPLOADED);
+        processor.cleanupExpired();
+        verify(scanEvents, times(1)).requestScan(id, key, "image/png", 20);
         assertThat(sessions.environmentReservedBytes()).isEqualTo(20);
         verify(storage, never()).abort(anyString(), anyString());
+    }
+
+    @Test
+    void completionDoesNotRequestScanWhenFlagIsOff() {
+        var session = create(1, "image/png", 20);
+        UUID id = session.sessionId();
+        processor.issuePart(1, id, 1, CHECKSUM);
+        String key = sessions.values.get(id).objectKey();
+        when(storage.listParts(key, "upload-id")).thenReturn(List.of(new Part(1, 20, "first", CHECKSUM)));
+        when(storage.head(key)).thenReturn(Optional.of(new Head(20, "image/png")));
+
+        assertThat(processor.complete(1, id, List.of(new MultipartUploadPartCommand(1, "first"))).status()).isEqualTo(UPLOADED);
+        verifyNoInteractions(scanEvents);
     }
 
     @Test
@@ -257,9 +279,14 @@ class MultipartUploadProcessorTest {
     }
 
     private MultipartUploadProcessor configuredProcessor(boolean enabled, boolean issueEnabled, int ownerSessions, long environmentMax) {
-        var properties = new MultipartUploadProperties(enabled, issueEnabled, null, null, null, null, null, null,
+        return configuredProcessor(enabled, issueEnabled, false, ownerSessions, environmentMax);
+    }
+
+    private MultipartUploadProcessor configuredProcessor(boolean enabled, boolean issueEnabled, boolean scanRequestEnabled,
+        int ownerSessions, long environmentMax) {
+        var properties = new MultipartUploadProperties(enabled, issueEnabled, scanRequestEnabled, null, null, null, null, null, null,
             800 * MIB, 1024 * MIB, PART_SIZE, Duration.ofMinutes(10), Duration.ofHours(24), ownerSessions, 3 * 1024 * MIB, environmentMax, 2);
-        return new MultipartUploadProcessor(new MultipartUploadSessionProcessor(sessions, properties, clock), storage, properties, clock);
+        return new MultipartUploadProcessor(new MultipartUploadSessionProcessor(sessions, properties, clock, scanEvents), storage, properties, clock);
     }
 
     private MultipartUploadInfo create(long owner, String type, long bytes) {

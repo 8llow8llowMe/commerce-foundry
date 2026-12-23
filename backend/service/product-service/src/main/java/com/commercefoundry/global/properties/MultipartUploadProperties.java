@@ -10,6 +10,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 public record MultipartUploadProperties(
     @DefaultValue("false") boolean enabled,
     @DefaultValue("false") boolean issueEnabled,
+    @DefaultValue("false") boolean scanRequestEnabled,
     String endpoint,
     String presignEndpoint,
     String region,

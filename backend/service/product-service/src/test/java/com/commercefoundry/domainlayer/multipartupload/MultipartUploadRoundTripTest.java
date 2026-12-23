@@ -1,7 +1,9 @@
 package com.commercefoundry.domainlayer.multipartupload;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.multipartupload.application.service.processor.MultipartUploadSessionProcessor;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -60,6 +62,7 @@ import tools.jackson.databind.json.JsonMapper;
     "spring.jpa.hibernate.ddl-auto=validate",
     "multipart-upload.enabled=true",
     "multipart-upload.issue-enabled=true",
+    "multipart-upload.scan-request-enabled=true",
     "multipart-upload.part-size=5242880",
     "multipart-upload.image-max-bytes=6291456",
     "multipart-upload.video-max-bytes=6291456",
@@ -101,6 +104,7 @@ class MultipartUploadRoundTripTest {
 
     @Autowired private MockMvcTester mvc;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private MultipartUploadSessionProcessor sessions;
 
     @DynamicPropertySource
     static void storageProperties(DynamicPropertyRegistry registry) {
@@ -185,6 +189,13 @@ class MultipartUploadRoundTripTest {
             var replay = exchange(HttpMethod.POST, sessionPath + "/complete", completion, OWNER, MemberRole.ADMIN);
             assertThat(replay).hasStatusOk();
             assertThat(data(replay)).isEqualTo(data(completed));
+            var events = scanEvents(session.path("sessionId").asString());
+            assertThat(events).hasSize(1);
+            var envelope = JSON.readTree(events.getFirst());
+            assertThat(envelope.path("schemaVersion").asInt()).isEqualTo(1);
+            assertThat(envelope.path("payload")).isEqualTo(JSON.valueToTree(Map.of(
+                "sessionId", session.path("sessionId").asString(), "objectKey", key,
+                "expectedContentType", "video/mp4", "expectedBytes", total)));
             var read = exchange(HttpMethod.GET, sessionPath, null, OWNER, MemberRole.ADMIN);
             assertThat(read).hasStatusOk();
             assertThat(data(read)).isEqualTo(data(completed));
@@ -198,6 +209,38 @@ class MultipartUploadRoundTripTest {
             var anonymous = HttpRequest.newBuilder(URI.create(endpoint() + "/" + BUCKET + "/" + key)).timeout(IO_TIMEOUT).GET().build();
             assertThat(http.send(anonymous, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(403);
         }
+    }
+
+    @Test
+    void outboxInsertFailureRollsBackUploadedStateAndKeepsLeaseForRetry() {
+        var created = create(32, UUID.randomUUID());
+        assertThat(created).hasStatus(HttpStatus.CREATED);
+        UUID sessionId = UUID.fromString(data(created).path("sessionId").asString());
+        var claimed = sessions.claimCompletion(OWNER, sessionId);
+        UUID token = claimed.getLeaseToken();
+        sessions.beforeCompletion(sessionId, token);
+        jdbc.execute("""
+            alter table product.outbox add constraint multipart_test_reject_scan
+            check (event_type <> 'multipart-upload-scan-requested') not valid
+            """);
+        try {
+            assertThatThrownBy(() -> sessions.uploaded(sessionId, token))
+                .hasStackTraceContaining("multipart_test_reject_scan");
+            assertThat(jdbc.queryForObject("select status from product.multipart_upload_session where id = ?", String.class, sessionId))
+                .isEqualTo("COMPLETING");
+            assertThat(scanEvents(sessionId.toString())).isEmpty();
+        } finally {
+            jdbc.execute("alter table product.outbox drop constraint multipart_test_reject_scan");
+        }
+
+        sessions.uploaded(sessionId, token);
+        assertThat(scanEvents(sessionId.toString())).hasSize(1);
+    }
+
+    private List<String> scanEvents(String sessionId) {
+        return jdbc.queryForList("""
+            select payload from product.outbox where aggregate_id = ? and event_type = 'multipart-upload-scan-requested'
+            """, String.class, sessionId);
     }
 
     @Test
