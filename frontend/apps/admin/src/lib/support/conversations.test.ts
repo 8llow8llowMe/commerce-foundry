@@ -3,6 +3,7 @@ import {
   advanceCustomerInquiry,
   conversationHandoffHref,
   conversationHref,
+  siblingConversationHref,
   conversationListHref,
   conversationListPath,
   conversationMessagesPath,
@@ -112,6 +113,24 @@ describe('상담 인박스 조회 조건', () => {
     });
     expect(conversationHref('42', query)).toBe(
       `${path}?status=WAITING_AGENT&page=2&wait=15-plus&waitAsOf=${encodeURIComponent(AS_OF)}`,
+    );
+  });
+
+  it('상담에서 다른 상담으로 갈 때 인박스로 돌아갈 조건을 잇는다', () => {
+    const query = parseConversationQuery({ status: 'HUMAN_ACTIVE', assignee: 'ME', page: '3' });
+    expect(siblingConversationHref('42', conversationListHref(query))).toBe(
+      '/support/conversations/42?status=HUMAN_ACTIVE&assignee=ME&page=3',
+    );
+    const waiting = parseConversationQuery({
+      status: 'WAITING_AGENT',
+      wait: '15-plus',
+      waitAsOf: AS_OF,
+    });
+    expect(siblingConversationHref('42', conversationListHref(waiting))).toBe(
+      conversationHref('42', waiting),
+    );
+    expect(siblingConversationHref('42', '/support/conversations')).toBe(
+      '/support/conversations/42',
     );
   });
 

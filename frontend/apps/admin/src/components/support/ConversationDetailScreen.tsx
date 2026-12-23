@@ -18,8 +18,10 @@ import {
   customerInquirySummary,
   isConversationEnded,
   NO_CUSTOMER_INQUIRY,
+  siblingConversationHref,
   type ConversationDetail,
   type ConversationMessage,
+  type ConversationSummary,
   type CustomerInquiry,
   type CustomerInquirySummary,
 } from '@/lib/support/conversations';
@@ -533,6 +535,7 @@ export function ConversationDetailScreen({
           detail={detail}
           operatorId={operatorId}
           inquiry={customerInquirySummary(customerInquiry)}
+          inboxHref={inboxHref}
         />
       )}
       {showMessages && (
@@ -625,26 +628,36 @@ export function changeNoticeText(
     : `다른 곳에서 상담이 바뀌어 최신 정보로 갱신했습니다: ${changes.join(', ')}.`;
 }
 
+type CodeMetadata = ConversationState['status'];
+
+/** 이관 사유와 AI 판단의 세부 사유. 세부 사유가 없으면 사유만 */
+function reasonLabel(reason: CodeMetadata, reasonDetail: CodeMetadata | null | undefined): string {
+  return reasonDetail ? `${reason.name} (${reasonDetail.name})` : reason.name;
+}
+
 function ConversationOverview({
   detail,
   operatorId,
   inquiry,
+  inboxHref,
 }: {
   detail: ConversationDetail;
   operatorId: string | null;
   inquiry: CustomerInquirySummary;
+  inboxHref: string;
 }) {
-  const { conversation, events } = detail;
+  const { conversation, events, previousConversation } = detail;
   const { assigneeMemberId, handoffReason, handoffRequestedAt } = conversation;
   const latestHandoff = events.findLast(
     (event) => event.kind.code === 'HANDOFF_REQUESTED' || event.kind.code === 'HANDOFF_CANCELLED',
   );
-  const requestActor =
+  // 지금 이관 요청을 만든 이력. 시각 · 사유가 어긋나면 다른 요청이라 주체 · 세부 사유를 붙이지 않는다
+  const currentRequest =
     latestHandoff?.kind.code === 'HANDOFF_REQUESTED' &&
     latestHandoff.occurredAt === handoffRequestedAt &&
     latestHandoff.reason?.code === handoffReason?.code
-      ? latestHandoff.actorType.name
-      : '기록 없음';
+      ? latestHandoff
+      : null;
   const assignment = assignmentLabel(assigneeMemberId, operatorId);
   // [이름, 값, 한 줄 전체를 쓰는지]
   const fields: [string, ReactNode, boolean?][] = [
@@ -656,8 +669,8 @@ function ConversationOverview({
   if (assigneeMemberId) fields.push(['담당 운영자 ID', assigneeMemberId]);
   if (handoffReason && handoffRequestedAt) {
     fields.push(
-      ['이관 사유', handoffReason.name],
-      ['이관 요청 주체', requestActor],
+      ['이관 사유', reasonLabel(handoffReason, currentRequest?.reasonDetail)],
+      ['이관 요청 주체', currentRequest?.actorType.name ?? '기록 없음'],
       [
         '이관 요청 시각',
         <time key="handoffRequestedAt" dateTime={handoffRequestedAt}>
@@ -709,6 +722,12 @@ function ConversationOverview({
           </p>
         )}
       </section>
+      {previousConversation && (
+        <PreviousConversation
+          previous={previousConversation}
+          href={siblingConversationHref(previousConversation.id, inboxHref)}
+        />
+      )}
       <section
         aria-labelledby="conversation-events"
         className="rounded-md border border-border p-4"
@@ -733,7 +752,7 @@ function ConversationOverview({
                   <p className="font-medium">{event.kind.name}</p>
                   <p className="text-muted-fg">
                     {event.fromStatus.name} → {event.toStatus.name} · {event.actorType.name}
-                    {event.reason && ` · ${event.reason.name}`}
+                    {event.reason && ` · ${reasonLabel(event.reason, event.reasonDetail)}`}
                   </p>
                   {event.kind.code === 'ASSIGNED' && event.assigneeMemberId && (
                     <p className="text-muted-fg">배정된 담당자 ID {event.assigneeMemberId}</p>
@@ -748,5 +767,43 @@ function ConversationOverview({
         )}
       </section>
     </>
+  );
+}
+
+/** 같은 고객의 바로 앞 상담 요약. 메시지 본문은 응답에 없고 회원 아이디는 보이지 않는다 */
+function PreviousConversation({ previous, href }: { previous: ConversationSummary; href: string }) {
+  const { handoffReason, handoffRequestedAt } = previous;
+  const fields: [string, ReactNode][] = [['상태', previous.status.name]];
+  if (handoffReason) fields.push(['이관 사유', handoffReason.name]);
+  if (handoffRequestedAt) {
+    fields.push([
+      '이관 요청 시각',
+      <time key="handoffRequestedAt" dateTime={handoffRequestedAt}>
+        {formatDateTime(handoffRequestedAt)}
+      </time>,
+    ]);
+  }
+  fields.push(['메시지 수', `${previous.messageCount.toLocaleString('ko-KR')}건`]);
+
+  return (
+    <section
+      aria-labelledby="conversation-previous"
+      className="rounded-md border border-border p-4"
+    >
+      <h2 id="conversation-previous" className="font-semibold">
+        같은 고객의 직전 상담
+      </h2>
+      <dl className="mt-3 grid grid-cols-2 gap-4 text-sm sm:grid-cols-3">
+        {fields.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-muted-fg">{label}</dt>
+            <dd className="mt-1 font-medium">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <Link href={href} className="mt-4 inline-block text-sm underline underline-offset-4">
+        직전 상담 #{previous.id} 열기
+      </Link>
+    </section>
   );
 }

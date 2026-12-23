@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   aiResponseCell,
+  automaticResolutionCell,
   defaultMetricsPeriod,
   formatQualityRate,
   metricsPeriodError,
   parseAiResponse,
+  parseAutomaticResolution,
   parseMetricsDays,
   parseRecontact,
   recontactCell,
@@ -148,6 +150,7 @@ describe('날짜별 관측 기준과 비용 상태', () => {
       aiUsage: { status: 'NOT_AGGREGATED' },
       aiResponse: { status: 'NOT_PROVIDED' },
       recontact: { status: 'NOT_PROVIDED' },
+      automaticResolution: { status: 'NOT_PROVIDED' },
     });
     expect(parse({ ...missing, aiUsage: observed })?.aiUsage).toEqual({ status: 'UNAVAILABLE' });
   });
@@ -209,6 +212,20 @@ const recontactNull = {
   recontactedCount: null,
   rate: null,
   excludedGuestTerminalCount: null,
+};
+
+const resolutionObserved = {
+  status: 'OBSERVED',
+  observationDays: 7,
+  maturedTerminalCount: 8,
+  confirmedResolutionCount: 1,
+  rate: 0.125,
+};
+const resolutionNull = {
+  observationDays: null,
+  maturedTerminalCount: null,
+  confirmedResolutionCount: null,
+  rate: null,
 };
 
 describe('AI 응답 실패율', () => {
@@ -371,6 +388,104 @@ describe('재문의율', () => {
   });
 });
 
+describe('자동 해결률', () => {
+  it('꺼짐은 나머지가 모두 null 이고 미산출로 보인다', () => {
+    const parsed = parseAutomaticResolution({ status: 'DISABLED', ...resolutionNull }, null);
+    expect(parsed).toEqual({ status: 'DISABLED' });
+    expect(automaticResolutionCell(parsed)).toEqual({ value: '미산출', notes: ['관측 꺼짐'] });
+  });
+
+  it.each([
+    ['BEFORE_EVIDENCE', { value: '미산출', notes: ['고객 확인 기록 전'] }],
+    ['OBSERVING', { value: '관측 중(7일)', notes: [] }],
+  ])('%s 는 관측 일수만 값이다', (status, cell) => {
+    const parsed = parseAutomaticResolution(
+      { ...resolutionNull, status, observationDays: 7 },
+      null,
+    );
+    expect(parsed).toEqual({ status, observationDays: 7 });
+    expect(automaticResolutionCell(parsed)).toEqual(cell);
+  });
+
+  it('종료가 없으면 0% 가 아니라 종료 없음이다', () => {
+    const none = {
+      ...resolutionObserved,
+      status: 'NO_ELIGIBLE_TERMINALS',
+      maturedTerminalCount: 0,
+      confirmedResolutionCount: 0,
+      rate: null,
+    };
+    const parsed = parseAutomaticResolution(none, null);
+    expect(parsed).toEqual(none);
+    expect(automaticResolutionCell(parsed)).toEqual({ value: '미산출', notes: ['종료 없음'] });
+  });
+
+  it('관측 값은 기존 automaticResolutionRate 와 같아야 하고 분자 · 분모를 함께 보인다', () => {
+    const parsed = parseAutomaticResolution(resolutionObserved, 0.125);
+    expect(parsed).toEqual(resolutionObserved);
+    expect(automaticResolutionCell(parsed)).toEqual({
+      value: '12.5%',
+      notes: ['고객 확인 1 / 종료 8'],
+    });
+  });
+
+  it('고객 확인이 없는 관측은 0.0% 다', () => {
+    const parsed = parseAutomaticResolution(
+      { ...resolutionObserved, confirmedResolutionCount: 0, rate: 0 },
+      0,
+    );
+    expect(automaticResolutionCell(parsed)).toEqual({
+      value: '0.0%',
+      notes: ['고객 확인 0 / 종료 8'],
+    });
+  });
+
+  it('칸이 아예 없으면(배포 전) 미산출이고, 그때 automaticResolutionRate 가 있으면 확인 불가다', () => {
+    expect(parseAutomaticResolution(undefined, null)).toEqual({ status: 'NOT_PROVIDED' });
+    expect(automaticResolutionCell({ status: 'NOT_PROVIDED' })).toEqual({
+      value: '미산출',
+      notes: [],
+    });
+    expect(parseAutomaticResolution(undefined, 0.5)).toEqual({ status: 'INVALID' });
+  });
+
+  it.each([
+    [{ ...resolutionNull, status: 'DISABLED', observationDays: 7 }, null],
+    [{ ...resolutionNull, status: 'DISABLED', maturedTerminalCount: 0 }, null],
+    [{ ...resolutionNull, status: 'DISABLED' }, 0.1],
+    [{ ...resolutionNull, status: 'BEFORE_EVIDENCE' }, null],
+    [{ ...resolutionNull, status: 'BEFORE_EVIDENCE', observationDays: 7, rate: 0 }, null],
+    [{ ...resolutionNull, status: 'OBSERVING', observationDays: 0 }, null],
+    [{ ...resolutionNull, status: 'OBSERVING', observationDays: 7 }, 0],
+    [{ status: 'OBSERVING', observationDays: 7 }, null],
+    [{ ...resolutionObserved, status: 'NO_ELIGIBLE_TERMINALS' }, null],
+    [
+      {
+        ...resolutionObserved,
+        status: 'NO_ELIGIBLE_TERMINALS',
+        maturedTerminalCount: 0,
+        confirmedResolutionCount: 0,
+        rate: 0,
+      },
+      0,
+    ],
+    [resolutionObserved, null],
+    [resolutionObserved, 0.3],
+    [resolutionObserved, 1.5],
+    [resolutionObserved, '0.125'],
+    [{ ...resolutionObserved, rate: null }, null],
+    [{ ...resolutionObserved, rate: 1.2 }, 1.2],
+    [{ ...resolutionObserved, confirmedResolutionCount: 9 }, 0.125],
+    [{ ...resolutionObserved, maturedTerminalCount: 0, confirmedResolutionCount: 0, rate: 0 }, 0],
+    [{ ...resolutionObserved, confirmedResolutionCount: -1 }, 0.125],
+    [{ ...resolutionObserved, status: 'UNKNOWN' }, 0.125],
+    [null, null],
+  ])('계약 위반은 확인 불가로 격리한다 (%j)', (value, legacy) => {
+    expect(parseAutomaticResolution(value, legacy)).toEqual({ status: 'INVALID' });
+    expect(automaticResolutionCell({ status: 'INVALID' }).value).toBe('확인 불가');
+  });
+});
+
 describe('날짜 행의 품질 칸', () => {
   it('recontactRate 에 0~1 소수를 받는다', () => {
     expect(
@@ -393,11 +508,39 @@ describe('날짜 행의 품질 칸', () => {
     },
   );
 
-  it('automaticResolutionRate 는 계속 null 이어야 한다', () => {
-    expect(parse({ ...stored, automaticResolutionRate: 0.5, aiUsage: observed })).toBeUndefined();
+  it('automaticResolutionRate 는 관측된 자동 해결률과 같을 때 받는다', () => {
+    expect(
+      parse({
+        ...stored,
+        automaticResolutionRate: 0.125,
+        aiUsage: observed,
+        automaticResolution: resolutionObserved,
+      }),
+    ).toMatchObject({ automaticResolution: resolutionObserved });
   });
 
-  it('스냅숏이 없는 날에도 AI 응답 실패율과 재문의율을 붙인다', () => {
+  it.each([0.5, 1.5, '0.125'])(
+    '어긋난 automaticResolutionRate(%j)는 응답 전체가 아니라 자동 해결 칸만 격리한다',
+    (rate) => {
+      expect(
+        parse({
+          ...stored,
+          automaticResolutionRate: rate,
+          aiUsage: observed,
+          automaticResolution: resolutionObserved,
+        }),
+      ).toMatchObject({ receivedCount: 0, automaticResolution: { status: 'INVALID' } });
+    },
+  );
+
+  it.each(['unconfirmedClosureCount', 'abandonedCount'])(
+    '근거가 없는 %s 는 계속 null 이어야 한다',
+    (key) => {
+      expect(parse({ ...stored, [key]: 0, aiUsage: observed })).toBeUndefined();
+    },
+  );
+
+  it('스냅숏이 없는 날에도 AI 응답 실패율 · 재문의율 · 자동 해결률을 붙인다', () => {
     const missing = {
       ...stored,
       asOf: null,
@@ -408,9 +551,11 @@ describe('날짜 행의 품질 칸', () => {
       closedCount: null,
       unconfirmedAiClosureCandidateCount: null,
       recontactRate: 0.25,
+      automaticResolutionRate: 0.125,
       aiUsage: { status: 'NOT_AGGREGATED', groups: null, capturedAt: null },
       aiResponse: aiObserved,
       recontact: recontactObserved,
+      automaticResolution: resolutionObserved,
     };
     expect(parse(missing)).toEqual({
       metricDate: period.from,
@@ -418,6 +563,7 @@ describe('날짜 행의 품질 칸', () => {
       aiUsage: { status: 'NOT_AGGREGATED' },
       aiResponse: aiObserved,
       recontact: recontactObserved,
+      automaticResolution: resolutionObserved,
     });
   });
 

@@ -13,6 +13,7 @@ import { CONVERSATIONS_HREF } from '@/lib/support/conversations';
 import {
   AI_COST_AMOUNTS,
   aiResponseCell,
+  automaticResolutionCell,
   METRIC_COUNTS,
   METRICS_PERIOD_ERROR,
   metricsApiPath,
@@ -212,7 +213,12 @@ function DailyMetricsTable({ days }: { days: MetricsDay[] }) {
         짧으면 비회원 일부 포함으로 표시합니다. 대상이 0건이면 0%가 아니라 미산출입니다.
       </p>
       <p className="text-sm text-muted-fg">
-        자동 해결률, 미확인 종료 전체 및 이탈은 근거 데이터가 없어 미산출입니다.
+        자동 해결률은 그날 처음 종료되고 관측 기간이 끝난 상담 중 고객이 AI 답변으로 해결됐다고
+        확인한 비율입니다. 고객이 확인 버튼을 누르지 않으면 해결됐더라도 세지 않으므로 고객이 확인한
+        하한으로 봐 주세요. 종료가 없거나 고객 확인을 기록하기 전 날짜는 0%가 아니라 미산출입니다.
+      </p>
+      <p className="text-sm text-muted-fg">
+        미확인 종료 전체 및 이탈은 근거 데이터가 없어 미산출입니다.
       </p>
       <div
         role="region"
@@ -265,7 +271,7 @@ function DailyMetricsTable({ days }: { days: MetricsDay[] }) {
                 )}
                 <QualityCell cell={aiResponseCell(day.aiResponse)} />
                 <QualityCell cell={recontactCell(day.recontact)} />
-                <td className="px-3 py-2 text-muted-fg">미산출</td>
+                <QualityCell cell={automaticResolutionCell(day.automaticResolution)} />
               </tr>
             ))}
           </tbody>

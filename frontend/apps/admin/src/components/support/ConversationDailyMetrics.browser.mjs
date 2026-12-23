@@ -113,6 +113,14 @@ const mixedBody = body(mixedPeriod, [
     terminalCount: 3,
     resolvedCount: 1,
     closedCount: 2,
+    automaticResolutionRate: 0.3333,
+    automaticResolution: {
+      status: 'OBSERVED',
+      observationDays: 7,
+      maturedTerminalCount: 3,
+      confirmedResolutionCount: 1,
+      rate: 0.3333,
+    },
   }),
   stored('2024-02-12', {
     ...observed,
@@ -347,10 +355,14 @@ test(
         '0',
         '0',
         '0',
+        '미제공',
+        '미제공',
+        '미산출',
       ]);
       await row('2024-02-10').getByText('부분 집계', { exact: true }).waitFor();
       assert.deepEqual((await cells('2024-02-10')).slice(1, 4), ['5', '0', '0%']);
       assert.deepEqual((await cells('2024-02-11')).slice(1, 7), ['8', '2', '25%', '3', '1', '2']);
+      assert.equal((await cells('2024-02-11')).at(-1), '33.33%고객 확인 1 / 종료 3');
 
       await costs.getByRole('cell', { name: '미집계', exact: true }).waitFor();
       await costs.getByText(capturedAt, { exact: true }).waitFor();

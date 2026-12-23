@@ -3,6 +3,7 @@
 import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import ConversationDetailPage from '@/app/(console)/support/conversations/[conversationId]/page';
 import type { NotificationItem } from '@/lib/notification/types';
 import {
   CONVERSATION_SESSION_CHANGED,
@@ -21,6 +22,11 @@ vi.mock('next/link', () => ({
 }));
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: vi.fn() }),
+}));
+vi.mock('next/headers', () => ({
+  cookies: async () => ({
+    get: () => ({ value: `h.${btoa(JSON.stringify({ sub: '100', role: 'MANAGER' }))}.s` }),
+  }),
 }));
 
 const ID = '1234567890123456789';
@@ -229,6 +235,100 @@ describe('상담 상세 자동 갱신', () => {
     await advance(DETAIL_REFRESH_INTERVAL);
     expect(detailReads()).toBe(3);
     expect(changeNotice()?.textContent).toBe('');
+  });
+
+  it('세부 사유와 직전 상담만 새로 오면 화면에 보이되 변경 안내는 내지 않는다', async () => {
+    const handoff = {
+      kind: metadata('HANDOFF_REQUESTED', '상담원 연결 요청'),
+      fromStatus: metadata('AI_ACTIVE', 'AI 상담 중'),
+      toStatus: metadata('WAITING_AGENT', '상담원 대기'),
+      actorType: metadata('SYSTEM', '자동 처리'),
+      assigneeMemberId: null,
+      reason: metadata('CUSTOMER_REQUEST', '고객 요청'),
+      occurredAt: '2026-01-01T00:00:00Z',
+    };
+    detailResponse = () => ok({ ...waiting(), events: [handoff] });
+    await render();
+    expect(field('이관 사유')).toBe('고객 요청');
+
+    detailResponse = () =>
+      ok({
+        ...waiting(),
+        events: [{ ...handoff, reasonDetail: metadata('INCIDENT', '사고') }],
+        previousConversation: { ...ended('CLOSED').conversation, id: '42' },
+      });
+    await advance(DETAIL_REFRESH_INTERVAL);
+    expect(detailReads()).toBe(2);
+    expect(field('이관 사유')).toBe('고객 요청 (사고)');
+    expect(target.querySelector('[aria-labelledby="conversation-previous"]')).not.toBeNull();
+    expect(changeNotice()?.textContent).toBe('');
+  });
+
+  it('직전 상담으로 옮기면 이전 상담의 이력 · 초안 · 폴링을 섞지 않는다', async () => {
+    const previousId = '1234567890123456000';
+    const previousPath = `/api/v1/admin/support/conversations/${previousId}`;
+    const search = { status: 'HUMAN_ACTIVE', assignee: 'ME', page: '2' };
+    const open = async (conversationId: string) => {
+      const element = await ConversationDetailPage({
+        params: Promise.resolve({ conversationId }),
+        searchParams: Promise.resolve(search),
+      });
+      await act(async () => root.render(element));
+    };
+    const previous = acceptedBy(OPERATOR);
+    previous.conversation = { ...previous.conversation, id: previousId };
+    detailResponse = () =>
+      ok({ ...acceptedBy(OPERATOR), previousConversation: previous.conversation });
+    messagesResponse = (cursor) =>
+      cursor === 0 ? page([message(1, 'CUSTOMER', '지금 상담 문의')], 1) : page([], 1);
+    const current = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      if (String(input).includes('/ai-answers?')) return failure(404, 'NOT_FOUND');
+      if (input === previousPath) return ok(previous);
+      if (String(input).startsWith(`${previousPath}/messages`)) {
+        return String(input).includes('cursor=0')
+          ? page([message(1, 'CUSTOMER', '직전 상담 문의')], 1)
+          : page([], 1);
+      }
+      return current(input, init);
+    });
+
+    await open(ID);
+    expect(target.textContent).toContain('지금 상담 문의');
+    expect(field('고객 마지막 문의')).toBe('지금 상담 문의');
+    await enterReply('지금 상담에만 쓰는 초안');
+    // 옮기기 전에 나간 화면 뒤 재조회가 늦게 끝난다
+    let finishLate!: (response: Response) => void;
+    detailResponse = () => new Promise((resolve) => (finishLate = resolve));
+    await advance(DETAIL_REFRESH_INTERVAL);
+    const readsBefore = detailReads();
+    expect(readsBefore).toBe(2);
+    const href = target
+      .querySelector('[aria-labelledby="conversation-previous"] a')
+      ?.getAttribute('href');
+    expect(href).toBe(
+      `/support/conversations/${previousId}?status=HUMAN_ACTIVE&assignee=ME&page=2`,
+    );
+
+    await open(previousId);
+    await act(async () => finishLate(ok(acceptedBy(OTHER))));
+    expect(target.querySelector('h1')?.textContent).toBe(`상담 상세 #${previousId}`);
+    expect(target.querySelector('a')?.getAttribute('href')).toBe(
+      '/support/conversations?status=HUMAN_ACTIVE&assignee=ME&page=2',
+    );
+    expect(field('담당자')).toBe('내 담당');
+    expect(field('고객 마지막 문의')).toBe('직전 상담 문의');
+    expect(target.textContent).not.toContain('지금 상담 문의');
+    expect(target.querySelector('textarea')?.value).toBe('');
+    expect(target.querySelector('[aria-labelledby="conversation-previous"]')).toBeNull();
+    expect(changeNotice()?.textContent).toBe('');
+
+    const from = fetchMock.mock.calls.length;
+    await advance(DETAIL_REFRESH_INTERVAL);
+    const later = fetchMock.mock.calls.slice(from).map(([input]) => String(input));
+    expect(later).toContain(previousPath);
+    expect(later.every((input) => input.startsWith(previousPath))).toBe(true);
+    expect(detailReads()).toBe(readsBefore);
   });
 
   it('같은 안내가 이어지면 비웠다가 다시 채워 다시 읽히게 한다', async () => {

@@ -673,6 +673,142 @@ describe('상담 상세', () => {
     expect(overview?.textContent).not.toContain('이관 요청 주체비회원 고객');
   });
 
+  const aiHandoff = {
+    ...guestHandoff,
+    actorType: metadata('SYSTEM', '자동 처리'),
+    reason: metadata('AI_DECISION', 'AI 판단'),
+    reasonDetail: metadata('SENSITIVE_INFO', '민감 정보'),
+  } satisfies ConversationDetail['events'][number];
+
+  async function renderDetail(shown: ConversationDetail) {
+    fetchMock.mockImplementation(async (input) => (input === PATH ? ok(shown) : page([], 0)));
+    await render(false);
+  }
+
+  function overviewField(label: string) {
+    return [...target.querySelectorAll(`${OVERVIEW} dt`)].find((node) => node.textContent === label)
+      ?.nextElementSibling?.textContent;
+  }
+
+  it('현재 AI 판단 이관의 세부 사유를 서버 이름으로 개요와 처리 이력에 보인다', async () => {
+    const waiting = detail();
+    waiting.conversation.handoffReason = aiHandoff.reason;
+    waiting.events = [
+      {
+        ...aiHandoff,
+        reasonDetail: metadata('COMPLAINT', '불만'),
+        occurredAt: '2025-12-31T23:00:00Z',
+      },
+      { ...cancelledHandoff, occurredAt: '2025-12-31T23:10:00Z' },
+      aiHandoff,
+    ];
+    await renderDetail(waiting);
+    expect(overviewField('이관 사유')).toBe('AI 판단 (민감 정보)');
+    expect(overviewField('이관 요청 주체')).toBe('자동 처리');
+    const rows = [...target.querySelectorAll(`${EVENTS} li`)].map((row) => row.textContent);
+    expect(rows[0]).toContain('AI 판단 (불만)');
+    expect(rows[1]).not.toContain('(');
+    expect(rows[2]).toContain('AI 판단 (민감 정보)');
+  });
+
+  it.each([
+    ['null', { ...aiHandoff, reasonDetail: null }],
+    ['키 없음', { ...guestHandoff, actorType: aiHandoff.actorType, reason: aiHandoff.reason }],
+  ])('세부 사유가 %s 이면 이관 사유만 보인다', async (_, event) => {
+    const waiting = detail();
+    waiting.conversation.handoffReason = aiHandoff.reason;
+    waiting.events = [event];
+    await renderDetail(waiting);
+    expect(overviewField('이관 사유')).toBe('AI 판단');
+    expect(target.querySelector(`${EVENTS} li`)?.textContent).toContain(
+      '· 자동 처리 · AI 판단2026',
+    );
+  });
+
+  it.each([
+    ['시각 불일치', [{ ...aiHandoff, occurredAt: '2025-12-31T23:59:00Z' }]],
+    ['최신 이력이 취소', [aiHandoff, cancelledHandoff]],
+  ])('현재 이관과 맞지 않는 이력의 세부 사유는 개요에 붙이지 않는다 (%s)', async (_, events) => {
+    const waiting = detail();
+    waiting.conversation.handoffReason = aiHandoff.reason;
+    waiting.events = events;
+    await renderDetail(waiting);
+    expect(overviewField('이관 사유')).toBe('AI 판단');
+    expect(overviewField('이관 요청 주체')).toBe('기록 없음');
+  });
+
+  const PREVIOUS = '[aria-labelledby="conversation-previous"]';
+  const previousConversation = {
+    ...detail().conversation,
+    id: '1234567890123456000',
+    status: metadata('RESOLVED', '해결'),
+    customerType: metadata('MEMBER', '회원 고객'),
+    memberId: '777000777',
+    messageCount: 1234,
+  };
+
+  it('같은 고객의 직전 상담 요약과 링크를 보이고 회원 아이디는 보이지 않는다', async () => {
+    await renderDetail({ ...detail(), previousConversation });
+    const previous = target.querySelector(PREVIOUS);
+    expect(previous?.querySelector('h2')?.textContent).toBe('같은 고객의 직전 상담');
+    expect(
+      [...previous!.querySelectorAll('dt')].map((node) => [
+        node.textContent,
+        node.nextElementSibling?.textContent,
+      ]),
+    ).toEqual([
+      ['상태', '해결'],
+      ['이관 사유', '고객 요청'],
+      ['이관 요청 시각', formatDateTime('2026-01-01T00:00:00Z')],
+      ['메시지 수', '1,234건'],
+    ]);
+    expect(previous?.querySelector('a')?.getAttribute('href')).toBe(
+      '/support/conversations/1234567890123456000',
+    );
+    expect(target.textContent).not.toContain('777000777');
+  });
+
+  it('직전 상담이 이관된 적 없으면 이관 줄을 두지 않고, 링크는 인박스 조건을 잇는다', async () => {
+    const shown = {
+      ...detail(),
+      previousConversation: {
+        ...previousConversation,
+        handoffReason: null,
+        handoffRequestedAt: null,
+      },
+    };
+    fetchMock.mockImplementation(async (input) => (input === PATH ? ok(shown) : page([], 0)));
+    const inbox = '?status=HUMAN_ACTIVE&assignee=ME&page=2';
+    await act(async () => {
+      root.render(
+        <ConversationDetailScreen
+          conversationId={ID}
+          operatorId={OPERATOR}
+          canAssign={false}
+          canManage={false}
+          inboxHref={`/support/conversations${inbox}`}
+        />,
+      );
+    });
+    const previous = target.querySelector(PREVIOUS);
+    expect([...previous!.querySelectorAll('dt')].map((node) => node.textContent)).toEqual([
+      '상태',
+      '메시지 수',
+    ]);
+    expect(previous?.querySelector('a')?.getAttribute('href')).toBe(
+      `/support/conversations/1234567890123456000${inbox}`,
+    );
+  });
+
+  it.each([
+    ['null', { previousConversation: null }],
+    ['키 없음', {}],
+  ])('직전 상담이 %s 이면 영역을 두지 않는다', async (_, extra) => {
+    await renderDetail({ ...detail(), ...extra });
+    expect(target.querySelector(OVERVIEW)).not.toBeNull();
+    expect(target.querySelector(PREVIOUS)).toBeNull();
+  });
+
   it('다음 커서의 메시지를 순번으로 병합하고 평문으로 표시한다', async () => {
     const first = message(1, '<b>문의입니다</b>');
     const second = message(2, '상담원 메시지');
