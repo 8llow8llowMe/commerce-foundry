@@ -6,27 +6,118 @@ import { fill } from '@/lib/i18n/format';
 const conversationsPath = '/api/v1/support/conversations';
 const guestSessionsPath = '/api/v1/support/guest-sessions';
 const guestSessionLock = 'cf-support-guest-session';
-const busyReadDelayMs = 250;
+const busyRetryDelayMs = 250;
+/** 상담 조회 하나를 기다리는 시간. 비회원의 발급 · 삭제와 차례 기다림도 이 시간을 넘기지 않는다 */
+export const supportRequestTimeoutMs = 15_000;
 
 /** 같은 비회원의 다른 요청이 아직 처리 중이라는 409 */
 export function isGuestSessionBusy(error: unknown) {
   return error instanceof ApiError && error.code === 'GUEST_SESSION_004';
 }
 
+/** 지우는 중인 자격. 늦게 끝난 삭제가 새로 받은 자격까지 지우지 않도록 발급이 기다린다 */
+let clearing: Promise<unknown> = Promise.resolve();
+
 /**
  * 비회원 상담 자격을 준비한다. 자격은 BFF 가 httpOnly 쿠키로 심으므로 여기서는 볼 수 없다.
  * 여러 탭이 함께 발급하면 마지막 쿠키만 남아 앞 탭의 대화를 잃는다 — 잠금이 있으면 한 탭씩 발급한다.
  */
 export async function ensureSupportGuestSession(signal: AbortSignal): Promise<void> {
-  const ensure = () => apiFetch<null>(guestSessionsPath, { method: 'POST', signal });
+  await settled(clearing, signal);
+  const ensure = () =>
+    withSupportRequest(
+      signal,
+      (limited) => apiFetch<null>(guestSessionsPath, { method: 'POST', signal: limited }),
+      supportRequestTimeoutMs,
+    );
   // 보안 컨텍스트가 아니거나 오래된 브라우저에는 locks 가 없다.
-  if (navigator.locks) await navigator.locks.request(guestSessionLock, { signal }, ensure);
-  else await ensure();
+  if (!navigator.locks) {
+    await ensure();
+    return;
+  }
+  // 앞 탭이 잠금을 놓지 않아도 끝없이 기다리지 않는다. 이 신호는 잠금을 얻은 뒤의 발급은 끊지 않는다.
+  const waiting = new AbortController();
+  const cancel = () => waiting.abort(signal.reason);
+  signal.addEventListener('abort', cancel, { once: true });
+  const timer = setTimeout(() => waiting.abort(timedOut()), supportRequestTimeoutMs);
+  try {
+    await navigator.locks.request(guestSessionLock, { signal: waiting.signal }, ensure);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', cancel);
+  }
 }
 
-/** 이 브라우저의 비회원 상담 자격만 지운다. 서버의 상담 기록은 그대로다 */
-export async function clearSupportGuestSession(signal: AbortSignal): Promise<void> {
-  await apiFetch<null>(guestSessionsPath, { method: 'DELETE', signal });
+/**
+ * 이 브라우저의 비회원 상담 자격만 지운다. 서버의 상담 기록은 그대로다.
+ * 창을 닫거나 화면을 떠나도 끝까지 지우도록 취소 신호를 받지 않는다.
+ */
+export async function clearSupportGuestSession(): Promise<void> {
+  const request = withSupportRequest(
+    new AbortController().signal,
+    (limited) =>
+      apiFetch<null>(guestSessionsPath, { method: 'DELETE', keepalive: true, signal: limited }),
+    supportRequestTimeoutMs,
+  );
+  clearing = request;
+  await request;
+}
+
+/**
+ * 비회원의 상담 요청을 한 번에 하나씩 보낸다. 서버는 같은 비회원의 요청이 겹치면 기다리지 않고 거절하고,
+ * 메시지를 저장한 뒤 자동 답변을 만들 때도 같은 잠금을 다시 잡아 그사이 겹친 조회가 답변을 잃게 한다.
+ * BFF 는 취소를 상류로 전하지 않아 끊어도 서버의 잠금은 남으므로 앞 요청의 응답까지 기다린다.
+ */
+export function createGuestTurns() {
+  let last: Promise<unknown> = Promise.resolve();
+  let writes = new AbortController();
+  return {
+    /** 앞 요청이 끝나면 차례를 준다. 돌려받은 함수로 차례를 놓는다 */
+    async take(signal: AbortSignal): Promise<() => void> {
+      const previous = last;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const turn = settled(previous, signal);
+      // 기다리다 그만두면 다음 차례가 앞 요청을 이어서 기다린다.
+      last = turn.then(
+        () => held,
+        () => previous,
+      );
+      await turn;
+      return release;
+    },
+    /** 쓰기에 쓰는 신호. 창을 떠나도 서버는 계속 처리하므로 요청은 두고 결과만 버린다 */
+    writeSignal: () => writes.signal,
+    cancelWrites() {
+      writes.abort();
+      writes = new AbortController();
+    },
+  };
+}
+
+/** 앞 요청이 끝나길 기다린다. 결과는 묻지 않고, 시간이 넘으면 그냥 지나가며, 취소되면 멈춘다 */
+async function settled(pending: Promise<unknown>, signal: AbortSignal): Promise<void> {
+  try {
+    await withSupportRequest(
+      signal,
+      (limited) =>
+        Promise.race([
+          pending,
+          new Promise((_, reject) => {
+            limited.addEventListener('abort', () => reject(limited.reason), { once: true });
+          }),
+        ]),
+      supportRequestTimeoutMs,
+    );
+  } catch {
+    signal.throwIfAborted();
+  }
+}
+
+function timedOut() {
+  return new DOMException('Request timed out', 'TimeoutError');
 }
 
 export async function withSupportRequest<T>(
@@ -39,12 +130,7 @@ export async function withSupportRequest<T>(
   const cancel = () => controller.abort(parent.reason);
   parent.addEventListener('abort', cancel, { once: true });
   const timer =
-    timeoutMs === undefined
-      ? undefined
-      : setTimeout(
-          () => controller.abort(new DOMException('Request timed out', 'TimeoutError')),
-          timeoutMs,
-        );
+    timeoutMs === undefined ? undefined : setTimeout(() => controller.abort(timedOut()), timeoutMs);
   try {
     const result = await request(controller.signal);
     controller.signal.throwIfAborted();
@@ -107,16 +193,22 @@ export function getSupportConversation(id: string, signal: AbortSignal) {
   return readSupport<SupportConversation>(conversationPath(id), signal);
 }
 
-/** 비회원 요청이 겹쳐 거절된 읽기는 잠시 뒤 한 번만 다시 읽는다. 쓰기는 자동으로 다시 보내지 않는다. */
-async function readSupport<T>(path: string, signal: AbortSignal): Promise<T> {
-  const read = () => apiFetch<T>(path, { cache: 'no-store', signal });
+function readSupport<T>(path: string, signal: AbortSignal): Promise<T> {
+  return retryWhenBusy(() => apiFetch<T>(path, { cache: 'no-store', signal }), signal);
+}
+
+/**
+ * 비회원 요청이 겹쳐 거절되면 잠시 뒤 한 번만 다시 보낸다.
+ * 읽기나 상담 열기처럼 두 번 보내도 결과가 같은 요청에만 쓴다 — 메시지는 자동으로 다시 보내지 않는다.
+ */
+export async function retryWhenBusy<T>(request: () => Promise<T>, signal: AbortSignal): Promise<T> {
   try {
-    return await read();
+    return await request();
   } catch (cause) {
     if (!isGuestSessionBusy(cause)) throw cause;
-    await new Promise((resolve) => setTimeout(resolve, busyReadDelayMs));
+    await new Promise((resolve) => setTimeout(resolve, busyRetryDelayMs));
     signal.throwIfAborted();
-    return read();
+    return request();
   }
 }
 

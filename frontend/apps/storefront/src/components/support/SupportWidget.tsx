@@ -21,14 +21,17 @@ import { DEFAULT_COOLDOWN_SEC } from '@/lib/retry-cooldown';
 import {
   changeSupportHandoff,
   clearSupportGuestSession,
+  createGuestTurns,
   ensureSupportGuestSession,
   getSupportConversation,
   getSupportMessages,
   mergeSupportMessages,
   openSupportConversation,
   resolveSupportConversation,
+  retryWhenBusy,
   sendSupportMessage,
   supportHoursNotice,
+  supportRequestTimeoutMs,
   withSupportRequest,
   type SupportConversation,
   type SupportMessage,
@@ -55,7 +58,6 @@ type ErrorLabel =
   | 'signInAgain'
   | 'guestEnded'
   | 'guestUnavailable'
-  | 'agentSignIn'
   | 'noAccess'
   | 'tryAgain'
   | 'rateLimited'
@@ -67,7 +69,6 @@ type BusyAction =
 const draftTopics = ['size', 'exchange', 'order'] as const;
 /** 주문은 로그인해야 볼 수 있어 비회원에게 권하지 않는다 */
 const guestDraftTopics = ['size', 'exchange'] as const;
-const statusReadTimeout = 15_000;
 
 const actionClass = 'min-h-11 px-2 text-sm underline underline-offset-4 disabled:opacity-50';
 const primaryClass = 'min-h-11 bg-primary px-4 py-2 text-sm text-primary-fg disabled:opacity-50';
@@ -114,7 +115,6 @@ export function SupportWidget({
     <SupportDialog
       key={`${mode}-${session.version}`}
       guest={mode === 'guest'}
-      onSessionChanged={refreshSession}
       realtime={realtime}
       customerCareHref={customerCareHref}
     />
@@ -123,18 +123,18 @@ export function SupportWidget({
 
 function SupportDialog({
   guest,
-  onSessionChanged,
   realtime,
   customerCareHref,
 }: {
   guest: boolean;
-  /** 화면이 아는 로그인 상태가 실제 쿠키와 다를 때 — 세션을 다시 읽고 이 위젯은 버려진다 */
-  onSessionChanged: () => void;
   realtime: boolean;
   customerCareHref: string | undefined;
 }) {
   const locale = useLocale();
   const labels = useDictionary().support;
+  const router = useRouter();
+  const [rechecking, startRecheck] = useTransition();
+  const [turns] = useState(createGuestTurns);
   const dialogId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -154,6 +154,7 @@ function SupportDialog({
   const cooldown = useRetryCooldown();
   const attempt = useRef<SendAttempt | null>(null);
   const draftConversationId = useRef<string | null>(null);
+  const sessionRechecked = useRef(false);
   const [thread, setThread] = useState<Thread | null>(null);
   const [resume, setResume] = useState<SupportResumeState | null>(null);
   const [connection, setConnection] = useState<SupportConnectionState>('connecting');
@@ -161,6 +162,10 @@ function SupportDialog({
   const [showDeliveryGuide, setShowDeliveryGuide] = useState(false);
   const [showExchangeGuide, setShowExchangeGuide] = useState(false);
   const [showClear, setShowClear] = useState(false);
+  /** 창을 닫은 뒤 실패했으면 다음에 열 때 보인다 */
+  const [clearFailed, setClearFailed] = useState(false);
+  const [cleared, setCleared] = useState(false);
+  const [liveVersion, setLiveVersion] = useState(0);
   const [receipt, setReceipt] = useState(false);
   const [faqNotice, setFaqNotice] = useState<string | null>(null);
   /** 탭을 벗어나 응답을 확인하지 못한 전송. 자동으로 다시 보내지 않고 고객에게 알린다 */
@@ -177,7 +182,13 @@ function SupportDialog({
   >(null);
   const [error, setError] = useState<ErrorLabel | null>(null);
 
-  useEffect(() => () => operation.current?.abort(), []);
+  useEffect(
+    () => () => {
+      operation.current?.abort();
+      turns.cancelWrites();
+    },
+    [turns],
+  );
   useEffect(() => {
     if (!readRetryAt) return;
     const timer = setTimeout(
@@ -299,7 +310,7 @@ function SupportDialog({
         if (!messagesResult.ok) throw messagesResult.error;
         return [detailResult.value, messagesResult.value] as const;
       },
-      statusReadTimeout,
+      supportRequestTimeoutMs,
     );
     signal.throwIfAborted();
     const latest = threadRef.current;
@@ -349,13 +360,14 @@ function SupportDialog({
       onAccessLost: (error) => onAccessLost(error),
       onResume: (next) => onResume(next),
       onConnection: setConnection,
+      takeTurn: guest ? turns.take : undefined,
     });
     live.current = controller;
     return () => {
       controller.stop();
       live.current = null;
     };
-  }, [id, realtime]);
+  }, [guest, id, liveVersion, realtime, turns]);
 
   async function run(
     work: (signal: AbortSignal) => Promise<void>,
@@ -366,31 +378,28 @@ function SupportDialog({
     operation.current = controller;
     setBusyAction(action);
     setError(null);
+    let endTurn: (() => void) | undefined;
     try {
+      // 비회원은 진행 중인 조회의 응답을 기다렸다 보내고, 끝날 때까지 다음 조회를 미룬다.
+      if (guest && action !== 'clearing') endTurn = await turns.take(controller.signal);
       await work(controller.signal);
     } catch (cause) {
       if (controller.signal.aborted) return;
       if (isSupportAccessError(cause)) {
         showAccessError(cause);
-      } else if (cause instanceof ApiError && cause.code === 'SUPPORT_022') {
-        // 비회원 상담원 연결이 꺼져 있다. 다시 눌러도 같으므로 재시도 대신 로그인을 안내한다.
-        setError('agentSignIn');
       } else {
         const limited = readOnly
           ? cause instanceof ApiError && cause.kind === 'rateLimited'
           : cooldown.startFrom(cause);
         // 쓰기 응답을 잃는 동안 실시간 조회가 종료를 먼저 확인했을 수 있다.
         const latest = threadRef.current;
-        const ended =
-          action !== 'loading' &&
-          action !== 'clearing' &&
-          latest &&
-          isEnded(latest.conversation.status);
+        const ended = action !== 'loading' && latest && isEnded(latest.conversation.status);
         setError(limited ? 'rateLimited' : ended ? null : 'tryAgain');
         // 비회원은 요청 전에 실시간 연결을 끊었을 수 있다. 남은 대화는 새로고침으로 확인한다.
         if (guest && latest && !live.current) setConnection('fallback');
       }
     } finally {
+      endTurn?.();
       if (operation.current === controller) {
         operation.current = null;
         if (!controller.signal.aborted) setBusyAction(null);
@@ -409,10 +418,11 @@ function SupportDialog({
     try {
       await ensureSupportGuestSession(signal);
     } catch (cause) {
-      if (!signal.aborted && cause instanceof ApiError && cause.kind === 'forbidden') {
-        // 다른 탭에서 로그인했다. 권한 오류를 보이지 않고 화면을 다시 읽어 회원 상담으로 바꾼다.
-        abortOperation();
-        onSessionChanged();
+      const rejected = cause instanceof ApiError && cause.kind === 'forbidden';
+      if (rejected && !signal.aborted && !sessionRechecked.current) {
+        // 다른 탭에서 로그인했을 수 있어 한 번만 화면을 다시 읽는다. 회원이면 이 창은 버려지고, 아니면 오류를 보인다.
+        sessionRechecked.current = true;
+        startRecheck(() => router.refresh());
       }
       throw cause;
     }
@@ -420,16 +430,18 @@ function SupportDialog({
 
   async function openConversation(signal: AbortSignal) {
     if (!guest) return openSupportConversation(locale, signal);
-    // 앞 자격으로 보낸 요청의 늦은 401 은 새로 받은 자격 쿠키까지 지운다. 발급 전에 모두 끊는다.
-    disconnect();
+    // 상담 열기는 열린 대화를 돌려주거나 만들므로 다른 탭과 겹치면 한 번 다시 보내도 된다.
+    const request = () => retryWhenBusy(() => openSupportConversation(locale, signal), signal);
+    // 기다림이 시간 제한을 넘긴 앞 쓰기가 남아 있으면 여기서 끊는다.
+    turns.cancelWrites();
     await ensureGuestSession(signal);
     try {
-      return await openSupportConversation(locale, signal);
+      return await request();
     } catch (cause) {
       if (!(cause instanceof ApiError) || cause.kind !== 'unauthorized') throw cause;
       // 만료된 자격은 BFF 가 지웠다. 한 번만 다시 발급하고, 또 거절되면 고객이 다시 시도한다.
       await ensureGuestSession(signal);
-      return openSupportConversation(locale, signal);
+      return request();
     }
   }
 
@@ -438,6 +450,8 @@ function SupportDialog({
       setError('rateLimited');
       return;
     }
+    // 앞 자격으로 보낸 요청의 늦은 401 은 새로 받은 자격 쿠키까지 지운다. 발급 전에 조회를 끊고 쓰기는 기다린다.
+    if (guest) disconnect();
     void run(async (signal) => {
       const conversation = await openConversation(signal);
       if (conversation.id === previousId) throw new ApiError('invalidResponse', null, null, null);
@@ -467,6 +481,7 @@ function SupportDialog({
     live.current?.stop();
     abortOperation();
     node.showModal();
+    setCleared(false);
     // 보관된 상세를 먼저 그리지 않고 현재 세션으로 소유 검사를 다시 거친다.
     updateThread(null);
     setResume(null);
@@ -492,6 +507,7 @@ function SupportDialog({
     updateThread(null);
     setResume(null);
     setError(null);
+    setClearFailed(false);
   }
 
   /** 이 브라우저의 비회원 자격과 화면을 비운다. 접수된 서버 기록은 그대로다 */
@@ -499,15 +515,28 @@ function SupportDialog({
     void run(
       async (signal) => {
         disconnect();
-        await clearSupportGuestSession(signal);
-        signal.throwIfAborted();
-        updateThread(null);
+        turns.cancelWrites();
+        setClearFailed(false);
+        try {
+          await clearSupportGuestSession();
+        } catch {
+          setClearFailed(true);
+          // 창에 대화가 남았으면 끊었던 실시간 연결을 다시 잇는다.
+          if (!signal.aborted) setLiveVersion((version) => version + 1);
+          return;
+        }
+        // 지우는 사이 창을 닫았어도 지운 대화의 초안과 멱등 키는 남기지 않는다.
         setDraft('');
         attempt.current = null;
         draftConversationId.current = null;
-        dialog.current?.close();
         // 같은 대화를 연 다른 탭도 화면을 비운다.
         announceToOtherTabs();
+        if (!signal.aborted) {
+          updateThread(null);
+          dialog.current?.close();
+        }
+        // 그사이 다시 연 창은 새 상담을 여는 중이라 완료를 따로 알리지 않는다.
+        if (!dialog.current?.open) setCleared(true);
       },
       { action: 'clearing' },
     );
@@ -528,19 +557,25 @@ function SupportDialog({
     const content = draft.trim();
     if (!visibleThread || !content || writesDisabled || !canSend(visibleThread.conversation.status))
       return;
+    const id = visibleThread.conversation.id;
+    const previous = attempt.current;
+    const current =
+      previous?.id === id && previous.content === content
+        ? previous
+        : { id, content, key: createIdempotencyKey() };
+    // 차례를 기다리다 창을 벗어나도 보내지 못한 메시지로 안내한다.
+    attempt.current = current;
     void run(
       async (signal) => {
-        const id = visibleThread.conversation.id;
-        const previous = attempt.current;
-        const current =
-          previous?.id === id && previous.content === content
-            ? previous
-            : { id, content, key: createIdempotencyKey() };
-        attempt.current = current;
         setReceipt(false);
         setFaqNotice(null);
         setInterruptedSend(null);
-        const message = await sendSupportMessage(id, content, current.key, signal);
+        const message = await sendSupportMessage(
+          id,
+          content,
+          current.key,
+          guest ? turns.writeSignal() : signal,
+        );
         signal.throwIfAborted();
         // 송신 순번 사이에 들어온 상담원 답변을 건너뛰지 않도록 조회 커서는 그대로 유지한다.
         const latest = threadRef.current;
@@ -598,7 +633,7 @@ function SupportDialog({
         statusRevision.current += 1;
         let conversation;
         try {
-          conversation = await request(id, signal);
+          conversation = await request(id, guest ? turns.writeSignal() : signal);
         } catch (cause) {
           signal.throwIfAborted();
           if (!isStaleConversation(cause)) throw cause;
@@ -658,7 +693,10 @@ function SupportDialog({
   const writesDisabled = busy || cooldown.coolingDown || statusRecovery !== null;
   const readCoolingDown = readRetryAt !== 0;
   const recoveryNotice = readCoolingDown ? 'statusRateLimited' : 'statusUnavailable';
-  const alert = statusRecovery === 'unavailable' ? (visibleThread ? recoveryNotice : null) : error;
+  // 발급이 거절돼 로그인 상태를 다시 읽는 동안에는 결과를 모르므로 오류를 보이지 않는다.
+  const shownError = rechecking ? null : error;
+  const alert =
+    statusRecovery === 'unavailable' ? (visibleThread ? recoveryNotice : null) : shownError;
   const statusChange = typeof busyAction === 'object' ? busyAction : null;
   const actionNotice =
     visibleThread && statusRecovery !== null && statusRecovery !== 'unavailable'
@@ -669,7 +707,9 @@ function SupportDialog({
         ? labels[statusChange.label]
         : undefined;
   const progress =
-    busyAction === 'sending' && status === 'AI_ACTIVE' ? 'sendingForAnswer' : busyAction;
+    busyAction === 'sending' && status === 'AI_ACTIVE'
+      ? 'sendingForAnswer'
+      : (busyAction ?? (rechecking ? 'loading' : null));
   const answerId = resolvableAnswerId(visibleThread);
   const answerIsStale = answerId !== undefined && answerId === staleAnswerId;
   const showNotResolved = answerIsStale && statusRecovery === null;
@@ -687,6 +727,11 @@ function SupportDialog({
       >
         {labels.title}
       </button>
+      {guest && (
+        <p role="status" className="sr-only">
+          {cleared && labels.guestCleared}
+        </p>
+      )}
       <dialog
         ref={dialog}
         id={dialogId}
@@ -767,12 +812,17 @@ function SupportDialog({
                 {labels[alert]}
               </p>
             )}
+            {clearFailed && (
+              <p role="alert" className="px-4 py-3 text-sm">
+                {labels.clearGuestFailed}
+              </p>
+            )}
             {error === 'signInAgain' && (
               <Link className="mx-4 mb-4 inline-block underline" href="/login">
                 {labels.signIn}
               </Link>
             )}
-            {error === 'guestUnavailable' && (
+            {shownError === 'guestUnavailable' && (
               <GuestSignIn
                 className="mx-4 mb-4 inline-block underline"
                 onNavigate={() => dialog.current?.close()}
@@ -968,7 +1018,7 @@ function SupportDialog({
                   {guest && (
                     <div className="mt-2 text-sm text-muted-fg">
                       <p>
-                        {labels.guestSignIn}{' '}
+                        {status === 'AI_ACTIVE' ? labels.guestSignIn : labels.guestSignInOrders}{' '}
                         <GuestSignIn
                           className="whitespace-nowrap underline underline-offset-4"
                           onNavigate={() => dialog.current?.close()}
@@ -1034,8 +1084,10 @@ function GuestSignIn({ className, onNavigate }: { className: string; onNavigate:
 
 function accessErrorLabel(error: ApiError, guest: boolean): ErrorLabel {
   if (error.kind === 'unauthorized') return guest ? 'guestEnded' : 'signInAgain';
-  // 화면을 연 뒤 비회원 상담이 꺼졌다.
-  return guest && error.code === 'BFF_001' ? 'guestUnavailable' : 'noAccess';
+  // 화면을 연 뒤 비회원 상담이 꺼졌거나(001) 화면을 다시 읽어도 발급이 거절된다(003).
+  return guest && (error.code === 'BFF_001' || error.code === 'BFF_003')
+    ? 'guestUnavailable'
+    : 'noAccess';
 }
 
 /** 대화 없이 끝난 요청 가운데 고객이 바로 다시 열 수 있는 것 */

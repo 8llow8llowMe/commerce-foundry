@@ -24,6 +24,8 @@ type Options = {
   onAccessLost: (error: ApiError) => void;
   onResume: (state: SupportResumeState) => void;
   onConnection: (state: SupportConnectionState) => void;
+  /** 비회원만 — 서버에서 겹치면 안 되는 요청을 보내기 전에 차례를 얻는다(`createGuestTurns`) */
+  takeTurn?: ((signal: AbortSignal) => Promise<() => void>) | undefined;
 };
 
 export function supportStreamUrl(origin: string, response: SupportStreamTicket): string {
@@ -109,6 +111,7 @@ export function startSupportRealtime(options: Options) {
     let readTimer: ReturnType<typeof setTimeout> | undefined;
     let pollTimer: ReturnType<typeof setInterval> | undefined;
     let subscribed = false;
+    let endSubscribing: (() => void) | undefined;
     let failures = 0;
     let policyFailures = 0;
     let readFailures = 0;
@@ -123,6 +126,7 @@ export function startSupportRealtime(options: Options) {
       const previous = socket;
       socket = undefined;
       subscribed = false;
+      endSubscribing?.();
       previous?.close();
     }
 
@@ -167,12 +171,15 @@ export function startSupportRealtime(options: Options) {
 
     async function reread() {
       if (!dirty || signal.aborted) return;
-      dirty = false;
       let delay = readCoalesceMs;
+      let endTurn: (() => void) | undefined;
       reading = true;
-      const subscription = subscribed ? socket : undefined;
       if (recheck) options.onResume('checking');
       try {
+        // 기다리는 동안 쌓인 알림은 이 조회 한 번으로 확인한다.
+        if (options.takeTurn) endTurn = await options.takeTurn(signal);
+        dirty = false;
+        const subscription = subscribed ? socket : undefined;
         await withSupportRequest(signal, options.sync, handshakeTimeout);
         signal.throwIfAborted();
         readFailures = 0;
@@ -208,6 +215,7 @@ export function startSupportRealtime(options: Options) {
         readNotBefore = Date.now() + delay;
         dirty = readFailures < maxFailures;
       } finally {
+        endTurn?.();
         reading = false;
         if (dirty) queueRead(delay);
       }
@@ -244,6 +252,20 @@ export function startSupportRealtime(options: Options) {
       });
     }
 
+    async function subscribe(connection: WebSocket) {
+      if (options.takeTurn) {
+        // 서버는 구독의 첫 스냅숏을 읽을 때도 비회원 자격을 잠근다. 스냅숏이 오거나 연결이 끝나면 차례를 놓는다.
+        const endTurn = await options.takeTurn(signal).catch(() => undefined);
+        if (signal.aborted || socket !== connection) {
+          endTurn?.();
+          return;
+        }
+        endSubscribing = endTurn;
+      }
+      if (signal.aborted || socket !== connection) return;
+      connection.send(JSON.stringify({ type: 'subscribe', afterSeq: options.cursor() }));
+    }
+
     async function connect() {
       if (signal.aborted) return;
       if (!readFailed && pollTimer === undefined) options.onConnection('connecting');
@@ -252,7 +274,9 @@ export function startSupportRealtime(options: Options) {
         retryTimer = setTimeout(() => void connect(), remaining);
         return;
       }
+      let endTurn: (() => void) | undefined;
       try {
+        if (options.takeTurn) endTurn = await options.takeTurn(signal);
         const ticket = await withSupportRequest(
           signal,
           (requestSignal) => getSupportStreamTicket(options.conversationId, requestSignal),
@@ -262,16 +286,14 @@ export function startSupportRealtime(options: Options) {
         const connection = new WebSocket(supportStreamUrl(window.location.origin, ticket));
         socket = connection;
         monitor(connection, handshakeTimeout, connectionFailed);
-        connection.onopen = () => {
-          if (signal.aborted || socket !== connection) return;
-          connection.send(JSON.stringify({ type: 'subscribe', afterSeq: options.cursor() }));
-        };
+        connection.onopen = () => void subscribe(connection);
         connection.onmessage = ({ data }) => {
           if (signal.aborted || socket !== connection) return;
           const type = notificationType(data);
           if (type === 'snapshot' && !subscribed) {
             subscribed = true;
             failures = 0;
+            endSubscribing?.();
             ping(connection);
           }
           if (!subscribed) return;
@@ -289,6 +311,7 @@ export function startSupportRealtime(options: Options) {
           if (signal.aborted || socket !== connection) return;
           socket = undefined;
           subscribed = false;
+          endSubscribing?.();
           clearTimeout(socketTimer);
           policyFailures = code === 1008 ? policyFailures + 1 : 0;
           if (code === 1008) stopPolling();
@@ -310,6 +333,8 @@ export function startSupportRealtime(options: Options) {
         const delay = readRetryDelay(error);
         if (delay) ticketNotBefore = Date.now() + delay;
         retry(delay);
+      } finally {
+        endTurn?.();
       }
     }
 
