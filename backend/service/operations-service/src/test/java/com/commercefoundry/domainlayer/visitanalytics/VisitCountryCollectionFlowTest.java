@@ -32,8 +32,9 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
-/** 국가 수집 플래그를 켠 수집 경로 (#226) — 신뢰 국가 출처가 정해지기 전이라 모든 유입은 미확인으로 센다. 값은 모두 합성이다. */
-@SpringBootTest(properties = {"visit-analytics.enabled=true", "visit-analytics.country-collection.enabled=true"})
+/** 게이트웨이 국가 헤더를 믿지 않는(gateway-header 기본 OFF) 국가 수집 경로 (#226) — 모든 유입은 미확인으로 센다. 값은 모두 합성이다. */
+@SpringBootTest(properties = {"visit-analytics.enabled=true", "visit-analytics.country-collection.enabled=true",
+    "visit-analytics.country-retention.enabled=true"})
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
 class VisitCountryCollectionFlowTest {
@@ -75,6 +76,18 @@ class VisitCountryCollectionFlowTest {
             .isEqualTo(today);
         assertThat(countryCount(today, "")).isEqualTo(unknownBefore + 1);
         assertThat(confirmedCountryRows(today)).isEqualTo(confirmedBefore);
+    }
+
+    @Test
+    void gatewayCountryHeaderIsIgnoredWhileItsTrustFlagIsOff() throws Exception {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        long unknownBefore = countryCount(today, "");
+        long koreaBefore = countryCount(today, "KR");
+
+        mvc.perform(eventRequest(pageView(UUID.randomUUID(), true, true)).header("X-Visit-Country", "KR")).andExpect(status().isNoContent());
+
+        assertThat(countryCount(today, "")).isEqualTo(unknownBefore + 1);
+        assertThat(countryCount(today, "KR")).isEqualTo(koreaBefore);
     }
 
     @Test

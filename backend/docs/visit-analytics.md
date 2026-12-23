@@ -36,11 +36,13 @@ operations-service의 방문 분석 컨텍스트가 수집과 어드민 집계�
 
 ## 집계와 운영
 
-- 게이트웨이가 외부의 `X-Client-Subject`를 지우고 #135의 HMAC으로 덮어쓴다. `X-Client-Subject` 형식만으로 송신자를 식별할 수 없다. 수집을 켜기 전에 네트워크 정책에서 게이트웨이만 operations-service의 공개 수집 API에 도달할 수 있는지 확인한다. 하류는 전달 IP 헤더나 소켓 주소를 데이터로 읽지 않는다. 인증된 운영자 계정과 알려진 크롤러 User-Agent 패턴을 걸러낸다. 이 필터는 위조된 브라우저 헤더까지 완벽히 식별할 수 없다.
+- 게이트웨이가 외부의 `X-Client-Subject`를 지우고 #135의 HMAC으로 덮어쓴다. `X-Client-Subject` 형식만으로 송신자를 식별할 수 없다. 수집을 켜기 전에 외부에서는 게이트웨이를 거쳐야만 operations-service의 공개 수집 API에 도달하는지 확인한다. 같은 배포 네트워크의 컨테이너와 호스트 루프백은 직접 호출할 수 있고, 통계에만 쓰는 값이라 이 범위는 수용한다. 하류는 전달 IP 헤더나 소켓 주소를 데이터로 읽지 않는다. 인증된 운영자 계정과 알려진 크롤러 User-Agent 패턴을 걸러낸다. 이 필터는 위조된 브라우저 헤더까지 완벽히 식별할 수 없다.
+- 운영자 인증이 없는 내부 요청은 서버가 고객과 구분하지 못한다. 운영 규칙으로 다룬다 — 직원 점검용 브라우저는 방문 분석에 동의하지 않는다. 합성 모니터링은 수집 API를 호출하지 않거나 User-Agent에 `bot`을 넣는다. 사내 IP 목록으로 거르는 방식은 하류가 IP를 받지 않는 계약과 맞지 않아 쓰지 않는다. 내부 조회가 집계를 왜곡하는 것이 확인되면 다시 검토한다.
 - `visit-analytics.enabled`(`VISIT_ANALYTICS_ENABLED`) 기본값은 false다. #135의 신뢰 프록시와 Vault 설정, #227의 동의 UI·BFF, 운영 동의·보존 정책을 확인한 뒤 수집을 켠다. 운영 DDL은 배포 전에 적용한다. 이벤트의 `consent` 값은 호출자가 전달하는 동의 신호다. 방문자 식별용 쿠키나 회원 ID를 이 기능에서 생성·저장하지 않는다.
 - 손실 없이 중복을 제거하도록 이벤트 영수증과 상품별 일간 카운트를 한 트랜잭션에서 갱신한다. 도착 시각을 한국 날짜로 변환하며 원문 이벤트, 회원 식별자, 요청 연결·전달 정보의 IP와 HMAC, User-Agent를 DB에 적지 않는다. 최신 7일의 UUID 영수증과 최신 400일의 상품별 카운트를 보유하고, 기존 ShedLock으로 한 인스턴스가 일별 삭제를 실행한다. 초기 운영 규모의 단일 정리 트랜잭션이며, 장기간 정리 중단 뒤 쌓인 행은 운영 점검 후 분할 삭제한다. 상품 조회 영수증의 유일성 판정과 카운트 증분을 같은 트랜잭션에 두기 위해 영속 어댑터에서 PostgreSQL 충돌 무시 쓰기를 사용한다.
 - 페이지 조회 · 체류 · referrer · UTM 은 페이지 종류별 · 호스트별 · UTM 조합별 일간 카운트 4개 테이블(`visit_page_daily` · `visit_dwell_daily` · `visit_referrer_daily` · `visit_utm_daily`)에 상품 조회와 같은 방식(영수증 + 같은 트랜잭션 증분)으로 쌓고 400일 보존한다. 어드민 화면은 방문 수를 "고유 방문자"가 아니라 "유입 수"로 표기한다.
-- 실시간 카운터(Redis)는 일별 집계로 어드민 요구가 충족되고 수집이 기본 비활성이라 도입 근거가 생길 때 별도 이슈로 다룬다. #212 작업 엔진은 향후 별도 배치가 필요한 집계의 선택지이며, 상품 카운트는 이벤트가 저장될 때 바로 갱신된다.
+- 실시간 카운터(Redis)는 도입하지 않는다. 일간 카운트가 수집 트랜잭션에서 바로 갱신돼 당일 수치가 이미 실시간이고, Redis를 더하면 PostgreSQL 영수증과의 이중 쓰기를 복구하는 절차가 필요하다. 일간 행의 잠금 대기가 관측되거나 최근 N분 동시 접속 수 요구가 생기면 다시 검토한다.
+- 중복 기준은 이벤트 UUID 영수증 하나다. 같은 방문자의 새 조회는 새 조회로 센다. IP HMAC으로 중복을 거르면 통신사 NAT 뒤의 여러 방문자가 하나로 줄고, HMAC을 저장하지 않는 계약과도 충돌한다. 고유 방문자 수가 필요해지면 식별자와 동의 범위부터 다시 정한다.
 
 ### 국가 판정과 개인정보 최소화 (#226)
 
@@ -64,11 +66,18 @@ operations-service의 방문 분석 컨텍스트가 수집과 어드민 집계�
 #### 국가 집계 쓰기 경로
 
 - 쓰기 경로는 구현돼 있다. `visit-analytics.country-collection.enabled`(`VISIT_ANALYTICS_COUNTRY_COLLECTION_ENABLED`, 기본 false)가 기존 수집 플래그 `visit-analytics.enabled`와 함께 켜져 있을 때만 동작한다. 동의·봇·운영자 제외로 기록하지 않는 이벤트는 국가도 세지 않는다.
-- 신뢰 국가 출처가 결정되기 전이므로 현재 진입 계층은 요청 헤더(`X-Country-Code` 등)·IP·본문을 읽지 않고 **모든 유입을 미확인**으로 센다. 처리 계층은 진입 계층이 넘긴 값에 ISO 허용 목록(`Locale.getISOCountries()`)을 다시 적용해 목록 밖 코드를 미확인으로 바꾼다.
+- 국가 입력은 게이트웨이가 싣는 `X-Visit-Country` 하나다. `visit-analytics.country-collection.gateway-header.enabled`(`VISIT_ANALYTICS_COUNTRY_GATEWAY_HEADER_ENABLED`, 기본 false)까지 켜졌고 동의·제외 조건을 통과한 `landing=true` `PAGE_VIEW`일 때만 읽는다. 꺼져 있으면 헤더가 있어도 **모든 유입을 미확인**으로 센다. 다른 국가 헤더(`X-Country-Code` 등)·IP·본문은 플래그와 무관하게 읽지 않는다.
+- 헤더가 정확히 한 개이고 ISO 허용 목록(`Locale.getISOCountries()`)의 대문자 코드와 그대로 같을 때만 그 국가로 센다. 누락·2개 이상·소문자·목록 밖·빈값·쉼표 결합은 보정하지 않고 미확인으로 세며, 이벤트는 400 없이 정상 집계한다. 처리 계층도 같은 목록을 다시 적용한다. 헤더 값과 IP는 로그하지 않는다.
 - 영수증으로 중복을 거른 뒤 `landing=true`인 `PAGE_VIEW`만 같은 트랜잭션에서 `visit_country_daily`의 한국 날짜·국가(미확인은 빈 문자열) 행에 1을 더한다. UTM·referrer 유무와 무관하게 세며, 국가 범주가 유한해 "기타" 상한을 두지 않는다. 플래그가 꺼져 있으면 국가 테이블에 접근하지 않는다.
-- 켜는 순서: ① 운영 DDL(`visit_country_daily`) 적용과 테이블 존재 확인 → ② `visit-analytics.country-retention.enabled` 켜기 → ③ `country-collection.enabled` 켜기. 끄는 순서는 반대다.
-  - ① 없이 수집을 켜면 국가 쓰기가 실패해 같은 트랜잭션의 영수증·페이지·유입 경로 카운트까지 롤백되고 landing 요청이 500이 된다.
-  - ② 없이 수집을 켜면 국가 행이 400일을 넘어 남는다. 두 플래그를 묶거나 기동 시 거절하는 방식은 아직 정하지 않았다.
+- `country-collection`을 켜고 `country-retention`을 끈 조합은 기동을 거절한다(`visit-analytics.enabled`와 무관). 보존 삭제 없이 국가 행이 400일을 넘어 남는 것을 막는다.
+- 켜는 순서:
+  1. 외부가 보낸 `X-Visit-Country`를 항상 지우는 게이트웨이를 배포한다.
+  2. operations-service를 배포한다. `gateway-header`는 끈 채로 둔다.
+  3. 운영 DDL(`visit_country_daily`) 적용과 테이블 존재 확인 → `country-retention` → `country-collection` 순서로 켠다. DDL 없이 수집을 켜면 국가 쓰기가 실패해 같은 트랜잭션의 영수증·페이지·유입 경로 카운트까지 롤백되고 landing 요청이 500이 된다.
+  4. 게이트웨이의 GeoIP 조회를 켠다.
+  5. 배포된 게이트웨이가 외부의 `X-Visit-Country`를 지우는 버전인지, 외부에서 operations-service를 직접 호출할 수 없는지 확인한 뒤 `gateway-header`를 켠다. 출처는 요청마다 증명하지 않으므로 켠 뒤의 직접 호출 값은 게이트웨이 값과 구분되지 않는다. 국가 값은 통계에만 쓰고 인증·인가·차단에는 쓰지 않는다.
+- 끄는 순서는 `gateway-header` → 게이트웨이 GeoIP → `country-collection`이다. `country-retention`은 남은 국가 행이 모두 지워질 때까지 켜 둔다. 먼저 끄면 이미 쌓인 행이 400일을 넘어 남는다. 긴급 차단은 `gateway-header`만 끄면 되고, 그 뒤 유입은 모두 미확인으로 센다. 헤더를 지우지 않는 이전 게이트웨이로 롤백할 때는 `gateway-header`를 먼저 끈다.
+- 플래그 환경변수는 `VISIT_ANALYTICS_ENABLED` · `VISIT_ANALYTICS_COUNTRY_READ_ENABLED` · `VISIT_ANALYTICS_COUNTRY_RETENTION_ENABLED` · `VISIT_ANALYTICS_COUNTRY_COLLECTION_ENABLED` · `VISIT_ANALYTICS_COUNTRY_GATEWAY_HEADER_ENABLED`이고 `application.yml`·배포 compose·`backend/.env.example`에 모두 기본 false로 연결돼 있다. 비밀이 아니다.
 - 모든 유입이 미확인인 동안에는 하루 한 행(`''`)에 landing 갱신이 몰린다. 초기 규모에서는 허용한다.
 
 #### 미확인 행과 전체 유입 수
@@ -86,4 +95,4 @@ operations-service의 방문 분석 컨텍스트가 수집과 어드민 집계�
 - 읽기가 정상 완료됐고 기간에 저장된 국가 집계가 없으면 `200`과 `{"totalVisits":0,"rows":[]}`를 반환한다. 이 응답으로 기존 전체 유입이 0이라고 판단하지 않는다. 수집을 끈 뒤에도 보존 기간 내 저장된 집계는 읽을 수 있다.
 - 잘못된 기간은 `400 VISIT_ANALYTICS_101`, 인증 실패는 공통 `401`, 권한 부족은 `403 SECURITY_005`다. 읽기 경로가 꺼져 있을 때 인증된 어드민은 404를 받는다. 국가 집계 조회 트랜잭션은 5초 제한을 적용한다. 집계 저장소 읽기 실패·타임아웃은 `503 VISIT_ANALYTICS_004` 오류 봉투와 `dataBody: null`을 반환한다.
 
-합성 PostgreSQL 시험에서 한국 날짜 양 끝·보존 범위, 합계와 정렬, 권한, 200 빈 결과와 503을 검증한다. 후속 수집은 신뢰된 코드와 위조·누락·조회 실패, 미동의·비유입 이벤트 제외와 중복 제거를 검증한다. 후속 어드민 브라우저 시험은 기간 전환, 확인·미확인 행, 읽기 실패와 빈 결과, 같은 기간 재조회와 기존 요약의 표시를 검증한다.
+합성 PostgreSQL 시험에서 한국 날짜 양 끝·보존 범위, 합계와 정렬, 권한, 200 빈 결과와 503을 검증한다. 수집 시험은 단일 코드 집계, 누락·중복·형식 위반의 미확인 처리, 신뢰 플래그 OFF, 미동의·비유입·봇·운영자 제외, 재전송 중복 제거와 주소·HMAC 비저장을 검증하고, PostgreSQL 시험 한 건이 HTTP 수집부터 어드민 상품·국가 조회까지 잇는다. 후속 어드민 브라우저 시험은 기간 전환, 확인·미확인 행, 읽기 실패와 빈 결과, 같은 기간 재조회와 기존 요약의 표시를 검증한다.

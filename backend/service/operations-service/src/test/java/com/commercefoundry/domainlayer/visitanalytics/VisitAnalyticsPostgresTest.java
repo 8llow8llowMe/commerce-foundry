@@ -70,7 +70,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-@SpringBootTest(properties = {"spring.jpa.hibernate.ddl-auto=validate", "visit-analytics.enabled=true"})
+@SpringBootTest(properties = {"spring.jpa.hibernate.ddl-auto=validate", "visit-analytics.enabled=true",
+    "visit-analytics.country-read.enabled=true", "visit-analytics.country-retention.enabled=true",
+    "visit-analytics.country-collection.enabled=true", "visit-analytics.country-collection.gateway-header.enabled=true"})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 // 실제 시각으로 실행되는 보존 작업이 테스트의 고정 날짜 영수증을 삭제하지 않게 한다.
@@ -82,6 +84,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class VisitAnalyticsPostgresTest {
 
     private static final LocalDate REPORT_DAY = LocalDate.of(2026, 12, 10);
+    private static final String CLIENT_SUBJECT = "Abcdef123456789_-ABCDE";
 
     @ServiceConnection
     private static final PostgreSQLContainer POSTGRES = VisitAnalyticsTestPostgres.instance();
@@ -394,6 +397,61 @@ class VisitAnalyticsPostgresTest {
         assertThat(jdbc.queryForObject("select count(*) from operations.visit_event_receipt where visit_day = ?", Long.class, day)).isEqualTo(5L);
     }
 
+    /** 완료 기준 한 흐름 — HTTP 로 받은 상품 조회와 게이트웨이 국가 헤더가 주소 원문 없이 쌓이고 어드민 집계로 읽힌다. */
+    @Test
+    void httpEventsReachDailyPeriodAndCountryReportsWithoutStoringTheClientAddress() throws Exception {
+        long productId = 22681L;
+        String forwardedIp = "192.0.2.71";
+        String peerIp = "198.51.100.72";
+        String browser = "Mozilla/5.0";
+        VisitUtm utm = new VisitUtm("newsletter", "email", "country-flow");
+        adapter.recordProductView(UUID.randomUUID(), productId, REPORT_DAY.minusDays(1));
+        UUID replayedProduct = UUID.randomUUID();
+        for (UUID eventId : List.of(replayedProduct, replayedProduct, UUID.randomUUID())) {
+            mvc.perform(fromClient(productView(eventId, productId, true, browser), forwardedIp, peerIp)).andExpect(status().isNoContent());
+        }
+        String korea = pageView(UUID.randomUUID(), VisitPage.PRODUCT_DETAIL, "search.example", utm, true);
+        // 같은 UUID 재전송은 국가가 달라도 다시 세지 않는다
+        for (String country : List.of("KR", "US")) {
+            mvc.perform(fromClient(trafficEvent(korea, browser), forwardedIp, peerIp).header("X-Visit-Country", country)).andExpect(status().isNoContent());
+        }
+        for (String country : List.of("KR", "US", "kr")) {
+            String event = pageView(UUID.randomUUID(), VisitPage.PRODUCT_DETAIL, "search.example", utm, true);
+            mvc.perform(fromClient(trafficEvent(event, browser), forwardedIp, peerIp).header("X-Visit-Country", country)).andExpect(status().isNoContent());
+        }
+
+        mvc.perform(report("/products/" + productId + "/daily")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody[*].day").value(contains(REPORT_DAY.minusDays(1).toString(), REPORT_DAY.toString())))
+            .andExpect(jsonPath("$.dataBody[*].views").value(contains(1, 2)));
+        mvc.perform(report("/products/top")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody", hasSize(1)))
+            .andExpect(jsonPath("$.dataBody[0].productId").value(Long.toString(productId)))
+            .andExpect(jsonPath("$.dataBody[0].views").value(3));
+        mvc.perform(report("/countries")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.totalVisits").value(4))
+            .andExpect(jsonPath("$.dataBody.rows[*].countryCode").value(contains("KR", "US", null)))
+            .andExpect(jsonPath("$.dataBody.rows[*].visits").value(contains(2, 1, 1)));
+        mvc.perform(report("/summary")).andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.visits").value(4));
+
+        List<String> tables = jdbc.queryForList(
+            "select table_name from information_schema.tables where table_schema = 'operations' and left(table_name, 6) = 'visit_'", String.class);
+        assertThat(tables).contains("visit_event_receipt", "visit_product_daily", "visit_country_daily");
+        assertThat(tables.stream().flatMap(table -> jdbc.queryForList("select * from operations." + table).stream()).map(Object::toString))
+            .isNotEmpty().allSatisfy(row -> assertThat(row).doesNotContainIgnoringCase(forwardedIp, peerIp, CLIENT_SUBJECT));
+    }
+
+    private static MockHttpServletRequestBuilder fromClient(MockHttpServletRequestBuilder request, String forwardedIp, String peerIp) {
+        return request.header("X-Forwarded-For", forwardedIp).with(servletRequest -> {
+            servletRequest.setRemoteAddr(peerIp);
+            return servletRequest;
+        });
+    }
+
+    private static MockHttpServletRequestBuilder report(String path) {
+        return get("/api/v1/admin/analytics" + path).param("from", REPORT_DAY.withDayOfMonth(1).toString()).param("to", REPORT_DAY.toString())
+            .header(HttpHeaders.AUTHORIZATION, adminBearer());
+    }
+
     private List<Map.Entry<LocalDate, Long>> receiptCountsByDay() {
         return jdbc.query("""
             select visit_day, count(*) as receipt_count
@@ -494,7 +552,7 @@ class VisitAnalyticsPostgresTest {
 
     private static MockHttpServletRequestBuilder trafficEvent(String body, String agent) {
         var request = post("/api/v1/analytics/events").contentType(MediaType.APPLICATION_JSON)
-            .header("X-Client-Subject", "Abcdef123456789_-ABCDE").content(body);
+            .header("X-Client-Subject", CLIENT_SUBJECT).content(body);
         return agent == null ? request : request.header(HttpHeaders.USER_AGENT, agent);
     }
 
@@ -537,7 +595,7 @@ class VisitAnalyticsPostgresTest {
     }
 
     private static MockHttpServletRequestBuilder productView(UUID eventId, long productId, boolean consent, String agent) {
-        return post("/api/v1/analytics/events").contentType(MediaType.APPLICATION_JSON).header("X-Client-Subject", "Abcdef123456789_-ABCDE")
+        return post("/api/v1/analytics/events").contentType(MediaType.APPLICATION_JSON).header("X-Client-Subject", CLIENT_SUBJECT)
             .header(HttpHeaders.USER_AGENT, agent).content("""
                 {"type":"PRODUCT_VIEW","eventId":"%s","productId":"%s","consent":%s}
                 """.formatted(eventId, productId, consent));
