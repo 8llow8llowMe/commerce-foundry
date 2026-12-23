@@ -30,6 +30,9 @@ dependencies {
 
     // 모듈 자체 왕복 테스트는 내장 Kafka(KRaft)로 돈다 — Docker 없는 로컬에서도 발행 · 소비 · DLT 를 실제로 본다
     testImplementation 'org.springframework.kafka:spring-kafka-test'
+    testImplementation 'io.micrometer:micrometer-registry-otlp'
+    // OTLP 본문을 검증한다. proto는 Micrometer의 런타임 의존성이므로 테스트 컴파일에만 추가한다.
+    testCompileOnly 'io.opentelemetry.proto:opentelemetry-proto:1.8.0-alpha'
 }
 
 // 실제 서비스 YAML을 읽는 프로필 회귀가 해당 설정 변경 PR에서도 선택되도록 입력을 선언한다.

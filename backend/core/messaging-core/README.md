@@ -93,12 +93,18 @@ shedlock          name(PK) · lock_until · locked_at · locked_by   (ShedLock J
   릴레이는 락을 획득한 주기의 시작에 이 **초 단위 나이 게이지를 한 번 읽어 DB 조회 1회**를 추가한다. 기본 60초 WARN · 300초 ERROR 이고
   심각도별로 1분에 1회만 남긴다(심각도 상승은 즉시, 정상 복귀 · 임계 진동도 억제 시각을 초기화하지 않음).
   레지스트리 · 게이지가 없거나 NaN · 조회 실패면 임계 로그를 생략하고 발행은 계속한다. 메시징/릴레이가 꺼졌거나 락을 못 잡으면 이 경고도 돌지 않으므로
-  별도 스크랩 · 알림을 대체하지 않는다. 게이지 없는 서비스에는 임계 경고가 없다는 점을 배포 시 확인한다.
-  operations · order · payment 의 oldest-age 공급자는 공통 `OutboxAgeMetrics.oldestAgeSeconds` 를 사용한다. DB 조회의 `RuntimeException` 은
+  별도 지표 수집 · 알림을 대체하지 않는다. 게이지 없는 서비스에는 임계 경고가 없다는 점을 배포 시 확인한다.
+  공통 `OutboxAgeMetrics.oldestAgeSeconds` 를 쓰는 서비스에서 DB 조회의 `RuntimeException` 은
   `commerce.messaging.outbox.unpublished.oldest.age.observation.failed.total` 을 올리고 NaN(관측 불가)을 반환한다. 정상 0(미발행 없음/미래 예약)과 다르다.
   예외를 Micrometer 로 넘기면 `DefaultGauge` 가 원문 throwable 을 WARN/DEBUG 로 기록하므로 공급자 내부에서 처리하며 원문 로그를 남기지 않는다.
-  실패 카운터 기록도 실패하면 예외 없이 NaN 을 유지한다. 이 보호는 oldest-age 공급자에만 적용한다(count 게이지는 기존 동작 유지).
+  operations-service 의 미발행 건수는 미발행 행이 없으면 0 이고, 조회 실패 시 NaN 과 태그 없는
+  `commerce.messaging.outbox.unpublished.count.observation.failed.total` 을 기록한다(#1838).
+  두 게이지는 카운터 기록이 실패해도 NaN 을 유지한다. 조회가 복구되면 실제 값을 다시 반환하며 실패 누계는 유지된다.
+  외부 전송은 실행 모듈의 [기존 Micrometer OTLP 설정](../../docs/deploy-guide.md#중앙-grafana-메트릭)을 사용한다(기본 비활성).
+  Actuator의 웹 노출은 `health` 로 유지한다.
+  OTLP 본문에서도 oldest-age 게이지의 이름과 초 단위, 0·NaN·복구 값, 태그 없는 관측 실패 카운터를 유지한다.
   NaN/관측 실패 카운터도 별도 알림 대상으로 둔다 — 나이를 읽지 못한 상태를 적체 없음으로 해석하지 않는다.
+  운영 수집 대상 등록과 알림 배포는 #1711 에서 다룬다.
 
 ## 인덱스 실측 계획 (#476, 미완료)
 
