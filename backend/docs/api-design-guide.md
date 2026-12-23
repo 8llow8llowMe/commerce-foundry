@@ -213,7 +213,7 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   교체 0건이면 저장하지 않고 `version` 도 그대로다. 업무 키를 저장하지 않으므로 저장된 요청의 재전송은 200 이 아니라 409 `PRODUCT_010` 이다.
   **재시도** — 409 `PRODUCT_010` 이나 응답 유실이면 출처 조회로 새 `version` 을 받아 같은 승인을 다시 POST 한다. 이미 바뀐 참조는 `replacedReferences: 0` 으로 끝난다. 해시가 `sources` 에 있는지로 반영 여부를
   추론하지 않는다 — 없음은 본문에 더 이상 없다는 뜻이고, `truncated: true` 면 그것도 알 수 없다.
-  요청 하나는 최대 약 84초(확인 예산 60초 + 키 하나의 스토리지 호출 8초 × 3)라 호출자의 읽기 제한은 그보다 길게 잡고, 켜기 전에 겹쳐 부르지 않게(동시 실행 1) 한다.
+  요청 하나는 최대 약 94초(확인 예산 60초 + 키 하나의 스토리지 호출 8초 × 3 + DB 트랜잭션 5초 × 2)라 호출자의 읽기 제한은 그보다 길게 잡고, 켜기 전에 겹쳐 부르지 않게(동시 실행 1) 한다.
 
   | 코드 | HTTP | 뜻 | 재시도 |
   |------|------|----|--------|
@@ -3028,6 +3028,11 @@ commit;
 `POST /api/v1/admin/jobs/cafe24-detail-image-transfers`는 `{"productId": "7301"}`을 받아 상세 이미지 취득 작업을 등록하고 `202`, `dataBody.jobId`, `Location: /api/v1/admin/jobs/{jobId}`를 반환한다. 권한은 사전 검증 등록과 같다(`ADMIN_CATALOG_MANAGE` 및 `ADMIN_REPORT_READ`). `Idempotency-Key`(16~80자)는 필수다.
 활성 작업은 상품마다 하나다. 같은 요청자가 같은 키·상품으로 다시 보내면 활성 작업을 돌려주고, 키나 요청자가 다르면 409 `MIGRATION_018`이다. 종료 뒤에는 같은 키로도 새로 등록한다. 키의 범위는 상품별이라, 같은 키를 다른 상품에 쓰면 409가 아니라 별개의 작업이 등록된다. 기능이 꺼져 있으면 409 `MIGRATION_017`이다.
 작업 목록·상세·결과 파일은 `ADMIN_REPORT_READ`와 `ADMIN_CATALOG_READ`를 가진 운영자 모두에게 보인다. 결과 형식과 실패 코드는 [이관 가이드 D5](migration-guide.md#d5-상세-이미지-취득-작업)에 있다.
+
+`POST /api/v1/admin/jobs/cafe24-detail-image-applications`는 `{"transferJobId": "4611686018427387905", "privacyReviewed": true}`를 받아 그 취득 작업의 이미지를 상품 본문에 반영하는 작업을 등록하고 같은 형식의 `202`를 반환한다. `Idempotency-Key`(16~80자)는 필수다.
+권한은 `ADMIN_CATALOG_MANAGE`·`ADMIN_CATALOG_READ`·`ADMIN_REPORT_READ` 셋이다. 취득 작업을 볼 수 있는 운영자만 그 결과를 승인할 수 있다.
+상품은 취득 결과에서 정해진다. 활성 작업은 상품마다 하나이고, 같은 요청자가 같은 키·취득 작업으로 다시 보내면 그 작업을 돌려준다. 다른 요청이면 409 `MIGRATION_024`다. 성공한 취득 작업이 아니면 이유를 나누지 않고 404 `MIGRATION_021`, 준비된 이미지가 없으면 409 `MIGRATION_022`, 취득 결과를 승인 자료로 쓸 수 없으면 409 `MIGRATION_023`, 기능이 꺼져 있으면 409 `MIGRATION_017`이다. `privacyReviewed`는 JSON `true`만 받는다. `false`·null·생략은 400 `MIGRATION_108`, 문자열이나 숫자는 400 `MIGRATION_100`이다.
+목록·상세는 취득 작업과 같은 운영자에게 보이고 결과 파일은 없다. 결과와 실패 코드는 [이관 가이드 D5](migration-guide.md#d5-상세-이미지-반영-작업)에 있다.
 
 ### 7-6. 어드민 운영 비서 탐지 결과 (operations-service, #224 P3-1)
 

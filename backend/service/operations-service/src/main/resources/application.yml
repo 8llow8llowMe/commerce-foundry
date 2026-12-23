@@ -49,6 +49,12 @@ spring:
           cafe24DetailImageSourceClient:
             connect-timeout: 2000
             read-timeout: 10000
+          # 상품 본문의 관리 이미지 교체 (product POST /internal/v1/products/{productId}/detail-image-replacement, #678). 서버 최악 처리 시간이 약 94초
+          # (관리 객체 확인 예산 60초 + 마지막 키 24초 + DB 트랜잭션 5초 × 2)라 읽기는 그보다 길어야 한다. 더 짧으면 서버가 저장한 뒤 호출자만 실패로 본다.
+          # 작업 시도 한 번에 한 번 부른다 — 작업 워커 스레드에서만 부른다
+          cafe24DetailImageReplacementClient:
+            connect-timeout: 2000
+            read-timeout: 100000
           # PG 정산 수집 · 대사 (payment POST /internal/v1/settlements/reconcile, #219 PR2). 서버 최악 처리 시간이 약 13분(claim 5초 + PG 수집 12분 + 저장 · 대사 1분)이고
           # 매출일 리스가 15분이라 읽기 타임아웃은 13분 이상 · 15분 이하여야 한다(payment-guide.md §10) — 더 짧으면 호출자가 포기한 뒤에도 서버 실행이 이어져 재호출이 409 가 된다.
           # 작업 시도 한 번에 최대 7번(날짜마다 1번) 부른다 — 작업 워커 스레드에서만 부르고, 그동안 heartbeat 는 별도 스케줄러가 리스를 연장한다
@@ -115,6 +121,9 @@ resilience4j:
       delivery-service:
         base-config: default
       product-service:
+        base-config: default
+      # 상품 본문의 관리 이미지 교체 (#678). 관리 저장소 장애가 503 으로 오므로 상품 조회의 product-service 서킷과 나눈다
+      product-detail-image-replacement:
         base-config: default
       auth-service:
         base-config: default
@@ -216,9 +225,10 @@ operations:
   product-draft-generation:
     # 신규 등록만 제어한다. 기존 영수증 재생과 결과 조회는 유지한다.
     enabled: ${PRODUCT_DRAFT_GENERATION_ENABLED:false}
-  # 카페24 상세 이미지 취득 작업 CAFE24_DETAIL_IMAGE_TRANSFER (#678, migration-guide.md D5). 꺼져 있으면 등록은 409, 이미 등록된 작업은 재시도 없는 실패이고
+  # 카페24 상세 이미지 취득 작업 CAFE24_DETAIL_IMAGE_TRANSFER 와 반영 작업 CAFE24_DETAIL_IMAGE_APPLY 의 공용 스위치
+  # (#678, migration-guide.md D5). 꺼져 있으면 등록은 409, 이미 등록된 작업은 재시도 없는 실패이고
   # S3 클라이언트도 만들지 않는다. 켠 채로 필수값이 비었거나 작업 결과 저장소(storage.enabled)가 꺼졌거나 시간 예산이 max-run-duration 을 넘으면 기동하지 않는다 (Cafe24DetailImageProperties).
-  # product-service 의 PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED 도 켜야 원본을 읽는다
+  # product-service 의 PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED 도 켜야 원본을 읽고 본문을 바꾼다
   cafe24-detail-image:
     enabled: ${CAFE24_DETAIL_IMAGE_ENABLED:false}
     # 원본을 내려받을 정확한 호스트 (쉼표 구분, 비밀 아님) — 정적 이미지 전용 호스트만. API · 관리자 · 쇼핑몰 본 도메인은 넣지 않는다

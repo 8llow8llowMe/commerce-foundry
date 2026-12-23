@@ -1,7 +1,18 @@
 package com.commercefoundry.domainlayer.migration.application.service.processor;
 
+import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
+import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
+import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24DetailImageReplacementPort.Approval;
+import com.commercefoundry.global.properties.Cafe24DetailImageProperties;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 취득 작업의 확정 결과 JSON. 승인 목록은 {@link #staged} 의 (원본 해시, 관리 키)로 만든다. 주소는 싣지 않는다.
@@ -13,6 +24,47 @@ record Cafe24DetailImageTransferResult(
 ) {
 
     static final int SCHEMA_VERSION = 1;
+
+    private static final Pattern PRODUCT_ID = Pattern.compile("[1-9][0-9]{0,17}");
+    private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
+
+    /** 저장된 결과를 승인 자료로 읽는다. 취득 작업이 쓰는 형식과 조금이라도 다르면 일부도 쓰지 않고 거절한다. */
+    static Cafe24DetailImageTransferResult read(ObjectMapper mapper, String json) {
+        try {
+            Cafe24DetailImageTransferResult result = mapper.readerFor(Cafe24DetailImageTransferResult.class)
+                .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                .with(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, DeserializationFeature.FAIL_ON_TRAILING_TOKENS,
+                    DeserializationFeature.FAIL_ON_MISSING_CREATOR_PROPERTIES, DeserializationFeature.FAIL_ON_NULL_CREATOR_PROPERTIES)
+                .without(DeserializationFeature.ACCEPT_FLOAT_AS_INT).readValue(json);
+            if (result == null) {
+                throw new IllegalArgumentException("취득 결과가 비었습니다.");
+            }
+            result.requireConsistent();
+            return result;
+        } catch (JacksonException | IllegalArgumentException unusable) {
+            throw new MigrationException(MigrationErrorCode.DETAIL_IMAGE_TRANSFER_RESULT_INVALID);
+        }
+    }
+
+    /** 준비된 이미지 전부. 결과 파일에서 사람이 확인한 목록과 같다. */
+    List<Approval> approvals() {
+        return staged.stream().map(image -> new Approval(image.sourceSha256(), image.storageKey())).toList();
+    }
+
+    private void requireConsistent() {
+        if (staged.contains(null) || failed.contains(null)) {
+            throw new IllegalArgumentException("취득 결과에 빈 항목이 있습니다.");
+        }
+        Set<String> hashes = new HashSet<>();
+        staged.forEach(image -> hashes.add(image.sourceSha256()));
+        failed.forEach(source -> hashes.add(source.sourceSha256()));
+        if (schemaVersion != SCHEMA_VERSION || !PRODUCT_ID.matcher(productId).matches() || productVersion < 0
+            || hashes.size() != staged.size() + failed.size() || hashes.size() > Cafe24DetailImageProperties.MAX_SOURCES_LIMIT
+            || !hashes.stream().allMatch(hash -> SHA256.matcher(hash).matches())) {
+            throw new IllegalArgumentException("취득 결과의 값이 서로 맞지 않습니다.");
+        }
+        approvals();
+    }
 
     @Override
     public String toString() {

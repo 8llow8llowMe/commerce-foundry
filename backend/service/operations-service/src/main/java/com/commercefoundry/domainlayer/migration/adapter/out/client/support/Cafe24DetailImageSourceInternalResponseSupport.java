@@ -1,5 +1,10 @@
 package com.commercefoundry.domainlayer.migration.adapter.out.client.support;
 
+import static com.commercefoundry.domainlayer.migration.adapter.out.client.support.Cafe24DetailImageInternalResponses.PRODUCT_DISABLED_CODE;
+import static com.commercefoundry.domainlayer.migration.adapter.out.client.support.Cafe24DetailImageInternalResponses.PRODUCT_NOT_FOUND_CODE;
+import static com.commercefoundry.domainlayer.migration.adapter.out.client.support.Cafe24DetailImageInternalResponses.isCount;
+import static com.commercefoundry.domainlayer.migration.adapter.out.client.support.Cafe24DetailImageInternalResponses.isProduct;
+
 import com.commercefoundry.domainlayer.migration.adapter.out.client.feign.Cafe24DetailImageSourceClient;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
@@ -21,12 +26,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
-import tools.jackson.core.JacksonException;
-import tools.jackson.core.StreamReadFeature;
-import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectReader;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 상세 이미지 원본 조회의 서킷 · 예외 변환과 응답 대조.
@@ -42,16 +42,9 @@ import tools.jackson.databind.json.JsonMapper;
 @Component
 public class Cafe24DetailImageSourceInternalResponseSupport {
 
-    static final String PRODUCT_DISABLED_CODE = "PRODUCT_DETAIL_IMAGE_001";
-    static final String PRODUCT_NOT_FOUND_CODE = "PRODUCT_001";
     /** product-service 가 한 번에 주는 원본 수와 주소 길이의 상한. */
     private static final int MAX_SOURCES = 100;
     private static final int MAX_SOURCE_LENGTH = 2048;
-    private static final int MAX_ERROR_BODY_BYTES = 4096;
-
-    private static final ObjectReader RESPONSE_READER = JsonMapper.builder().build().readerFor(JsonNode.class)
-        .with(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
-        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
 
     private final CircuitBreaker circuitBreaker;
 
@@ -73,11 +66,12 @@ public class Cafe24DetailImageSourceInternalResponseSupport {
         if (response == null || response.getStatusCode().value() != HttpStatus.OK.value()) {
             throw untrusted();
         }
-        return sourcesOf(read(response.getBody()), productId);
+        return sourcesOf(Cafe24DetailImageInternalResponses.dataBody(response.getBody())
+            .orElseThrow(Cafe24DetailImageSourceInternalResponseSupport::untrusted), productId);
     }
 
     private static MigrationErrorCode classify(FeignException.FeignClientException rejection) {
-        String resultCode = resultCode(rejection);
+        String resultCode = Cafe24DetailImageInternalResponses.resultCode(rejection);
         if (rejection.status() == HttpStatus.CONFLICT.value() && PRODUCT_DISABLED_CODE.equals(resultCode)) {
             return MigrationErrorCode.DETAIL_IMAGE_PRODUCT_DISABLED;
         }
@@ -89,48 +83,12 @@ public class Cafe24DetailImageSourceInternalResponseSupport {
             ? MigrationErrorCode.DETAIL_IMAGE_SOURCES_UNAVAILABLE : MigrationErrorCode.DETAIL_IMAGE_SOURCES_REJECTED;
     }
 
-    private static String resultCode(FeignException rejection) {
-        byte[] body = rejection.content();
-        if (body == null || body.length == 0 || body.length > MAX_ERROR_BODY_BYTES) {
-            return null;
-        }
-        try {
-            JsonNode code = RESPONSE_READER.<JsonNode>readValue(body).path("dataHeader").path("resultCode");
-            return code.isString() ? code.stringValue() : null;
-        } catch (JacksonException malformed) {
-            return null;
-        }
-    }
-
-    private static JsonNode read(byte[] body) {
-        if (body == null) {
-            throw untrusted();
-        }
-        JsonNode root;
-        try {
-            root = RESPONSE_READER.readValue(body);
-        } catch (JacksonException malformed) {
-            throw untrusted();
-        }
-        if (root == null || !root.isObject()) {
-            throw untrusted();
-        }
-        var header = root.path("dataHeader");
-        var success = header.path("success");
-        if (!success.isBoolean() || !success.booleanValue()
-            || header.hasNonNull("resultCode") || header.hasNonNull("resultMessage") || header.hasNonNull("fieldErrors")) {
-            throw untrusted();
-        }
-        return root.path("dataBody");
-    }
-
     private static Sources sourcesOf(JsonNode data, long productId) {
-        var id = data.path("productId");
         var version = data.path("version");
         var unresolved = data.path("unresolvedReferences");
         var truncated = data.path("truncated");
         var items = data.path("sources");
-        if (!id.isString() || !Long.toString(productId).equals(id.stringValue()) || !isCount(version) || !isCount(unresolved)
+        if (!isProduct(data, productId) || !isCount(version) || !isCount(unresolved)
             || !truncated.isBoolean() || !items.isArray() || items.size() > MAX_SOURCES) {
             throw untrusted();
         }
@@ -147,10 +105,6 @@ public class Cafe24DetailImageSourceInternalResponseSupport {
             sources.add(new Source(hash.stringValue(), url.stringValue()));
         }
         return new Sources(productId, version.longValue(), sources, truncated.booleanValue());
-    }
-
-    private static boolean isCount(JsonNode value) {
-        return value.isIntegralNumber() && value.canConvertToLong() && value.longValue() >= 0;
     }
 
     private static String sha256(String value) {

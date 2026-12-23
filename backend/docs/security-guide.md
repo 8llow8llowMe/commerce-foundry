@@ -1117,6 +1117,8 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   (`ProductCategoryInternalControllerTest`).
   상세 이미지 두 API 의 원본 주소는 출처 조회의 `source` 필드에만 있다 — 로그 · 오류 메시지 · `toString` · 교체 응답에 원본 주소 · 본문 · 관리 키를 싣지 않는다.
   교체는 행위자가 없는 서비스 호출이라 어드민 감사 대신 상품 아이디 · 버전 · 건수 한 줄을 로그로 남긴다(`ProductDetailImageInternalControllerTest` · `ProductDetailImageReplacementIntegrationTest`).
+  승인한 운영자는 operations-service 의 반영 작업 등록 감사(`CAFE24_DETAIL_IMAGE_APPLY_REGISTER`)와 작업 요청자로 남는다. 성공 줄의 대상 `job:{아이디}` 는 등록한 반영 작업이고,
+  거절 줄의 대상 `transfer-job:{아이디}` 는 요청에 적힌 취득 작업 아이디다(있는 작업인지는 확인하지 않은 값).
 
   support-service 의 허용 호출자 목록:
 
