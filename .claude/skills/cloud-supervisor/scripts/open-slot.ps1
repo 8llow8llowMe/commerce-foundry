@@ -42,7 +42,7 @@ public static class HiddenConsole {
 }
 "@
 
-$run = "claude --cloud '$Message' -n '$Name' --ref develop --model claude-opus-5-5 --effort high --permission-mode acceptEdits"
+$run = "claude --cloud '$Message' -n '$Name' --ref develop --model claude-opus-5-6 --effort high --permission-mode acceptEdits"
 if ($DryRun) { $run = 'claude --version' }
 $p = Start-Process powershell -WindowStyle Hidden -WorkingDirectory $repo -PassThru -ArgumentList '-NoProfile', '-NoExit', '-Command', "mode con cols=160 lines=60; $run; 'EXIT=' + `$LASTEXITCODE"
 $screen = ''

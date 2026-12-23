@@ -55,8 +55,8 @@ Leader 는 파일이 없다. **메인 세션이 맡는다** (`/backend-multi-age
 | 등급 | 대상 | Claude Code (`model`) | Codex | Antigravity (CLI/Swarm · `subagent`) | 추론 (Claude `effort` / Codex `reasoning_effort` / Antigravity) |
 |------|------|-----------------------|-------|---------------------------------------|-----------------------------------------------------------------|
 | 설계 | 서비스 경계 · 교차 모듈 · 정합성 설계 | Fable 5.2 (`fable`) | `gpt-6.3-astra` | `gemini-4-carbon-high` · `pro` | `xhigh`~`max` (Antigravity Carbon은 현재 카탈로그 최대 `high`) |
-| 핵심 | 치명 버그 · 복잡한 리팩토링 · 결제 · 주문 · 재고 · 인증 등 주요 비즈니스 로직 | Opus 5.5 (`opus`) | `gpt-6.2-sol` | `gemini-4-neon-high`~`xhigh` · `pro` | `high` 기본, 꼬인 로직 · 돈 경로는 `xhigh`~`max` |
-| 일반 | DTO · CRUD 등 위험 신호 없는 일반 기능 개발 | Sonnet 5.5 (`sonnet`) | `gpt-6.1-terra` | `gemini-4-hydrogen-medium`~`high` · `flash` | `medium`~`high` |
+| 핵심 | 치명 버그 · 복잡한 리팩토링 · 결제 · 주문 · 재고 · 인증 등 주요 비즈니스 로직 | Opus 5.6 (`opus`) | `gpt-6.2-sol` | `gemini-4-neon-high`~`xhigh` · `pro` | `high` 기본, 꼬인 로직 · 돈 경로는 `xhigh`~`max` |
+| 일반 | DTO · CRUD 등 위험 신호 없는 일반 기능 개발 | Sonnet 5.6 (`sonnet`) | `gpt-6.1-terra` | `gemini-4-hydrogen-medium`~`high` · `flash` | `medium`~`high` |
 | 빠름 | 단순 문서 · 간단한 작업 · git · 코드 탐색 · 빠른 응답 | Haiku 5.5 (`haiku`) | `gpt-6-luna` | `gemini-4-hydrogen-low`~`high` · `flash` | `low`~`medium`, 중요한 코드 탐색은 `high` |
 
 - **역할 파일은 등급 기본값**이다 — `.claude/agents/*.md` frontmatter 의 `model` · `effort`, Codex 는 `.codex/agent-models.json`,
