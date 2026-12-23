@@ -25,6 +25,8 @@ const storefrontOrigin = 'http://localhost:' + storefrontPort;
 const conversations = '/api/v1/support/conversations';
 const detail = conversations + '/301';
 const messages = detail + '/messages';
+const nextDetail = conversations + '/302';
+const faqAnswerId = '402';
 const memberToken = 'fixture-member';
 const cases = {
   ko: {
@@ -44,6 +46,12 @@ const cases = {
     agent: '상담원',
     reply: '합성 사이즈 답변입니다.',
     followup: '추가 합성 답변입니다.',
+    ai: '자동 답변',
+    faq: '합성 자동 답변입니다.',
+    resolve: '해결됐어요(상담 종료)',
+    ended: '상담이 종료되었습니다.',
+    startNew: '새 상담 시작',
+    empty: '아직 대화가 없습니다.',
   },
   en: {
     path: '/en/customer-care',
@@ -62,6 +70,12 @@ const cases = {
     agent: 'Support agent',
     reply: 'Synthetic sizing reply.',
     followup: 'Synthetic follow-up reply.',
+    ai: 'Automated reply',
+    faq: 'Synthetic automated reply.',
+    resolve: 'This solved it (end conversation)',
+    ended: 'This conversation has ended.',
+    startNew: 'Start a new conversation',
+    empty: 'No messages yet.',
   },
 };
 const profile = {
@@ -102,11 +116,21 @@ const gateway = createServer(async (req, res) => {
     if (!url.pathname.startsWith(conversations)) return respond(res, null, 404);
 
     assert.equal(req.headers.authorization, 'Bearer ' + memberToken);
-    const conversation = { id: '301', status: 'HUMAN_ACTIVE' };
+    const { conversation } = scenario;
     switch (req.method + ' ' + url.pathname) {
       case 'POST ' + conversations:
         scenario.opens.push((await readBody(req)).locale);
-        return respond(res, conversation);
+        if (conversation.status === 'RESOLVED') {
+          scenario.conversation = { id: '302', status: 'AI_ACTIVE' };
+        }
+        return respond(res, scenario.conversation);
+      case 'GET ' + nextDetail + '/messages':
+        return respond(res, { messages: [], hasNext: false, nextCursor: 0, lastSeq: 0 });
+      case 'POST ' + detail + '/resolve':
+        assert.equal(req.headers['idempotency-key'], undefined);
+        scenario.resolutions.push(await readBody(req));
+        scenario.conversation = { ...conversation, status: 'RESOLVED' };
+        return respond(res, scenario.conversation);
       case 'GET ' + detail:
         return respond(res, conversation);
       case 'POST ' + messages: {
@@ -123,6 +147,21 @@ const gateway = createServer(async (req, res) => {
         const seq = scenario.history.length + 1;
         const customer = { seq, authorType: 'CUSTOMER', content: body.content };
         scenario.accepted.set(key, { body, customer });
+        if (scenario.faq) {
+          // 자동 답변은 이 응답에만 싣고 이력 조회에는 내보내지 않는다.
+          scenario.history.push(customer);
+          return respond(res, {
+            ...customer,
+            faqAnswer: {
+              id: faqAnswerId,
+              seq: seq + 1,
+              sourceCustomerMessageId: '401',
+              content: scenario.faq,
+              documentId: '31',
+              revisionNumber: 1,
+            },
+          });
+        }
         scenario.history.push(customer, {
           seq: seq + 1,
           authorType: 'AGENT',
@@ -206,12 +245,33 @@ after(async () => {
   if (gateway.listening) await new Promise((done) => gateway.close(done));
 });
 
+const contextOptions = { viewport: { width: 390, height: 844 }, serviceWorkers: 'block' };
+
+async function newMemberPage(context) {
+  await context.route('**/*', (route) =>
+    new URL(route.request().url()).origin === storefrontOrigin ? route.continue() : route.abort(),
+  );
+  await context.addCookies([
+    {
+      url: storefrontOrigin,
+      name: 'cf_at',
+      value: memberToken,
+      httpOnly: true,
+      sameSite: 'Lax',
+    },
+  ]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(15_000);
+  return page;
+}
+
 function testRoundtrip(locale, labels, loseFirstResponse) {
   const title = loseFirstResponse
     ? '회원 문의 접수 후 503을 같은 본문과 키로 재시도해 한 건만 복원한다'
     : '회원 위젯 문의 접수·복원';
   test(locale + ' ' + title, { timeout: 60_000 }, async () => {
     scenario = {
+      conversation: { id: '301', status: 'HUMAN_ACTIVE' },
       reply: labels.reply,
       loseFirstResponse,
       accepted: new Map(),
@@ -220,27 +280,9 @@ function testRoundtrip(locale, labels, loseFirstResponse) {
       history: [],
       cursors: [],
     };
-    const context = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      serviceWorkers: 'block',
-    });
+    const context = await browser.newContext(contextOptions);
     try {
-      await context.route('**/*', (route) =>
-        new URL(route.request().url()).origin === storefrontOrigin
-          ? route.continue()
-          : route.abort(),
-      );
-      await context.addCookies([
-        {
-          url: storefrontOrigin,
-          name: 'cf_at',
-          value: memberToken,
-          httpOnly: true,
-          sameSite: 'Lax',
-        },
-      ]);
-      const page = await context.newPage();
-      page.setDefaultTimeout(15_000);
+      const page = await newMemberPage(context);
       if (loseFirstResponse) await page.clock.install();
       const browserWrites = [];
       page.on('request', (req) => {
@@ -338,7 +380,7 @@ function testRoundtrip(locale, labels, loseFirstResponse) {
       assert.deepEqual(browserWrites, Array(expectedWrites).fill(storefrontOrigin + messages));
       assert.equal(scenario.writes.length, expectedWrites);
       const [first, second] = scenario.writes;
-      assert.deepEqual(first.body, { content: labels.draft });
+      assert.deepEqual(first.body, { content: labels.draft, includeFaqAnswer: true });
       if (loseFirstResponse) assert.deepEqual(second, first);
       assert.equal(scenario.accepted.size, 1);
       assert.deepEqual(
@@ -353,7 +395,71 @@ function testRoundtrip(locale, labels, loseFirstResponse) {
   });
 }
 
+function testResolution(locale, labels) {
+  test(locale + ' 자동 답변으로 해결을 확인하고 새 상담을 연다', { timeout: 60_000 }, async () => {
+    scenario = {
+      conversation: { id: '301', status: 'AI_ACTIVE' },
+      faq: labels.faq,
+      accepted: new Map(),
+      opens: [],
+      writes: [],
+      resolutions: [],
+      history: [],
+      cursors: [],
+    };
+    const context = await browser.newContext(contextOptions);
+    try {
+      const page = await newMemberPage(context);
+      const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
+      const action = (name) => dialog.getByRole('button', { name, exact: true });
+      const rows = dialog
+        .getByRole('list', { name: labels.history, exact: true })
+        .getByRole('listitem');
+      const assertAnswered = async () => {
+        await rows.nth(1).getByText(labels.faq, { exact: true }).waitFor();
+        await rows.nth(1).getByText(labels.ai, { exact: true }).waitFor();
+        await rows.nth(0).getByText(labels.draft, { exact: true }).waitFor();
+        assert.equal(await rows.count(), 2);
+      };
+
+      assert.equal((await page.goto(storefrontOrigin + labels.path)).status(), 200);
+      await page.getByRole('button', { name: labels.entry, exact: true }).click();
+      await action(labels.topic).click();
+      assert.equal(await action(labels.resolve).count(), 0);
+      await action(labels.send).click();
+      await assertAnswered();
+
+      const refresh = page.waitForResponse(
+        (res) => res.url() === storefrontOrigin + messages + '?cursor=1',
+      );
+      await action(labels.refresh).click();
+      assert.equal((await refresh).status(), 200);
+      await assertAnswered();
+
+      await action(labels.resolve).click();
+      await dialog.getByText(labels.ended, { exact: true }).waitFor();
+      assert.equal(await action(labels.resolve).count(), 0);
+      assert.equal(await dialog.getByRole('textbox').count(), 0);
+      await assertAnswered();
+
+      await action(labels.startNew).click();
+      await dialog.getByText(labels.empty, { exact: true }).waitFor();
+      await dialog.getByRole('textbox', { name: labels.input, exact: true }).waitFor();
+      assert.equal(await rows.count(), 0);
+      assert.deepEqual(
+        scenario.writes.map(({ body }) => body),
+        [{ content: labels.draft, includeFaqAnswer: true }],
+      );
+      assert.deepEqual(scenario.resolutions, [{ answerMessageId: faqAnswerId }]);
+      assert.deepEqual(scenario.opens, [locale.toUpperCase(), locale.toUpperCase()]);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 for (const [locale, labels] of Object.entries(cases)) {
+  testResolution(locale, labels);
   testRoundtrip(locale, labels, false);
   testRoundtrip(locale, labels, true);
 }

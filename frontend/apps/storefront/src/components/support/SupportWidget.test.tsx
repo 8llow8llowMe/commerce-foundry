@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionProvider } from '@/components/auth/SessionProvider';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import { announceSessionChange } from '@/lib/auth/session-change';
+import { supportHoursNotice } from '@/lib/support';
 import { supportStreamUrl } from '@/lib/support-realtime';
 import { getDictionary } from '@/lib/i18n/dictionaries';
 import { SupportEntry } from './SupportEntry';
@@ -867,7 +868,7 @@ describe('SupportWidget', () => {
       await click(copy.send);
       expect(request.mock.calls[2]?.[1]).toMatchObject({
         method: 'POST',
-        body: JSON.stringify({ content: edited }),
+        body: JSON.stringify({ content: edited, includeFaqAnswer: true }),
       });
       expect(container.textContent).toContain(copy.messageReceived);
       expect(container.textContent).toContain(copy.waiting);
@@ -1013,7 +1014,10 @@ describe('SupportWidget', () => {
       expect(key).toMatch(/^[0-9a-f-]{36}$/);
       expect(firstUrl).toBe(`${path}/123/messages`);
       expect(retryUrl).toBe(firstUrl);
-      expect(firstSend).toMatchObject({ method: 'POST', body: JSON.stringify({ content }) });
+      expect(firstSend).toMatchObject({
+        method: 'POST',
+        body: JSON.stringify({ content, includeFaqAnswer: true }),
+      });
       expect(retrySend).toMatchObject({ method: 'POST', body: firstSend?.body });
       expect(new Headers(retrySend?.headers).get('Idempotency-Key')).toBe(key);
       expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -1068,7 +1072,7 @@ describe('SupportWidget', () => {
     const key = new Headers(firstSend?.headers).get('idempotency-key');
     expect(key).toMatch(/^[0-9a-f-]{36}$/);
     expect(new Headers(retry?.headers).get('idempotency-key')).toBe(key);
-    expect(firstSend?.body).toBe('{"content":"Next"}');
+    expect(firstSend?.body).toBe('{"content":"Next","includeFaqAnswer":true}');
     expect(retry?.body).toBe(firstSend?.body);
     expect(request.mock.calls[5]?.[0]).toBe(`${path}/123/messages?cursor=1`);
     expect(textInOrder()).toEqual(['YouFirst', 'Support agentReply', 'YouNext']);
@@ -1149,6 +1153,417 @@ describe('SupportWidget', () => {
     expect(container.querySelector('[role=alert]')?.textContent).toBe(labels.signInAgain);
     expect(container.querySelector('a')?.getAttribute('href')).toBe('/en/login');
   });
+});
+
+describe('자동 답변과 해결 확인', () => {
+  const ko = getDictionary('ko').support;
+  const question = message(1, 'CUSTOMER', '세탁은 어떻게 하나요?');
+  const faqAnswer = {
+    id: '9007199254740993',
+    seq: 2,
+    sourceCustomerMessageId: '11',
+    content: '찬물에 손세탁해 주세요.',
+    documentId: '31',
+    revisionNumber: 4,
+  };
+  const answered = () => envelope({ ...question, id: '11', faqAnswer });
+  const shipmentReply = { ...message(1, 'AI', '배송 중입니다.'), id: '21' };
+
+  function statuses() {
+    return [...container.querySelectorAll('[role="status"]')].map((node) => node.textContent);
+  }
+
+  function hasButton(label: string) {
+    return [...container.querySelectorAll('button')].some((node) => node.textContent === label);
+  }
+
+  /** 배송 자동 답변이 마지막인 상담을 연다 */
+  async function openAnswered(locale: 'ko' | 'en' = 'ko') {
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(1, [shipmentReply]));
+    render(true, locale);
+    await click(getDictionary(locale).support.title);
+  }
+
+  it.each(['ko', 'en'] as const)(
+    '%s 전송 응답의 자동 답변을 순번대로 합치고 이후 조회에 없어도 유지한다',
+    async (locale) => {
+      const copy = getDictionary(locale).support;
+      const submission = pendingResponse();
+      const detail = pendingResponse();
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(0))
+        .mockReturnValueOnce(submission.promise)
+        .mockReturnValueOnce(detail.promise)
+        .mockResolvedValueOnce(page(1, [question]))
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(1));
+
+      render(true, locale);
+      await click(copy.title);
+      setDraft(question.content);
+      await click(copy.send);
+      expect(statuses()).toContain(copy.sendingForAnswer);
+      expect(statuses()).not.toContain(copy.loading);
+
+      await act(async () => submission.resolve(answered()));
+      const rows = [`${copy.customer}${question.content}`, `${copy.ai}${faqAnswer.content}`];
+      expect(textInOrder()).toEqual(rows);
+      expect(statuses()).toContain(copy.newAiReply);
+      expect(statuses()).toContain(copy.messageReceived);
+      expect(statuses()).not.toContain(copy.sendingForAnswer);
+
+      await act(async () => detail.resolve(envelope(conversation('AI_ACTIVE'))));
+      await click(copy.refresh);
+      expect(textInOrder()).toEqual(rows);
+      expect(button(copy.resolve).disabled).toBe(false);
+      expect(
+        request.mock.calls.map(([url]) => String(url)).filter((url) => url.includes('cursor')),
+      ).toEqual([0, 0, 1].map((cursor) => `${path}/123/messages?cursor=${cursor}`));
+    },
+  );
+
+  it.each(['다음 전송', '상태 변경', '닫기'] as const)(
+    '고정 안내는 대화가 아닌 상태로 알리고 %s에서 지운다',
+    async (clearing) => {
+      const faqNotice = '확인된 답변을 찾지 못했습니다.';
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(0))
+        .mockResolvedValueOnce(envelope({ ...question, faqNotice }))
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(1, [question]));
+      render(true, 'ko');
+      await click(ko.title);
+      setDraft(question.content);
+      await click(ko.send);
+      expect(statuses()).toContain(faqNotice);
+      expect(textInOrder()).toEqual([`${ko.customer}${question.content}`]);
+      expect(hasButton(ko.resolve)).toBe(false);
+
+      if (clearing === '다음 전송') {
+        request.mockReturnValueOnce(pendingResponse().promise);
+        setDraft('다른 질문');
+        await click(ko.send);
+      } else if (clearing === '상태 변경') {
+        request
+          .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+          .mockResolvedValueOnce(page(1));
+        await click(ko.refresh);
+        expect(statuses()).toContain(ko.waiting);
+      } else {
+        await click(ko.close);
+      }
+      expect(container.textContent).not.toContain(faqNotice);
+    },
+  );
+
+  it.each(['AI_ACTIVE', 'WAITING_AGENT', 'HUMAN_ACTIVE'])(
+    '%s 전송 응답에 자동 답변 필드가 없으면 고객 메시지와 접수만 보인다',
+    async (status) => {
+      const submission = pendingResponse();
+      request
+        .mockResolvedValueOnce(envelope(conversation(status)))
+        .mockResolvedValueOnce(page(0))
+        .mockReturnValueOnce(submission.promise)
+        .mockResolvedValueOnce(envelope(conversation(status)))
+        .mockResolvedValueOnce(page(1, [question]));
+      render(true, 'ko');
+      await click(ko.title);
+      setDraft(question.content);
+      await click(ko.send);
+      expect(statuses()).toContain(status === 'AI_ACTIVE' ? ko.sendingForAnswer : ko.sending);
+
+      await act(async () => submission.resolve(envelope(question)));
+      expect(textInOrder()).toEqual([`${ko.customer}${question.content}`]);
+      expect(statuses().filter(Boolean)).toEqual(
+        [
+          { AI_ACTIVE: '', WAITING_AGENT: ko.waiting, HUMAN_ACTIVE: ko.connected }[status],
+          ko.messageReceived,
+        ].filter(Boolean),
+      );
+      expect(hasButton(ko.resolve)).toBe(false);
+    },
+  );
+
+  it('전송 응답을 잃으면 같은 본문과 키로 다시 보내 저장된 자동 답변을 한 번만 보인다', async () => {
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(0))
+      .mockRejectedValueOnce(new TypeError('network'))
+      .mockResolvedValueOnce(answered())
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(1, [question]));
+    render(true, 'ko');
+    await click(ko.title);
+    setDraft(question.content);
+    await click(ko.send);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(ko.tryAgain);
+    expect(textInOrder()).toEqual([]);
+
+    await click(ko.send);
+    const [first, retry] = [request.mock.calls[2]?.[1], request.mock.calls[3]?.[1]];
+    expect(retry?.body).toBe(first?.body);
+    expect(new Headers(retry?.headers).get('idempotency-key')).toBe(
+      new Headers(first?.headers).get('idempotency-key'),
+    );
+    expect(textInOrder()).toEqual([
+      `${ko.customer}${question.content}`,
+      `${ko.ai}${faqAnswer.content}`,
+    ]);
+  });
+
+  it.each(['ko', 'en'] as const)(
+    '%s 자동 답변으로 해결을 확인하면 상담이 끝나고 새 상담을 시작할 수 있다',
+    async (locale) => {
+      const copy = getDictionary(locale).support;
+      const resolution = pendingResponse();
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(0))
+        .mockResolvedValueOnce(answered())
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(1, [question]))
+        .mockReturnValueOnce(resolution.promise);
+      render(true, locale);
+      await click(copy.title);
+      setDraft(question.content);
+      await click(copy.send);
+
+      button(copy.resolve).focus();
+      await act(async () => {
+        button(copy.resolve).click();
+        button(copy.resolve).click();
+      });
+      const announcement = container.querySelector('[role="status"]');
+      expect(announcement?.textContent).toBe(copy.resolving);
+      expect(button(copy.resolve).disabled).toBe(true);
+      expect(document.activeElement).toBe(button(copy.close));
+
+      await act(async () => resolution.resolve(envelope(conversation('RESOLVED'))));
+      expect(request).toHaveBeenCalledTimes(6);
+      const [url, init] = request.mock.calls[5]!;
+      expect(url).toBe(`${path}/123/resolve`);
+      expect(init).toMatchObject({
+        method: 'POST',
+        body: JSON.stringify({ answerMessageId: faqAnswer.id }),
+      });
+      expect(new Headers(init?.headers).has('idempotency-key')).toBe(false);
+      expect(announcement?.textContent).toBe(copy.ended);
+      expect(hasButton(copy.resolve)).toBe(false);
+      expect(container.querySelector('textarea')).toBeNull();
+      expect(button(copy.startNew).disabled).toBe(false);
+      expect(textInOrder()).toContain(`${copy.ai}${faqAnswer.content}`);
+    },
+  );
+
+  it.each([
+    ['배송 자동 답변', 'AI_ACTIVE', [shipmentReply], true],
+    ['아이디 없는 답변', 'AI_ACTIVE', [message(1, 'AI', '답변')], false],
+    ['답변 뒤 고객 질문', 'AI_ACTIVE', [shipmentReply, message(2, 'CUSTOMER', '질문')], false],
+    ['상담원 대기', 'WAITING_AGENT', [shipmentReply], false],
+    ['상담원 연결', 'HUMAN_ACTIVE', [shipmentReply], false],
+    ['종료', 'RESOLVED', [shipmentReply], false],
+  ] as const)(
+    '%s이면 해결 확인 버튼 노출은 정해진 조건을 따른다',
+    async (_, status, rows, shown) => {
+      request
+        .mockResolvedValueOnce(envelope(conversation(status)))
+        .mockResolvedValueOnce(page(rows.length, [...rows]));
+      render(true, 'ko');
+      await click(ko.title);
+      expect(textInOrder()).toHaveLength(rows.length);
+      expect(hasButton(ko.resolve)).toBe(shown);
+    },
+  );
+
+  it.each([
+    { code: 'SUPPORT_020', current: 'WAITING_AGENT', next: [] },
+    { code: 'SUPPORT_025', current: 'AI_ACTIVE', next: [] },
+    {
+      code: 'SUPPORT_025',
+      current: 'AI_ACTIVE',
+      next: [{ ...message(2, 'AI', '새 답변입니다.'), id: '22' }],
+    },
+  ])(
+    '해결 확인이 $code 로 거절되면 반복하지 않고 현재 상담을 다시 읽는다 ($next.length)',
+    async ({ code, current, next }) => {
+      const detail = pendingResponse();
+      await openAnswered();
+      request
+        .mockResolvedValueOnce(envelope(null, 409, code))
+        .mockReturnValueOnce(detail.promise)
+        .mockResolvedValueOnce(page(1 + next.length, next));
+      button(ko.resolve).focus();
+      await click(ko.resolve);
+      const announcement = container.querySelector('[role="status"]');
+      expect(announcement?.textContent).toBe(ko.checkingResolution);
+      expect(document.activeElement).toBe(button(ko.close));
+
+      await act(async () => detail.resolve(envelope(conversation(current))));
+      expect(announcement?.textContent).toBe(current === 'WAITING_AGENT' ? ko.waiting : '');
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(textInOrder()).toHaveLength(1 + next.length);
+      // 거절된 답변에는 다시 권하지 않고, 그 뒤에 온 답변에는 권한다.
+      expect(hasButton(ko.resolve)).toBe(next.length > 0);
+      expect(button(ko.send)).toBeTruthy();
+      expect(request).toHaveBeenCalledTimes(5);
+    },
+  );
+
+  it('거절 뒤 상태 조회도 실패하면 다시 읽을 때까지 쓰기를 잠근다', async () => {
+    await openAnswered();
+    request
+      .mockResolvedValueOnce(envelope(null, 409, 'SUPPORT_020'))
+      .mockResolvedValueOnce(envelope(null, 503))
+      .mockResolvedValueOnce(page(1))
+      .mockResolvedValueOnce(envelope(conversation('RESOLVED')))
+      .mockResolvedValueOnce(page(1));
+    await click(ko.resolve);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(ko.statusUnavailable);
+    expect(button(ko.resolve).disabled).toBe(true);
+    expect(button(ko.requestAgent).disabled).toBe(true);
+
+    await click(ko.refresh);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(statuses()).toContain(ko.ended);
+  });
+
+  it('해결 확인이 제한되면 Retry-After 동안 막고 응답을 잃으면 다시 누를 수 있다', async () => {
+    vi.useFakeTimers();
+    const limited = envelope(null, 429);
+    limited.headers.set('Retry-After', '3');
+    await openAnswered('en');
+    request
+      .mockResolvedValueOnce(limited)
+      .mockRejectedValueOnce(new TypeError('network'))
+      .mockResolvedValueOnce(envelope(conversation('RESOLVED')));
+
+    await click(labels.resolve);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(labels.rateLimited);
+    await advance(2_999);
+    await click(labels.resolve);
+    expect(request).toHaveBeenCalledTimes(3);
+
+    await advance(1);
+    await click(labels.resolve);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(labels.tryAgain);
+    expect(statuses()).not.toContain(labels.ended);
+    await click(labels.resolve);
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(statuses()).toContain(labels.ended);
+    expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it('해결 확인 중 창을 닫으면 늦은 응답이 다시 연 상담을 바꾸지 않는다', async () => {
+    const resolution = pendingResponse();
+    await openAnswered();
+    request.mockReturnValueOnce(resolution.promise);
+    await click(ko.resolve);
+    await click(ko.close);
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(1, [shipmentReply]));
+    await click(ko.title);
+    await act(async () => resolution.resolve(envelope(conversation('RESOLVED'))));
+    expect(statuses()).not.toContain(ko.ended);
+    expect(button(ko.resolve).disabled).toBe(false);
+  });
+
+  it('답변을 기다리는 중 계정이 바뀌면 늦은 자동 답변을 보이지 않는다', async () => {
+    const submission = pendingResponse();
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(0))
+      .mockReturnValueOnce(submission.promise);
+    render(true, 'ko');
+    await click(ko.title);
+    setDraft(question.content);
+    await click(ko.send);
+    act(() => announceSessionChange('changing'));
+    await act(async () => submission.resolve(answered()));
+    act(() => announceSessionChange('changed'));
+    expect(container.textContent).not.toContain(faqAnswer.content);
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('상담 시간 안내', () => {
+  const time = '2026-12-28T00:00:00Z';
+  const notice = (code: string, fields = {}) => ({
+    code: { code, name: 'Server name', description: 'Server description' },
+    ...fields,
+  });
+  // ICU 판에 따라 오전 · 오후 앞이 좁은 공백일 수 있다.
+  const hours = (locale: 'ko' | 'en', value: Parameters<typeof supportHoursNotice>[0]) =>
+    supportHoursNotice(
+      value,
+      getDictionary(locale).support.hours,
+      locale,
+      'Asia/Seoul',
+    )?.replaceAll('\u202f', ' ');
+
+  it('영업시간 밖에서는 다음 시작 시각을, 안에서는 끝과 예상 응답 시간을 시간대와 함께 알린다', () => {
+    const outside = notice('RECEIVED_OUTSIDE_HOURS', { nextOpenAt: time });
+    expect(hours('ko', outside)).toBe(
+      '지금은 상담 운영 시간이 아닙니다. 다음 상담은 12월 28일 (월) 오전 9:00 GMT+9에 시작합니다.',
+    );
+    expect(hours('en', outside)).toBe(
+      'Support is currently outside operating hours. Support reopens on Mon, December 28 at 9:00 AM GMT+9.',
+    );
+    const within = notice('RECEIVED_WITHIN_HOURS', { closesAt: time, expectedResponseMinutes: 30 });
+    expect(hours('ko', within)).toBe(
+      '상담 운영은 12월 28일 (월) 오전 9:00 GMT+9에 끝납니다. 예상 응답 시간은 약 30분입니다.',
+    );
+    expect(hours('en', within)).toBe(
+      'Support is open until Mon, December 28 at 9:00 AM GMT+9. Expected response time is about 30 min.',
+    );
+  });
+
+  it('없는 값은 그 문장만 빼고, 읽을 수 없는 안내는 통째로 뺀다', () => {
+    const { outside } = getDictionary('ko').support.hours;
+    expect(hours('ko', notice('RECEIVED_OUTSIDE_HOURS'))).toBe(outside);
+    expect(hours('ko', notice('RECEIVED_WITHIN_HOURS', { expectedResponseMinutes: 5 }))).toBe(
+      '예상 응답 시간은 약 5분입니다.',
+    );
+    for (const value of [
+      undefined,
+      notice('RECEIVED_WITHIN_HOURS'),
+      notice('FUTURE_CODE', { nextOpenAt: time }),
+      notice('RECEIVED_OUTSIDE_HOURS', { nextOpenAt: 'invalid' }),
+      notice('RECEIVED_WITHIN_HOURS', { closesAt: 'invalid', expectedResponseMinutes: 5 }),
+    ]) {
+      expect(hours('ko', value) ?? null).toBeNull();
+    }
+  });
+
+  it.each(['ko', 'en'] as const)(
+    '%s 대기 안내에 상담 시간을 덧붙이고 필드가 사라지면 기존 대기 문구만 보인다',
+    async (locale) => {
+      const copy = getDictionary(locale).support;
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(0))
+        .mockResolvedValueOnce(
+          envelope({
+            ...conversation('WAITING_AGENT'),
+            handoffNotice: notice('RECEIVED_OUTSIDE_HOURS'),
+          }),
+        )
+        .mockResolvedValueOnce(envelope(conversation('WAITING_AGENT')))
+        .mockResolvedValueOnce(page(0));
+      render(true, locale);
+      await click(copy.title);
+      await click(copy.requestAgent);
+      const announcement = container.querySelector('[role="status"]');
+      expect(announcement?.textContent).toBe(`${copy.waiting} ${copy.hours.outside}`);
+      expect(container.textContent).not.toContain('Server');
+      await click(copy.refresh);
+      expect(announcement?.textContent).toBe(copy.waiting);
+    },
+  );
 });
 
 const sockets: FakeSocket[] = [];
@@ -1398,6 +1813,47 @@ describe('SupportWidget live updates', () => {
     expect(conversationStatus?.textContent).toBe(labels.waiting);
     expect(textInOrder()).toEqual(['YouOld', 'Automated replyDelivery reply']);
     expect(container.textContent).not.toContain(labels.newAiReply);
+  });
+
+  it('전송 응답의 자동 답변은 실시간 조회와 탭 복귀 뒤에도 남고 해결 확인은 상태 조회로 이어진다', async () => {
+    const socket = await open();
+    const asked = message(2, 'CUSTOMER', 'How do I wash this?');
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(1));
+    act(() => socket.frame('snapshot'));
+    await advance(100);
+
+    request
+      .mockResolvedValueOnce(
+        envelope({ ...asked, faqAnswer: { id: '33', seq: 3, content: 'Hand wash cold.' } }),
+      )
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(2, [asked]));
+    setDraft(asked.content);
+    await click(labels.send);
+    await advance(0);
+    const rows = ['YouOld', 'YouHow do I wash this?', 'Automated replyHand wash cold.'];
+    expect(textInOrder()).toEqual(rows);
+
+    act(() => window.dispatchEvent(new Event('blur')));
+    expect(textInOrder()).toEqual([]);
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(2))
+      .mockResolvedValueOnce(envelope(streamTicket));
+    act(() => window.dispatchEvent(new Event('focus')));
+    await advance(0);
+    expect(textInOrder()).toEqual(rows);
+
+    request
+      .mockResolvedValueOnce(envelope(conversation('RESOLVED')))
+      .mockResolvedValueOnce(envelope(conversation('RESOLVED')))
+      .mockResolvedValueOnce(page(2));
+    await click(labels.resolve);
+    await advance(0);
+    expect(container.textContent).toContain(labels.ended);
+    expect(request.mock.calls.filter(([url]) => String(url).endsWith('/resolve'))).toHaveLength(1);
   });
 
   it('탭 복귀의 일시 실패와 자동·수동 재시도 진행을 같은 상태 영역에 알린다', async () => {

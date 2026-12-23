@@ -7,17 +7,19 @@ export function SupportStatus({
   status,
   labels,
   notice,
+  hoursNotice,
 }: {
   status: string | undefined;
   labels: Labels;
   notice?: string;
+  hoursNotice: string | null;
 }) {
   const state =
     notice ??
     (() => {
       switch (status) {
         case 'WAITING_AGENT':
-          return labels.waiting;
+          return hoursNotice ? `${labels.waiting} ${hoursNotice}` : labels.waiting;
         case 'HUMAN_ACTIVE':
           return labels.connected;
         case 'RESOLVED':
