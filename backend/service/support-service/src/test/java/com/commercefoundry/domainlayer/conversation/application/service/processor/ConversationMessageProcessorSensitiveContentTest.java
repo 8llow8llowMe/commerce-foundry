@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
@@ -81,6 +82,31 @@ class ConversationMessageProcessorSensitiveContentTest {
             assertThat(write.sensitiveContent()).isFalse();
             classifier.verify(() -> InquiryClassifier.containsSensitiveData(anyString()), never());
         }
+    }
+
+    /** 비밀번호류를 가리지 않던 때(#1783 전) 저장한 메시지도 같은 원문이면 재생한다. 본문을 고치거나 새로 쓰지 않는다. */
+    @Test
+    void replayAcceptsMessagesStoredBeforeCredentialMasking() {
+        String raw = "비밀번호는 qwer1234 입니다";
+        when(conversations.findByIdAndMemberIdForUpdate(CONVERSATION_ID, MEMBER_ID))
+            .thenReturn(Optional.of(conversation(ConversationStatus.WAITING_AGENT, 1)));
+        when(messages.findByConversationIdAndClientMessageId(CONVERSATION_ID, KEY)).thenReturn(Optional.of(
+            new Message(100L, CONVERSATION_ID, 1, MessageAuthorType.CUSTOMER, MEMBER_ID, null, MessageStatus.COMPLETED, KEY, raw)));
+
+        assertThat(processor.appendTrackedForMember(CONVERSATION_ID, MEMBER_ID, KEY, raw).inserted()).isFalse();
+        verify(messages, never()).insertAndFlush(any());
+    }
+
+    @Test
+    void customerAndAgentMessagesAreStoredWithoutTheCredential() {
+        when(conversations.findByIdAndMemberIdForUpdate(CONVERSATION_ID, MEMBER_ID)).thenReturn(Optional.of(conversation(ConversationStatus.AI_ACTIVE, 0)));
+        when(conversations.findByIdForUpdate(CONVERSATION_ID)).thenReturn(Optional.of(conversation(ConversationStatus.HUMAN_ACTIVE, 1)));
+        when(messages.findByConversationIdAndClientMessageId(CONVERSATION_ID, KEY)).thenReturn(Optional.empty());
+
+        var customer = processor.appendTrackedForMember(CONVERSATION_ID, MEMBER_ID, KEY, "인증번호 482913 입니다");
+        assertThat(customer.sensitiveContent()).isTrue();
+        assertThat(customer.message().content()).isEqualTo("인증번호 [SECRET] 입니다");
+        assertThat(processor.appendForAgent(CONVERSATION_ID, AGENT_ID, KEY, "임시 비밀번호 abcd1234").content()).isEqualTo("임시 비밀번호 [SECRET]");
     }
 
     @Test

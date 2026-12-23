@@ -10,13 +10,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.commercefoundry.ai.masking.PiiMasker;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiFailureMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAiUsageMetricsClient;
 import com.commercefoundry.domainlayer.conversation.adapter.out.client.feign.SupportAssignmentEligibilityClient;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.out.FaqDecisionPort;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.guestsession.application.port.in.GuestSessionInternalUseCase;
 import com.commercefoundry.domainlayer.knowledge.application.service.processor.KnowledgeProcessor;
@@ -28,7 +28,6 @@ import com.commercefoundry.global.messaging.OutboxRepository;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -58,7 +57,7 @@ class ConversationSensitiveGuestNoticeWebTest {
     private static final String CUSTOMER = "/api/v1/support/conversations/{id}";
     private static final String GUEST_TOKEN = "X-Support-Guest-Token";
     private static final long MANAGER_ID = 99L;
-    private static final PiiMasker STORED = new PiiMasker(Map.of());
+    private static final MessageContentPolicy STORED = new MessageContentPolicy();
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Autowired private MockMvc mvc;
@@ -81,7 +80,7 @@ class ConversationSensitiveGuestNoticeWebTest {
     @Test
     void guestCardNumberGetsTheFixedNoticeWithoutHandoffOrModel() throws Exception {
         String question = "카드번호 4111 1111 1111 1111 로 결제했어요";
-        String title = STORED.mask(question, List.of()).strip();
+        String title = STORED.canonicalizeAuthored(question);
         publishExactFaq(title);
         var guest = guests.issue();
         long conversationId = conversations.createForGuest(guest.token(), ConversationLocale.KO).id();
