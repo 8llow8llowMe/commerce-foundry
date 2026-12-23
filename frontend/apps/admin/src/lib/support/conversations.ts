@@ -65,8 +65,12 @@ export type ConversationDetail = {
     actorType: CodeMetadata;
     assigneeMemberId: string | null;
     reason: CodeMetadata | null;
+    /** AI 판단 이관의 세부 사유(#1783). 없으면 null, 이전 BE 는 키가 없다 */
+    reasonDetail?: CodeMetadata | null;
     occurredAt: string;
   }[];
+  /** 같은 고객의 바로 앞 상담(#1783). 없으면 null, 이전 BE 는 키가 없다 */
+  previousConversation?: ConversationSummary | null;
 };
 
 export type ConversationMessage = {
@@ -187,6 +191,12 @@ export function conversationHref(id: string, query?: ConversationQuery): string 
   const href = `${CONVERSATIONS_HREF}/${encodeURIComponent(id)}`;
   if (!query || (query.status === 'WAITING_AGENT' && query.page === 0 && !query.wait)) return href;
   return `${href}?${conversationListSearch(query)}`;
+}
+
+/** 상담 상세에서 다른 상담으로 갈 때 지금 인박스 조건(돌아가기)을 잇는다 */
+export function siblingConversationHref(id: string, inboxHref: string): string {
+  const { searchParams } = new URL(inboxHref, 'http://localhost');
+  return conversationHref(id, parseConversationQuery(Object.fromEntries(searchParams)));
 }
 
 export function conversationPath(id: string): string {

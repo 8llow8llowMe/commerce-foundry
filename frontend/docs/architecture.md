@@ -1626,6 +1626,12 @@ BFF 는 범용 프록시가 넘긴다. 코드는 `lib/claim/`(계약 `types.ts` 
   - 계산은 메시지 조회가 읽은 페이지마다 순번 순으로 이어서 한다(`advanceCustomerInquiry` · `customerInquirySummary`, `lib/support/conversations.ts`). 상담원 메시지가 아직 없고 끝 페이지까지 한 번도 읽지 못했으면 "아래 대화 이력에서 확인해 주세요."를,
     메시지를 아직 못 읽었거나 고객 메시지가 없거나 이관 요청이 없으면 행을 숨긴다. 끝까지 한 번 읽은 뒤의 따라잡기(다음 페이지 남음) 중에는 아는 마지막 값을 그대로 보이고 따라잡으면 바꾼다(문구 깜빡임 방지). 본문은 대화 이력과 같은 `CS_READ` 범위이고 로그 · 토스트 · URL 에 넣지 않는다.
   - 고객 자유 입력 사유 · AI 요약은 BE 데이터가 없어 두지 않는다.
+- **이관 세부 사유** (BE #1783) — AI 판단 이관은 `events[].reasonDetail.name` 을 사유 뒤 괄호로 붙인다(예: "AI 판단 (민감 정보)"). 코드 목록은 화면에 두지 않고 서버 이름을 쓴다.
+  개요에는 요청 주체와 같은 이력(마지막 이관 요청이고 요청 시각 · 사유가 요약과 같다)의 것만 붙이고, 처리 이력에는 줄마다 붙인다. null 이거나 키가 없으면(이전 BE) 사유만 보인다.
+- **직전 상담** (BE #1783) — 상세 `previousConversation` 이 있으면 "같은 고객의 직전 상담"에 상태 · 이관 사유 · 이관 요청 시각 · 메시지 수와 상세 링크를 보인다. 회원 아이디는 보이지 않는다. null 이거나 키가 없으면 영역을 두지 않는다.
+  링크는 지금 인박스 조건을 이어(`siblingConversationHref`) 옮긴 뒤에도 "상담 인박스"가 같은 목록으로 돌아간다. 페이지가 상담 아이디를 `key` 로 써서 이력 · 초안 · 폴링을 새로 시작한다.
+  비회원은 같은 비회원 세션 안에서만 이어진다 — 세션이 새로 발급됐거나 로그인 전후로 나뉜 상담은 나오지 않으므로, 영역이 없다고 첫 문의는 아니다.
+- 세부 사유 · 직전 상담만 달라진 재조회는 화면에는 반영하고 변경 안내는 내지 않는다.
 
 #### AI 답변 피드백 · 품질 (#472 · #473, BE 계약 `backend/docs/support-conversation-guide.md` "운영자 피드백 어드민 API")
 
@@ -1647,11 +1653,14 @@ BFF 는 범용 프록시가 넘긴다. 코드는 `lib/claim/`(계약 `types.ts` 
   `feedback/summary` 는 사유별 **피드백 받은 답변 수**(`flaggedMessageCount`, 대표값)와 운영자 표시 수(`feedbackCount`, 보조)를 순서 · 0 행 그대로 보이고, 전체 행은 서로 다른 메시지 수라 사유 합보다 작을 수 있다.
   `message-feedbacks` 개선 목록은 사유 · 메모 · AI 답변 본문(null 이면 "더 읽을 수 없습니다") · 상담 링크 · 시각이고, 불투명 `nextCursor` 를 그대로 돌려보내 "더 보기"로 잇는다.
   두 조회는 따로 실패를 보이고(`SUPPORT_127` 기간 · `129` 커서 · `504` 일시 장애), 401 · 403 은 `AccessNotice`, 404 는 기능 꺼짐 안내다. 메모 · 본문이 담겨 BFF 가 `private, no-store` 를 붙인다(`isSupportQualityRead`).
-- **일별 지표 표** — `days[]` 의 `aiResponse` · `recontact` 를 전용 파서로 읽는다(`parseAiResponse` · `parseRecontact`). 둘 다 스냅숏과 무관해 `asOf === null` 인 날에도 붙인다.
-  계약 위반(null · 잘못된 모양)은 응답 전체를 버리지 않고 그 칸만 "조회 불가"(AI) · "확인 불가"(재문의)로 격리한다. 칸이 아예 없으면(해당 BE 배포 전) "미제공"이다. 비율은 % 소수 1~2자리이고 null 은 0% 가 아니라 "미산출"이다.
+- **일별 지표 표** — `days[]` 의 `aiResponse` · `recontact` · `automaticResolution` 을 전용 파서로 읽는다(`parseAiResponse` · `parseRecontact` · `parseAutomaticResolution`). 모두 스냅숏과 무관해 `asOf === null` 인 날에도 붙인다.
+  계약 위반(null · 잘못된 모양)은 응답 전체를 버리지 않고 그 칸만 "조회 불가"(AI) · "확인 불가"(재문의 · 자동 해결)로 격리한다. 칸이 아예 없으면(해당 BE 배포 전) "미제공"이다(자동 해결률은 "미산출"). 비율은 % 소수 1~2자리이고 null 은 0% 가 아니라 "미산출"이다.
   AI 응답 실패율은 `DAY_OPEN` "당일 집계 전" · `UNAVAILABLE` "조회 불가" · `NO_ELIGIBLE_CALLS` "미산출" · `OBSERVED` 비율에 "실패 n / 대상 m", `provisional` 이면 "잠정 (대기 n건)"을 덧붙인다.
   재문의율 열은 "재문의율"이고 값 아래에 `observationDays` 가 7 이상이면 "회원 기준", 7 미만이면 "비회원 일부 포함"을 붙인다 — 관측 창을 덮지 못한 비회원 종료(`excludedGuestTerminalCount`, 없거나 null 이어도 받는다)가 분모에서 빠진다. `DISABLED` "미산출" · `OBSERVING` "관측 중(N일)" · `NO_ELIGIBLE_TERMINALS` "미산출" · `OBSERVED` 비율이다.
-  기존 `recontactRate` 는 0~1 이면 받고, `OBSERVED` 일 때 `rate` 와 같아야 한다. 범위를 벗어나거나 다르면 응답 전체가 아니라 재문의 칸만 확인 불가다. `automaticResolutionRate` 는 계속 null 이어야 하고 "미산출"로 보인다.
+  기존 `recontactRate` 는 0~1 이면 받고, `OBSERVED` 일 때 `rate` 와 같아야 한다. 범위를 벗어나거나 다르면 응답 전체가 아니라 재문의 칸만 확인 불가다.
+  자동 해결률(BE #1783)은 `DISABLED` "미산출 · 관측 꺼짐" · `BEFORE_EVIDENCE` "미산출 · 고객 확인 기록 전" · `OBSERVING` "관측 중(N일)" · `NO_ELIGIBLE_TERMINALS` "미산출 · 종료 없음" · `OBSERVED` 비율에 "고객 확인 n / 종료 m"이다.
+  고객이 확인 버튼을 누르지 않으면 분자에 들지 않으므로 고객이 확인한 하한이라고 표 위에 안내한다. `automaticResolutionRate` 와의 관계와 격리는 재문의율과 같다. `unconfirmedClosureCount` · `abandonedCount` 는 계속 null 이어야 한다.
+  **배포 순서** — 이 파서가 든 어드민을 먼저 배포한 뒤 BE 근거 시작일(`support.metrics.automatic-resolution.evidence-from`)을 켠다. 이전 어드민은 `automaticResolutionRate` 가 null 이 아니면 지표 응답 전체를 거절한다.
 
 ### 상담 지식 (`/support/knowledge` · `/new` · `/[documentId]` · `/[documentId]/edit`, #473 · BE #469)
 

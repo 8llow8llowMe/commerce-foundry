@@ -221,6 +221,65 @@ describe('상담 일별 지표', () => {
     expect(metrics().textContent).not.toContain('0.0%');
   });
 
+  it('자동 해결률의 관측 중 · 종료 없음 · 0% 와 비율을 구분하고 고객 확인 하한임을 안내한다', async () => {
+    const closed = { maturedTerminalCount: null, confirmedResolutionCount: null, rate: null };
+    const observed = {
+      status: 'OBSERVED',
+      observationDays: 7,
+      maturedTerminalCount: 4,
+      confirmedResolutionCount: 1,
+      rate: 0.25,
+    };
+    const period = { from: '2026-12-01', to: '2026-12-04' };
+    const show = async (resolutions: object[]) => {
+      fetchMock.mockResolvedValueOnce(
+        success(
+          days.map((day, index) => ({ ...day, ...resolutions[index] })),
+          period,
+        ),
+      );
+      await (fetchMock.mock.calls.length === 0 ? render() : click('조회'));
+      return [...metrics().querySelectorAll('tbody tr')].map(
+        (row) => row.querySelector('td:last-child')?.textContent,
+      );
+    };
+
+    expect(
+      await show([
+        { automaticResolution: observed, automaticResolutionRate: 0.25 },
+        {
+          automaticResolution: { ...observed, confirmedResolutionCount: 0, rate: 0 },
+          automaticResolutionRate: 0,
+        },
+        {
+          automaticResolution: {
+            status: 'NO_ELIGIBLE_TERMINALS',
+            observationDays: 7,
+            maturedTerminalCount: 0,
+            confirmedResolutionCount: 0,
+            rate: null,
+          },
+        },
+      ]),
+    ).toEqual(['25.0%고객 확인 1 / 종료 4', '0.0%고객 확인 0 / 종료 4', '미산출종료 없음']);
+    expect(text()).toContain('고객이 확인한 하한');
+
+    expect(
+      await show([
+        { automaticResolution: { status: 'OBSERVING', observationDays: 7, ...closed } },
+        { automaticResolution: { status: 'BEFORE_EVIDENCE', observationDays: 7, ...closed } },
+        { automaticResolution: { status: 'DISABLED', observationDays: null, ...closed } },
+      ]),
+    ).toEqual(['관측 중(7일)', '미산출고객 확인 기록 전', '미산출관측 꺼짐']);
+
+    // 어긋난 값은 그 칸만 확인 불가다. 칸이 없으면(이전 BE) 미산출이다
+    expect(await show([{ automaticResolution: observed, automaticResolutionRate: 0.5 }])).toEqual([
+      '확인 불가',
+      '미산출',
+      '미산출',
+    ]);
+  });
+
   it('비용의 미집계, 관측된 0, 미관측 분류와 저장 시각을 구분한다', async () => {
     fetchMock.mockResolvedValueOnce(success());
     await render();

@@ -115,18 +115,31 @@ export type RecontactRate =
       excludedGuestTerminalCount: number | null;
     };
 
+/**
+ * AI 자동 해결률(#1783). 고객이 해결을 확인한 대화만 분자에 든다(하한).
+ * `INVALID` · `NOT_PROVIDED` 는 재문의율과 같이 서버 상태가 아니라 화면이 붙인 값이다.
+ */
+export type AutomaticResolutionRate =
+  | { status: 'DISABLED' | 'INVALID' | 'NOT_PROVIDED' }
+  | { status: 'BEFORE_EVIDENCE' | 'OBSERVING'; observationDays: number }
+  | {
+      status: 'NO_ELIGIBLE_TERMINALS' | 'OBSERVED';
+      observationDays: number;
+      maturedTerminalCount: number;
+      confirmedResolutionCount: number;
+      /** NO_ELIGIBLE_TERMINALS 면 null(미산출) */
+      rate: number | null;
+    };
+
 export type MetricsDay = (StoredDay | { metricDate: string; asOf: null }) & {
   aiUsage: AiUsage;
   aiResponse: AiResponseRate;
   recontact: RecontactRate;
+  automaticResolution: AutomaticResolutionRate;
 };
 
 /** 근거 데이터가 없어 계속 미산출인 칸. 값이 오면 계약이 바뀐 것이라 응답을 받지 않는다 */
-const uncomputed = [
-  'unconfirmedClosureCount',
-  'abandonedCount',
-  'automaticResolutionRate',
-] as const;
+const uncomputed = ['unconfirmedClosureCount', 'abandonedCount'] as const;
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -287,6 +300,52 @@ export function parseRecontact(value: unknown, recontactRate: unknown): Recontac
   };
 }
 
+const AUTOMATIC_RESOLUTION_COUNTS = ['maturedTerminalCount', 'confirmedResolutionCount'] as const;
+
+/** `automaticResolutionRate`(기존 칸)와의 관계와 격리 방식은 `parseRecontact` 와 같다. */
+export function parseAutomaticResolution(
+  value: unknown,
+  automaticResolutionRate: unknown,
+): AutomaticResolutionRate {
+  const invalid = { status: 'INVALID' } as const;
+  if (automaticResolutionRate !== null && !ratio(automaticResolutionRate)) return invalid;
+  if (value === undefined) {
+    return automaticResolutionRate === null ? { status: 'NOT_PROVIDED' } : invalid;
+  }
+  if (!record(value)) return invalid;
+  const { status, observationDays, rate } = value;
+  const unobserved =
+    rate === null &&
+    AUTOMATIC_RESOLUTION_COUNTS.every((key) => value[key] === null) &&
+    automaticResolutionRate === null;
+  if (status === 'DISABLED') return unobserved && observationDays === null ? { status } : invalid;
+  if (!count(observationDays) || observationDays === 0) return invalid;
+  if (status === 'BEFORE_EVIDENCE' || status === 'OBSERVING') {
+    return unobserved ? { status, observationDays } : invalid;
+  }
+  if (status !== 'NO_ELIGIBLE_TERMINALS' && status !== 'OBSERVED') return invalid;
+  const { maturedTerminalCount, confirmedResolutionCount } = value;
+  if (!count(maturedTerminalCount) || !count(confirmedResolutionCount)) return invalid;
+  const valid =
+    status === 'NO_ELIGIBLE_TERMINALS'
+      ? maturedTerminalCount === 0 &&
+        confirmedResolutionCount === 0 &&
+        rate === null &&
+        automaticResolutionRate === null
+      : maturedTerminalCount > 0 &&
+        confirmedResolutionCount <= maturedTerminalCount &&
+        ratio(rate) &&
+        automaticResolutionRate === rate;
+  if (!valid) return invalid;
+  return {
+    status,
+    observationDays,
+    maturedTerminalCount,
+    confirmedResolutionCount,
+    rate: rate as number | null,
+  };
+}
+
 /** 서버가 제공한 날짜만 쓴다. 빠진 행·집계 값을 0이나 미집계로 추정하지 않는다. */
 export function parseMetricsDays(body: unknown, period: Period): MetricsDay[] | null {
   if (
@@ -314,6 +373,10 @@ export function parseMetricsDays(body: unknown, period: Period): MetricsDay[] | 
     const quality = {
       aiResponse: parseAiResponse(day.aiResponse),
       recontact: parseRecontact(day.recontact, day.recontactRate),
+      automaticResolution: parseAutomaticResolution(
+        day.automaticResolution,
+        day.automaticResolutionRate,
+      ),
     };
     if (day.asOf === null) {
       if (day.handoffRate !== null || METRIC_COUNTS.some(([key]) => day[key] !== null)) {
@@ -402,6 +465,31 @@ export function recontactCell(recontact: RecontactRate): MetricCell {
           ...(recontact.excludedGuestTerminalCount
             ? [`비회원 제외 ${qualityNumber.format(recontact.excludedGuestTerminalCount)}건`]
             : []),
+        ],
+      };
+  }
+}
+
+/** 0%(고객 확인 없음) · 종료 없음 · 관측 중을 서로 다른 문구로 보인다 */
+export function automaticResolutionCell(resolution: AutomaticResolutionRate): MetricCell {
+  switch (resolution.status) {
+    case 'DISABLED':
+      return { value: '미산출', notes: ['관측 꺼짐'] };
+    case 'INVALID':
+      return { value: '확인 불가', notes: [] };
+    case 'NOT_PROVIDED':
+      return { value: '미산출', notes: [] };
+    case 'BEFORE_EVIDENCE':
+      return { value: '미산출', notes: ['고객 확인 기록 전'] };
+    case 'OBSERVING':
+      return { value: `관측 중(${qualityNumber.format(resolution.observationDays)}일)`, notes: [] };
+    case 'NO_ELIGIBLE_TERMINALS':
+      return { value: '미산출', notes: ['종료 없음'] };
+    default:
+      return {
+        value: formatQualityRate(resolution.rate),
+        notes: [
+          `고객 확인 ${qualityNumber.format(resolution.confirmedResolutionCount)} / 종료 ${qualityNumber.format(resolution.maturedTerminalCount)}`,
         ],
       };
   }
