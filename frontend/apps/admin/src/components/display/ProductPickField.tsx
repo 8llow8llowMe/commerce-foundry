@@ -39,6 +39,7 @@ export function ProductPickField({
   surface,
   products,
   errors,
+  fetchImpl,
   onChange,
 }: {
   /** 하한 — 0 이면 비워 둘 수 있다(메인 전시 룩) */
@@ -48,6 +49,7 @@ export function ProductPickField({
   surface: string;
   products: ProductFormItem[];
   errors: string[];
+  fetchImpl?: typeof fetch;
   onChange: (products: ProductFormItem[]) => void;
 }) {
   const id = useId();
@@ -67,7 +69,11 @@ export function ProductPickField({
       size: String(SEARCH_SIZE),
     });
     if (search.keyword) params.set('keyword', search.keyword);
-    apiFetch<PageResponse<ProductListItem>>(`${ADMIN_PRODUCTS_PATH}?${params.toString()}`).then(
+    apiFetch<PageResponse<ProductListItem>>(
+      `${ADMIN_PRODUCTS_PATH}?${params.toString()}`,
+      {},
+      fetchImpl,
+    ).then(
       (data) => alive && setResult({ search, kind: 'ok', data }),
       (cause: unknown) =>
         alive && setResult({ search, kind: 'failed', message: searchFailure(cause) }),
@@ -75,7 +81,7 @@ export function ProductPickField({
     return () => {
       alive = false;
     };
-  }, [search]);
+  }, [fetchImpl, search]);
 
   const current = result && result.search === search ? result : null;
   const runSearch = () => {

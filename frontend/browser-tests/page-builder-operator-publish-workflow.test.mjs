@@ -2589,3 +2589,133 @@ test(
     }
   },
 );
+
+test(
+  '상품 픽을 그룹으로 저장하고 국영문 공개 페이지에 선택 순서대로 표시한다',
+  { timeout: 420000 },
+  async (t) => {
+    const availability = { code: 'ON_SALE', name: '판매중' };
+    const products = [
+      { productId: PRODUCT_ID, name: PRODUCT_NAME, visible: true, availability },
+      {
+        productId: REPLACEMENT_PRODUCT_ID,
+        name: REPLACEMENT_PRODUCT_NAME,
+        visible: true,
+        availability,
+      },
+    ];
+    const ids = [REPLACEMENT_PRODUCT_ID, PRODUCT_ID];
+    const expected = {
+      schemaVersion: 1,
+      blocks: [
+        {
+          type: 'group',
+          desktopSpan: 12,
+          mobileSpan: 12,
+          children: ids.map((productId) => ({
+            type: 'product',
+            desktopSpan: 3,
+            mobileSpan: 6,
+            productId,
+          })),
+        },
+      ],
+    };
+    const gateway = await startOperatorCampaignGateway({
+      initialPublishedDocument: JSON.parse(EMPTY_DOCUMENT),
+      adminProductPageFor: () => ({
+        contents: products,
+        totalPages: 1,
+        totalElements: products.length,
+      }),
+    });
+    t.after(() => gateway.close());
+    const [admin, storefront] = await Promise.all([
+      launchApp(t, 'admin', gateway.origin),
+      launchApp(t, 'storefront', gateway.origin),
+    ]);
+    const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE });
+    t.after(() => browser.close());
+
+    try {
+      const editor = await openPage(t, browser, admin.origin, 'ADMIN');
+      editor.setDefaultTimeout(60000);
+      assert.equal((await editor.goto(admin.origin + EDITOR)).status(), 200);
+      await text(editor, '초안 버전 1').waitFor();
+      await button(editor, '블록 추가').press('Enter');
+      await button(editor, '상품 픽 추가').press('Enter');
+      const search = editor.getByRole('searchbox', { name: '상품 찾기' });
+      const addGroup = button(editor, '선택한 상품으로 그룹 추가');
+      await assertFocused(editor, search);
+      assert.equal(await addGroup.isDisabled(), true);
+      await search.press('Enter');
+      const first = button(editor, PRODUCT_NAME + ' 넣기');
+      await first.click();
+      assert.equal(await first.isDisabled(), true);
+      await button(editor, REPLACEMENT_PRODUCT_NAME + ' 넣기').click();
+      await button(editor, REPLACEMENT_PRODUCT_NAME + ' 위로').press('Enter');
+      await addGroup.click();
+      await assertFocused(editor, button(editor, '그룹 순서 바꾸기'));
+      assert.deepEqual(await shownDocument(editor), expected);
+
+      const preview = editor.getByTestId('grid-preview-grid');
+      for (const { width, field } of SCREENS) {
+        await button(editor, width + ' px').press('Enter');
+        await assertGrid(
+          editor,
+          preview,
+          '[data-testid="grid-preview-group-grid"]',
+          field,
+          expected,
+        );
+      }
+      await button(editor, '초안 저장').click();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.deepEqual(gateway.mutations.find(({ method }) => method === 'PUT').body, {
+        expectedVersion: 1,
+        title: TITLE,
+        documentJson: JSON.stringify(expected),
+      });
+      await editor.reload();
+      await text(editor, '초안 버전 2').waitFor();
+      assert.deepEqual(await shownDocument(editor), expected);
+      for (const [index, id] of ids.entries()) {
+        const input = editor.getByLabel(`그룹 하위 블록 ${index + 1} 상품 참조 ID`, {
+          exact: true,
+        });
+        assert.equal(await input.inputValue(), id);
+      }
+
+      const customer = await openPage(t, browser, storefront.origin);
+      customer.setDefaultTimeout(60000);
+      const grid = customer.locator('[data-page-document-grid] > [data-page-document-lanes]');
+      const productBlocks = grid.locator('[data-block-type="product"]');
+      assert.equal((await customer.goto(storefront.origin + LOCALES[0].path)).status(), 200);
+      assert.equal(await productBlocks.count(), 0);
+      await button(editor, '초안 2번 게시').click();
+      await text(editor, '최근 확인한 게시본 2번').waitFor();
+      for (const { lang, path } of LOCALES) {
+        for (const { width, field } of SCREENS) {
+          await customer.setViewportSize({ width, height: 900 });
+          assert.equal((await customer.goto(storefront.origin + path)).status(), 200);
+          assert.deepEqual(
+            await productBlocks.evaluateAll((blocks) =>
+              blocks.map((block) => block.dataset.referenceId),
+            ),
+            ids,
+          );
+          assert.deepEqual(
+            await productBlocks
+              .getByRole('link')
+              .evaluateAll((links) => links.map((link) => link.getAttribute('href'))),
+            ids.map((id) => (lang === 'en' ? '/en' : '') + '/products/' + id),
+          );
+          await assertGrid(customer, grid, '[data-page-document-lanes]', field, expected);
+        }
+      }
+    } catch (error) {
+      t.diagnostic(admin.logs() + '\n' + storefront.logs());
+      throw error;
+    }
+  },
+);

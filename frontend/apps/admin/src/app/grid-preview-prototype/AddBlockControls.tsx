@@ -13,6 +13,10 @@ import {
 } from '@/app/grid-preview-prototype/PageImageBlockFields';
 import { ReferenceCatalogPicker } from '@/app/grid-preview-prototype/ReferenceCatalogPicker';
 import { ReferenceField } from '@/app/grid-preview-prototype/ReferenceField';
+import { ProductPickField } from '@/components/display/ProductPickField';
+import type { ProductFormItem } from '@/lib/display/form';
+
+const PRODUCT_PICK_MAX = 20;
 
 const OPTIONS = [
   { type: 'text', label: '텍스트 추가' },
@@ -38,6 +42,7 @@ type AddBlockControlsProps = {
   onCheckImage?: () => string | null;
   /** 이미지는 업로드를 확정한 자산 ID를 `referenceId` 자리로 넘긴다 */
   onAdd: (type: AddableBlockType, referenceId?: string) => string | null;
+  onAddProductPick?: (productIds: readonly string[]) => string | null;
 };
 
 export function AddBlockControls({
@@ -49,6 +54,7 @@ export function AddBlockControls({
   imageUpload,
   onCheckImage,
   onAdd,
+  onAddProductPick,
 }: AddBlockControlsProps) {
   const blockOptions = OPTIONS.filter(
     ({ type }) =>
@@ -61,6 +67,8 @@ export function AddBlockControls({
   const [problem, setProblem] = useState('');
   const [reference, setReference] = useState<{ type: ReferenceType; id: string } | null>(null);
   const [addingImage, setAddingImage] = useState(false);
+  const [productPick, setProductPick] = useState<ProductFormItem[] | null>(null);
+  const addingProductPick = productPick !== null;
   const controls = useRef<HTMLDivElement>(null);
   const options = useRef<HTMLDivElement>(null);
   const referenceForm = useRef<HTMLFormElement>(null);
@@ -68,9 +76,11 @@ export function AddBlockControls({
   const addingReference = reference !== null;
   useLayoutEffect(() => {
     if (open) {
-      options.current?.querySelector(addingReference || addingImage ? 'input' : 'button')?.focus();
+      options.current
+        ?.querySelector(addingReference || addingImage || addingProductPick ? 'input' : 'button')
+        ?.focus();
     }
-  }, [open, addingReference, addingImage]);
+  }, [open, addingReference, addingImage, addingProductPick]);
 
   const referenceError = reference && referenceProblem(reference.type, reference.id);
   const referenceName = reference && REFERENCE_NAMES[reference.type];
@@ -83,6 +93,7 @@ export function AddBlockControls({
     setOpen(false);
     setReference(null);
     setAddingImage(false);
+    setProductPick(null);
     setProblem('');
     controls.current?.querySelector('button')?.focus();
   }
@@ -123,7 +134,44 @@ export function AddBlockControls({
         {group ? '하위 블록 추가' : '블록 추가'}
       </Button>
       <div ref={options} id={id} hidden={!open} role="group" aria-label="추가할 블록 유형">
-        {addingImage && imageUpload ? (
+        {productPick !== null && onAddProductPick ? (
+          <div className="grid max-w-lg gap-2">
+            <fieldset disabled={disabled} className="min-w-0">
+              <ProductPickField
+                max={PRODUCT_PICK_MAX}
+                surface="공개 페이지"
+                products={productPick}
+                errors={[]}
+                fetchImpl={fetchImpl}
+                onChange={(products) => {
+                  setProductPick(products);
+                  setProblem('');
+                }}
+              />
+              <Button
+                className="mt-2 h-11! rounded-none!"
+                disabled={productPick.length === 0 || disabled}
+                onClick={() => {
+                  const error = onAddProductPick(productPick.map(({ productId }) => productId));
+                  if (error) {
+                    setProblem(error);
+                    return;
+                  }
+                  setOpen(false);
+                  setProductPick(null);
+                  setProblem('');
+                }}
+              >
+                선택한 상품으로 그룹 추가
+              </Button>
+            </fieldset>
+            <div>
+              <Button variant="secondary" className="h-11! rounded-none!" onClick={cancel}>
+                추가 취소
+              </Button>
+            </div>
+          </div>
+        ) : addingImage && imageUpload ? (
           <div className="grid max-w-sm gap-2">
             <PageImageUploadField
               label={group ? `${group.label}에 추가할 이미지 파일` : '추가할 이미지 파일'}
@@ -168,6 +216,19 @@ export function AddBlockControls({
                 </Button>
               );
             })}
+            {onAddProductPick && (
+              <Button
+                variant="secondary"
+                className="h-11! rounded-none!"
+                disabled={disabled}
+                onClick={() => {
+                  setProblem('');
+                  setProductPick([]);
+                }}
+              >
+                상품 픽 추가
+              </Button>
+            )}
             <Button variant="secondary" className="h-11! rounded-none!" onClick={cancel}>
               추가 취소
             </Button>
