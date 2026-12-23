@@ -7,6 +7,9 @@ public final class MigrationValidationMessage {
     public static final String ENCODING_REQUIRED = "MIGRATION_103:입력 인코딩을 선택해 주세요.";
     public static final String PRODUCT_ID_REQUIRED = "MIGRATION_104:상품 아이디가 필요합니다.";
     public static final String PRODUCT_ID_POSITIVE = "MIGRATION_105:상품 아이디는 1 이상이어야 합니다.";
+    public static final String TRANSFER_JOB_ID_REQUIRED = "MIGRATION_106:상세 이미지 가져오기 작업 아이디가 필요합니다.";
+    public static final String TRANSFER_JOB_ID_POSITIVE = "MIGRATION_107:상세 이미지 가져오기 작업 아이디는 1 이상이어야 합니다.";
+    public static final String PRIVACY_REVIEW_REQUIRED = "MIGRATION_108:가져온 이미지에 고객 개인정보가 없는지 확인한 뒤 요청해 주세요.";
 
     private MigrationValidationMessage() {
     }

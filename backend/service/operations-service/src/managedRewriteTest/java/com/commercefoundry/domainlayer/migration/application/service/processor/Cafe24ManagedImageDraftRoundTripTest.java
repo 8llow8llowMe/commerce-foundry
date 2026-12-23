@@ -136,7 +136,7 @@ class Cafe24ManagedImageDraftRoundTripTest {
             });
     }
 
-    private static S3Client stageClient(URI endpoint) {
+    static S3Client stageClient(URI endpoint) {
         return S3Client.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
             .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCESS, SECRET)))
             .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).expectContinueEnabled(false)
@@ -148,12 +148,12 @@ class Cafe24ManagedImageDraftRoundTripTest {
             .build();
     }
 
-    private static ObjectStorageClient productClient(URI endpoint) {
+    static ObjectStorageClient productClient(URI endpoint) {
         return ObjectStorageClients.create(new StorageProperties(true, endpoint.toString(), "us-east-1", ManagedRewriteObjectGateway.BUCKET,
             ACCESS, SECRET, MEDIA, true, Duration.ofMinutes(5), Duration.ofSeconds(2), Duration.ofSeconds(3), Duration.ofSeconds(5)));
     }
 
-    private static String img(String src) {
+    static String img(String src) {
         return "<img src='" + src + "'>";
     }
 }

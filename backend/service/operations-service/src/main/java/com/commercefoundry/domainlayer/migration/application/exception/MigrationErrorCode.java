@@ -32,11 +32,23 @@ public enum MigrationErrorCode {
     TARGET_CATEGORY_PLAN_MISMATCH("MIGRATION_015", "이관 계획의 원본 또는 대상 카테고리 연결이 변경되었습니다.", HttpStatus.CONFLICT),
     TARGET_CATEGORY_MISSING("MIGRATION_016", "이관 계획의 대상 카테고리가 존재하지 않습니다.", HttpStatus.CONFLICT),
     /** operations 의 {@code operations.cafe24-detail-image.enabled} 가 꺼져 있다. */
-    DETAIL_IMAGE_DISABLED("MIGRATION_017", "카페24 상세 이미지 가져오기가 꺼져 있습니다.", HttpStatus.CONFLICT),
+    DETAIL_IMAGE_DISABLED("MIGRATION_017", "카페24 상세 이미지 이관이 꺼져 있습니다.", HttpStatus.CONFLICT),
     DETAIL_IMAGE_TRANSFER_IN_PROGRESS("MIGRATION_018", "이 상품의 상세 이미지를 이미 가져오고 있습니다. 작업 목록에서 확인해 주세요.", HttpStatus.CONFLICT),
     /** product-service 의 {@code product-detail-image-migration.enabled} 가 꺼져 있다. */
     DETAIL_IMAGE_PRODUCT_DISABLED("MIGRATION_019", "상품 서비스의 상세 이미지 이관이 꺼져 있습니다.", HttpStatus.CONFLICT),
     DETAIL_IMAGE_PRODUCT_NOT_FOUND("MIGRATION_020", "상품을 찾을 수 없습니다. 삭제된 상품인지 확인해 주세요.", HttpStatus.NOT_FOUND),
+    /** 없는 작업, 다른 종류의 작업, 끝나지 않았거나 실패한 작업을 구분하지 않는다. */
+    DETAIL_IMAGE_TRANSFER_NOT_FOUND("MIGRATION_021", "성공한 상세 이미지 가져오기 작업을 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
+    DETAIL_IMAGE_NOTHING_TO_APPLY("MIGRATION_022", "가져온 이미지가 없어 본문에 반영할 수 없습니다.", HttpStatus.CONFLICT),
+    DETAIL_IMAGE_TRANSFER_RESULT_INVALID("MIGRATION_023", "가져오기 결과를 승인 자료로 쓸 수 없습니다. 이미지를 다시 가져와 주세요.", HttpStatus.CONFLICT),
+    DETAIL_IMAGE_APPLY_IN_PROGRESS("MIGRATION_024", "이 상품의 상세 이미지를 이미 반영하고 있습니다. 작업 목록에서 확인해 주세요.", HttpStatus.CONFLICT),
+    /** product-service 409 {@code PRODUCT_010}. 작업이 새 버전으로 재시도한다. */
+    DETAIL_IMAGE_PRODUCT_CHANGED("MIGRATION_025", "반영하는 동안 상품이 수정되었습니다. 잠시 뒤 다시 요청해 주세요.", HttpStatus.CONFLICT),
+    /** product-service 409 {@code PRODUCT_DETAIL_IMAGE_003}. 정제가 남은 이미지를 바꾸는 본문이 대부분이다. */
+    DETAIL_IMAGE_BODY_REFUSED("MIGRATION_026", "본문의 이미지 주소를 바꿀 수 없습니다. 상품 본문을 확인해 한 번 저장한 뒤 이미지를 다시 가져와 주세요.", HttpStatus.CONFLICT),
+    DETAIL_IMAGE_BODY_TOO_LONG("MIGRATION_027", "이미지 주소를 바꾸면 상품 본문이 길이 제한을 넘습니다. 본문을 줄인 뒤 다시 요청해 주세요.", HttpStatus.CONFLICT),
+    /** 이번 시도에서 바꾼 참조가 없고 관리 객체를 확인하지 못한 승인이 남았다. 앞 시도가 다른 참조를 바꿨을 수는 있다. */
+    DETAIL_IMAGE_OBJECTS_UNCONFIRMED("MIGRATION_028", "저장소에서 확인되지 않는 이미지가 남아 본문을 더 바꾸지 못했습니다. 이미지를 다시 가져와 주세요.", HttpStatus.CONFLICT),
     INVALID_REQUEST("MIGRATION_100", "요청 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     SOURCE_STORAGE_UNAVAILABLE("MIGRATION_501", "비공개 입력 파일을 읽을 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     REGISTER_UNAVAILABLE("MIGRATION_502", "사전 검증 작업을 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
@@ -50,7 +62,17 @@ public enum MigrationErrorCode {
     /** product-service 가 요청을 거절했거나 응답이 계약과 다르다. 다시 불러도 같아 재시도하지 않는다. */
     DETAIL_IMAGE_SOURCES_REJECTED("MIGRATION_507", "상품 본문의 이미지 목록을 확인할 수 없습니다. 담당자에게 문의해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     /** 하나도 준비하지 못했고 실패가 모두 일시적이다. 작업이 재시도한다. */
-    DETAIL_IMAGE_NOTHING_STAGED("MIGRATION_508", "이미지를 하나도 가져오지 못했습니다. 원본 서버와 저장소 연결을 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE);
+    DETAIL_IMAGE_NOTHING_STAGED("MIGRATION_508", "이미지를 하나도 가져오지 못했습니다. 원본 서버와 저장소 연결을 확인해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /** 등록할 수 없거나 등록된 입력을 읽을 수 없다. */
+    DETAIL_IMAGE_APPLY_UNAVAILABLE("MIGRATION_509", "상세 이미지 반영 작업을 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /** product-service 장애 · 타임아웃 · 응답 유실 · 서킷 열림. 본문이 이미 바뀌었을 수 있고, 작업이 버전부터 다시 읽어 재시도한다. */
+    DETAIL_IMAGE_REPLACEMENT_UNAVAILABLE("MIGRATION_510", "본문 반영 결과를 확인하지 못했습니다. 같은 가져오기 작업으로 다시 요청해도 안전합니다.",
+        HttpStatus.SERVICE_UNAVAILABLE),
+    /** product-service 가 요청을 거절했다. 다시 보내도 같아 재시도하지 않는다. */
+    DETAIL_IMAGE_REPLACEMENT_REJECTED("MIGRATION_511", "상품 서비스가 이미지 반영을 거절했습니다. 담당자에게 문의해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /** 200 인데 응답이 계약과 다르다. 저장 여부를 알 수 없어 재시도하지 않는다. */
+    DETAIL_IMAGE_REPLACEMENT_UNVERIFIED("MIGRATION_512", "본문 반영 결과가 올바르지 않습니다. 본문이 이미 바뀌었을 수 있으니 상품 본문을 먼저 확인해 주세요.",
+        HttpStatus.SERVICE_UNAVAILABLE);
 
     private final String code;
     private final String message;

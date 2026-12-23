@@ -10,7 +10,7 @@ import java.util.stream.Stream;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * 카페24 상세 이미지 취득 작업 설정 (#678, {@code migration-guide.md} D5). 기본 OFF 다.
+ * 카페24 상세 이미지 취득 · 반영 작업 설정 (#678, {@code migration-guide.md} D5). 기본 OFF 다. {@code enabled} 는 두 작업이 같이 쓰고 나머지는 취득 작업만 쓴다.
  *
  * <p>생성자는 정규화만 하고 검사는 {@link #requireUsable(boolean)} 이 한다. 바인딩 중에 던지면 Boot 의 실패 안내가 직전에 묶은 값(비밀 키일 수 있다)을 함께 찍는다.
  *

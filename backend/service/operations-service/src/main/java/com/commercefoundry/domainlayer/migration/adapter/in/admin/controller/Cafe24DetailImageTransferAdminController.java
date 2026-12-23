@@ -28,7 +28,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-@Tag(name = "[어드민] 카페24 상세 이미지", description = "등록된 상품 본문의 외부 이미지를 관리 저장소로 가져오기")
+@Tag(name = "[어드민] 카페24 상세 이미지", description = "등록된 상품 본문의 외부 이미지를 관리 저장소로 가져와 본문에 반영하기")
 @SecurityRequirement(name = SwaggerSecurityConfigurer.BEARER_AUTH)
 @RestController
 @RequiredArgsConstructor

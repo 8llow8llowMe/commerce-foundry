@@ -72,6 +72,8 @@ class OperationsAdminAuthorizationMappingTest {
         // 백그라운드 작업
         Map.entry("POST /api/v1/admin/jobs/cafe24-product-preflights", AdminAuthority.CATALOG_MANAGE + " and " + AdminAuthority.REPORT_READ),
         Map.entry("POST /api/v1/admin/jobs/cafe24-detail-image-transfers", AdminAuthority.CATALOG_MANAGE + " and " + AdminAuthority.REPORT_READ),
+        Map.entry("POST /api/v1/admin/jobs/cafe24-detail-image-applications",
+            AdminAuthority.CATALOG_MANAGE + " and " + AdminAuthority.CATALOG_READ + " and " + AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/jobs", AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/jobs/{jobId}", AdminAuthority.REPORT_READ),
         Map.entry("POST /api/v1/admin/jobs/{jobId}/cancel", AdminAuthority.REPORT_MANAGE),
