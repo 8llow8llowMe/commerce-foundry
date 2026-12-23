@@ -6,12 +6,15 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantSalesQuestionExecutionAccessPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionSourceFacade;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantSalesQuestionExecutionAccess;
 import com.commercefoundry.security.principal.AdminPermission;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 순매출 질문 처리기 {@code ASSISTANT_SALES_QUESTION} ({@code operations-assistant.md}). 접수 플래그와 무관하게 항상 등록한다 —
@@ -31,6 +34,8 @@ public class AssistantSalesQuestionJobProcessor implements JobHandler {
 
     private final AssistantSalesQuestionSourceFacade source;
     private final AssistantSalesQuestionExecutionAccessPort access;
+    private final Optional<AssistantModelProcessor> model;
+    private final ObjectMapper mapper;
 
     @Override
     public String type() {
@@ -55,7 +60,16 @@ public class AssistantSalesQuestionJobProcessor implements JobHandler {
     @Override
     public JobOutcome execute(JobExecution execution) {
         long requesterId = source.executionRequester(execution);
-        return source.observeQuestion(execution, requesterId, checkAccess(requesterId));
+        var observed = source.observeQuestion(execution, requesterId, checkAccess(requesterId));
+        var evidence = observed.evidence();
+        if (model.isEmpty() || evidence == null || evidence.status() != AssistantSalesQuestionEvidence.Status.AVAILABLE) {
+            execution.checkpoint(90, "연결된 매출 리포트를 확인했습니다.");
+            return JobOutcome.empty();
+        }
+        execution.checkpoint(50, "확인된 매출 근거를 검토하는 중");
+        var factIds = model.get().selectSalesFacts(evidence, execution);
+        execution.checkpoint(90, "연결된 매출 리포트를 확인했습니다.");
+        return new JobOutcome(mapper.writeValueAsString(factIds));
     }
 
     private AssistantSalesQuestionExecutionAccess checkAccess(long requesterId) {

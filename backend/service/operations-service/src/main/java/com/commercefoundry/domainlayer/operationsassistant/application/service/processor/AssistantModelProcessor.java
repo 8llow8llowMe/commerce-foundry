@@ -1,0 +1,44 @@
+package com.commercefoundry.domainlayer.operationsassistant.application.service.processor;
+
+import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
+import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
+import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort.Fact;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort.Failure;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort.Task;
+import java.util.ArrayList;
+import java.util.List;
+
+/** 모델에는 검증된 집계만 보내고, 결과에는 서버가 발급한 근거 ID만 남긴다. */
+public final class AssistantModelProcessor {
+
+    private final AssistantModelPort model;
+
+    public AssistantModelProcessor(AssistantModelPort model) {
+        this.model = model;
+    }
+
+    public List<String> selectSalesFacts(AssistantSalesQuestionEvidence evidence, JobExecution execution) {
+        String currency = evidence.currency().name();
+        List<Fact> facts = new ArrayList<>();
+        facts.add(new Fact("period-total", currency + " " + evidence.periodNetSales()));
+        for (var day : evidence.dailyNetSales()) {
+            facts.add(new Fact("day-" + day.date(), currency + " " + day.netAmount()));
+        }
+        return select(Task.NET_SALES, facts, execution);
+    }
+
+    public List<String> select(Task task, List<Fact> facts, JobExecution execution) {
+        try {
+            var tier = model.classify(task, execution.jobId());
+            if (!task.matches(tier)) {
+                throw new Failure(Failure.Reason.INVALID_CLASSIFICATION, false);
+            }
+            execution.checkpoint(70, "운영 비서 작업 분류를 확인했습니다.");
+            return model.selectFacts(task, tier, facts, execution.jobId());
+        } catch (Failure failure) {
+            throw new JobExecutionException("ASSISTANT_AI_" + failure.reason().name(), failure.retryable());
+        }
+    }
+}
