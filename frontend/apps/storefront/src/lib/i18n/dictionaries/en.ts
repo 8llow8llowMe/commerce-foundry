@@ -28,6 +28,8 @@ export const en: Dictionary = {
     exchange: { label: 'Exchanges and refunds', draft: 'How do I request an exchange or refund?' },
     order: { label: 'Orders', draft: 'I have a question about my order.' },
     messageReceived: 'Your message was received.',
+    sendInterrupted:
+      'We could not confirm the response to your message. Send the same message again to continue without a duplicate.',
     statusUnavailable:
       'We could not check the latest conversation status. Please refresh the conversation.',
     statusRateLimited: 'Too many requests. Wait a moment, then refresh the conversation.',
@@ -74,6 +76,7 @@ export const en: Dictionary = {
     checkingHandoff: 'Checking the status of your agent request.',
     resolve: 'This solved it (end conversation)',
     resolving: 'Ending your conversation.',
+    notResolved: 'There is something new, so your conversation was not ended.',
     checkingResolution: 'Checking the status of your conversation.',
     retry: 'Try again',
     signIn: 'Sign in',

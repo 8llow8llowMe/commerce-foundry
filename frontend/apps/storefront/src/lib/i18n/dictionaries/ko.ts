@@ -30,6 +30,9 @@ export const ko = {
     exchange: { label: '교환/환불', draft: '교환이나 환불 신청 방법을 알려 주세요.' },
     order: { label: '주문', draft: '주문에 대해 문의하고 싶어요.' },
     messageReceived: '메시지가 접수되었습니다.',
+    /** 응답을 기다리는 중 탭을 벗어나 전송이 끊겼을 때 — 입력창에 같은 내용이 남아 있는 동안만 보인다 */
+    sendInterrupted:
+      '보낸 메시지의 응답을 확인하지 못했습니다. 같은 내용을 다시 보내면 중복 없이 이어서 확인합니다.',
     statusUnavailable: '최신 상담 상태를 확인하지 못했습니다. 대화를 새로고침해 주세요.',
     statusRateLimited: '요청이 너무 많습니다. 잠시 후 대화를 새로고침해 주세요.',
     title: '고객 상담',
@@ -76,6 +79,7 @@ export const ko = {
     checkingHandoff: '상담원 연결 요청 상태를 확인하고 있습니다.',
     resolve: '해결됐어요(상담 종료)',
     resolving: '상담을 종료하고 있습니다.',
+    notResolved: '새 내용이 있어 상담을 종료하지 않았습니다.',
     checkingResolution: '상담 상태를 확인하고 있습니다.',
     retry: '다시 시도',
     signIn: '로그인',
