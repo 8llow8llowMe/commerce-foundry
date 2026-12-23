@@ -12,7 +12,7 @@ import lombok.RequiredArgsConstructor;
  * DRAFT · ACTIVE · PAUSED ──end──▶ ENDED (되돌릴 수 없다)
  * </pre>
  *
- * <p><b>상태는 발송을 켜거나 끄지 않는다.</b> 발송 예약과 실행은 캠페인 상태를 보지 않고, 켜고 끄는 스위치는 발송 기능 설정({@code MARKETING_DELIVERY_ENABLED})뿐이다 — ACTIVE 가 발송을 시작하지 않고,
+ * <p><b>상태는 발송을 켜거나 끄지 않는다.</b> 새 예약은 그때 ACTIVE 인 캠페인을 기록만 한다(귀속). 예약할지 · 보낼지는 캠페인 상태로 정하지 않고, 켜고 끄는 스위치는 발송 기능 설정({@code MARKETING_DELIVERY_ENABLED})뿐이다 — ACTIVE 가 발송을 시작하지 않고,
  * PAUSED · ENDED 도 이미 만든 예약과 새 예약을 멈추지 않는다. 운영자가 "중지 = 발송 중단" 으로 읽지 않게 화면 설명에도 적는다.
  */
 @Getter

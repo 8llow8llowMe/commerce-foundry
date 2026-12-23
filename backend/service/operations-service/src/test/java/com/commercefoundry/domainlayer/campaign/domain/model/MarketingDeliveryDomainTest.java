@@ -65,8 +65,27 @@ class MarketingDeliveryDomainTest {
         assertThat(skipped.status()).isEqualTo(MarketingDeliveryStatus.SKIPPED_NO_CONSENT);
         assertThatThrownBy(() -> skipped.beginChannelAttempt(NOW)).isInstanceOf(IllegalStateException.class);
 
-        assertThatThrownBy(() -> new MarketingDelivery(1L, MarketingScenario.RESTOCK, 7L, "sku:42", NOW, MarketingDeliveryStatus.STUB_ACCEPTED, null, 0L))
+        assertThatThrownBy(() -> new MarketingDelivery(1L, MarketingScenario.RESTOCK, 7L, "sku:42", NOW, MarketingDeliveryStatus.STUB_ACCEPTED, null, 0L, null))
             .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("예약할 때 적은 캠페인은 어느 끝 상태로 가도 남는다. 진행 중 캠페인이 없으면 null 이고 0 · 음수는 거절한다 (#230)")
+    void campaignIsKeptAcrossTransitions() {
+        MarketingDelivery scheduled = MarketingDelivery.schedule(1L, MarketingScenario.ABANDONED_CART, 7L, "cart:1", NOW, 230L);
+        assertThat(scheduled.campaignId()).isEqualTo(230L);
+
+        MarketingDelivery attempted = scheduled.beginChannelAttempt(NOW);
+        assertThat(attempted.campaignId()).isEqualTo(230L);
+        for (MarketingChannelResult result : MarketingChannelResult.values()) {
+            assertThat(attempted.recordChannelResult(result, NOW).campaignId()).as(result.name()).isEqualTo(230L);
+        }
+        assertThat(scheduled.skipWithoutConsent(NOW).campaignId()).isEqualTo(230L);
+        assertThat(scheduled.skipInactiveCart(NOW).campaignId()).isEqualTo(230L);
+
+        assertThat(MarketingDelivery.schedule(1L, MarketingScenario.RESTOCK, 7L, "sku:42", NOW).campaignId()).isNull();
+        assertThatThrownBy(() -> MarketingDelivery.schedule(1L, MarketingScenario.RESTOCK, 7L, "sku:42", NOW, 0L)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> MarketingDelivery.schedule(1L, MarketingScenario.RESTOCK, 7L, "sku:42", NOW, -1L)).isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test

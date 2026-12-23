@@ -12,9 +12,11 @@ import java.util.regex.Pattern;
  * @param scheduledAt 실행할 시각 — 야간 발송 제한 창 밖이다
  * @param finishedAt 자동 실행을 닫은 시각 또는 확정 응답 기록 시각. 예약 중이면 null
  * @param version 낙관적 락 버전. 저장 전이면 null
+ * @param campaignId 예약할 때 같은 시나리오에서 진행 중이던 캠페인 아이디(#230). 없었으면 null 이고, 한 번 정하면 바꾸지 않는다 — 기록일 뿐 발송 여부를 정하지 않는다
  */
 public record MarketingDelivery(
-    long id, MarketingScenario scenario, long memberId, String subjectKey, Instant scheduledAt, MarketingDeliveryStatus status, Instant finishedAt, Long version
+    long id, MarketingScenario scenario, long memberId, String subjectKey, Instant scheduledAt, MarketingDeliveryStatus status, Instant finishedAt, Long version,
+    Long campaignId
 ) {
 
     private static final Pattern SUBJECT_KEY = Pattern.compile("[A-Za-z0-9:_-]{1,100}");
@@ -36,15 +38,27 @@ public record MarketingDelivery(
         if (status.finished() != (finishedAt != null)) {
             throw new IllegalArgumentException("끝 상태와 끝난 시각이 맞지 않습니다: " + status);
         }
+        if (campaignId != null && campaignId <= 0) {
+            throw new IllegalArgumentException("캠페인 아이디는 없거나 양수여야 합니다.");
+        }
     }
 
     public static boolean validSubjectKey(String subjectKey) {
         return subjectKey != null && SUBJECT_KEY.matcher(subjectKey).matches();
     }
 
-    /** 새 예약. */
+    /** 진행 중 캠페인이 없는 새 예약. */
     public static MarketingDelivery schedule(long id, MarketingScenario scenario, long memberId, String subjectKey, Instant scheduledAt) {
-        return new MarketingDelivery(id, scenario, memberId, subjectKey, scheduledAt, MarketingDeliveryStatus.SCHEDULED, null, null);
+        return schedule(id, scenario, memberId, subjectKey, scheduledAt, null);
+    }
+
+    /**
+     * 새 예약.
+     *
+     * @param campaignId 지금 이 시나리오에서 진행 중인 캠페인. 없으면 null
+     */
+    public static MarketingDelivery schedule(long id, MarketingScenario scenario, long memberId, String subjectKey, Instant scheduledAt, Long campaignId) {
+        return new MarketingDelivery(id, scenario, memberId, subjectKey, scheduledAt, MarketingDeliveryStatus.SCHEDULED, null, null, campaignId);
     }
 
     /** 채널 호출 전에 미확정 상태를 커밋해 다른 실행의 자동 재호출을 막는다. */
@@ -93,7 +107,7 @@ public record MarketingDelivery(
     }
 
     private MarketingDelivery withOutcome(MarketingDeliveryStatus outcome, Instant now) {
-        return new MarketingDelivery(id, scenario, memberId, subjectKey, scheduledAt, outcome, now, version);
+        return new MarketingDelivery(id, scenario, memberId, subjectKey, scheduledAt, outcome, now, version, campaignId);
     }
 
     private void requireScheduled() {

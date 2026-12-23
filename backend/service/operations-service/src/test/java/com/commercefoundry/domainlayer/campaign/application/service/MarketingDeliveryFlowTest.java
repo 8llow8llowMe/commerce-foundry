@@ -21,10 +21,12 @@ import com.commercefoundry.domainlayer.campaign.application.exception.CampaignEx
 import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingTriggerUseCase.Outcome;
 import com.commercefoundry.domainlayer.campaign.application.port.out.CampaignConsentQueryPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.CartAbandonmentEligibilityQueryPort;
+import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingCampaignRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingMessageSenderPort;
 import com.commercefoundry.domainlayer.campaign.application.port.out.query.CampaignConsentQueryResult;
 import com.commercefoundry.domainlayer.campaign.application.service.facade.MarketingTriggerFacade;
+import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingCampaignProcessor;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryJobProcessor;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryProcessor;
 import com.commercefoundry.domainlayer.campaign.domain.model.MarketingChannelResult;
@@ -56,9 +58,11 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
 import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * 동의 고객만 예약하고, 실행 직전 다시 확인해 철회하면 멈춘다 — 발송은 스텁 (#230 PR-C1 완료 기준).
@@ -77,6 +81,8 @@ class MarketingDeliveryFlowTest {
     private static final MarketingTriggerCommand TRIGGER = new MarketingTriggerCommand(MarketingScenario.RESTOCK, MEMBER, "sku:42");
 
     private final InMemoryDeliveries deliveries = new InMemoryDeliveries();
+    /** 따로 정하지 않으면 진행 중 캠페인이 없다. */
+    private final MarketingCampaignRepositoryPort campaigns = mock(MarketingCampaignRepositoryPort.class);
     private final CampaignConsentQueryPort consents = mock(CampaignConsentQueryPort.class);
     private final CartAbandonmentEligibilityQueryPort carts = mock(CartAbandonmentEligibilityQueryPort.class);
     private final MarketingMessageSenderPort sender = mock(MarketingMessageSenderPort.class);
@@ -103,7 +109,7 @@ class MarketingDeliveryFlowTest {
 
     /** 이미 끝난 예약 이력 한 건. */
     private void history(long id, long memberId, MarketingScenario scenario, MarketingDeliveryStatus status, Instant finishedAt) {
-        deliveries.insert(new MarketingDelivery(id, scenario, memberId, "history:" + id, finishedAt.minusSeconds(60), status, finishedAt, null));
+        deliveries.insert(new MarketingDelivery(id, scenario, memberId, "history:" + id, finishedAt.minusSeconds(60), status, finishedAt, null, null));
     }
 
     private static void assertFrequencyCapped(MarketingDeliveryJobProcessor handler, JobExecution job) {
@@ -114,7 +120,8 @@ class MarketingDeliveryFlowTest {
     }
 
     private MarketingTriggerFacade facade(boolean enabled, Instant now) {
-        return new MarketingTriggerFacade(processor(), jobs, new NoOpTransactionManager(), properties(enabled), Clock.fixed(now, ZoneOffset.UTC));
+        return new MarketingTriggerFacade(processor(), new MarketingCampaignProcessor(campaigns, mock(SnowflakeIdGenerator.class)), jobs, new NoOpTransactionManager(),
+            properties(enabled), Clock.fixed(now, ZoneOffset.UTC));
     }
 
     private MarketingDeliveryJobProcessor handler(boolean enabled, Instant now) {
@@ -146,6 +153,70 @@ class MarketingDeliveryFlowTest {
         assertThat(job.getValue().payloadJson()).isEqualTo("{\"deliveryId\":\"100\"}");
         assertThat(job.getValue().scheduledAt()).isEqualTo(NOON);
         assertThat(job.getValue().dedupKey()).isEqualTo("marketing-delivery:100");
+    }
+
+    @Test
+    @DisplayName("진행 중 캠페인이 있으면 예약 트랜잭션 안에서 읽어 기록하고, 실행이 끝난 뒤에도 남는다")
+    void reservationRecordsTheActiveCampaign() {
+        consent(true);
+        given(sender.send(any())).willReturn(MarketingChannelResult.STUB_ACCEPTED);
+        given(campaigns.findActiveId(MarketingScenario.RESTOCK)).willAnswer(invocation -> {
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+            return Optional.of(230L);
+        });
+
+        assertThat(facade(true, NOON).receive(TRIGGER)).isEqualTo(Outcome.SCHEDULED);
+        assertThat(deliveries.findById(100L).orElseThrow().campaignId()).isEqualTo(230L);
+
+        handler(true, NOON).execute(run(100L));
+
+        MarketingDelivery finished = deliveries.findById(100L).orElseThrow();
+        assertThat(finished.status()).isEqualTo(MarketingDeliveryStatus.STUB_ACCEPTED);
+        assertThat(finished.campaignId()).isEqualTo(230L);
+    }
+
+    @Test
+    @DisplayName("진행 중 캠페인이 없어도 같은 예약과 작업을 만들고 캠페인만 비운다")
+    void reservationWithoutActiveCampaignStaysUnattributed() {
+        consent(true);
+
+        assertThat(facade(true, NOON).receive(TRIGGER)).isEqualTo(Outcome.SCHEDULED);
+
+        verify(campaigns).findActiveId(MarketingScenario.RESTOCK);
+        assertThat(deliveries.findById(100L)).contains(
+            new MarketingDelivery(100L, MarketingScenario.RESTOCK, MEMBER, "sku:42", NOON, MarketingDeliveryStatus.SCHEDULED, null, 0L, null));
+        verify(jobs).register(any());
+    }
+
+    @Test
+    @DisplayName("재전달은 진행 중 캠페인이 바뀌었어도 첫 귀속을 유지한다 — 캠페인을 다시 읽지 않는다")
+    void redeliveryKeepsTheFirstCampaign() {
+        consent(true);
+        given(campaigns.findActiveId(MarketingScenario.RESTOCK)).willReturn(Optional.of(230L), Optional.of(231L));
+        var facade = facade(true, NOON);
+
+        assertThat(facade.receive(TRIGGER)).isEqualTo(Outcome.SCHEDULED);
+        assertThat(facade.receive(TRIGGER)).isEqualTo(Outcome.ALREADY_SCHEDULED);
+
+        assertThat(deliveries.rows.values()).singleElement().satisfies(row -> assertThat(row.campaignId()).isEqualTo(230L));
+        verify(campaigns).findActiveId(any());
+        verify(jobs).register(any());
+    }
+
+    @Test
+    @DisplayName("진행 중 캠페인을 읽지 못하면 귀속 없는 예약으로 넘기지 않고 실패한다 — 예약 · 작업 0건, 다시 받으면 예약한다")
+    void campaignLookupFailureReservesNothing() {
+        consent(true);
+        var failure = new DataAccessResourceFailureException("synthetic");
+        given(campaigns.findActiveId(MarketingScenario.RESTOCK)).willThrow(failure).willReturn(Optional.of(230L));
+        var facade = facade(true, NOON);
+
+        assertThatThrownBy(() -> facade.receive(TRIGGER)).isSameAs(failure);
+        assertThat(deliveries.rows).isEmpty();
+        verifyNoInteractions(jobs);
+
+        assertThat(facade.receive(TRIGGER)).isEqualTo(Outcome.SCHEDULED);
+        assertThat(deliveries.findById(100L).orElseThrow().campaignId()).isEqualTo(230L);
     }
 
     @Test
@@ -187,7 +258,7 @@ class MarketingDeliveryFlowTest {
         assertThat(facade.receive(trigger)).isEqualTo(Outcome.SKIPPED_UNCONFIRMED_ELIGIBILITY);
 
         assertThat(deliveries.rows).isEmpty();
-        verifyNoInteractions(consents, jobs, sender);
+        verifyNoInteractions(consents, campaigns, jobs, sender);
     }
 
     @ParameterizedTest
@@ -204,7 +275,7 @@ class MarketingDeliveryFlowTest {
         assertThat(facade(false, NOON).receive(trigger)).isEqualTo(Outcome.DISABLED);
 
         assertThat(deliveries.rows).isEmpty();
-        verifyNoInteractions(consents, jobs, sender);
+        verifyNoInteractions(consents, campaigns, jobs, sender);
     }
 
     @ParameterizedTest
@@ -581,9 +652,9 @@ class MarketingDeliveryFlowTest {
     void storesNoContactInformation() {
         Set<String> entityFields = Arrays.stream(MarketingDeliveryEntity.class.getDeclaredFields())
             .filter(field -> !Modifier.isStatic(field.getModifiers())).map(Field::getName).collect(java.util.stream.Collectors.toSet());
-        assertThat(entityFields).containsExactlyInAnyOrder("id", "scenario", "memberId", "subjectKey", "scheduledAt", "status", "finishedAt", "version");
+        assertThat(entityFields).containsExactlyInAnyOrder("id", "scenario", "memberId", "subjectKey", "campaignId", "scheduledAt", "status", "finishedAt", "version");
         assertThat(Arrays.stream(MarketingDelivery.class.getRecordComponents()).map(RecordComponent::getName))
-            .containsExactly("id", "scenario", "memberId", "subjectKey", "scheduledAt", "status", "finishedAt", "version");
+            .containsExactly("id", "scenario", "memberId", "subjectKey", "scheduledAt", "status", "finishedAt", "version", "campaignId");
         assertThat(MarketingDeliveryJobProcessor.payloadOf(100L)).isEqualTo("{\"deliveryId\":\"100\"}");
     }
 
@@ -644,7 +715,7 @@ class MarketingDeliveryFlowTest {
 
         private static MarketingDelivery withVersion(MarketingDelivery delivery, long version) {
             return new MarketingDelivery(delivery.id(), delivery.scenario(), delivery.memberId(), delivery.subjectKey(), delivery.scheduledAt(),
-                delivery.status(), delivery.finishedAt(), version);
+                delivery.status(), delivery.finishedAt(), version, delivery.campaignId());
         }
     }
 

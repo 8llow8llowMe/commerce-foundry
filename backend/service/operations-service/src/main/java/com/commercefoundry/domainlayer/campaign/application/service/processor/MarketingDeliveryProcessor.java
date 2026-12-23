@@ -67,11 +67,12 @@ public class MarketingDeliveryProcessor {
      * 새 예약을 저장한다. 같은 키가 동시에 들어오면 유니크 키 위반으로 바깥 트랜잭션이 롤백된다 — 호출한 쪽이 다시 읽어 판정한다.
      *
      * @param scheduledAt 실행 시각 — 야간 창 밖이어야 한다
+     * @param campaignId 같은 트랜잭션에서 읽은 진행 중 캠페인. 없으면 null
      */
     @Transactional(propagation = Propagation.MANDATORY)
-    public MarketingDelivery schedule(MarketingTriggerCommand command, Instant scheduledAt) {
+    public MarketingDelivery schedule(MarketingTriggerCommand command, Instant scheduledAt, Long campaignId) {
         return marketingDeliveryRepositoryPort.insert(
-            MarketingDelivery.schedule(snowflakeIdGenerator.generateId(), command.scenario(), command.memberId(), command.subjectKey(), scheduledAt));
+            MarketingDelivery.schedule(snowflakeIdGenerator.generateId(), command.scenario(), command.memberId(), command.subjectKey(), scheduledAt, campaignId));
     }
 
     /**
