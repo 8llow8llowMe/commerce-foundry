@@ -152,7 +152,7 @@ describe('상담 일별 지표', () => {
       '0',
       '미제공',
       '미제공',
-      '미산출',
+      '미제공',
     ]);
     expect(cells(2)[0]).toBe(`${partialAsOf}부분 집계`);
     expect(cells(2).slice(1, 4)).toEqual(['5', '0', '0%']);
@@ -212,11 +212,11 @@ describe('상담 일별 지표', () => {
       '재문의율',
     );
     expect(rows[0]?.querySelector('td')?.textContent).toBe('미집계');
-    expect(quality(0)).toEqual(['33.33%실패 1 / 대상 3잠정 (대기 2건)', '관측 중(7일)', '미산출']);
+    expect(quality(0)).toEqual(['33.33%실패 1 / 대상 3잠정 (대기 2건)', '관측 중(7일)', '미제공']);
     expect(quality(1)).toEqual([
       '미산출실패 0 / 대상 0',
       '25.0%회원 기준재문의 1 / 종료 4',
-      '미산출',
+      '미제공',
     ]);
     expect(metrics().textContent).not.toContain('0.0%');
   });
@@ -272,11 +272,11 @@ describe('상담 일별 지표', () => {
       ]),
     ).toEqual(['관측 중(7일)', '미산출고객 확인 기록 전', '미산출관측 꺼짐']);
 
-    // 어긋난 값은 그 칸만 확인 불가다. 칸이 없으면(이전 BE) 미산출이다
+    // 어긋난 값은 그 칸만 확인 불가다. 칸이 없으면(이전 BE) 미제공이다
     expect(await show([{ automaticResolution: observed, automaticResolutionRate: 0.5 }])).toEqual([
       '확인 불가',
-      '미산출',
-      '미산출',
+      '미제공',
+      '미제공',
     ]);
   });
 

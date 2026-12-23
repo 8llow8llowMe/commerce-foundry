@@ -357,7 +357,7 @@ test(
         '0',
         '미제공',
         '미제공',
-        '미산출',
+        '미제공',
       ]);
       await row('2024-02-10').getByText('부분 집계', { exact: true }).waitFor();
       assert.deepEqual((await cells('2024-02-10')).slice(1, 4), ['5', '0', '0%']);

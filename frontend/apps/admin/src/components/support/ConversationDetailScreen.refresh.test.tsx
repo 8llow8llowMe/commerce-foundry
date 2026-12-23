@@ -244,22 +244,24 @@ describe('상담 상세 자동 갱신', () => {
       toStatus: metadata('WAITING_AGENT', '상담원 대기'),
       actorType: metadata('SYSTEM', '자동 처리'),
       assigneeMemberId: null,
-      reason: metadata('CUSTOMER_REQUEST', '고객 요청'),
+      reason: metadata('AI_DECISION', 'AI 판단'),
       occurredAt: '2026-01-01T00:00:00Z',
     };
-    detailResponse = () => ok({ ...waiting(), events: [handoff] });
+    const conversation = { ...waiting().conversation, handoffReason: handoff.reason };
+    detailResponse = () => ok({ ...waiting(), conversation, events: [handoff] });
     await render();
-    expect(field('이관 사유')).toBe('고객 요청');
+    expect(field('이관 사유')).toBe('AI 판단');
 
     detailResponse = () =>
       ok({
         ...waiting(),
+        conversation,
         events: [{ ...handoff, reasonDetail: metadata('INCIDENT', '사고') }],
         previousConversation: { ...ended('CLOSED').conversation, id: '42' },
       });
     await advance(DETAIL_REFRESH_INTERVAL);
     expect(detailReads()).toBe(2);
-    expect(field('이관 사유')).toBe('고객 요청 (사고)');
+    expect(field('이관 사유')).toBe('AI 판단 (사고)');
     expect(target.querySelector('[aria-labelledby="conversation-previous"]')).not.toBeNull();
     expect(changeNotice()?.textContent).toBe('');
   });
