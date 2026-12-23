@@ -96,7 +96,9 @@
 생략이나 응답 폴백으로 번들 글꼴을 쓰면 같은 출처의 필요한 `.woff`·`.woff2`만 200으로 응답한다. 원본 HTML과 최종 HTTP `Link`
 헤더에서 font preload가 0건인지 확인한다. 배포 앞단에서 103 Early Hints를 사용하는 환경은 그 힌트도 확인한다.
 번들 글꼴 응답을 지연해도 대체 글꼴이 표시되고 주요 링크를 조작할 수 있는지 확인한다. 시스템 프리셋은 첫 표시와 수화 뒤에
-같은 게시 스택을 적용하는지 대조한다. [Chromium 글꼴 시험](../browser-tests/store-theme-publish-ssr.test.mjs) · [빌드 산출물 배치](deploy.md)
+같은 게시 스택을 적용하는지 대조한다. 국·영문 홈에서 한 슬롯씩 생략해 그 슬롯의 번들 글꼴만 요청하는지도 확인한다.
+영문 제목 슬롯을 생략한 게시본에서는 제목용 Latin 300 파일에 합성 404를 반환해 게시 스타일과 시스템 폴백 글리프가 표시되는지 확인한다.
+[Chromium 글꼴 시험](../browser-tests/store-theme-publish-ssr.test.mjs) · [빌드 산출물 배치](deploy.md)
 
 #### `next/font/local` 채택 전 승인과 검증
 
