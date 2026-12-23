@@ -132,7 +132,8 @@ def plan(db, current, runtime, git_facts, *, allow_new=True):
             raise ValueError("대기열의 배정 키가 올바르지 않습니다")
         if (slot not in enabled or slot in used or slot_busy(db, slot, state) or task_key in state["sent"]
                 or issue not in opened or issue in occupied or any(n in opened for n in job.get("depends_on", ()))
-                or local_assignment_conflicts(db, slot, issue) or cloud_assignment_conflicts(db, slot, str(issue), include_scheduled=False)
+                or local_assignment_conflicts(db, slot, issue, cloud=True)
+                or cloud_assignment_conflicts(db, slot, str(issue), include_scheduled=False)
                 or conflict(job.get("owned_paths", []), [path for paths in owned for path in paths])):
             continue
         allowed = current.get("allowed_paths", ())
@@ -220,6 +221,7 @@ def make_prompt(job, task_key):
         f"전용 브랜치: {job['branch']}\n배정 키: {task_key}\n"
         "작업 전 사전 확인 — 같은 세션의 현재 작업 공간에서 파일 조작과 fetch에 성공한 기록이 있으면 재사용하세요. "
         f"확인 기록이 없으면 바로 다음 검사를 실행하세요. {WORKSPACE_CHECK} "
+        "기본 셸의 오류가 공식 승인 실행에서 해결되면 같은 작업 공간의 성공 근거로 쓰세요. "
         "성공하면 추가 지시를 기다리지 말고 같은 턴에서 아래 작업을 시작하세요. "
         f"실패하면 구현과 push를 보류하고, 수신 확인 다음 줄에 '{WORKSPACE_BLOCK_PREFIX}{task_key}'를 "
         "그대로 적은 뒤 실패한 동작과 실제 오류를 보고하세요.\n"

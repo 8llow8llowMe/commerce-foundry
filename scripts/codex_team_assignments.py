@@ -64,8 +64,11 @@ def cloud_assignment_conflicts(db, slot, task_key, *, include_scheduled=True):
         (slot, issue)).fetchone() is not None
 
 
-def local_assignment_conflicts(db, slot, issue):
-    assignments = db.execute("""SELECT recipient, task_key FROM messages
-        WHERE task_key IS NOT NULL AND state!='completed'""")
-    return any(row["recipient"] == slot or issue_from_task_key(row["task_key"]) == issue
+def local_assignment_conflicts(db, slot, issue, *, cloud=False):
+    query = "SELECT recipient, task_key FROM messages WHERE task_key IS NOT NULL AND state!='completed'"
+    if cloud and db.execute("""SELECT 1 FROM sqlite_master
+                             WHERE type='table' AND name='cloud_merged_assignments'""").fetchone():
+        query += " AND NOT EXISTS (SELECT 1 FROM cloud_merged_assignments WHERE message_id=messages.id)"
+    assignments = db.execute(query)
+    return any(row["recipient"] == slot or (issue is not None and issue_from_task_key(row["task_key"]) == issue)
                for row in assignments)

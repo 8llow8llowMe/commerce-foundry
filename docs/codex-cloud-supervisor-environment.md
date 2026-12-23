@@ -61,7 +61,7 @@ python -B -X utf8 scripts/codex_cloud_supervisor.py approve --candidate <후보-
 ## 환경 전체 검증과 슬롯 등록
 
 먼저 승인 환경에 검증용 세션 하나를 생성한다. 기존 작업자에게 보낼 이슈는 이 단계에서 사용하지 않는다.
-전체 검증은 최초 등록과 승인 구성 변경 시 수행하며, 저장소 작업 경로의 읽기·쓰기(생성)·수정·삭제와 `git fetch origin`을 허용하고 동작을 확인한다. 같은 구성의 추가 슬롯은 등록에 필요한 근거만 경량 확인한다. 파일 권한·`fetch` 확인과 이슈 작업은 한 배정 메시지에 함께 넣는다. 작업자는 해당 세션의 현재 작업 공간에서 성공한 결과가 있으면 재사용하고, 없으면 임시 파일로 확인한 뒤 바로 착수한다. 실패하면 배정 키와 오류를 보고하고 해당 슬롯과 이슈의 점유를 유지한다. [첫 메시지와 파일 권한 확인](../.agents/skills/cloud-supervisor/references/operations.md#첫-메시지와-파일-권한-확인)
+전체 검증은 최초 등록과 승인 구성 변경 시 수행한다. 같은 구성의 추가 슬롯도 신규 세션의 첫 입력에서 저장소 작업 경로의 읽기·쓰기(생성)·수정·삭제와 `git fetch origin`을 허용하고 실제 동작을 짧게 확인한다. 기본 셸이 읽기 전용이면 Cloud의 공식 승인·자동 심사 경로에서 같은 명령을 요청한다. 플러그인의 전체 실측은 신규 환경이나 구성 변경 시 수행한다. 첫 배정에는 권한·사전 확인·이슈를 함께 담고, 작업자는 같은 세션에서 성공한 결과를 재사용해 곧바로 착수한다. 승인된 실행에서도 실패하면 배정 키와 오류를 보고하고 해당 슬롯과 이슈의 점유를 유지한다. [첫 메시지와 파일 권한 확인](../.agents/skills/cloud-supervisor/references/operations.md#첫-메시지와-파일-권한-확인)
 
 ```powershell
 python -B -X utf8 scripts/codex_cloud_supervisor.py provision probe-first --slot S1
@@ -107,6 +107,17 @@ python -B -X utf8 scripts/codex_cloud_supervisor.py attest '<로컬-근거-파�
 원격 생성이 확인됐지만 검증에 실패하면 `reject-probe <키> --evidence '<근거>'`로 UUID와 실패를 보존한다. JSONL이 불완전하면 공식 화면에서 확인한 UUID를 `--thread`로 지정한다. 원격 미생성이 확인됐을 때만 `release-unsubmitted <키> --evidence '<근거>'`를 사용한다. 시간 초과·접근 오류만으로 미생성을 판정하지 않는다.
 
 `warn`은 플러그인에 경고를 남기고 검증 가능한 범위에서 계속한다. `hold`는 지정한 필수 플러그인, `review`는 세 플러그인 모두의 Hosted 실행과 해당 Hook 사용자 결정을 적용한다. 설치 전용 증거는 Hosted PASS로 취급하지 않는다. 최초 등록·변경·Republish는 전체 검증, 같은 세대의 추가 슬롯은 경량 검증이며 5분 배정은 최근 기록을 재사용한다.
+
+## 머지된 레거시 배정 정리
+
+예전 팀 inbox 배정의 작업 PR이 머지됐지만 메시지가 `started`로 남아 Cloud 슬롯 교체가 막힐 때 사용한다. 감독이 원래 전용 PR 번호와 배정 키를 대조하고 최신 `origin/develop`에 통합 근거를 확인한다.
+
+```powershell
+git fetch origin develop
+python -B -X utf8 scripts/codex_cloud_supervisor.py reconcile-merged-assignment --slot S<N> --task-key <키> --pr <번호>
+```
+
+명령은 같은 저장소의 `develop` 대상 PR 상태, 원래 배정 메시지에 명시된 브랜치, 머지 SHA의 조상 관계, 원격 브랜치의 후속 변경 여부를 검증한다. 성공 근거는 Cloud 장부에 별도로 남고, 팀 inbox에는 기존 작업자의 원래 응답 상태가 보존된다. 슬롯에 활성·보류 Cloud 배정이 있으면 기존 점유 게이트가 계속 적용된다.
 
 ## 유휴 슬롯 순차 교체
 
