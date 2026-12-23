@@ -1408,8 +1408,32 @@ describe('자동 답변과 해결 확인', () => {
       expect(textInOrder()).toHaveLength(1 + next.length);
       // 거절된 답변에는 다시 권하지 않고, 그 뒤에 온 답변에는 권한다.
       expect(hasButton(ko.resolve)).toBe(next.length > 0);
+      expect(statuses().filter((text) => text === ko.notResolved)).toHaveLength(
+        code === 'SUPPORT_025' && next.length === 0 ? 1 : 0,
+      );
       expect(button(ko.send)).toBeTruthy();
       expect(request).toHaveBeenCalledTimes(5);
+    },
+  );
+
+  it.each(['RESOLVED', '새 메시지'])(
+    '종료하지 않은 이유는 %s 를 확인하면 사라진다',
+    async (change) => {
+      await openAnswered('en');
+      request
+        .mockResolvedValueOnce(envelope(null, 409, 'SUPPORT_025'))
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(1));
+      await click(labels.resolve);
+      expect(statuses()).toContain(labels.notResolved);
+
+      const ended = change === 'RESOLVED';
+      request
+        .mockResolvedValueOnce(envelope(conversation(ended ? change : 'AI_ACTIVE')))
+        .mockResolvedValueOnce(ended ? page(1) : page(2, [message(2, 'CUSTOMER', 'Other tab')]));
+      await click(labels.refresh);
+      expect(container.textContent).not.toContain(labels.notResolved);
+      expect(hasButton(labels.resolve)).toBe(false);
     },
   );
 
@@ -1425,6 +1449,7 @@ describe('자동 답변과 해결 확인', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(ko.statusUnavailable);
     expect(button(ko.resolve).disabled).toBe(true);
     expect(button(ko.requestAgent).disabled).toBe(true);
+    expect(container.textContent).not.toContain(ko.notResolved);
 
     await click(ko.refresh);
     expect(container.querySelector('[role="alert"]')).toBeNull();
@@ -1835,6 +1860,7 @@ describe('SupportWidget live updates', () => {
     await advance(0);
     const rows = ['YouOld', 'YouHow do I wash this?', 'Automated replyHand wash cold.'];
     expect(textInOrder()).toEqual(rows);
+    setDraft(asked.content);
 
     act(() => window.dispatchEvent(new Event('blur')));
     expect(textInOrder()).toEqual([]);
@@ -1845,6 +1871,8 @@ describe('SupportWidget live updates', () => {
     act(() => window.dispatchEvent(new Event('focus')));
     await advance(0);
     expect(textInOrder()).toEqual(rows);
+    // 이미 받은 전송은 같은 내용을 다시 적어도 끊긴 전송으로 안내하지 않는다.
+    expect(container.textContent).not.toContain(labels.sendInterrupted);
 
     request
       .mockResolvedValueOnce(envelope(conversation('RESOLVED')))
@@ -1855,6 +1883,187 @@ describe('SupportWidget live updates', () => {
     expect(container.textContent).toContain(labels.ended);
     expect(request.mock.calls.filter(([url]) => String(url).endsWith('/resolve'))).toHaveLength(1);
   });
+
+  const asked = message(2, 'CUSTOMER', 'How do I wash this?');
+  const answered = () =>
+    envelope({ ...asked, faqAnswer: { id: '33', seq: 3, content: 'Hand wash cold.' } });
+  const hasResolve = () =>
+    [...container.querySelectorAll('button')].some((node) => node.textContent === labels.resolve);
+
+  /** 자동 상담으로 바꾸고 배송 답변(seq 1 뒤)을 필요할 때만 더한다 */
+  async function openAutomated(...replies: ReturnType<typeof message>[]) {
+    const socket = await open();
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(1 + replies.length, replies));
+    act(() => socket.frame('snapshot'));
+    await advance(100);
+    return socket;
+  }
+
+  /** 응답을 기다리는 전송을 창 이탈로 끊고 돌아온다 */
+  async function interruptSend(status: string, stored = false) {
+    const submission = pendingResponse();
+    request.mockReturnValueOnce(submission.promise);
+    setDraft(asked.content);
+    await click(labels.send);
+    const sent = request.mock.calls.at(-1)?.[1];
+    act(() => window.dispatchEvent(new Event('blur')));
+    expect(container.textContent).not.toContain(labels.sendInterrupted);
+    request
+      .mockResolvedValueOnce(envelope(conversation(status)))
+      .mockResolvedValueOnce(stored ? page(2, [asked]) : page(1))
+      .mockResolvedValueOnce(envelope(streamTicket));
+    act(() => window.dispatchEvent(new Event('focus')));
+    await advance(0);
+    await act(async () => submission.resolve(answered()));
+    expect(container.textContent).not.toContain('Hand wash cold.');
+    return sent;
+  }
+
+  it('전송 응답을 기다리다 창을 벗어나면 안내하고 다시 보내기로 자동 답변을 이어서 받는다', async () => {
+    await openAutomated();
+    const sent = await interruptSend('AI_ACTIVE', true);
+    const messagePosts = () =>
+      request.mock.calls.filter(
+        ([url, init]) => init?.method === 'POST' && String(url).endsWith('/messages'),
+      );
+    expect(messagePosts()).toHaveLength(1);
+    expect(textInOrder()).toEqual(['YouOld', 'YouHow do I wash this?']);
+    const notices = () =>
+      [...container.querySelectorAll('[role="status"]')].filter(
+        (node) => node.textContent === labels.sendInterrupted,
+      );
+    expect(notices()).toHaveLength(1);
+    setDraft('Another question');
+    expect(notices()).toHaveLength(0);
+    setDraft(asked.content);
+    expect(notices()).toHaveLength(1);
+
+    request
+      .mockResolvedValueOnce(answered())
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(2));
+    await click(labels.send);
+    await advance(0);
+    expect(messagePosts()).toHaveLength(2);
+    const retry = messagePosts()[1]?.[1];
+    expect(retry?.body).toBe(sent?.body);
+    expect(new Headers(retry?.headers).get('idempotency-key')).toBe(
+      new Headers(sent?.headers).get('idempotency-key'),
+    );
+    expect(notices()).toHaveLength(0);
+    expect(textInOrder()).toEqual([
+      'YouOld',
+      'YouHow do I wash this?',
+      'Automated replyHand wash cold.',
+    ]);
+    expect(button(labels.resolve).disabled).toBe(false);
+  });
+
+  it.each(['종료', '닫기'])('끊긴 전송 안내는 %s 뒤에 남지 않는다', async (clearing) => {
+    await openAutomated();
+    await interruptSend(clearing === '종료' ? 'RESOLVED' : 'AI_ACTIVE');
+    if (clearing === '종료') {
+      expect(container.textContent).toContain(labels.ended);
+    } else {
+      expect(container.textContent).toContain(labels.sendInterrupted);
+      await click(labels.close);
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(1, [message(1, 'CUSTOMER', 'Old')]))
+        .mockResolvedValueOnce(envelope(streamTicket));
+      await click(labels.title);
+      expect(textInOrder()).toEqual(['YouOld']);
+    }
+    expect(container.textContent).not.toContain(labels.sendInterrupted);
+  });
+
+  it('조회가 뒤 순번을 먼저 읽어도 늦은 전송 응답을 제자리에 넣고 커서를 되돌리지 않는다', async () => {
+    const socket = await openAutomated();
+    const submission = pendingResponse();
+    request.mockReturnValueOnce(submission.promise);
+    setDraft(asked.content);
+    await click(labels.send);
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(4, [asked, message(4, 'CUSTOMER', 'From another tab')]));
+    act(() => socket.frame('message.created'));
+    await advance(100);
+
+    request
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(4));
+    await act(async () => submission.resolve(answered()));
+    await advance(0);
+    expect(textInOrder()).toEqual([
+      'YouOld',
+      'YouHow do I wash this?',
+      'Automated replyHand wash cold.',
+      'YouFrom another tab',
+    ]);
+    expect(request.mock.calls.at(-1)?.[0]).toBe(`${path}/123/messages?cursor=4`);
+    expect(hasResolve()).toBe(false);
+  });
+
+  const reply = { ...message(2, 'AI', 'In transit.'), id: '22' };
+
+  it('해결 요청 중 조회가 이전 상태로 끝나도 최종 종료를 보인다', async () => {
+    const socket = await openAutomated(reply);
+    const resolution = pendingResponse();
+    request
+      .mockReturnValueOnce(resolution.promise)
+      .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+      .mockResolvedValueOnce(page(2));
+    await click(labels.resolve);
+    act(() => socket.frame('snapshot'));
+    await advance(100);
+    expect(container.textContent).not.toContain(labels.ended);
+
+    request
+      .mockResolvedValueOnce(envelope(conversation('RESOLVED')))
+      .mockResolvedValueOnce(page(2));
+    await act(async () => resolution.resolve(envelope(conversation('RESOLVED'))));
+    await advance(0);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(labels.ended);
+    expect(hasResolve()).toBe(false);
+    expect(button(labels.startNew).disabled).toBe(false);
+  });
+
+  it.each([
+    { failure: '응답 유실', first: '실패', alert: undefined },
+    { failure: '응답 유실', first: '조회', alert: undefined },
+    { failure: '429', first: '실패', alert: labels.rateLimited },
+  ])(
+    '해결 확인 $failure 뒤 종료를 확인하면 재시도 안내만 지운다 ($first 먼저)',
+    async ({ failure, first, alert }) => {
+      const socket = await openAutomated(reply);
+      const resolution = pendingResponse();
+      const lose = () =>
+        act(async () => resolution.resolve(envelope(null, failure === '429' ? 429 : 503)));
+      const read = async () => {
+        request
+          .mockResolvedValueOnce(envelope(conversation('RESOLVED')))
+          .mockResolvedValueOnce(page(2));
+        act(() => socket.frame('conversation.status.changed'));
+        await advance(100);
+      };
+      request.mockReturnValueOnce(resolution.promise);
+      await click(labels.resolve);
+      if (first === '실패') {
+        await lose();
+        expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+          alert ?? labels.tryAgain,
+        );
+        await read();
+      } else {
+        await read();
+        await lose();
+      }
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(labels.ended);
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(alert);
+    },
+  );
 
   it('탭 복귀의 일시 실패와 자동·수동 재시도 진행을 같은 상태 영역에 알린다', async () => {
     const socket = await open();

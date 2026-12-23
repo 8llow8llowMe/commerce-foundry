@@ -140,6 +140,8 @@ function MemberSupportWidget({
   const [showExchangeGuide, setShowExchangeGuide] = useState(false);
   const [receipt, setReceipt] = useState(false);
   const [faqNotice, setFaqNotice] = useState<string | null>(null);
+  /** 탭을 벗어나 응답을 확인하지 못한 전송. 자동으로 다시 보내지 않고 고객에게 알린다 */
+  const [interruptedSend, setInterruptedSend] = useState<SendAttempt | null>(null);
   /** 서버가 마지막 답변이 아니라고 거절한 답변. 해결 확인을 다시 권하지 않는다 */
   const [staleAnswerId, setStaleAnswerId] = useState<string | null>(null);
   const [latestReply, setLatestReply] = useState<Pick<SupportMessage, 'seq' | 'authorType'> | null>(
@@ -180,6 +182,7 @@ function MemberSupportWidget({
       setLatestReply(null);
       setReceipt(false);
       setFaqNotice(null);
+      setInterruptedSend(null);
       setShowDeliveryGuide(false);
       setShowExchangeGuide(false);
       setStatusRecovery(null);
@@ -187,11 +190,16 @@ function MemberSupportWidget({
       setFaqNotice(null);
       preserveDialogFocus(handoffAction.current);
       if (!canSend(conversation.status)) preserveDialogFocus(composer.current);
+      // 응답을 잃은 요청이 서버에서 끝났다면 재시도 안내는 더 이상 맞지 않는다.
+      if (isEnded(conversation.status)) {
+        setError((current) => (current === 'tryAgain' ? null : current));
+      }
     }
     if (!resolvableAnswerId(next)) preserveDialogFocus(resolveAction.current);
     if (conversation && isEnded(conversation.status)) {
       setDraft('');
       attempt.current = null;
+      setInterruptedSend(null);
       setShowDeliveryGuide(false);
       setShowExchangeGuide(false);
     }
@@ -293,6 +301,7 @@ function MemberSupportWidget({
   const onResume = useEffectEvent((next: SupportResumeState) => {
     if (next === 'paused') {
       preserveDialogFocus(threadActions.current);
+      if (busyAction === 'sending') setInterruptedSend(attempt.current);
       abortOperation();
       setLatestReply(null);
       setShowExchangeGuide(false);
@@ -337,7 +346,10 @@ function MemberSupportWidget({
         const limited = readOnly
           ? cause instanceof ApiError && cause.kind === 'rateLimited'
           : cooldown.startFrom(cause);
-        setError(limited ? 'rateLimited' : 'tryAgain');
+        // 쓰기 응답을 잃는 동안 실시간 조회가 종료를 먼저 확인했을 수 있다.
+        const latest = threadRef.current;
+        const ended = action !== 'loading' && latest && isEnded(latest.conversation.status);
+        setError(limited ? 'rateLimited' : ended ? null : 'tryAgain');
       }
     } finally {
       if (operation.current === controller) {
@@ -435,6 +447,7 @@ function MemberSupportWidget({
         attempt.current = current;
         setReceipt(false);
         setFaqNotice(null);
+        setInterruptedSend(null);
         const message = await sendSupportMessage(id, content, current.key, signal);
         signal.throwIfAborted();
         // 송신 순번 사이에 들어온 상담원 답변을 건너뛰지 않도록 조회 커서는 그대로 유지한다.
@@ -566,6 +579,11 @@ function MemberSupportWidget({
   const progress =
     busyAction === 'sending' && status === 'AI_ACTIVE' ? 'sendingForAnswer' : busyAction;
   const answerId = resolvableAnswerId(visibleThread);
+  const answerIsStale = answerId !== undefined && answerId === staleAnswerId;
+  const showNotResolved = answerIsStale && statusRecovery === null;
+  // 내용을 바꾸면 새 메시지로 전송되므로 같은 내용이 남아 있을 때만 안내한다.
+  const showInterruptedSend =
+    visibleThread && interruptedSend !== null && interruptedSend.content === draft.trim();
   return (
     <>
       <button
@@ -644,6 +662,9 @@ function MemberSupportWidget({
             >
               {visibleThread && faqNotice}
             </p>
+            <p role="status" className={showInterruptedSend ? 'px-4 py-2 text-sm' : 'sr-only'}>
+              {showInterruptedSend && labels.sendInterrupted}
+            </p>
             {typeof progress === 'string' && (
               <p role="status" className="px-4 py-3 text-sm text-muted-fg">
                 {labels[progress]}
@@ -685,7 +706,10 @@ function MemberSupportWidget({
                 >
                   {labels.refresh}
                 </button>
-                {answerId && answerId !== staleAnswerId && (
+                <p role="status" className={showNotResolved ? 'px-2 text-sm' : 'sr-only'}>
+                  {showNotResolved && labels.notResolved}
+                </p>
+                {answerId && !answerIsStale && (
                   <button
                     type="button"
                     ref={resolveAction}

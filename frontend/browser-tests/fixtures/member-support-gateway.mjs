@@ -180,7 +180,12 @@ export async function startMemberSupportFixture({ storedLocale } = {}) {
   async function append(req, res, pathname, actor, authorType) {
     const { body, key } = await record(req, pathname, actor);
     assert.equal(typeof body?.content, 'string');
-    assert.deepEqual(Object.keys(body), ['content']);
+    assert.deepEqual(
+      body,
+      authorType === 'CUSTOMER'
+        ? { content: body.content, includeFaqAnswer: true }
+        : { content: body.content },
+    );
     assert.match(key ?? '', REPLY_KEY);
     const saved = savedWrites.get(key);
     if (saved) {

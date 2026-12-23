@@ -314,7 +314,7 @@ test(
         {
           actor: MEMBER_ID,
           pathname: MEMBER_MESSAGES,
-          body: { content: inquiry },
+          body: { content: inquiry, includeFaqAnswer: true },
           key: customerKey,
         },
         { actor: MEMBER_ID, pathname: HANDOFF_PATH, body: null, key: null },
@@ -489,8 +489,18 @@ test(
       );
       assert.deepEqual(gateway.writes, [
         { actor: MEMBER_ID, pathname: MEMBER_API, body: { locale: 'EN' }, key: null },
-        { actor: MEMBER_ID, pathname: MEMBER_MESSAGES, body: { content: inquiry }, key },
-        { actor: MEMBER_ID, pathname: MEMBER_MESSAGES, body: { content: inquiry }, key },
+        {
+          actor: MEMBER_ID,
+          pathname: MEMBER_MESSAGES,
+          body: { content: inquiry, includeFaqAnswer: true },
+          key,
+        },
+        {
+          actor: MEMBER_ID,
+          pathname: MEMBER_MESSAGES,
+          body: { content: inquiry, includeFaqAnswer: true },
+          key,
+        },
         { actor: MEMBER_ID, pathname: MEMBER_API, body: { locale: 'KO' }, key: null },
       ]);
       assert.equal(gateway.history.length, 1);
