@@ -210,7 +210,8 @@ operations-service `campaign` 컨텍스트가 마케팅 시나리오 트리거�
 - **커서** — `<캠페인>.<시작>.<끝>.<상태 또는 ->.<생성 시각>.<예약>`(시각은 epoch 마이크로초)을 base64url 로 감싼 정규형이고 화면은 해석하지 않는다(`CampaignDeliveryCursor`).
   요청의 캠페인·기간·상태와 다르거나, 정규형이 아니거나, 200자를 넘으면 400 `CAMPAIGN_112` 다. 페이지 크기는 묶지 않는다. 오류 응답과 로그에 커서 원문을 남기지 않는다.
   서명은 두지 않는다 — 권한·존재·캠페인 조건이 커서와 무관하게 매번 적용되어, 지어낸 커서로는 볼 수 있는 이력 안에서 시작 위치만 바뀐다.
-- **조회 계획** — 인덱스 `idx_marketing_delivery_campaign_id_created_at_id` 를 거꾸로 읽어 정렬 없이 `size + 1` 건을 가져온다. 상태 조건은 인덱스에 없어, 드문 상태로 거르면 그 캠페인의 조회 기간(최대 31일) 안을 더 훑는다.
+- **조회 계획** — 인덱스 `idx_marketing_delivery_campaign_id_created_at_id` 를 거꾸로 읽어, 상태 조건이 없으면 정렬 없이 `size + 1` 건을 가져온다. 상태 조건은 인덱스에 없다 —
+  드문 상태로 거르면 그 캠페인의 조회 기간(최대 31일) 안을 더 훑고, PostgreSQL 이 다른 계획(전체 읽기와 정렬)을 고를 수도 있다. 느려지면 `(campaign_id, status, created_at, id)` 인덱스를 검토한다.
 - 시험은 `MarketingCampaignDeliveryHistoryPostgresTest`(HTTP 부터 PostgreSQL 까지 — 캠페인 간 결과·커서 격리, 미귀속 예약 제외, 기간 경계, 실제 SQL 의 조회 계획)와 `CampaignDeliveryCursorTest` 다.
   `MarketingDeliveryHistoryPostgresTest` 는 캠페인 조건이 없는 내부 조회가 시나리오만으로는 캠페인별로 나뉘지 않음을, `MarketingDeliveryHistorySecurityTest` 는 서비스 간 HTTP 경로로는 이력을 열지 않음을 계속 확인한다.
 
