@@ -54,14 +54,35 @@ public class ProductHeaderUpdateProcessor {
         return productAdminDetailProcessor.getProduct(productId);
     }
 
+    /**
+     * 국문 · 영문 상세설명만 바꾼다 — 등록된 상품의 관리 이미지 교체(#678). 나머지 칸과 경합 처리는 {@link #replaceText} 와 같다.
+     *
+     * @param version 바꾼 본문의 원문을 읽은 상품 버전 — 다르면 409
+     * @return 저장한 뒤의 상품 버전
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public long replaceDescriptions(long productId, long version, String sanitizedHtml, String sanitizedHtmlEn) {
+        Product current = currentAt(productId, version);
+        productRepositoryPort.update(new Product(current.id(), current.categoryId(), current.name(), current.summary(), sanitizedHtml,
+            current.saleStatus(), current.visible(), current.salePrice(), current.listPrice(), current.maxQuantityPerOrder(),
+            current.customOrder(), current.customOrderNotice(), current.customOrderLeadTimeDays(), current.preorder(),
+            current.expectedShipDate(), current.version(), current.deletedAt(), current.createdByMemberId(),
+            current.nameEn(), current.summaryEn(), sanitizedHtmlEn));
+        return find(productId).version();
+    }
+
     private Product currentAt(long productId, long version) {
-        Product current = productRepositoryPort.findAllByIdsIncludingHidden(List.of(productId)).stream().findFirst()
-            .filter(product -> !product.isDeleted())
-            .orElseThrow(() -> new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT));
+        Product current = find(productId);
         if (current.version() == null || current.version() != version) {
             throw new ProductException(ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT);
         }
         return current;
+    }
+
+    private Product find(long productId) {
+        return productRepositoryPort.findAllByIdsIncludingHidden(List.of(productId)).stream().findFirst()
+            .filter(product -> !product.isDeleted())
+            .orElseThrow(() -> new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT));
     }
 
     private static String retainedOrCleared(String requested, String current) {

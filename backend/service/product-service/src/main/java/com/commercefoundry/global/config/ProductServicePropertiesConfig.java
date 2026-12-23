@@ -5,6 +5,7 @@ import com.commercefoundry.global.properties.AdditionalCurrencyPricingProperties
 import com.commercefoundry.global.properties.PageDocumentProperties;
 import com.commercefoundry.global.properties.PriceBackfillProperties;
 import com.commercefoundry.global.properties.PriceSourceProperties;
+import com.commercefoundry.global.properties.ProductDetailImageMigrationProperties;
 import com.commercefoundry.global.properties.ProductDraftProperties;
 import com.commercefoundry.global.properties.StockAlertVelocityThresholdProperties;
 import com.commercefoundry.global.properties.StockProperties;
@@ -31,7 +32,8 @@ import org.springframework.context.annotation.Import;
 })
 @EnableConfigurationProperties({
     AdditionalCurrencyPricingProperties.class, PageDocumentProperties.class, PriceBackfillProperties.class, PriceSourceProperties.class,
-    ProductDraftProperties.class, StockProperties.class, StoreProperties.class, StoreMediaProperties.class, StockAlertVelocityThresholdProperties.class
+    ProductDetailImageMigrationProperties.class, ProductDraftProperties.class, StockProperties.class, StoreProperties.class, StoreMediaProperties.class,
+    StockAlertVelocityThresholdProperties.class
 })
 public class ProductServicePropertiesConfig {
 

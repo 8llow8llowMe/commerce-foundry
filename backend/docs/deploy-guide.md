@@ -127,6 +127,11 @@ product-service 의 `ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED`(#20 B2 어�
 `${…:false}` 로 읽지만 **compose 가 아직 넘기지 않는다** — dev · prod 는 항상 꺼짐(GET · PATCH `/currency-prices` 409 `PRODUCT_PRICE_001`)이다.
 켤 때는 FE 화면 준비를 확인하고 INFRA 승인으로 §4-2 규칙(`:-false`)에 맞춰 product 의 compose environment 에 더한 뒤 이 표에 행을 올린다(`usd-pricing-guide.md` §4-1 · §7-2).
 
+product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 이미지 교체 internal API, 비밀 아님)도 `application.yml` 이 `${…:false}` 로 읽고 **compose 가 넘기지 않는다** —
+모든 환경에서 꺼짐(두 API 409 `PRODUCT_DETAIL_IMAGE_001`)이다. 켜려면 이관 리허설 승인과 함께 product-service 의 `STORAGE_*` 주입이
+필요하고, 호출자가 교체를 겹쳐 부르지 않아야 한다(동시 실행 1). `STORAGE_PUBLIC_BASE_URL` 은 `store.media.public-base-url` 도 채운다 — 비면 출처 조회(GET)도 503 `PRODUCT_DETAIL_IMAGE_002` 다. 스토리지가 꺼져 있으면
+본문에 맞는 승인이 있는 교체만 503 이고, 출처 조회와 맞는 승인이 없는 교체는 그대로 200 이다(`migration-guide.md` D5).
+
 product-service 의 `STORE_SELECTABLE_CURRENCIES`(#20 C1 · C2a 고객 상세 · 목록 `?currency=` 허용 통화, 쉼표 구분 · 비밀 아님)는 `application.yml` 이 `${…:}`(빈 목록 = 꺼짐)로 읽고
 **compose 가 넘기지 않는다**. dev 는 `application-dev.yml` 이 `KRW,USD` 로 켠다. prod 는 항상 꺼짐(`?currency=` → 400 `PRODUCT_009`)이다.
 yml 값은 compose 가 이 키를 넘기지 않는 동안만 적용된다. compose 에 키를 더하면 env 가 프로파일 yml 을 덮으므로 dev .env.runtime 에도 값이 필요하다(Spring 은 OS 환경 변수를 프로파일 yml 보다 먼저 본다).

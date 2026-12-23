@@ -174,6 +174,8 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
 - AI 상품 초안 생성 등록 · 결과(단건 명령 · 단건 조회): operations-service `POST /internal/v1/product-draft-generation-jobs` ·
   `GET /internal/v1/product-draft-generation-jobs/{jobId}/result` (#359 PR-2b-2). 허용 호출자는 product-service 하나다(호출 연결은 PR-3).
   (draftId, generationNo 1~3) 영수증으로 재생하고 hash · 요청자 · 만료가 다르면 409 `PRODUCT_DRAFT_GENERATION_002`. 계약 · 코드 표는 §7-3 "등록 · 결과 조회 internal".
+- 상품 본문의 외부 이미지 출처(단건): product-service `GET /internal/v1/products/{productId}/detail-image-sources` (#678). 허용 호출자는 operations-service 하나다(호출 구현은 후속).
+  응답 `{productId, version, sources:[{sourceSha256, source}], unresolvedReferences, truncated}`, `Cache-Control: no-store`. 짝이 되는 쓰기와 필드 뜻 · 오류 코드는 아래 internal 쓰기 목록의 "본문 관리 이미지 교체"다.
 
 - 마케팅 동의 상태(벌크): auth-service `POST /internal/v1/marketing-consents/query` (#230). 허용 호출자는 operations-service 하나다.
   ID 목록을 URL 대신 본문 `{memberIds: [...]}`로 받는 **읽기 전용 POST**이며 중복 포함 1~100개 양수 ID를 받는다.
@@ -203,6 +205,26 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   검증 코드 `PRODUCT_127`~`PRODUCT_130`(이름 · 뜻이 같은 `reservationId` 양수 · `items` 이하는 선점 코드 재사용), 도메인 코드 `PRODUCT_003` · `PRODUCT_027`~`PRODUCT_031`.
   상태 전이가 없는 쓰기라 `@Version` 대신 대상 행(선점 헤더) 비관적 잠금으로 같은 대상의 동시 쓰기를 줄 세운다. 잠금 대기 상한(2000ms)을 넘으면
   재시도 가능한 409 `PRODUCT_031` 이다 (`order-flow-guide.md` §3-2, `coding-conventions.md` §9-1).
+- 본문 관리 이미지 교체: product-service `ProductDetailImageInternalController` (#678, `migration-guide.md` D5) — `POST /internal/v1/products/{productId}/detail-image-replacement`.
+  허용 호출자는 operations-service 하나이고 응답은 `Cache-Control: no-store` 다. 등록된 상품의 국문 · 영문 본문에서 승인된 `img[src]` 만 관리 이미지로 바꾼다. FE 직접 영향은 없다.
+  요청 `{version, approvals:[{sourceSha256, storageKey}]}` — 1~100건, 해시는 겹치지 않는다. URL 은 받지 않는다. 응답 `{productId, version, replacedReferences, unresolvedReferences, unconfirmedReferences, sanitized}`.
+  개수는 고유 주소가 아니라 참조 수다. `unresolvedReferences` 는 출처 조회와 같은 규칙(값이 있는 `img[src]` 중 우리 공개 이미지가 아닌 것 — `sources` 에 없는 `//` · `http://` · `data:` 포함)으로
+  결과 본문에서 세고, `unconfirmedReferences`(관리 객체가 없거나 승인한 내용과 달라 원문을 둔 참조)를 포함한다. 출처 조회의 `truncated` 는 100건 · 2048자 상한으로 `sources` 에서 빠진 https 주소가 있다는 뜻이다.
+  교체 0건이면 저장하지 않고 `version` 도 그대로다. 업무 키를 저장하지 않으므로 저장된 요청의 재전송은 200 이 아니라 409 `PRODUCT_010` 이다.
+  **재시도** — 409 `PRODUCT_010` 이나 응답 유실이면 출처 조회로 새 `version` 을 받아 같은 승인을 다시 POST 한다. 이미 바뀐 참조는 `replacedReferences: 0` 으로 끝난다. 해시가 `sources` 에 있는지로 반영 여부를
+  추론하지 않는다 — 없음은 본문에 더 이상 없다는 뜻이고, `truncated: true` 면 그것도 알 수 없다.
+  요청 하나는 최대 약 84초(확인 예산 60초 + 키 하나의 스토리지 호출 8초 × 3)라 호출자의 읽기 제한은 그보다 길게 잡고, 켜기 전에 겹쳐 부르지 않게(동시 실행 1) 한다.
+
+  | 코드 | HTTP | 뜻 | 재시도 |
+  |------|------|----|--------|
+  | `PRODUCT_DETAIL_IMAGE_001` | 409 | 기능 꺼짐(`product-detail-image-migration.enabled`, 기본 false) — GET · POST 모두, DB · 스토리지를 읽기 전 | 안 함 |
+  | `PRODUCT_DETAIL_IMAGE_002` | 503 | 관리 이미지 판정 불가 — 스토리지 장애 · 꺼짐 · 거절, 읽는 도중 객체 변경, 확인 예산 초과, 공개 주소가 https 아님, 미디어 기준 주소 미설정(GET 도). 저장하지 않는다 | 횟수를 제한해서 — 설정 문제는 풀리지 않는다. 예산 초과가 반복되면 승인을 나눠 보낸다 |
+  | `PRODUCT_DETAIL_IMAGE_003` | 409 | 관리 키와 공개 주소가 서로 역산되지 않음, 본문에서 주소의 원문 위치를 찾지 못함, 정제하면 남은 원본 이미지가 지워지거나 주소가 바뀜 | 안 함 — 마지막 경우는 어드민에서 본문을 확인하고 한 번 저장한 뒤 출처부터 다시(`migration-guide.md` D5) |
+  | `PRODUCT_DETAIL_IMAGE_004` | 409 | 바꾼 본문이 200,000자 초과 | 안 함 |
+  | `PRODUCT_001` · `PRODUCT_010` | 404 · 409 | 없거나 삭제된 상품 · version 불일치 | 안 함 · 출처부터 다시 |
+  | `PRODUCT_DETAIL_IMAGE_101~105` | 400 | 승인 0건 · 빈 원소 / 100건 초과 / 해시 형식 / 관리 키 형식 / 해시 중복 | 안 함 |
+
+  version 은 `PRODUCT_EDIT_101`, 상품 아이디는 `PRODUCT_105` · `PRODUCT_198`, 깨진 본문은 `PRODUCT_100` 을 재사용한다.
 
 ### 1-4. 시스템 알림 수신자 조회 (auth-service, #477 A1)
 
@@ -958,8 +980,8 @@ FE는 메일 링크 `#token=...`을 읽은 뒤 URL에서 제거하고 JSON 본�
 
   2026-10-20 에 승인한 업로드 `050~054` · 검증 `131~` 은 그 사이 메인 전시 · 카테고리 · 사이즈표가 먼저 써서 2026-11-01 에 `032~036` · `074~099` 로 옮겼다. 그 뒤 모자란 검증 두 개는 비어 있던 `037` · `038` 을 쓴다.
 
-  이 번호 공간 밖의 상품 접두어는 편집 검증 `PRODUCT_EDIT_`(§2-13) 과 추가 통화 가격 `PRODUCT_PRICE_`(#20 B2 — `001~005` 도메인 · `101~105` 검증, §2-13 "상품 추가 통화 가격")다.
-  `PRODUCT_0xx` 의 빈 번호 `009` 는 #20 C 몫으로 남긴다. `ProductErrorCodeUniquenessTest` 는 `PRODUCT_PRICE_` 까지 함께 본다.
+  이 번호 공간 밖의 상품 접두어는 편집 검증 `PRODUCT_EDIT_`(§2-13) 과 추가 통화 가격 `PRODUCT_PRICE_`(#20 B2 — `001~005` 도메인 · `101~105` 검증, §2-13 "상품 추가 통화 가격"), 본문 관리 이미지 교체 `PRODUCT_DETAIL_IMAGE_`(#678 — `001~004` 도메인 · `101~105` 검증, §1-3)다.
+  `PRODUCT_0xx` 의 빈 번호 `009` 는 #20 C 몫으로 남긴다. `ProductErrorCodeUniquenessTest` 는 `PRODUCT_PRICE_` · `PRODUCT_DETAIL_IMAGE_` 까지 함께 본다.
   가격 이행 사전 점검의 Finding 이름(`PRODUCT_PRICE_BASE_MISSING` 등, 숫자 없음, API 응답 코드 아님 — [usd-pricing-guide.md](usd-pricing-guide.md) B1c-B)과는 번호 유무로 갈린다.
 
 #### 어드민 상품 이미지 업로드 발급 (#9 F1)
