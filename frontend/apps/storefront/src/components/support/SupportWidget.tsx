@@ -37,6 +37,14 @@ import {
   type SupportMessage,
 } from '@/lib/support';
 import {
+  applySupportAnswerFrame,
+  endedSupportAnswer,
+  endSupportAnswer,
+  isSupportAnswerPast,
+  type SupportAnswerDraft,
+  type SupportAnswerFrame,
+} from '@/lib/support-answer';
+import {
   isSupportAccessError,
   startSupportRealtime,
   type SupportConnectionState,
@@ -69,6 +77,9 @@ type BusyAction =
 const draftTopics = ['size', 'exchange', 'order'] as const;
 /** 주문은 로그인해야 볼 수 있어 비회원에게 권하지 않는다 */
 const guestDraftTopics = ['size', 'exchange'] as const;
+
+/** 이력의 끝으로 보는 여유(px). 글자 크기를 바꾸면 스크롤 위치가 소수로 어긋난다 */
+const scrollEndTolerance = 24;
 
 const actionClass = 'min-h-11 px-2 text-sm underline underline-offset-4 disabled:opacity-50';
 const primaryClass = 'min-h-11 bg-primary px-4 py-2 text-sm text-primary-fg disabled:opacity-50';
@@ -145,6 +156,9 @@ function SupportDialog({
   const refreshAction = useRef<HTMLButtonElement>(null);
   const composer = useRef<HTMLDivElement>(null);
   const messageScroll = useRef<HTMLDivElement>(null);
+  /** 고객이 이력의 끝을 보고 있는지. 위로 올려 읽는 중이면 작성 중인 답변이 끌어내리지 않는다 */
+  const atEnd = useRef(true);
+  const answerShown = useRef(false);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const operation = useRef<AbortController | null>(null);
   const live = useRef<ReturnType<typeof startSupportRealtime> | null>(null);
@@ -175,6 +189,8 @@ function SupportDialog({
   const [latestReply, setLatestReply] = useState<Pick<SupportMessage, 'seq' | 'authorType'> | null>(
     null,
   );
+  /** 작성 중인 자동 답변. 저장된 메시지가 아니라서 이력 · 커서 · 해결 확인과 섞지 않는다 */
+  const [answer, setAnswer] = useState<SupportAnswerDraft | null>(null);
   const [busyAction, setBusyAction] = useState<BusyAction | null>(null);
   const [readRetryAt, setReadRetryAt] = useState(0);
   const [statusRecovery, setStatusRecovery] = useState<
@@ -203,10 +219,32 @@ function SupportDialog({
   const visibleThread = resume === null || resume === 'restored' ? thread : null;
   const messageCount = visibleThread?.messages.length ?? 0;
   const visibleId = visibleThread?.conversation.id;
+  // 비회원은 전송이 끝나야 이력을 읽을 수 있다. 그동안은 보내는 내용을 질문 자리에 보인다.
+  const pendingQuestion = guest && busyAction === 'sending' ? draft.trim() : undefined;
+  const answersLast = answer !== null && visibleThread?.messages.at(-1)?.id === answer.sourceId;
+  const writing =
+    answer &&
+    !answer.ended &&
+    visibleThread?.conversation.status === 'AI_ACTIVE' &&
+    (answersLast || pendingQuestion)
+      ? { text: answer.text, question: answersLast ? undefined : pendingQuestion }
+      : null;
+  const writingText = writing?.text;
   useEffect(() => {
     const scroll = messageScroll.current;
-    if (messageCount > 0 && scroll) scroll.scrollTop = scroll.scrollHeight;
+    // 작성 중이던 답변이 완성될 때는 조각과 같은 규칙을 따른다.
+    if (messageCount > 0 && scroll && (atEnd.current || !answerShown.current)) {
+      scroll.scrollTop = scroll.scrollHeight;
+      atEnd.current = true;
+    }
   }, [messageCount, visibleId]);
+  useEffect(() => {
+    const scroll = messageScroll.current;
+    answerShown.current = writingText !== undefined;
+    if (writingText !== undefined && atEnd.current && scroll) {
+      scroll.scrollTop = scroll.scrollHeight;
+    }
+  }, [writingText]);
 
   function updateThread(next: Thread | null) {
     const previous = threadRef.current?.conversation;
@@ -214,6 +252,7 @@ function SupportDialog({
     if (!conversation || previous?.id !== conversation.id) {
       preserveDialogFocus(threadActions.current);
       setLatestReply(null);
+      setAnswer(null);
       setReceipt(false);
       setFaqNotice(null);
       setInterruptedSend(null);
@@ -229,6 +268,16 @@ function SupportDialog({
       if (isEnded(conversation.status)) {
         setError((current) => (current === 'tryAgain' ? null : current));
       }
+    }
+    if (next) {
+      const { messages } = next;
+      const automated = next.conversation.status === 'AI_ACTIVE';
+      // 완성 답변을 넣는 갱신에서 함께 끝내고, 상담원 대기를 취소해도 되살리지 않는다.
+      setAnswer((current) =>
+        current && (!automated || isSupportAnswerPast(current.sourceId, messages))
+          ? endSupportAnswer(current)
+          : current,
+      );
     }
     if (!resolvableAnswerId(next)) preserveDialogFocus(resolveAction.current);
     if (conversation && isEnded(conversation.status)) {
@@ -351,6 +400,20 @@ function SupportDialog({
     if (next !== 'failed') preserveDialogFocus(resumeRetry.current);
     setResume(next);
   });
+  const onAnswer = useEffectEvent((frame: SupportAnswerFrame | null) => {
+    if (!frame) {
+      setAnswer(endSupportAnswer);
+      return;
+    }
+    const current = threadRef.current;
+    if (
+      current?.conversation.status !== 'AI_ACTIVE' ||
+      isSupportAnswerPast(frame.sourceCustomerMessageId, current.messages)
+    ) {
+      return;
+    }
+    setAnswer((draft) => applySupportAnswerFrame(draft, frame));
+  });
   const id = thread?.conversation.id;
   useEffect(() => {
     if (!realtime || !id) return;
@@ -361,6 +424,7 @@ function SupportDialog({
       onAccessLost: (error) => onAccessLost(error),
       onResume: (next) => onResume(next),
       onConnection: setConnection,
+      onAnswer: (frame) => onAnswer(frame),
       takeTurn: guest ? turns.take : undefined,
     });
     live.current = controller;
@@ -386,6 +450,7 @@ function SupportDialog({
       await work(controller.signal);
     } catch (cause) {
       if (controller.signal.aborted) return;
+      if (action === 'sending') setAnswer(endSupportAnswer);
       if (isSupportAccessError(cause)) {
         showAccessError(cause);
       } else {
@@ -567,6 +632,7 @@ function SupportDialog({
         : { id, content, key: createIdempotencyKey() };
     // 차례를 기다리다 창을 벗어나도 보내지 못한 메시지로 안내한다.
     attempt.current = current;
+    setAnswer(endSupportAnswer);
     void run(
       async (signal) => {
         setReceipt(false);
@@ -582,6 +648,11 @@ function SupportDialog({
         // 송신 순번 사이에 들어온 상담원 답변을 건너뛰지 않도록 조회 커서는 그대로 유지한다.
         const latest = threadRef.current;
         if (latest?.conversation.id !== id) return;
+        // 전송 응답이 오면 이 질문의 답변 작성은 끝났다. 뒤에 온 조각은 버린다.
+        const { id: sourceId } = message;
+        setAnswer((current) =>
+          sourceId ? endedSupportAnswer(sourceId) : endSupportAnswer(current),
+        );
         const received: SupportMessage[] = [message];
         if (message.faqAnswer) {
           const { id: answerId, seq, content: answer } = message.faqAnswer;
@@ -790,8 +861,20 @@ function SupportDialog({
               {labels.retry}
             </button>
           )}
-          <div ref={messageScroll} className="min-h-0 overflow-y-auto">
-            {visibleThread && <SupportMessages messages={visibleThread.messages} labels={labels} />}
+          <div
+            ref={messageScroll}
+            className="min-h-0 overflow-y-auto"
+            onScroll={({ currentTarget: { scrollHeight, scrollTop, clientHeight } }) => {
+              atEnd.current = scrollHeight - scrollTop - clientHeight <= scrollEndTolerance;
+            }}
+          >
+            {visibleThread && (
+              <SupportMessages
+                messages={visibleThread.messages}
+                writing={writing}
+                labels={labels}
+              />
+            )}
             <p role="status" className={receipt && visibleThread ? 'px-4 py-2 text-sm' : 'sr-only'}>
               {receipt && visibleThread ? labels.messageReceived : null}
             </p>

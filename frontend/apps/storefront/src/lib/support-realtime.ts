@@ -5,6 +5,7 @@ import {
   withSupportRequest,
   type SupportStreamTicket,
 } from './support';
+import { readSupportAnswerFrame, type SupportAnswerFrame } from './support-answer';
 
 const streamPath = '/ws/v1/support';
 const handshakeTimeout = 15_000;
@@ -24,6 +25,8 @@ type Options = {
   onAccessLost: (error: ApiError) => void;
   onResume: (state: SupportResumeState) => void;
   onConnection: (state: SupportConnectionState) => void;
+  /** 작성 중인 자동 답변의 조각. 구독이 끊기면 null — 놓친 조각은 다시 오지 않는다 */
+  onAnswer: (frame: SupportAnswerFrame | null) => void;
   /** 비회원만 — 서버에서 겹치면 안 되는 요청을 보내기 전에 차례를 얻는다(`createGuestTurns`) */
   takeTurn?: ((signal: AbortSignal) => Promise<() => void>) | undefined;
 };
@@ -73,13 +76,11 @@ function isTransientTicketFailure(error: unknown) {
   return error instanceof DOMException && error.name === 'TimeoutError';
 }
 
-function notificationType(data: unknown): string | undefined {
+function readFrame(data: unknown): Record<string, unknown> | undefined {
   if (typeof data !== 'string') return;
   try {
     const frame: unknown = JSON.parse(data);
-    if (frame && typeof frame === 'object' && 'type' in frame && typeof frame.type === 'string') {
-      return frame.type;
-    }
+    if (frame && typeof frame === 'object') return { ...frame };
   } catch {
     // 원시 프레임과 연결 주소는 로그에 남기지 않는다.
   }
@@ -121,12 +122,17 @@ export function startSupportRealtime(options: Options) {
     let reading = false;
     let dirty = false;
 
-    function closeSocket() {
+    function dropSocket() {
       clearTimeout(socketTimer);
-      const previous = socket;
       socket = undefined;
+      if (subscribed) options.onAnswer(null);
       subscribed = false;
       endSubscribing?.();
+    }
+
+    function closeSocket() {
+      const previous = socket;
+      dropSocket();
       previous?.close();
     }
 
@@ -289,7 +295,8 @@ export function startSupportRealtime(options: Options) {
         connection.onopen = () => void subscribe(connection);
         connection.onmessage = ({ data }) => {
           if (signal.aborted || socket !== connection) return;
-          const type = notificationType(data);
+          const frame = readFrame(data);
+          const type = frame?.type;
           if (type === 'snapshot' && !subscribed) {
             subscribed = true;
             failures = 0;
@@ -305,14 +312,15 @@ export function startSupportRealtime(options: Options) {
           ) {
             // 스냅숏 절단이나 순번 누락을 포함해 현재 세션의 REST 소유 확인을 거쳐서만 표시한다.
             queueRead();
+          } else if (frame && (type === 'answer.delta' || type === 'answer.discarded')) {
+            // 조각은 이력에 없으므로 다시 읽지 않는다.
+            const answer = readSupportAnswerFrame(frame, options.conversationId);
+            if (answer) options.onAnswer(answer);
           }
         };
         connection.onclose = ({ code }) => {
           if (signal.aborted || socket !== connection) return;
-          socket = undefined;
-          subscribed = false;
-          endSubscribing?.();
-          clearTimeout(socketTimer);
+          dropSocket();
           policyFailures = code === 1008 ? policyFailures + 1 : 0;
           if (code === 1008) stopPolling();
           retry();

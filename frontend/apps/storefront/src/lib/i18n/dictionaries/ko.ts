@@ -46,6 +46,7 @@ export const ko = {
     customer: '나',
     agent: '상담원',
     ai: '자동 답변',
+    aiWriting: '자동 답변 (작성 중)',
     other: '상대방',
     waiting: '상담원 연결을 기다리고 있습니다.',
     /** 상담원 대기 문구 뒤에 붙는 상담 시간 안내 */
