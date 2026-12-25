@@ -54,7 +54,7 @@ class OrderDeployComposeInputsTest(unittest.TestCase):
     def setUpClass(cls):
         docker = shutil.which("docker")
         if docker is None:
-            raise unittest.SkipTest("Docker Compose v2 CLI is required")
+            raise unittest.SkipTest("Docker Compose v2+ CLI is required")
         directory = TemporaryDirectory()
         cls.addClassCleanup(directory.cleanup)
         cls.scratch = Path(directory.name)
@@ -68,8 +68,8 @@ class OrderDeployComposeInputsTest(unittest.TestCase):
         cls.env.update(DOCKER_CONFIG=str(config), DOCKER_HOST="tcp://127.0.0.1:1")
         cls.command = [docker, "compose"]
         version = cls.run_compose("version", "--short")
-        if version.returncode != 0 or not version.stdout.strip().removeprefix("v").startswith("2."):
-            raise unittest.SkipTest("Docker Compose v2 CLI could not be found in the isolated configuration")
+        if version.returncode != 0 or not re.match(r"v?([2-9]|\d{2,})\.", version.stdout.strip()):
+            raise unittest.SkipTest("Docker Compose v2+ CLI could not be found in the isolated configuration")
         cls.compose_file = cls.scratch / COMPOSE.name
         cls.compose_file.write_bytes(COMPOSE.read_bytes())
 
