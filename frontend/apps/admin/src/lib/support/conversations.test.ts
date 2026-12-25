@@ -81,6 +81,38 @@ describe('상담 인박스 조회 조건', () => {
     );
   });
 
+  it('분류와 긴급도를 다른 조건과 함께 화면 링크 · API 경로 · 상세 링크에 싣는다', () => {
+    const query = parseConversationQuery({
+      status: 'HUMAN_ACTIVE',
+      assignee: 'ME',
+      category: 'EXCHANGE_RETURN',
+      urgency: 'ELEVATED',
+    });
+    const search =
+      'status=HUMAN_ACTIVE&assignee=ME&page=0&category=EXCHANGE_RETURN&urgency=ELEVATED';
+    expect(conversationListHref(query)).toBe(`/support/conversations?${search}`);
+    expect(conversationListPath(query)).toBe(
+      `/api/v1/admin/support/conversations?${search}&size=20`,
+    );
+    expect(conversationHref('42', query)).toBe(`/support/conversations/42?${search}`);
+    expect(siblingConversationHref('42', conversationListHref(query))).toBe(
+      `/support/conversations/42?${search}`,
+    );
+    expect(conversationHref('42', parseConversationQuery({ urgency: 'URGENT' }))).toBe(
+      '/support/conversations/42?status=WAITING_AGENT&page=0&urgency=URGENT',
+    );
+  });
+
+  it.each([
+    { category: 'toString', urgency: 'urgent' },
+    { category: ['ORDER', 'SIZE'], urgency: ['URGENT', 'NORMAL'] },
+    { category: '', urgency: '' },
+  ])('유효하지 않은 분류 · 긴급도 %j는 서버에 전달하지 않는다', (params) => {
+    const query = parseConversationQuery(params);
+    expect(query).toEqual({ status: 'WAITING_AGENT', mine: false, page: 0 });
+    expect(conversationListPath(query)).toBe(WAITING_PATH);
+  });
+
   it('이관 알림은 대기 첫 페이지로 가고 알림 ID는 API로 보내지 않는다', () => {
     const id = '1234567890123456789';
     expect(conversationHandoffHref(id)).toBe(

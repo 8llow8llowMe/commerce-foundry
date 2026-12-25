@@ -13,11 +13,15 @@ import { formatDateTime } from '@/lib/display/text';
 import { SUPPORT_QUALITY_HREF } from '@/lib/support/ai-feedback';
 import { SUPPORT_METRICS_HREF } from '@/lib/support/daily-metrics';
 import {
+  CONVERSATION_CATEGORIES,
   CONVERSATION_HANDOFF_REOPENED,
+  CONVERSATION_URGENCIES,
   CONVERSATION_WAIT_PRESETS,
   conversationHref,
   conversationListHref,
   conversationListPath,
+  isConversationCategory,
+  isConversationUrgency,
   isConversationWaitPreset,
   type ConversationQuery,
   type ConversationSummary,
@@ -126,6 +130,7 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
   const current = navigating ? null : matchingResult;
   const active = query.status === 'HUMAN_ACTIVE';
   const wait = active ? undefined : query.wait;
+  const { category, urgency } = query;
   const handoffNotice =
     waitFiltered && handoffNoticePath === path
       ? '새 이관 상담이 있습니다. 새로고침하면 지금 시각 기준으로 다시 조회합니다.'
@@ -180,14 +185,14 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
       <nav data-tour="support-inbox-status" aria-label="상담 상태" className="flex flex-wrap gap-2">
         <FilterLink
           selected={!active}
-          query={{ status: 'WAITING_AGENT', mine: false, page: 0, wait }}
+          query={{ status: 'WAITING_AGENT', mine: false, page: 0, wait, category, urgency }}
           navigate={navigate}
         >
           수락 대기
         </FilterLink>
         <FilterLink
           selected={active}
-          query={{ status: 'HUMAN_ACTIVE', mine: false, page: 0 }}
+          query={{ status: 'HUMAN_ACTIVE', mine: false, page: 0, category, urgency }}
           navigate={navigate}
         >
           상담 진행
@@ -211,30 +216,52 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
           </FilterLink>
         </nav>
       )}
-      {!active && (
-        <div className="flex flex-wrap items-center gap-3 text-sm">
-          <label className="flex items-center gap-2 font-medium">
-            대기 시간
-            <select
-              value={wait?.preset ?? ''}
-              onChange={(event) => selectWait(event.currentTarget.value)}
-              className="h-10 rounded-md border border-border bg-bg px-3"
-            >
-              <option value="">전체</option>
-              {Object.entries(CONVERSATION_WAIT_PRESETS).map(([value, { label }]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          {wait && current?.kind === 'ready' && (
-            <p className="text-muted-fg">
-              조회 기준 <time dateTime={wait.asOf}>{formatDateTime(wait.asOf)}</time>
-            </p>
-          )}
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        {!active && (
+          <FilterSelect
+            label="대기 시간"
+            value={wait?.preset}
+            options={Object.entries(CONVERSATION_WAIT_PRESETS).map(([value, { label }]) => [
+              value,
+              label,
+            ])}
+            onSelect={selectWait}
+          />
+        )}
+        <FilterSelect
+          label="분류"
+          value={category}
+          options={Object.entries(CONVERSATION_CATEGORIES)}
+          onSelect={(value) =>
+            navigate(
+              conversationListHref({
+                ...query,
+                page: 0,
+                category: isConversationCategory(value) ? value : undefined,
+              }),
+            )
+          }
+        />
+        <FilterSelect
+          label="긴급도"
+          value={urgency}
+          options={Object.entries(CONVERSATION_URGENCIES)}
+          onSelect={(value) =>
+            navigate(
+              conversationListHref({
+                ...query,
+                page: 0,
+                urgency: isConversationUrgency(value) ? value : undefined,
+              }),
+            )
+          }
+        />
+        {wait && current?.kind === 'ready' && (
+          <p className="text-muted-fg">
+            조회 기준 <time dateTime={wait.asOf}>{formatDateTime(wait.asOf)}</time>
+          </p>
+        )}
+      </div>
       {/* 늘 두는 알림 영역 — 문구를 넣을 때 읽힌다. 비어 있으면 자리를 차지하지 않는다 */}
       <p role="status" data-handoff-notice className="text-sm font-medium empty:sr-only">
         {handoffNotice}
@@ -255,6 +282,36 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
         <ConversationResults query={query} navigate={navigate} {...current} />
       )}
     </div>
+  );
+}
+
+function FilterSelect({
+  label,
+  value,
+  options,
+  onSelect,
+}: {
+  label: string;
+  value: string | undefined;
+  options: string[][];
+  onSelect: (value: string) => void;
+}) {
+  return (
+    <label className="flex items-center gap-2 font-medium">
+      {label}
+      <select
+        value={value ?? ''}
+        onChange={(event) => onSelect(event.currentTarget.value)}
+        className="h-10 rounded-md border border-border bg-bg px-3"
+      >
+        <option value="">전체</option>
+        {options.map(([option, text]) => (
+          <option key={option} value={option}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }
 
@@ -333,7 +390,7 @@ function ConversationResults({
       <p className="text-sm text-muted-fg">
         {data.page > 0
           ? '이 페이지에는 상담이 없습니다. '
-          : query.wait
+          : query.wait && !query.category && !query.urgency
             ? '선택한 대기 시간에 해당하는 상담이 없습니다.'
             : '조건에 맞는 상담이 없습니다.'}
         {data.page > 0 && (
@@ -353,14 +410,16 @@ function ConversationResults({
     <>
       <p className="text-sm text-muted-fg">{data.totalElements}건</p>
       <div className="overflow-x-auto rounded-md border border-border">
-        <table className="w-full min-w-[44rem] text-left text-sm">
+        <table className="w-full min-w-[52rem] text-left text-sm">
           <thead className="border-b border-border bg-muted text-muted-fg">
             <tr>
-              {['상담', '상태', '고객 구분', '담당자', '이관 요청', '메시지'].map((heading) => (
-                <th key={heading} scope="col" className="px-4 py-3 font-medium">
-                  {heading}
-                </th>
-              ))}
+              {['상담', '상태', '분류', '긴급도', '고객 구분', '담당자', '이관 요청', '메시지'].map(
+                (heading) => (
+                  <th key={heading} scope="col" className="px-4 py-3 font-medium">
+                    {heading}
+                  </th>
+                ),
+              )}
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
@@ -375,6 +434,8 @@ function ConversationResults({
                   </Link>
                 </th>
                 <td className="px-4 py-3">{item.status.name}</td>
+                <td className="px-4 py-3">{item.category?.name ?? '—'}</td>
+                <td className="px-4 py-3">{item.urgency?.name ?? '—'}</td>
                 <td className="px-4 py-3">{item.customerType.name}</td>
                 <td className="px-4 py-3">{item.assigneeMemberId ?? '미지정'}</td>
                 <td className="px-4 py-3">

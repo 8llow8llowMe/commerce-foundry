@@ -747,6 +747,33 @@ describe('상담 상세', () => {
     messageCount: 1234,
   };
 
+  it('상담 정보와 직전 상담에 서버의 분류 · 긴급도를 보인다', async () => {
+    const classified = {
+      category: metadata('DELIVERY', '배송'),
+      urgency: metadata('URGENT', '긴급'),
+    };
+    await renderDetail({
+      ...detail(),
+      conversation: { ...detail().conversation, ...classified },
+      previousConversation: { ...previousConversation, ...classified },
+    });
+    expect(overviewField('분류')).toBe('배송');
+    expect(overviewField('긴급도')).toBe('긴급');
+    const previous = target.querySelector(PREVIOUS)!;
+    expect([...previous.querySelectorAll('dd')].map((node) => node.textContent)).toEqual(
+      expect.arrayContaining(['배송', '긴급']),
+    );
+  });
+
+  it.each([
+    ['null', { category: null, urgency: null }],
+    ['키 없음', {}],
+  ])('분류 · 긴급도가 %s 이면 상담 정보에 기록 없음으로 보인다', async (_, extra) => {
+    await renderDetail({ ...detail(), conversation: { ...detail().conversation, ...extra } });
+    expect(overviewField('분류')).toBe('기록 없음');
+    expect(overviewField('긴급도')).toBe('기록 없음');
+  });
+
   it('같은 고객의 직전 상담 요약과 링크를 보이고 회원 아이디는 보이지 않는다', async () => {
     await renderDetail({ ...detail(), previousConversation });
     const previous = target.querySelector(PREVIOUS);

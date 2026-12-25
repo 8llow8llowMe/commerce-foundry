@@ -54,6 +54,10 @@ export type ConversationSummary = {
   handoffReason: CodeMetadata | null;
   handoffRequestedAt: string | null;
   messageCount: number;
+  /** 고객 메시지 자동 분류(#223). 분류 기록 전 대화는 null, 이전 BE 는 키가 없다 */
+  category?: CodeMetadata | null;
+  /** 대화 안에서 가장 높은 긴급도(#223). 없음의 뜻은 category 와 같다 */
+  urgency?: CodeMetadata | null;
 };
 
 export type ConversationDetail = {
@@ -98,12 +102,41 @@ export const CONVERSATION_WAIT_PRESETS = {
 
 type ConversationWaitPreset = keyof typeof CONVERSATION_WAIT_PRESETS;
 
+/** 필터 선택지. 행 · 상세의 값은 서버 name 을 쓴다 */
+export const CONVERSATION_CATEGORIES = {
+  ORDER: '주문',
+  DELIVERY: '배송',
+  EXCHANGE_RETURN: '교환·반품',
+  SIZE: '사이즈',
+  OTHER: '기타',
+} as const;
+
+export const CONVERSATION_URGENCIES = {
+  NORMAL: '보통',
+  ELEVATED: '확인 필요',
+  URGENT: '긴급',
+} as const;
+
 export type ConversationQuery = {
   status: 'WAITING_AGENT' | 'HUMAN_ACTIVE';
   mine: boolean;
   page: number;
   wait?: { preset: ConversationWaitPreset; asOf: string };
+  category?: keyof typeof CONVERSATION_CATEGORIES;
+  urgency?: keyof typeof CONVERSATION_URGENCIES;
 };
+
+export function isConversationCategory(
+  value: unknown,
+): value is keyof typeof CONVERSATION_CATEGORIES {
+  return typeof value === 'string' && Object.hasOwn(CONVERSATION_CATEGORIES, value);
+}
+
+export function isConversationUrgency(
+  value: unknown,
+): value is keyof typeof CONVERSATION_URGENCIES {
+  return typeof value === 'string' && Object.hasOwn(CONVERSATION_URGENCIES, value);
+}
 
 export function isConversationWaitPreset(value: unknown): value is ConversationWaitPreset {
   return typeof value === 'string' && Object.hasOwn(CONVERSATION_WAIT_PRESETS, value);
@@ -141,13 +174,23 @@ export function parseConversationQuery(
   ) {
     query.wait = { preset: params.wait, asOf: params.waitAsOf };
   }
+  if (isConversationCategory(params.category)) query.category = params.category;
+  if (isConversationUrgency(params.urgency)) query.urgency = params.urgency;
   return query;
 }
 
-function queryString({ status, mine, page }: ConversationQuery): URLSearchParams {
+function queryString({
+  status,
+  mine,
+  page,
+  category,
+  urgency,
+}: ConversationQuery): URLSearchParams {
   const params = new URLSearchParams({ status });
   if (mine && status === 'HUMAN_ACTIVE') params.set('assignee', 'ME');
   params.set('page', String(page));
+  if (category) params.set('category', category);
+  if (urgency) params.set('urgency', urgency);
   return params;
 }
 
@@ -189,7 +232,13 @@ export function conversationHandoffHref(notificationId: string): string {
 
 export function conversationHref(id: string, query?: ConversationQuery): string {
   const href = `${CONVERSATIONS_HREF}/${encodeURIComponent(id)}`;
-  if (!query || (query.status === 'WAITING_AGENT' && query.page === 0 && !query.wait)) return href;
+  const unfiltered =
+    query?.status === 'WAITING_AGENT' &&
+    query.page === 0 &&
+    !query.wait &&
+    !query.category &&
+    !query.urgency;
+  if (!query || unfiltered) return href;
   return `${href}?${conversationListSearch(query)}`;
 }
 
