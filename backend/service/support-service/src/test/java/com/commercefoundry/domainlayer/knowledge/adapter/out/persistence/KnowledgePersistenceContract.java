@@ -548,21 +548,18 @@ abstract class KnowledgePersistenceContract {
     }
 
     @Test
-    void customerFaqKeywordAcceptsWorstCaseExpansionAndRejectsOverLimit() {
-        // 괄호 문자는 NFKC 로 3자가 되며 저마다 다른 낱말이 된다 — 한 글자가 한 낱말인 최악의 경우다.
-        String circled = IntStream.concat(IntStream.rangeClosed(0x3200, 0x321C), IntStream.rangeClosed(0x3220, 0x3243))
-            .mapToObj(Character::toString).collect(Collectors.joining())
-            + IntStream.rangeClosed(0x2474, 0x2487).mapToObj(Character::toString).collect(Collectors.joining())
-            + IntStream.rangeClosed(0x249C, 0x24AA).mapToObj(Character::toString).collect(Collectors.joining());
-        assertThat(circled).hasSize(100);
-        assertThat(KnowledgeFaqKeyword.from(circled).tokens()).hasSize(100);
-        var all = publishSearch("every", String.join(" ", KnowledgeFaqKeyword.from(circled).tokens()),
-            KnowledgeLocale.KO, KnowledgeCategory.OTHER, null);
-        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, circled, 0, 20, NOW).getContent())
-            .extracting(row -> row.documentId()).containsExactly(all.documentId());
+    void customerFaqKeywordAcceptsTenTokensAndExpansionAndRejectsOverLimit() {
+        String ten = IntStream.range(0, 10).mapToObj(i -> "word" + i).collect(Collectors.joining(" "));
+        var all = publishSearch("every", ten, KnowledgeLocale.KO, KnowledgeCategory.OTHER, null);
+        for (String keyword : List.of(ten, ten + " WORD0")) {
+            assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, keyword, 0, 20, NOW).getContent())
+                .extracting(row -> row.documentId()).containsExactly(all.documentId());
+        }
         assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, "\uFDFA".repeat(100), 0, 20, NOW)).isEmpty();
-        assertThatThrownBy(() -> processor.listPublishedFaqs(KnowledgeLocale.KO, null, "a".repeat(101), 0, 20, NOW))
-            .isInstanceOfSatisfying(KnowledgeException.class, e -> assertThat(e.getErrorCode()).isEqualTo(KnowledgeErrorCode.INVALID_INPUT));
+        for (String keyword : List.of("a".repeat(101), ten + " word10")) {
+            assertThatThrownBy(() -> processor.listPublishedFaqs(KnowledgeLocale.KO, null, keyword, 0, 20, NOW))
+                .isInstanceOfSatisfying(KnowledgeException.class, e -> assertThat(e.getErrorCode()).isEqualTo(KnowledgeErrorCode.INVALID_INPUT));
+        }
     }
 
     private KnowledgeRevision publishSearch(String title, String body, KnowledgeLocale locale, KnowledgeCategory category, Instant validTo) {

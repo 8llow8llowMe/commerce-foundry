@@ -109,11 +109,12 @@ class KnowledgeFaqWebControllerTest {
     }
 
     @Test
-    @DisplayName("비로그인 고객이 검색하고 앞뒤 공백을 뺀 100자까지 받는다. 기호만 있는 검색어도 빈 페이지로 답한다")
+    @DisplayName("비로그인 고객이 검색하고 앞뒤 공백을 뺀 100자 · 서로 다른 낱말 10개까지 받는다. 기호만 있는 검색어도 빈 페이지로 답한다")
     void anonymousSearchesWithinLimit() {
         givenEmptyPage();
 
-        for (String keyword : List.of("배송 Shipping", "가".repeat(100), "\uFDFA".repeat(100), "!!!")) {
+        for (String keyword : List.of("배송 Shipping", "가".repeat(100), "\uFDFA".repeat(100), "!!!",
+            "a b c d e f g h i j", "a b c d e f g h i j A Ｊ")) {
             MvcTestResult result = search("  " + keyword + "  ");
             assertThat(result).hasStatusOk();
             assertThat(result).headers().hasValue(HttpHeaders.CACHE_CONTROL, "no-store");
@@ -122,10 +123,12 @@ class KnowledgeFaqWebControllerTest {
         }
     }
 
-    @Test
-    @DisplayName("101자는 SUPPORT_134 이고 응답에도 예외 메시지에도 검색어가 남지 않는다")
-    void tooLongKeywordIsFieldErrorWithoutEchoingInput() throws Exception {
-        MvcTestResult result = search("비밀번호" + "a".repeat(97));
+    @ParameterizedTest
+    @ValueSource(strings = {"비밀번호aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "비밀번호 aaa b c d e f g h i j"})
+    @DisplayName("101자와 낱말 11개는 SUPPORT_134 이고 응답에도 예외 메시지에도 검색어가 남지 않는다")
+    void overLimitKeywordIsFieldErrorWithoutEchoingInput(String keyword) throws Exception {
+        MvcTestResult result = search(keyword);
 
         assertThat(result).hasStatus(400);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("SUPPORT_134");

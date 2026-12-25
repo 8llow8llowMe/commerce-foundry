@@ -21,8 +21,11 @@ public interface KnowledgeRepositoryPort {
     List<KnowledgeSearchQueryResult> search(KnowledgeSearchCriteria criteria, Instant cutoff);
     List<KnowledgeFaqEvidence> findPublishedFaqTitles(KnowledgeLocale locale, Instant cutoff, int limit);
 
-    /** 고객 FAQ 목록. 현재 게시 · 승인 · 유효기간 안의 FAQ 유형만, 문서 아이디 오름차순 한 페이지. category 는 선택이다. */
-    /** keyword 가 {@code null} 이면 검색 없이 전체다. 값이 있으면 낱말이 하나 이상이어야 한다. */
+    /**
+     * 고객 FAQ 목록 한 페이지. 현재 게시 · 승인 · 유효기간 안의 FAQ 유형만 나가며 category 는 선택이다.
+     * keyword 가 {@code null} 이면 검색 없이 문서 아이디 오름차순이다. 값이 있으면 낱말이 하나 이상이어야 하고, 모든 낱말이 질문 또는 답변에
+     * 들어 있는 것만 질문에 든 낱말 수 내림차순, 같으면 문서 아이디 오름차순으로 돌려준다.
+     */
     Page<KnowledgePublishedFaqQueryResult> findPublishedFaqs(
         KnowledgeLocale locale, KnowledgeCategory category, KnowledgeFaqKeyword keyword, Instant cutoff, int page, int size);
 
