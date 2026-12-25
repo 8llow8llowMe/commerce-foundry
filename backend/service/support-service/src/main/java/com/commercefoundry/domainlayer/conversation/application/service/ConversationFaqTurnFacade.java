@@ -102,9 +102,12 @@ public class ConversationFaqTurnFacade {
                 permitted = false;
             }
             if (permitted) {
-                boolean shown = faqAnswer.streamEnabled() && streamBeforeSave(id, memberId, guestToken, write, prepared);
+                boolean streaming = faqAnswer.streamEnabled();
+                boolean shown = streaming && streamBeforeSave(id, memberId, guestToken, write, prepared);
+                Supplier<FaqAnswerInfo> save = () -> transactions.execute(tx -> save(lock(id, memberId, guestToken), write, prepared.candidate()));
                 try {
-                    FaqAnswerInfo saved = transactions.execute(tx -> save(lock(id, memberId, guestToken), write, prepared.candidate()));
+                    // 문장 트랜잭션을 멈춘 경합이 저장까지 이어져 승인된 답변을 놓치지 않게 한다. 꺼져 있으면 기존처럼 한 번만 시도한다(#222)
+                    FaqAnswerInfo saved = streaming ? retryBusyConversation(save) : save.get();
                     if (saved != null) {
                         return new FaqTurnResult(saved, null);
                     }
@@ -237,13 +240,13 @@ public class ConversationFaqTurnFacade {
         }
     }
 
-    /** {@link ConversationShipmentTurnFacade} 와 같은 상한 · 지연 · 인터럽트 처리. 짧은 NOWAIT 경합만 다시 시도한다. */
+    /** {@link ConversationShipmentTurnFacade} 와 같은 상한 · 지연 · 인터럽트 처리. 대화 · 비회원 세션의 짧은 NOWAIT 경합만 다시 시도한다. */
     private static <T> T retryBusyConversation(Supplier<T> work) {
         for (int attempt = 1; ; attempt++) {
             try {
                 return work.get();
-            } catch (ConversationException failure) {
-                if (failure.getErrorCode() != ConversationErrorCode.LOCK_UNAVAILABLE || attempt >= LOCK_ATTEMPTS) {
+            } catch (RuntimeException failure) {
+                if (!lockUnavailable(failure) || attempt >= LOCK_ATTEMPTS) {
                     throw failure;
                 }
                 try {
@@ -254,6 +257,11 @@ public class ConversationFaqTurnFacade {
                 }
             }
         }
+    }
+
+    private static boolean lockUnavailable(RuntimeException failure) {
+        return failure instanceof ConversationException conversation && conversation.getErrorCode() == ConversationErrorCode.LOCK_UNAVAILABLE
+            || GuestSessionProcessor.isLockUnavailable(failure);
     }
 
     /**
