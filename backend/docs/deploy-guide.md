@@ -132,9 +132,26 @@ api-gateway 의 GeoIP(MMDB) 파일(#226)은 저장소 · 이미지에 넣지 않
 - **교체는 같은 디렉터리에 새 파일을 다 쓴 뒤 `mv` 로 이름을 바꾼다.** 재기동은 필요 없고 5분 안에 반영된다. 제자리에 덮어쓰면 쓰는 도중의 파일을 읽을 수 있다. 디렉터리 자체를 바꿔치우면 컨테이너에 보이지 않는다.
 - 켜는 순서는 `GATEWAY_CLIENT_IP_*` · `GATEWAY_TRUSTED_PROXIES` → 파일 배치 → `GATEWAY_VISIT_COUNTRY_ENABLED=true` 다. 켠 뒤 `visit country database ready` 로그로 확인한다. 헬스는 파일 상태를 보지 않는다(`security-guide.md` §7-3).
 
-product-service 의 `ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED`(#20 B2 어드민 추가 통화 가격 편집, 비밀 아님)는 `application.yml` 이
-`${…:false}` 로 읽지만 **compose 가 아직 넘기지 않는다** — dev · prod 는 항상 꺼짐(GET · PATCH `/currency-prices` 409 `PRODUCT_PRICE_001`)이다.
-켤 때는 FE 화면 준비를 확인하고 INFRA 승인으로 §4-2 규칙(`:-false`)에 맞춰 product 의 compose environment 에 더한 뒤 이 표에 행을 올린다(`usd-pricing-guide.md` §4-1 · §7-2).
+**결제 · 주문 기능 스위치 (#1881)** — 모두 비밀이 아니고 기본은 꺼짐이다. compose 가 넘기므로 환경별 배포 값(Vault)에 `true` 를 넣고 그 서비스를 다시 배포하면 켜진다. 선행 조건 없이 켜면 기동이 실패하거나 요청이 실패한다.
+
+| 키 | 서비스 | 켜기 전 |
+|----|--------|---------|
+| `ORDER_PAYMENT_APPROVAL_CONSUMER_ENABLED` | order | 스윕 `ORDER_PAYMENT_RESTORATION_SWEEP_ENABLED` 와 토픽 — §4-4 "결제 → 주문 반영 켜는 순서" |
+| `ORDER_CANCELLATION_PARTIAL_ENABLED` | order | "결제 후 부분 취소 켜기 (#684 PR-4)" |
+| `ORDER_MANUAL_REFUND_RECONCILIATION_ENABLED` · `_INTERVAL` · `_GRACE` | order | payment 조회 API 와 DDL 선배포, 그 뒤 order 를 꺼진 채 배포 |
+| `ORDER_CLAIM_ORDER_SETTLEMENT_ENABLED` | order | "주문 정리 켜기 (#695 PR-2 · PR-3)" 의 DDL |
+| `ORDER_CLAIM_MANUAL_NO_REFUND_ENABLED` | order | "'환불 없음' 수동 확정 켜기 (#795 PR-B)" |
+| `PAYMENT_RECOVERY_ENABLED` | payment | `payment.outbox` · `payment.shedlock` DDL (`payment-guide.md`) |
+| `PAYMENT_AUTO_CANCEL_ENABLED` | payment | 자동 취소 DDL 과 커서 seed 3행 (`payment-cancellation-ddl.md`) |
+| `PAYMENT_ORDER_EXPIRY_CONSUMER_ENABLED` · `PAYMENT_ORDER_RESULT_CONSUMER_ENABLED` | payment | `MESSAGING_ENABLED` 와 토픽 — §4-4 |
+| `PAYMENT_ORDER_RESULT_RECONCILIATION_ENABLED` | payment | 재대조 DDL 과 커서 seed (`payment-order-reconciliation.sql`) |
+| `PAYMENT_WEBHOOK_ENABLED` | payment | inbox DDL 과 PG 웹훅 등록 (`payment-webhook-guide.md`) |
+
+`payment.enabled` 와 `order.cancellation.retry.enabled` 는 compose 가 넘기지 않는다. dev 는 `application-dev.yml` 이 켜는데, 환경 변수가 프로파일 yml 보다 우선하므로
+기본값 `false` 를 넘기면 dev 결제가 꺼진다. 운영에서 켤 때는 dev 배포 값도 함께 정하고 넘긴다.
+
+product-service 의 `REORDER_SUGGESTION_ENABLED`(#229)와 `ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED`(#20 B2 어드민 추가 통화 가격 편집, 꺼지면 GET · PATCH `/currency-prices` 409 `PRODUCT_PRICE_001`)도
+compose 가 `:-false` 로 넘긴다(비밀 아님). 추가 통화 편집은 FE 화면 준비를 확인한 뒤 켠다(`usd-pricing-guide.md` §4-1 · §7-2).
 
 product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 이미지 교체 internal API, 비밀 아님)도 `application.yml` 이 `${…:false}` 로 읽고 **compose 가 넘기지 않는다** —
 모든 환경에서 꺼짐(두 API 409 `PRODUCT_DETAIL_IMAGE_001`)이다. 켜려면 이관 리허설 승인과 함께 product-service 의 `STORAGE_*` 주입이
@@ -863,9 +880,10 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
   기능이 꺼져 있어도 기존 메시지 ORM 조회가 새 근거 칸을 읽으므로 앱을 먼저 기동하면 기존 상담이 실패한다.
 - 기존 사람 행과 저장 전용 AI 행의 근거 두 칸은 NULL을 유지한다. 새 FAQ 답변은 같은 AI 행에 양수 문서 아이디와 리비전 번호를 함께 기록한다.
   앱을 되돌릴 때에는 기존 행·감사 이력과 호환되는 추가 칸을 유지할 수 있다.
-- `SUPPORT_AI_ENABLED`와 support-service의 `AI_ENABLED`는 기본 false다. 표준 support-service Compose 배포는 이번 변경으로 두 플래그와 공급자 설정을 컨테이너에 전달하지 않는다.
-  실제 활성화는 Compose 환경 변수 전달을 추가하는 별도 배포 변경에서 다룬다. 그때 `AI_PROVIDER=openai`의 단일 전송 경로와 Vault 자격,
-  operations의 `operations.ai.internal.allowed-features.support-service` 내 `support-faq` 허용, 월 한도·모델 단가·서비스 간 인증을 확인한다.
+- 상담 AI는 배포 값 `SUPPORT_AI_ENABLED` 하나로 켠다(기본 false, #1881). Compose가 support-service 컨테이너의 `AI_ENABLED`에도 이 값을 넣는다.
+  배포 값 `AI_ENABLED`는 operations-service용이라 support-service에 영향을 주지 않는다. `ai.enabled`만 켜진 support-service는 계량 인터셉터가 없어 기동하지 않기 때문이다.
+- 켜기 전에 배포 값 `SUPPORT_AI_PROVIDER=openai`(단일 전송 경로), `AI_OPENAI_API_KEY`(Vault), `AI_OPENAI_MODEL`을 넣고,
+  operations-service에 `OPERATIONS_AI_SUPPORT_ALLOWED_FEATURES=support-faq`(비면 모든 예약 거절), 월 한도·모델 단가·서비스 간 인증을 확인한다. 순서는 operations-service → support-service다.
   모델 설정이 꺼져 있거나 선택한 공급자가 단일 전송을 지원하지 않으면 안전 안내로 끝난다.
 - `SUPPORT_AI_ENABLED=true`일 때만 등록하는 operations 원장 Feign 클라이언트는 별도 최상위 설정(`SupportAiUsageFeignConfig`)에 둔다.
   `SupportServiceFeignConfig`의 중첩 클래스에 두면 두 `@EnableFeignClients`의 기본 설정 빈 이름이 겹쳐 기동이 `BeanDefinitionOverrideException`으로 실패했다(#222).
@@ -1349,8 +1367,7 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 4. **재시도 스케줄러** — `order.cancellation.retry.enabled=true`(결제 후 취소 게이트, 위 "결제 후 취소 클레임 배포")가 켜져 있어야 한다. 꺼져 있으면 플래그를 켜도 503 `ORDER_035` 다.
 5. **스토어프론트** — 일부 취소 화면(상세 `partialCancelable` 버튼 · 미리보기 · 접수, FE 후속 이슈)이 들어간 버전을 먼저 배포해도 된다 — 플래그가 꺼져 있으면 버튼이 보이지 않는다.
    거꾸로 플래그를 먼저 켜도 옛 화면은 이 칸을 모르니 접수가 없다. 화면이 미리보기 · 접수의 409 `ORDER_056` · `ORDER_050` · `ORDER_051` 안내를 갖췄는지만 확인한다.
-6. **플래그** — `order.cancellation.partial-enabled=true` 를 그 환경 프로파일(`application-<profile>.yml`, 재시도 게이트와 같은 자리)에 둔다. env 로 넣으려면
-   Spring 완화 바인딩 이름 `ORDER_CANCELLATION_PARTIALENABLED` 를 compose `environment` 와 `.env.example` 에 같은 PR 에서 더한다. dev 에서 먼저 켠다.
+6. **플래그** — 그 환경의 배포 값에 `ORDER_CANCELLATION_PARTIAL_ENABLED=true` 를 넣고 order-service 를 다시 배포한다(§4-1 "결제 · 주문 기능 스위치"). dev 에서 먼저 켠다.
 7. **켠 직후 점검(dev)** — 시험 주문(카드 결제, 두 상품 이상) 하나로 상세 `partialCancelable=true` → 미리보기 200 → 미리보기 `refund.refundAmount` 를 실어 접수 201 → 같은 키
    재요청 200(같은 `claimId`) → 상세 `canceledQuantity` · 클레임 목록 `expectedRefund` · 결제 관리의 부분 취소 금액이 서로 같은지 본다. 부분 취소가 안 되는 결제수단 주문은
    미리보기가 409 `ORDER_056` 이어야 한다. 실제 주문 · 결제 정보는 이슈 · PR 에 적지 않는다.

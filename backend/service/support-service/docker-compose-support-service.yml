@@ -56,6 +56,16 @@ x-support-service-environment: &support_service_environment
   STORE_SUPPORT_BUSINESS_HOURS_CLOSED_DATES: ${STORE_SUPPORT_BUSINESS_HOURS_CLOSED_DATES:-}
   STORE_SUPPORT_EXPECTED_RESPONSE_MINUTES: ${STORE_SUPPORT_EXPECTED_RESPONSE_MINUTES:-}
   SUPPORT_SHIPMENT_ANSWER_ENABLED: ${SUPPORT_SHIPMENT_ANSWER_ENABLED:-false}
+  # 게시 FAQ AI 응답(#222). 컨테이너의 AI_ENABLED 도 SUPPORT_AI_ENABLED 로 정한다 — 배포 값 AI_ENABLED 는 operations 용이고, 상담 AI 가 꺼진 채
+  # ai.enabled 만 켜지면 계량 인터셉터가 없어 기동하지 않는다. 공급자도 따로 둔다(FAQ 응답은 openai 만 지원). API 키 · 모델은 operations 와 같은 값이다
+  SUPPORT_AI_ENABLED: ${SUPPORT_AI_ENABLED:-false}
+  SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED: ${SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED:-true}
+  AI_ENABLED: ${SUPPORT_AI_ENABLED:-false}
+  AI_PROVIDER: ${SUPPORT_AI_PROVIDER:-anthropic}
+  AI_API_KEY: ${AI_API_KEY:-}
+  AI_OPENAI_API_KEY: ${AI_OPENAI_API_KEY:-}
+  AI_OPENAI_BASE_URL: ${AI_OPENAI_BASE_URL:-}
+  AI_OPENAI_MODEL: ${AI_OPENAI_MODEL:-}
   # 운영자 AI 답변 피드백 어드민 API(#472, 비밀 아님). support_cs_message_feedback DDL 적용 뒤에만 켠다 — 비우면 꺼짐(경로 없음)
   SUPPORT_AI_FEEDBACK_ENABLED: ${SUPPORT_AI_FEEDBACK_ENABLED:-false}
   # 고객 상담 실시간 연결(#470, 비밀 아님). Origin 이 비면 브라우저 연결을 모두 거절한다 — 게이트웨이 CORS 와 같은 값을 준다.

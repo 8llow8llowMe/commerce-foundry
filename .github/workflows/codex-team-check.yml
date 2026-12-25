@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - 'scripts/*.py'
+      # scripts/test_deploy_compose_feature_settings.py 가 읽는 배포 계약 (#1881)
+      - 'backend/service/*/docker-compose-*.yml'
+      - 'backend/service/*/src/main/resources/application.yml'
       - '.codex/agent-models.json'
       - '.codex/agents/**'
       - '.claude/agents/**'
