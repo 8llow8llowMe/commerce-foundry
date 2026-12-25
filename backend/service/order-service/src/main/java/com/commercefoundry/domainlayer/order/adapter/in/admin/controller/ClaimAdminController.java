@@ -97,17 +97,23 @@ public class ClaimAdminController {
 
     @Operation(summary = "결제 후 취소 · 반품 환불 완료로 확정", description = "결제사 관리자 화면 · 계좌 송금 등으로 실제 환불한 '환불 실패' 접수를 환불 완료로 기록하고 "
         + "재고 복원을 잇는다. 결제사에 환불을 다시 요청하지 않는다 — 실제로 환불한 뒤에만 누른다. 대표 관리자만(SETTLEMENT_MANAGE). "
-        + "본문 {expectedVersion, reason, channel} — channel 은 실제로 환불한 방법 PG(결제사 관리자 화면) · OFF_PG(계좌 송금 등 결제사 밖)다. "
+        + "본문 {expectedVersion, reason, channel, refundedOn?, transferReference?} — channel 은 실제로 환불한 방법 PG(결제사 관리자 화면) · OFF_PG(계좌 송금 등 "
+        + "결제사 밖)다. refundedOn(환불일) · transferReference(이체 확인번호)는 결제사 잔액으로 확인할 수 없는 결제(가상계좌 · 해외 통화 등)를 결제사 밖으로 환불했을 때의 근거로 "
+        + "둘 다 생략하거나 둘 다 보낸다 — 기능이 꺼져 있거나 channel 이 PG 이거나 확인할 수 있는 결제면 쓰이지 않는다. "
+        + "transferReference 는 영문 · 숫자를 하나 이상 넣은 영문 · 숫자 · 하이픈 1~50자이고 계좌번호 · 고객 정보를 입력하지 않는다. "
+        + "근거로 확정하기 전에 결제사 관리자 화면에서 이 취소가 처리되지 않았는지 먼저 확인한다. "
         + "확정 전에 결제 기록에 이 환불을 먼저 남기고(결제사 잔액으로 확인), 남겼거나 결제사 환불이 이미 있었을 때만 확정한다. "
-        + "응답 refundConfirmation{outcome, channel}(이 응답에만 있고 상세 조회는 null)의 channel 이 결제 기록의 정본이라 요청과 다를 수 있고, "
+        + "응답 refundConfirmation{outcome, channel, pgReconciled}(이 응답에만 있고 상세 조회는 null)의 channel 이 결제 기록의 정본이라 요청과 다를 수 있고, "
         + "outcome ALREADY_REFUNDED 는 결제사 환불이 이미 처리돼 있었다는 뜻이다(따로 송금했다면 이중 환불 확인). "
         + "결제사 거절은 늘, 결과 미확인과 '다른 환불 처리 대기'는 다시 시도 기한(취소는 접수, 반품은 승인 + 14일)이 지나 다시 시도가 닫힌 뒤에만 확정한다. "
         + "취소는 주문이 취소 요청일 때 같은 처리에서 주문을 정리한다(모든 수량이 취소되면 취소 완료, 일부만이면 결제 완료로 돌아간다). "
         + "반품은 주문이 반품 요청일 때만 받고 같은 처리에서 주문을 정리한다. "
         + "버전 불일치 · 동시 변경 409(ORDER_037), 환불 실패가 아님 · 기한 안의 결과 미확인 · 대기(다시 시도) · 주문 상태가 맞지 않음 409(ORDER_041), "
-        + "결제 기록에서 환불을 확인하지 못함 409(ORDER_062 — 메시지가 할 일을 안내한다. 가상계좌 · 해외 통화 결제도 지금은 여기서 막힌다), "
+        + "결제 기록에서 환불을 확인하지 못함 409(ORDER_062 — 메시지가 할 일을 안내한다. 가상계좌 · 해외 통화 결제는 근거 없이는 여기서 막히고, "
+        + "이미 다른 근거로 기록된 접수면 따로 송금했는지 이중 환불부터 확인한다), "
         + "결제 기록 확인 불가 503(ORDER_063 — 결제 쪽에는 기록됐을 수 있어 같은 동작을 다시 한다), 자동 처리 꺼짐 503(ORDER_040), 없는 접수 404(ORDER_032), "
         + "사유 없음 · 공백만 400(ORDER_170) · 200자 초과(ORDER_148) · 제어 · 서식 문자(ORDER_151), channel 없음 · PG/OFF_PG 밖 400(ORDER_175), "
+        + "refundedOn 없음(이체 확인번호만 옴) · 형식 오류 400(ORDER_180), transferReference 없음(환불일만 옴) · 형식 오류 400(ORDER_181), "
         + "expectedVersion 400(ORDER_169), 양수가 아닌 아이디 400(ORDER_166).")
     @PreAuthorize(AdminAuthority.SETTLEMENT_MANAGE)
     @AdminAudited(action = "CLAIM_REFUND_CONFIRM")

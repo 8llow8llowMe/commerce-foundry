@@ -2207,7 +2207,7 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
 | `GET /api/v1/admin/claims?orderId=&type=&status=&page=0&size=20` | 200 `PageResponse<{claimId,orderId,type,status,expectedRefund,requestedAt}>` | page 0 이상 `ORDER_144`, size 1~100 `ORDER_145`, orderId 양수 `ORDER_141`, page×size가 JPA offset 한도 초과 `ORDER_167`, 타입·범위 오류 `ORDER_198` (400) |
 | `GET /api/v1/admin/claims/{claimId}` | 200 `{claimId,orderId,type,status,expectedRefund,requestedAt,items:[{orderItemId,quantity,reason}],recovery:{situation,nextAutomaticAttemptAt,retryable,refundConfirmable,completable,cancellationRejectable,lastDecision:{reason,decidedAt}\|null,version},returnApproval:{fault,restock,deduction,approvedAt}\|null,returnDecision:{approvable,rejectable,reason\|null,defaultFault,refundByFault:[{fault,amount}]}\|null,decisionHistory:[{kind,reason,decidedAt}]}` | claimId 양수 `ORDER_166` (400), 없음 `ORDER_032` (404), 타입·범위 오류 `ORDER_198` (400) |
 | `POST /api/v1/admin/claims/{claimId}/retries` `{expectedVersion}` (#17 A2b) | 200 다시 읽은 상세(위와 같은 모양) | expectedVersion 없음 · 음수 `ORDER_169` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경 `ORDER_037` · 다시 시도할 수 없음(처리 완료 · 승인 전 · 거절된 반품 · 주문 상태 이상) `ORDER_038` · 자동 처리 중(lease 안) `ORDER_039` (409), 결제 취소 결과 미반영 `ORDER_036` · 재시도 스케줄러 꺼짐 `ORDER_040` (503) |
-| `POST /api/v1/admin/claims/{claimId}/refund-confirmation` `{expectedVersion,reason,channel}` (#17 A3 · #693) | 200 다시 읽은 상세(위와 같은 모양) + `refundConfirmation:{outcome,channel\|null}`(이 응답에만, 상세 조회 · 다른 동작은 null) | expectedVersion 없음 · 음수 `ORDER_169` · 사유 없음 · 공백 `ORDER_170` · 200자 초과 `ORDER_148` · 제어 문자 `ORDER_151` · channel 없음 · `PG`/`OFF_PG` 정확 일치가 아님 `ORDER_175` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 환불 실패가 아님 · 결과 미확인 · 막힘인데 다시 시도 기한 안 · 주문이 취소 요청 · 취소 완료(반품은 반품 요청)가 아님 · 취소 · 반품 정리 판정 불가 `ORDER_041` · 결제 기록에서 환불을 확인하지 못함(메시지가 묶음별 할 일을 안내, 가상계좌 · USD · 결제키 없는 결제 포함) `ORDER_062` (409), 재시도 스케줄러 꺼짐 `ORDER_040` · 결제 기록 확인 불가(결제 쪽에는 기록됐을 수 있음 — 같은 동작을 다시) `ORDER_063` (503) |
+| `POST /api/v1/admin/claims/{claimId}/refund-confirmation` `{expectedVersion,reason,channel,refundedOn?,transferReference?}` (#17 A3 · #693 · #879) | 200 다시 읽은 상세(위와 같은 모양) + `refundConfirmation:{outcome,channel\|null,pgReconciled\|null}`(이 응답에만, 상세 조회 · 다른 동작은 null) | expectedVersion 없음 · 음수 `ORDER_169` · 사유 없음 · 공백 `ORDER_170` · 200자 초과 `ORDER_148` · 제어 문자 `ORDER_151` · channel 없음 · `PG`/`OFF_PG` 정확 일치가 아님 `ORDER_175` · refundedOn 만 빠짐 · `YYYY-MM-DD` 실제 날짜가 아님 `ORDER_180` · transferReference 만 빠짐 · 영문 숫자 하이픈 1~50자가 아님 · 하이픈만 `ORDER_181` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 환불 실패가 아님 · 결과 미확인 · 막힘인데 다시 시도 기한 안 · 주문이 취소 요청 · 취소 완료(반품은 반품 요청)가 아님 · 취소 · 반품 정리 판정 불가 `ORDER_041` · 결제 기록에서 환불을 확인하지 못함(메시지가 묶음별 할 일을 안내, 근거 없는 가상계좌 · USD · 결제키 없는 결제 포함) `ORDER_062` (409), 재시도 스케줄러 꺼짐 `ORDER_040` · 결제 기록 확인 불가(결제 쪽에는 기록됐을 수 있음 — 같은 동작을 다시) `ORDER_063` (503) |
 | `POST /api/v1/admin/claims/{claimId}/completion` `{expectedVersion,reason}` (#17 A3) | 200 다시 읽은 상세(위와 같은 모양) | 본문 검증은 위와 같다(`ORDER_169` · `170` · `148` · `151`, 400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경 `ORDER_037` · 종결 후보가 아님(복원 결과 미확인 · 주문 상태 이상 · 다른 상태) · 주문 전 수량 취소인데 주문이 취소 완료가 아님 `ORDER_041` (409) |
 | `POST /api/v1/admin/claims/{claimId}/return-approval` `{expectedVersion,fault?,restock,deductionAmount:{amount,currency},expectedRefundAmount:{amount,currency}}` (#17 B2c-2) | 200 다시 읽은 상세(위와 같은 모양 — 같은 요청에서 환불 · 복원을 이어 `status` 가 `COMPLETED` 등으로 나아가 있을 수 있다) | expectedVersion `ORDER_169` · restock 없음 `ORDER_171` · deductionAmount 없음 · 음수 · 통화 없음 `ORDER_172` · expectedRefundAmount 없음 · 0 이하 · 통화 없음 `ORDER_173` · 모르는 귀책 · 통화 `ORDER_100` · claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 결정할 수 없는 반품 `ORDER_042` · 다른 반품 환불 진행 중 `ORDER_043` · 환불액 0 이하 `ORDER_044` · 환불액 계산 불가 `ORDER_045` · 환불액 · 통화가 화면과 다름 `ORDER_046` (409), 재시도 스케줄러 꺼짐 `ORDER_040` · 결제 취소 결과 미반영 `ORDER_036` (503) |
 | `POST /api/v1/admin/claims/{claimId}/return-rejection` `{expectedVersion,reason}` (#17 B2c-2) | 200 다시 읽은 상세(위와 같은 모양) | 본문 검증은 확정 · 종결과 같다(`ORDER_169` · `170` · `148` · `151`, 400), claimId `ORDER_166` (400), 없음 `ORDER_032` (404), 버전 불일치 · 동시 변경(같은 주문 잠금 경합 포함) `ORDER_037` · 결정할 수 없는 반품 `ORDER_042` (409) |
@@ -2226,8 +2226,9 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   `ORDER_041` 이다. 사유는 클레임 결정 칸(`recovery.lastDecision`)과 주문 이력(`ADMIN`)에 남고, 고객 화면에는 상태 "거절"만 보인다(사유 · 알림 없음).
   감사 `CLAIM_CANCELLATION_REJECT`(성공 · 실패). 거절된 주문의 고객 재취소는 409 `ORDER_055` 이고 고객 상세 · 내역의 `cancelable` 은 false 다(§2-17, #17 PR-3).
   가상계좌 · USD · 결제키 없는 결제는 결제사 대조 대상이 아니라 일반 거절로 닫을 수 없다 — '환불 없음' 수동 확정이 켜져 있으면 409 `ORDER_078`(수동 확정 안내),
-  꺼져 있으면 기존 409 `ORDER_053` 이다. **수동 환불 확정도 같은 이유로 409 `ORDER_062`(대조 불가)로 막힌다**(#693, payment 가 `PG_CHECK_UNSUPPORTED` 로 기록하지 않는다).
-  이 결제들의 "환불 없음" 출구는 아래 '환불 없음' 수동 확정(#795), "환불함" 출구는 후속 #879 이고, #879 전에는 운영 개방 게이트에서 막는다(`deploy-guide.md` 게이트 ⑧).
+  꺼져 있으면 기존 409 `ORDER_053` 이다. **근거 없는 수동 환불 확정도 같은 이유로 409 `ORDER_062`(대조 불가)로 막힌다**(#693, payment 가 `PG_CHECK_UNSUPPORTED` 로 기록하지 않는다).
+  이 결제들의 "환불 없음" 출구는 아래 '환불 없음' 수동 확정(#795), 결제사 밖 "환불함" 출구는 근거를 붙인 수동 환불 확정(#879)이고, 켜기 전에는 운영 개방 게이트에서
+  막는다(`deploy-guide.md` 게이트 ⑧).
 - **'환불 없음' 수동 확정 (#795, `no-refund-confirmation`)** — `ORDER_078` 을 받은 결제(결제사 조회로 무환불을 확인할 수 없는 결제)의 취소를, 대표가 결제사 관리자 화면에서
   이 취소의 환불이 없었음을 확인하고 거절로 닫는다. 서버는 payment 에 확인 근거(JWT 관리자 · `PG_CONSOLE` · 메모)와 함께 **되돌릴 수 없는 '환불 없음' 봉인**을 한 번
   요청하고, 확정된 경우에만 일반 취소 거절과 같은 기록(클레임 `REJECTED` · 주문 직전 상태 · `ADMIN` 이력)을 남긴다. 본문은
@@ -2323,6 +2324,16 @@ CUSTOMER는 403, 무토큰은 401이며 기존 order-service Gateway 경로와 �
   그 뒤 트랜잭션 밖에서 다시 시도와 같은 재고 복원을 잇는다 — 응답 `status` 는 `COMPLETED`(복원 끝) ·
   `RESTORATION_FAILED`(복원 거절 → 아래 종결 또는 다시 시도) · `REFUNDED`(복원 미확인, 자동 처리 중) 중 하나다. 확정이 커밋되면 복원 결과와 무관하게 200 이다.
   재고 복원을 따라갈 스케줄러가 꺼져 있으면 503 `ORDER_040` 이다.
+  **대조 불가 결제의 근거 (#879)** — 가상계좌 · 해외 통화 · 결제키 없는 결제를 결제사 밖으로 환불했으면 `refundedOn`(환불일 `YYYY-MM-DD`)과 `transferReference`(이체 확인번호)를
+  함께 보낸다. 둘 다 생략(또는 null)하면 지금과 같고, 하나만 · 빈 문자열 · 형식 위반은 `channel` 과 무관하게 400 이다. **서버 플래그가 켜져 있고 `channel` 이 `OFF_PG` 일 때만** 쓰고, 결제사
+  잔액으로 확인할 수 있는 결제면 무시한다. FE 는 결제가 대조 불가인지 미리 알 수 없다 — `ORDER_062` 의 메시지가 근거 입력을 안내하면 두 칸을 받는다. 환불일이 결제 승인일보다
+  빠르거나 미래면 400 이 아니라 `ORDER_062` 다. 확인번호 형식은 `(?=.*[A-Za-z0-9])[A-Za-z0-9-]{1,50}`(영문 · 숫자 · 하이픈 1~50자, 하이픈만은 400)이다.
+  응답 `pgReconciled` 는 true(결제사 잔액으로 대조) · false(근거로 기록) · null(모름, `ALREADY_REFUNDED` 포함)이다.
+  - **확정 전 확인 문구 (FE 필수)** — 근거 두 칸을 받는 화면은 확정을 누르기 전에 둘을 보여 준다: ① "결제사 관리자 화면에서 이 취소가 처리되지 않았는지 먼저 확인해 주세요" — 근거로 하는
+    확정은 결제사 잔액을 대조하지 않아, 이미 처리된 취소면 이중 환불을 서버가 막지 못한다(처리돼 있으면 확정하지 않고 시스템 관리자에게 문의한다). ② "계좌번호 · 고객 정보는 입력하지
+    마세요" — 확인번호 · 사유 칸 모두다. 하이픈이 든 계좌번호는 형식 검증을 통과하고, 사유는 상세 `decisionHistory` 로 스태프에게도 보인다.
+  - **이미 다른 근거로 기록된 접수(`ORDER_062`, 근거 불일치)** — 두 번째 송금의 신호다. 메시지("이번에 따로 송금했다면 이중 환불인지 먼저 확인")를 그대로 보여 주고 두 칸을 자동으로
+    비우거나 다시 보내지 않는다. 대표가 확인한 뒤 처음 값으로, 또는 두 칸을 비우고 다시 확정하면 끝난다(근거는 고칠 수 없다). 다른 `ORDER_062` 와 코드가 같아 메시지로만 구분된다.
   **대상** — 결제사가 거절한 환불(`REFUND_REJECTED`)은 늘 대상이다(다시 시도는 닫혀 있다). 결과 미확인(`REFUND_UNCONFIRMED`)은 **다시 시도가 결제 취소 키 기한으로 닫힌 뒤**
   (다시 시도와 같은 기준 `now + lease ≥ 접수 + 14일`)에만 대상이다 — 기한 안이면 409 `ORDER_041` · `refundConfirmable=false` 이고 `retryable=true` 라 다시 시도가 PG 결과를
   확인한다. 두 버튼은 같은 순간에 하나만 열린다. FE 는 `ORDER_041` 이면 상세를 다시 읽어 `retryable` 이면 다시 시도를 안내한다.

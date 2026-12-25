@@ -39,12 +39,15 @@ import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
+import com.commercefoundry.domainlayer.order.domain.model.UnreconciledRefundEvidence;
 import com.commercefoundry.global.properties.ClaimManualNoRefundProperties;
+import com.commercefoundry.global.properties.ClaimUnreconciledRefundProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +56,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -61,6 +65,8 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -111,6 +117,8 @@ class ClaimAdminDecisionWebIntegrationTest {
      * 다른 두 웹 통합 시험도 같은 이름의 spy 를 둬 컨텍스트를 공유한다.
      */
     @MockitoSpyBean ClaimManualNoRefundProperties manualNoRefundProperties;
+    /** 대조 불가 결제의 환불 근거 플래그(#879) — 위와 같은 이유로 세 웹 통합 시험이 같은 spy 를 둔다. 실제 값은 기본 false 다. */
+    @MockitoSpyBean ClaimUnreconciledRefundProperties unreconciledRefundProperties;
 
     /** 외부 확인 환불 기록을 부를 때마다 본 "실제 트랜잭션 진행 중" 여부 (#693) — Answer 안 단언이 MVC 처리에 묻혀도 시험 본문에서 다시 본다. */
     private final List<Boolean> transactionActiveOnExternalRefund = new java.util.ArrayList<>();
@@ -119,7 +127,7 @@ class ClaimAdminDecisionWebIntegrationTest {
     void succeedByDefault() {
         when(paymentCancelPort.cancel(anyLong(), anyLong(), any())).thenReturn(PaymentCancelQueryResult.succeeded());
         // 수동 환불 확정은 payment 외부 확인 환불 기록이 확정을 허락해야 이어진다(#693) — 기본은 결제사 관리자 화면 환불이 원장에 기록된 답이다
-        externalRefundAnswers(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.PG, "PG_VERIFIED"));
+        externalRefundAnswers(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.PG, true, "PG_VERIFIED"));
     }
 
     /**
@@ -133,7 +141,7 @@ class ClaimAdminDecisionWebIntegrationTest {
             transactionActiveOnExternalRefund.add(active);
             assertThat(active).as("payment 외부 확인 환불 기록은 트랜잭션 밖에서만 부른다").isFalse();
             return result;
-        }).when(paymentCancelPort).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
+        }).when(paymentCancelPort).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any(), any());
     }
 
     Order paidOrder() {
@@ -195,7 +203,7 @@ class ClaimAdminDecisionWebIntegrationTest {
     }
 
     void neverRecordsExternalRefund() {
-        verify(paymentCancelPort, never()).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
+        verify(paymentCancelPort, never()).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any(), any());
     }
 
     /** 결제사가 거절해 환불 실패로 멈춘 취소 — 주문은 취소 요청 그대로다. */
@@ -228,8 +236,9 @@ class ClaimAdminDecisionWebIntegrationTest {
         // 결제 기록 결과는 이 응답에만 있다 — 경로는 payment 원장의 값이다(#693)
         assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.outcome.code").isEqualTo("RECORDED");
         assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.channel.code").isEqualTo("PG");
+        assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.pgReconciled").isEqualTo(true);
         verify(paymentCancelPort, times(1)).recordExternalRefund(paymentIdOf(order.id()), order.id(), claimId, order.quote().totalAmount(),
-            ManualRefundChannel.PG);
+            ManualRefundChannel.PG, null);
         // 실제 프록시 경로에서도 payment 기록은 트랜잭션 밖이다(tx1 이 끝난 뒤 · tx2 전)
         assertThat(transactionActiveOnExternalRefund).containsExactly(false);
         assertThat(detail(claimId)).bodyJson().extractingPath("$.dataBody.refundConfirmation").isNull();
@@ -256,7 +265,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(replay).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_037");
         assertThat(detail(claimId)).bodyJson().extractingPath("$.dataBody.decisionHistory.length()").isEqualTo(1);
         verify(stockRestorationPort, times(1)).restoreCancellation(anyLong(), anyLong(), any());
-        verify(paymentCancelPort, times(1)).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
+        verify(paymentCancelPort, times(1)).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any(), any());
     }
 
     @ParameterizedTest(name = "{0} → {1} {2}")
@@ -283,7 +292,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(orderVersion(order.id())).isEqualTo(orderVersionBefore);
         assertThat(historyCount(order.id())).isEqualTo(historyBefore);
         verify(paymentCancelPort, times(1)).recordExternalRefund(paymentIdOf(order.id()), order.id(), claimId, order.quote().totalAmount(),
-            ManualRefundChannel.OFF_PG);
+            ManualRefundChannel.OFF_PG, null);
         assertThat(transactionActiveOnExternalRefund).containsExactly(false);
         verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
     }
@@ -300,8 +309,69 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(confirmed).hasStatus(200);
         assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.outcome.code").isEqualTo("ALREADY_REFUNDED");
         assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.channel").isNull();
+        assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.pgReconciled").isNull();
         assertThat(confirmed).bodyJson().extractingPath("$.dataBody.status.code").isEqualTo("COMPLETED");
         assertThat(orderStatus(order.id())).isEqualTo("CANCELED");
+    }
+
+    private static final String TRANSFER_REFERENCE = "SYNTH-TRANSFER-01";
+
+    private MvcTestResult confirmRefundWithEvidence(long claimId, long expectedVersion, String reason) {
+        return mvc.post().uri("/api/v1/admin/claims/{claimId}/refund-confirmation", claimId).header(HttpHeaders.AUTHORIZATION, bearer(1, MemberRole.OWNER))
+            .contentType(MediaType.APPLICATION_JSON).content("{\"expectedVersion\":" + expectedVersion + ",\"reason\":\"" + reason
+                + "\",\"channel\":\"OFF_PG\",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"" + TRANSFER_REFERENCE + "\"}").exchange();
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("대조 불가 결제 — 플래그가 켜져 있으면 062 가 근거 입력을 안내하고, 근거를 함께 보내면 JWT 관리자 · 사유와 함께 payment 에 싣고 대조 없는 기록(pgReconciled=false)으로 "
+        + "취소를 끝낸다. 사유 · 이체 확인번호는 로그 · 감사에 없다 (#879)")
+    void unreconciledRefundIsConfirmedWithEvidence(CapturedOutput output) {
+        doReturn(true).when(unreconciledRefundProperties).enabled();
+        Order order = paidOrder();
+        long claimId = rejectedRefundClaim(order);
+        String reason = "합성 사유 원문 879";
+        externalRefundAnswers(PaymentExternalRefundQueryResult.unconfirmed(PaymentExternalRefundQueryResult.UnconfirmedReason.UNVERIFIABLE, "PG_CHECK_UNSUPPORTED"));
+
+        MvcTestResult refused = confirmRefund(claimId, version(order.id()), MemberRole.OWNER, ManualRefundChannel.OFF_PG);
+
+        assertThat(refused).hasStatus(409);
+        assertThat(refused).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_062");
+        assertThat(refused).bodyJson().extractingPath("$.dataHeader.resultMessage").asString().contains("결제사 밖 환불", "환불일", "이체 확인번호")
+            .doesNotContain("PG_CHECK_UNSUPPORTED");
+
+        externalRefundAnswers(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.OFF_PG, false, "UNRECONCILED_EVIDENCE"));
+        MvcTestResult confirmed = confirmRefundWithEvidence(claimId, version(order.id()), reason);
+
+        assertThat(confirmed).hasStatus(200);
+        assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.outcome.code").isEqualTo("RECORDED");
+        assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.channel.code").isEqualTo("OFF_PG");
+        assertThat(confirmed).bodyJson().extractingPath("$.dataBody.refundConfirmation.pgReconciled").isEqualTo(false);
+        verify(paymentCancelPort, times(1)).recordExternalRefund(paymentIdOf(order.id()), order.id(), claimId, order.quote().totalAmount(),
+            ManualRefundChannel.OFF_PG, new UnreconciledRefundEvidence(1L, reason, LocalDate.of(2026, 1, 15), TRANSFER_REFERENCE));
+        assertThat(orderStatus(order.id())).isEqualTo("CANCELED");
+        assertThat(claim(order.id())).containsEntry("status", "COMPLETED").containsEntry("decision_reason", reason);
+        assertThat(detail(claimId)).bodyJson().extractingPath("$.dataBody.refundConfirmation").isNull();
+        assertThat(output.getAll()).contains("evidence=absent", "pgReconciled=false").doesNotContain(reason, TRANSFER_REFERENCE);
+    }
+
+    @Test
+    @DisplayName("대조 불가 결제 — 플래그가 꺼져 있으면(기본) 근거를 보내도 payment 에 싣지 않고 지금과 같은 409 ORDER_062 다. 클레임 · 주문은 그대로다 (#879)")
+    void evidenceIsWithheldWhenDisabled() {
+        Order order = paidOrder();
+        long claimId = rejectedRefundClaim(order);
+        Map<String, Object> claimBefore = claim(order.id());
+        externalRefundAnswers(PaymentExternalRefundQueryResult.unconfirmed(PaymentExternalRefundQueryResult.UnconfirmedReason.UNVERIFIABLE, "PG_CHECK_UNSUPPORTED"));
+
+        MvcTestResult result = confirmRefundWithEvidence(claimId, version(order.id()), REASON);
+
+        assertThat(result).hasStatus(409);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_062");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultMessage").asString().contains("시스템 관리자에게 문의").doesNotContain("이체 확인번호");
+        verify(paymentCancelPort, times(1)).recordExternalRefund(paymentIdOf(order.id()), order.id(), claimId, order.quote().totalAmount(),
+            ManualRefundChannel.OFF_PG, null);
+        assertThat(claim(order.id())).isEqualTo(claimBefore);
+        assertThat(orderStatus(order.id())).isEqualTo("CANCEL_REQUESTED");
     }
 
     @Test
@@ -405,7 +475,7 @@ class ClaimAdminDecisionWebIntegrationTest {
         assertThat(historyCount(order.id())).isEqualTo(historyBefore);
         verify(stockRestorationPort, never()).restoreCancellation(anyLong(), anyLong(), any());
         // payment 기록은 tx2 전에 끝났다 — order 만 확정하지 못한 채 037 을 그대로 낸다(같은 화면으로 다시 확정하면 payment 가 같은 기록으로 답한다, #693)
-        verify(paymentCancelPort, times(1)).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any());
+        verify(paymentCancelPort, times(1)).recordExternalRefund(anyLong(), anyLong(), anyLong(), any(), any(), any());
     }
 
     @Test

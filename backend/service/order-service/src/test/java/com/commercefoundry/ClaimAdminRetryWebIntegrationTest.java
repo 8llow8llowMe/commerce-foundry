@@ -27,6 +27,7 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.global.properties.ClaimManualNoRefundProperties;
+import com.commercefoundry.global.properties.ClaimUnreconciledRefundProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
@@ -79,6 +80,8 @@ class ClaimAdminRetryWebIntegrationTest {
     @MockitoSpyBean ClaimRepositoryPort claimRepository;
     /** 쓰지 않지만 {@code ClaimAdminDecisionWebIntegrationTest} 가 '환불 없음' 수동 확정 플래그를 켜고 끄는 spy 와 빈 구성을 같게 둬 컨텍스트를 공유한다(#795). */
     @MockitoSpyBean ClaimManualNoRefundProperties manualNoRefundProperties;
+    /** 대조 불가 결제의 환불 근거 플래그(#879) — 위와 같은 이유로 세 웹 통합 시험이 같은 spy 를 둔다. 실제 값은 기본 false 다. */
+    @MockitoSpyBean ClaimUnreconciledRefundProperties unreconciledRefundProperties;
     @Autowired ClaimCancellationRetrySchedulerUseCase retryScheduler;
 
     @BeforeEach

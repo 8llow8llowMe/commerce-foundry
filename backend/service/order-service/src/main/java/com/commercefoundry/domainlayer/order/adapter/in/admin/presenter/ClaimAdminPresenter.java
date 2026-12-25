@@ -67,7 +67,7 @@ public class ClaimAdminPresenter {
             return null;
         }
         return new ClaimAdminRefundConfirmationItem(confirmation.outcome().toMetadata(),
-            confirmation.channel() == null ? null : confirmation.channel().toMetadata());
+            confirmation.channel() == null ? null : confirmation.channel().toMetadata(), confirmation.pgReconciled());
     }
 
     private static ClaimAdminReturnApprovalItem toApprovalItem(ClaimAdminDetailInfo.ReturnApproval approval) {

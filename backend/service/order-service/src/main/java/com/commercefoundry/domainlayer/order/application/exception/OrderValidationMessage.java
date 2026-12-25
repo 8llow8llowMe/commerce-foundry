@@ -122,5 +122,12 @@ public final class OrderValidationMessage {
     public static final String CLAIM_NO_REFUND_EVIDENCE_SOURCE = "ORDER_178:확인 출처(evidenceSource)는 PG_CONSOLE 이어야 합니다.";
     /** '환불 없음' 수동 확정의 비가역 확인 (#795) — 결제 쪽 봉인은 되돌릴 수 없어 화면의 확인 체크를 true 로 보낸다. 없음 · false 모두 이 코드다. */
     public static final String CLAIM_NO_REFUND_IRREVERSIBLE_ACKNOWLEDGED = "ORDER_179:되돌릴 수 없다는 확인(irreversibleAcknowledged)에 동의해 주세요.";
+    /**
+     * 수동 환불 확정의 선택 근거 (#879) — 결제사 잔액으로 확인할 수 없는 결제를 결제사 밖으로 환불했을 때의 환불일 · 이체 확인번호다. 둘 다 없거나 둘 다 있어야 한다 —
+     * 하나만 오면 빠진 칸의 코드로, 형식이 틀리면 그 칸의 코드로 답한다. 입력값을 메시지에 넣지 않는다.
+     */
+    public static final String CLAIM_REFUNDED_ON = "ORDER_180:환불일(refundedOn)은 이체 확인번호와 함께, 실제로 환불한 날짜를 YYYY-MM-DD 형식으로 입력해 주세요.";
+    public static final String CLAIM_TRANSFER_REFERENCE = "ORDER_181:이체 확인번호(transferReference)는 환불일과 함께, 영문 · 숫자 · 하이픈(-) 1~50자로 "
+        + "입력해 주세요(하이픈만으로는 안 됩니다). 계좌번호 · 고객 정보는 입력하지 마세요.";
     public static final String IDEMPOTENCY_KEY_FORMAT ="ORDER_198:Idempotency-Key 는 완전한 UUID 형식이어야 합니다.";
 }

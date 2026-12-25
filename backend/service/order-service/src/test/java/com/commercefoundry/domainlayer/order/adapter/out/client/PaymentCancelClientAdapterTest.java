@@ -12,6 +12,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.order.adapter.out.client.feign.PaymentCancelClient;
+import com.commercefoundry.domainlayer.order.adapter.out.client.feign.dto.PaymentExternalRefundInternalRequest;
 import com.commercefoundry.domainlayer.order.adapter.out.client.feign.dto.PaymentManualNoRefundInternalRequest;
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentCancelInternalResponseSupport;
 import com.commercefoundry.domainlayer.order.adapter.out.client.support.PaymentCancelVoidInternalResponseSupport;
@@ -25,6 +26,7 @@ import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentE
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentManualNoRefundQueryResult;
 import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
+import com.commercefoundry.domainlayer.order.domain.model.UnreconciledRefundEvidence;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.shared.commerce.CurrencyCode;
@@ -42,6 +44,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -56,6 +59,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -103,6 +107,9 @@ class PaymentCancelClientAdapterTest {
 
     @Autowired
     private Environment environment;
+
+    @Autowired
+    private JsonMapper jsonMapper;
 
     @DynamicPropertySource
     static void paymentServiceUrl(DynamicPropertyRegistry registry) {
@@ -580,7 +587,11 @@ class PaymentCancelClientAdapterTest {
 
     // ---- 외부 확인 환불 기록(external-refund, #693 · payment-guide.md §8) ----
 
-    /** {@code reason} · {@code channel} 이 null 이면 JSON {@code null} 로 싣는다. */
+    /** 원문이 로그 · 예외에 남지 않는지 보려고 다른 곳에 나오지 않는 값을 쓴다 (#879). */
+    private static final UnreconciledRefundEvidence EVIDENCE =
+        new UnreconciledRefundEvidence(9_001, " 합성 사유  원문 ", LocalDate.of(2026, 1, 5), "SYNTH-TRANSFER-01");
+
+    /** {@code reason} · {@code channel} 이 null 이면 JSON {@code null} 로 싣는다. {@code pgReconciled} 칸이 없는 이전 payment 의 응답이다. */
     private static String externalRefundBody(String outcome, String reason, String channel) {
         return """
             {"dataHeader":{"success":true,"resultCode":null,"resultMessage":null,"fieldErrors":null},
@@ -590,12 +601,17 @@ class PaymentCancelClientAdapterTest {
             """.formatted(outcome, jsonStringOrNull(reason), jsonStringOrNull(channel));
     }
 
+    /** {@code pgReconciled} 를 답하는 payment 의 응답 (#879). */
+    private static String externalRefundBody(String outcome, String reason, String channel, Boolean pgReconciled) {
+        return externalRefundBody(outcome, reason, channel).replace("\"futureField\":1", "\"pgReconciled\":" + pgReconciled);
+    }
+
     private static String jsonStringOrNull(String value) {
         return value == null ? "null" : "\"" + value + "\"";
     }
 
     private PaymentExternalRefundQueryResult recordExternalRefund(ManualRefundChannel channel) {
-        return paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, channel);
+        return paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, channel, null);
     }
 
     private PaymentExternalRefundQueryResult recordExternalRefund() {
@@ -608,7 +624,7 @@ class PaymentCancelClientAdapterTest {
     void externalRefundRequestContract(ManualRefundChannel channel, String wireChannel) {
         RESPONSE_BODY.set(externalRefundBody("RECORDED", "PG_VERIFIED", wireChannel));
 
-        assertThat(recordExternalRefund(channel)).isEqualTo(PaymentExternalRefundQueryResult.recorded(channel, "PG_VERIFIED"));
+        assertThat(recordExternalRefund(channel)).isEqualTo(PaymentExternalRefundQueryResult.recorded(channel, null, "PG_VERIFIED"));
 
         assertThat(REQUESTS).containsExactly("POST /internal/v1/payments/" + PAYMENT_ID + "/cancellations/" + CLAIM_ID + "/external-refund");
         assertThat(KEYS).as("멱등 키 헤더가 없다 — 경로의 claimId 가 키다").containsExactly(List.of());
@@ -624,6 +640,85 @@ class PaymentCancelClientAdapterTest {
                 .decode(values.getFirst().substring("Bearer ".length()));
             assertThat(token.getAudience()).containsExactly("payment-service");
         });
+    }
+
+    /** 근거 칸이 생기기 전의 요청 본문 모양 (#693) — 근거 없는 요청이 바이트까지 그대로인지 대조한다. */
+    private record ExternalRefundRequestBeforeEvidence(long orderId, long amount, CurrencyCode currency, String channel) {
+    }
+
+    @ParameterizedTest
+    @EnumSource(ManualRefundChannel.class)
+    @DisplayName("external-refund — 근거가 없으면 본문이 근거 칸이 생기기 전과 바이트까지 같다: 네 칸만 있고 null 칸을 쓰지 않는다 (#879)")
+    void externalRefundBodyWithoutEvidenceIsUnchanged(ManualRefundChannel channel) {
+        RESPONSE_BODY.set(externalRefundBody("RECORDED", "PG_VERIFIED", channel.name()));
+
+        recordExternalRefund(channel);
+
+        assertThat(BODIES).containsExactly(
+            jsonMapper.writeValueAsString(new ExternalRefundRequestBeforeEvidence(ORDER_ID, AMOUNT.amount(), AMOUNT.currency(), channel.name())));
+        assertThat(BODIES.getFirst())
+            .isEqualTo("{\"orderId\":4611686018427387905,\"amount\":28000,\"currency\":\"KRW\",\"channel\":\"" + channel.name() + "\"}");
+    }
+
+    @Test
+    @DisplayName("external-refund — 근거가 있으면 actorId(정수) · reason(다듬지 않은 원문) · refundedOn(YYYY-MM-DD) · transferReference 네 칸을 함께 싣고 나머지 칸은 그대로다 (#879)")
+    void externalRefundBodyWithEvidence() {
+        RESPONSE_BODY.set(externalRefundBody("RECORDED", "UNRECONCILED_EVIDENCE", "OFF_PG", false));
+
+        assertThat(paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ManualRefundChannel.OFF_PG, EVIDENCE))
+            .isEqualTo(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.OFF_PG, false, "UNRECONCILED_EVIDENCE"));
+
+        JsonNode body = JsonMapper.builder().build().readTree(BODIES.getFirst());
+        assertThat(body.propertyNames())
+            .containsExactlyInAnyOrder("orderId", "amount", "currency", "channel", "actorId", "reason", "refundedOn", "transferReference");
+        assertThat(body.path("orderId").asLong()).isEqualTo(ORDER_ID);
+        assertThat(body.path("amount").asLong()).isEqualTo(28_000);
+        assertThat(body.path("currency").asString()).isEqualTo("KRW");
+        assertThat(body.path("channel").asString()).isEqualTo("OFF_PG");
+        assertThat(body.path("actorId").isIntegralNumber()).isTrue();
+        assertThat(body.path("actorId").asLong()).isEqualTo(9_001);
+        assertThat(body.path("reason").asString()).isEqualTo(EVIDENCE.reason());
+        assertThat(body.path("refundedOn").asString()).isEqualTo("2026-01-05");
+        assertThat(body.path("transferReference").asString()).isEqualTo("SYNTH-TRANSFER-01");
+    }
+
+    @ParameterizedTest(name = "RECORDED · {0} · {1} · pgReconciled={2}")
+    @CsvSource({
+        "PG_VERIFIED, PG, true",
+        "PG_VERIFIED, OFF_PG, true",
+        "CLAIM_ALREADY_RECORDED, PG, true",
+        "CLAIM_ALREADY_RECORDED, OFF_PG, true",
+        "CLAIM_ALREADY_RECORDED, OFF_PG, false",
+        "CLAIM_ALREADY_RECORDED, OFF_PG, ",
+        "UNRECONCILED_EVIDENCE, OFF_PG, false"
+    })
+    @DisplayName("external-refund 의 대조 여부(pgReconciled)는 답한 그대로 옮긴다 — 재요청(CLAIM_ALREADY_RECORDED)도 false 를 그대로, 모름은 null 이다 (#879)")
+    void externalRefundPgReconciledIsPassedThrough(String reason, ManualRefundChannel channel, Boolean pgReconciled) {
+        RESPONSE_BODY.set(externalRefundBody("RECORDED", reason, channel.name(), pgReconciled));
+
+        assertThat(recordExternalRefund(channel)).isEqualTo(PaymentExternalRefundQueryResult.recorded(channel, pgReconciled, reason));
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("external-refund 의 근거 값은 성공 · 거절 · 4xx · 5xx 어느 쪽이든 로그에 남지 않고, 요청 DTO 의 toString 에도 없다 (#879)")
+    void externalRefundEvidenceIsNeverLogged(CapturedOutput output) {
+        String[] secrets = {EVIDENCE.reason().strip(), EVIDENCE.transferReference(), EVIDENCE.refundedOn().toString()};
+        RESPONSE_BODY.set(externalRefundBody("RECORDED", "UNRECONCILED_EVIDENCE", "OFF_PG", false));
+        paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ManualRefundChannel.OFF_PG, EVIDENCE);
+        RESPONSE_BODY.set(externalRefundBody("UNCONFIRMED", "EVIDENCE_CONFLICT", null, null));
+        paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ManualRefundChannel.OFF_PG, EVIDENCE);
+        RESPONSE_STATUS.set(400);
+        RESPONSE_BODY.set(failure("PAYMENT_135"));
+        paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ManualRefundChannel.OFF_PG, EVIDENCE);
+        RESPONSE_STATUS.set(500);
+        paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ManualRefundChannel.OFF_PG, EVIDENCE);
+
+        assertThat(BODIES).hasSize(4).allSatisfy(body -> assertThat(body).contains(secrets));
+        assertThat(output.getAll()).contains("group=EVIDENCE_CONFLICT", "resultCode=PAYMENT_135").doesNotContain(secrets);
+        assertThat(new PaymentExternalRefundInternalRequest(ORDER_ID, 28_000, CurrencyCode.KRW, "OFF_PG", EVIDENCE.actorId(), EVIDENCE.reason(),
+            EVIDENCE.refundedOn().toString(), EVIDENCE.transferReference()).toString()).contains("evidence=present").doesNotContain(secrets)
+            .doesNotContain("9001");
     }
 
     @ParameterizedTest(name = "{0} · {1} · channel={2} → {3} {4} {5} ({6})")
@@ -643,10 +738,14 @@ class PaymentCancelClientAdapterTest {
         "UNCONFIRMED, CLAIM_STATE_UNSUPPORTED, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, CLAIM_STATE_UNSUPPORTED",
         "UNCONFIRMED, RETAINED_SHORT, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, RETAINED_SHORT",
         "UNCONFIRMED, PG_CHECK_UNSUPPORTED, , UNCONFIRMED, , UNVERIFIABLE, PG_CHECK_UNSUPPORTED",
+        "UNCONFIRMED, EVIDENCE_CONFLICT, , UNCONFIRMED, , EVIDENCE_CONFLICT, EVIDENCE_CONFLICT",
+        "UNCONFIRMED, EVIDENCE_DATE_INVALID, , UNCONFIRMED, , EVIDENCE_DATE_INVALID, EVIDENCE_DATE_INVALID",
+        "UNCONFIRMED, LOCAL_LEDGER_MISMATCH, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, LOCAL_LEDGER_MISMATCH",
         "UNCONFIRMED, PG_UNAVAILABLE, , UNAVAILABLE, , , PG_UNAVAILABLE",
         "UNCONFIRMED, PG_VERIFIED, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, PG_VERIFIED",
         "UNCONFIRMED, CLAIM_ALREADY_RECORDED, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, CLAIM_ALREADY_RECORDED",
         "UNCONFIRMED, CLAIM_REFUND_SUCCEEDED, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, CLAIM_REFUND_SUCCEEDED",
+        "UNCONFIRMED, UNRECONCILED_EVIDENCE, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, UNRECONCILED_EVIDENCE",
         "UNCONFIRMED, FUTURE_REASON, , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, FUTURE_REASON",
         "UNCONFIRMED, , , UNCONFIRMED, , PAYMENT_RECORD_ANOMALY, UNSPECIFIED"
     })
@@ -659,7 +758,7 @@ class PaymentCancelClientAdapterTest {
 
         PaymentExternalRefundQueryResult result = recordExternalRefund();
 
-        assertThat(result).isEqualTo(new PaymentExternalRefundQueryResult(expected, expectedChannel, expectedGroup, expectedReason));
+        assertThat(result).isEqualTo(new PaymentExternalRefundQueryResult(expected, expectedChannel, null, expectedGroup, expectedReason));
         assertThat(result.isRefundConfirmed())
             .isEqualTo(expected == PaymentExternalRefundQueryResult.Outcome.RECORDED || expected == PaymentExternalRefundQueryResult.Outcome.ALREADY_REFUNDED);
         assertThat(REQUESTS).hasSize(1);
@@ -671,7 +770,7 @@ class PaymentCancelClientAdapterTest {
         RESPONSE_BODY.set(externalRefundBody("RECORDED", "CLAIM_ALREADY_RECORDED", "OFF_PG"));
 
         assertThat(recordExternalRefund(ManualRefundChannel.PG))
-            .isEqualTo(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.OFF_PG, "CLAIM_ALREADY_RECORDED"));
+            .isEqualTo(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.OFF_PG, null, "CLAIM_ALREADY_RECORDED"));
     }
 
     @ParameterizedTest(name = "{0} {1} → UNCONFIRMED · {2}")
@@ -681,6 +780,10 @@ class PaymentCancelClientAdapterTest {
         "409, PAYMENT_017, PAYMENT_RECORD_ANOMALY",
         "400, PAYMENT_101, PAYMENT_RECORD_ANOMALY",
         "400, PAYMENT_124, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_132, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_133, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_134, PAYMENT_RECORD_ANOMALY",
+        "400, PAYMENT_135, PAYMENT_RECORD_ANOMALY",
         "409, PAYMENT_012, OTHER_REFUND_IN_PROGRESS"
     })
     @DisplayName("external-refund 의 PAYMENT_* 4xx 는 UNCONFIRMED 이고 사유는 그 코드다 — 요청 겹침 012 만 다른 환불 진행 중, 나머지는 결제 기록 이상. 서킷 실패로 세지 않는다")
@@ -821,7 +924,14 @@ class PaymentCancelClientAdapterTest {
             recorded.replace("\"channel\":\"PG\",", ""),
             recorded.replace("\"channel\":\"PG\"", "\"channel\":\"pg\""),
             recorded.replace("\"channel\":\"PG\"", "\"channel\":\"EXTERNAL_PG_REFUNDED\""),
-            // RECORDED 의 이유는 PG_VERIFIED · CLAIM_ALREADY_RECORDED 뿐이다(payment PaymentCancelExternalRefundInfo.recorded)
+            // 대조 없는 기록은 결제사 밖 환불 + pgReconciled false 뿐이다 (#879)
+            externalRefundBody("RECORDED", "UNRECONCILED_EVIDENCE", "OFF_PG"),
+            externalRefundBody("RECORDED", "UNRECONCILED_EVIDENCE", "OFF_PG", null),
+            externalRefundBody("RECORDED", "UNRECONCILED_EVIDENCE", "OFF_PG", true),
+            externalRefundBody("RECORDED", "UNRECONCILED_EVIDENCE", "PG", false),
+            externalRefundBody("RECORDED", "CLAIM_ALREADY_RECORDED", "PG", false),
+            externalRefundBody("RECORDED", "PG_VERIFIED", "OFF_PG", false),
+            // RECORDED 의 이유는 위 하나와 PG_VERIFIED · CLAIM_ALREADY_RECORDED 뿐이다(payment PaymentCancelExternalRefundInfo.recorded)
             externalRefundBody("RECORDED", "attacker\\r\\nFORGED_LINE", "PG"),
             externalRefundBody("RECORDED", null, "PG"),
             externalRefundBody("RECORDED", "", "PG"),
@@ -876,7 +986,8 @@ class PaymentCancelClientAdapterTest {
             new PaymentCancelVoidInternalResponseSupport(CircuitBreakerRegistry.ofDefaults(), json),
             new PaymentExternalRefundInternalResponseSupport(CircuitBreakerRegistry.ofDefaults(), json));
 
-        assertThatThrownBy(() -> adapter.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ManualRefundChannel.PG)).isSameAs(tokenFailure);
+        assertThatThrownBy(() -> adapter.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, ManualRefundChannel.PG, null))
+            .isSameAs(tokenFailure);
     }
 
     @Test
@@ -900,13 +1011,13 @@ class PaymentCancelClientAdapterTest {
     @DisplayName("external-refund 는 양수가 아닌 결제 · 주문 · 클레임 아이디 · 0원 · 경로 없음이면 부르지 않는다")
     void externalRefundRejectsInvalidArguments() {
         ManualRefundChannel pg = ManualRefundChannel.PG;
-        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(0, ORDER_ID, CLAIM_ID, AMOUNT, pg)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, 0, CLAIM_ID, AMOUNT, pg)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, 0, AMOUNT, pg)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, Money.zero(CurrencyCode.KRW), pg))
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(0, ORDER_ID, CLAIM_ID, AMOUNT, pg, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, 0, CLAIM_ID, AMOUNT, pg, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, 0, AMOUNT, pg, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, Money.zero(CurrencyCode.KRW), pg, null))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, null, pg)).isInstanceOf(NullPointerException.class);
-        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, null, pg, null)).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> paymentCancelPort.recordExternalRefund(PAYMENT_ID, ORDER_ID, CLAIM_ID, AMOUNT, null, null)).isInstanceOf(NullPointerException.class);
         assertThat(REQUESTS).isEmpty();
     }
 

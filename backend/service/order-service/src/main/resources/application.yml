@@ -310,3 +310,7 @@ order:
     # 적용 확인 → order 배포(꺼짐) → FE 배포 → 이 값. 꺼져 있으면 수동 확정은 503 ORDER_081, 일반 취소 거절의 대조 불가 결제는 409 ORDER_053 그대로다
     manual-no-refund:
       enabled: ${ORDER_CLAIM_MANUAL_NO_REFUND_ENABLED:false}
+    # 대조 불가 결제의 결제사 밖 환불을 운영자 근거(환불일 · 이체 확인번호)로 확정 (ClaimUnreconciledRefundProperties, #879). 기본 OFF — 켜는 순서는 payment 근거
+    # DDL(payment-unreconciled-refund-evidence.sql) 적용 확인 → payment 배포 → order 배포(꺼짐) → FE 배포 → 이 값. 꺼져 있으면 근거를 payment 에 싣지 않아 409 ORDER_062 그대로다
+    unreconciled-refund:
+      enabled: ${ORDER_CLAIM_UNRECONCILED_REFUND_ENABLED:false}
