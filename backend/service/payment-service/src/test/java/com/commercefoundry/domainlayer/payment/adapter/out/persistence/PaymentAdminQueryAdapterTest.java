@@ -9,9 +9,16 @@ import static com.commercefoundry.domainlayer.payment.support.PaymentAdminQueryF
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
+import com.commercefoundry.domainlayer.payment.adapter.out.persistence.entity.PaymentCancelEntity;
+import com.commercefoundry.domainlayer.payment.adapter.out.persistence.entity.UnreconciledRefundEvidenceEntity;
 import com.commercefoundry.domainlayer.payment.application.port.out.query.PaymentAdminExternalRefundQueryResult;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel;
+import com.commercefoundry.domainlayer.payment.domain.model.UnreconciledRefundEvidence;
+import com.commercefoundry.domainlayer.payment.domain.model.UnreconciledRefundEvidence.Statement;
 import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 
 import com.commercefoundry.domainlayer.payment.adapter.out.persistence.repository.custom.PaymentAdminCustomRepositoryImpl;
@@ -119,5 +126,27 @@ class PaymentAdminQueryAdapterTest {
         stats.clear();
         assertThat(port.findExternalRefundTotals(List.of())).isEmpty();
         assertThat(stats.getPrepareStatementCount()).isZero();
+    }
+
+    @Test
+    void postgresTotalsCountOnlyRowsWithEvidenceAsUnreconciledInOneQuery() {
+        externalRefundPayments().forEach(em::persist);
+        externalRefundCancellations().forEach(em::persist);
+        // 결제 1 의 PG 밖 환불 두 건 중 14 만 결제사 대조 없이 기록했다 (#879)
+        em.persist(PaymentCancelEntity.from(new PaymentCancel(14, ID + 1, Money.of(120, CurrencyCode.KRW), PaymentCancel.Status.OFF_PG_REFUNDED)));
+        em.persist(new UnreconciledRefundEvidenceEntity(new UnreconciledRefundEvidence(14, ID + 1,
+            new Statement(71, "합성 환불 사유", LocalDate.parse("2026-11-02"), "TEST-0001"), Instant.parse("2026-11-02T00:00:00Z"))));
+        em.flush();
+        em.clear();
+        var stats = em.getEntityManager().getEntityManagerFactory().unwrap(SessionFactory.class).getStatistics();
+        stats.clear();
+
+        var totals = port.findExternalRefundTotals(List.of(ID + 1, ID + 2));
+
+        assertThat(stats.getPrepareStatementCount()).isEqualTo(1);
+        assertThat(totals).containsExactlyInAnyOrder(
+            new PaymentAdminExternalRefundQueryResult(ID + 1, PaymentCancel.Status.EXTERNAL_PG_REFUNDED, 500, 0, CurrencyCode.KRW),
+            new PaymentAdminExternalRefundQueryResult(ID + 1, PaymentCancel.Status.OFF_PG_REFUNDED, 620, 120, CurrencyCode.KRW),
+            new PaymentAdminExternalRefundQueryResult(ID + 2, PaymentCancel.Status.OFF_PG_REFUNDED, 700, 0, CurrencyCode.KRW));
     }
 }

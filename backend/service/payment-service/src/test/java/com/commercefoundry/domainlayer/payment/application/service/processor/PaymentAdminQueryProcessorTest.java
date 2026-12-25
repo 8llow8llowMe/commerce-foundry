@@ -48,15 +48,15 @@ class PaymentAdminQueryProcessorTest {
         given(port.search(any())).willReturn(page(row(3, CurrencyCode.USD), row(2, CurrencyCode.KRW), row(1, CurrencyCode.KRW)));
         given(port.findExternalRefundTotals(any())).willReturn(List.of(
             total(1, PaymentCancel.Status.EXTERNAL_PG_REFUNDED, 500, CurrencyCode.KRW), total(1, PaymentCancel.Status.OFF_PG_REFUNDED, 300, CurrencyCode.KRW),
-            total(3, PaymentCancel.Status.OFF_PG_REFUNDED, 1250, CurrencyCode.USD)));
+            new PaymentAdminExternalRefundQueryResult(3, PaymentCancel.Status.OFF_PG_REFUNDED, 1250, 250, CurrencyCode.USD)));
 
         List<PaymentAdminInfo> infos = processor.search(COMMAND).getContent();
 
         verify(port, times(1)).findExternalRefundTotals(Set.of(1L, 2L, 3L));
         assertThat(infos).extracting(PaymentAdminInfo::externalRefund).containsExactly(
-            new PaymentAdminInfo.ExternalRefund(Money.zero(CurrencyCode.USD), Money.of(1250, CurrencyCode.USD)),
+            new PaymentAdminInfo.ExternalRefund(Money.zero(CurrencyCode.USD), Money.of(1250, CurrencyCode.USD), Money.of(250, CurrencyCode.USD)),
             null,
-            new PaymentAdminInfo.ExternalRefund(Money.of(500, CurrencyCode.KRW), Money.of(300, CurrencyCode.KRW)));
+            new PaymentAdminInfo.ExternalRefund(Money.of(500, CurrencyCode.KRW), Money.of(300, CurrencyCode.KRW), Money.zero(CurrencyCode.KRW)));
     }
 
     @Test
@@ -78,7 +78,7 @@ class PaymentAdminQueryProcessorTest {
         List<PaymentAdminInfo> infos = processor.search(COMMAND).getContent();
 
         assertThat(infos).extracting(PaymentAdminInfo::externalRefund).containsExactly(
-            new PaymentAdminInfo.ExternalRefund(Money.zero(CurrencyCode.KRW), Money.of(300, CurrencyCode.KRW)),
+            new PaymentAdminInfo.ExternalRefund(Money.zero(CurrencyCode.KRW), Money.of(300, CurrencyCode.KRW), Money.zero(CurrencyCode.KRW)),
             null);
     }
 
@@ -91,6 +91,6 @@ class PaymentAdminQueryProcessorTest {
     }
 
     private static PaymentAdminExternalRefundQueryResult total(long paymentId, PaymentCancel.Status status, long amount, CurrencyCode currency) {
-        return new PaymentAdminExternalRefundQueryResult(paymentId, status, amount, currency);
+        return new PaymentAdminExternalRefundQueryResult(paymentId, status, amount, 0, currency);
     }
 }

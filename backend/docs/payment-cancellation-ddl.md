@@ -171,6 +171,27 @@ payment_cancel_status_check | CHECK (((status)::text = ANY ((ARRAY['PENDING'::ch
 `PaymentCancelVoidPostgresTest` 가 3값 · 4값 출발 → 새 상태 INSERT 실패 → 적용 → 새 상태 · VOIDED INSERT → 새 행 위 재실행 · 모르는 상태 거절,
 #691 스크립트를 거꾸로 다시 돌렸을 때 외부 환불 행이 있든 없든 `P0001` 로 막히고 6값이 남는지, 제약 이름이 다를 때 `P0001` 로 아무것도 바꾸지 않는지 본다.
 
+## #879 대조 없는 환불 근거
+
+PG 잔액으로 대조할 수 없는 결제의 PG 밖 환불을 기록할 때(`payment-guide.md` §8-1 "대조 없는 환불 기록") 최초 근거를 남기는 새 테이블
+`payment.payment_unreconciled_refund_evidence` 하나다. `payment_cancel` 의 행 · 제약은 바꾸지 않는다 — 상태는 #693 의 `OFF_PG_REFUNDED` 를 그대로 쓴다.
+
+[`payment-unreconciled-refund-evidence.sql`](../service/payment-service/src/test/resources/ddl/payment-unreconciled-refund-evidence.sql)을
+`psql -v ON_ERROR_STOP=1 -f <파일>`로 새 payment-service 기동 **전**에 한 번 적용하고 확인한다.
+
+```sql
+select to_regclass('payment.payment_unreconciled_refund_evidence');  -- null 이면 배포하지 않는다
+```
+
+- **확인이 필수인 이유** — 운영은 `ddl-auto: none` 이라 테이블이 없어도 앱이 뜬다. 그 상태에서는 근거 있는 기록뿐 아니라 어드민 결제 목록(근거 LEFT JOIN)과 이미 기록된 `OFF_PG` 재요청도 5xx 다.
+- **dev** — `ddl-auto: update` 가 새 테이블은 만들지만, 이미 만든 테이블의 check · 길이 · 코멘트 변경은 반영하지 않는다.
+- **재실행** — 두 번째 실행은 `create table` 에서 실패하고 전체가 롤백된다. 이미 있는 테이블과 근거는 그대로다.
+- **롤백** — 앱을 내려도 테이블과 근거를 지우지 않는다. `OFF_PG_REFUNDED` 행이 있으므로 #693 이전 앱으로는 내릴 수 없다. #693 이후 · #879 이전 앱은 이 테이블을 읽지 않고 돌지만
+  '결제사 대조 없음'을 구분하지 못한다.
+- **수정 불가** — 앱에는 고치거나 지우는 경로가 없다. DB 권한 · 트리거로는 막지 않으므로 운영 SQL 로도 고치지 않는다.
+
+`PaymentSchemaSnapshotTest` 가 이 스크립트를 Hibernate 출력과 비교하고, `PaymentUnreconciledRefundPostgresTest` 가 PostgreSQL 에서 적용한 뒤 기록까지 확인한다.
+
 ## 운영 관측
 
 기존 제약 오류로 PG 취소는 성공했지만 DB 확정이 실패했다면 결제 상태는 이전 상태이고 원장은 `PENDING`일 수 있다.

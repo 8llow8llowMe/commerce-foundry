@@ -25,11 +25,16 @@ public record PaymentCancelExternalRefundResponse(
 
     @Schema(description = "판정 이유 — PG_VERIFIED · CLAIM_ALREADY_RECORDED · CLAIM_REFUND_SUCCEEDED · PAYMENT_STATE_UNSUPPORTED · CLAIM_REFUND_PENDING · "
         + "REJECTION_SETTLING · CLAIM_VOIDED · CLAIM_STATE_UNSUPPORTED · OTHER_CANCEL_PENDING · RETAINED_SHORT · PG_UNAVAILABLE · PG_CHECK_UNSUPPORTED · "
-        + "PG_LEDGER_MISMATCH · LEDGER_CHANGED", example = "PG_VERIFIED")
+        + "PG_LEDGER_MISMATCH · LEDGER_CHANGED · UNRECONCILED_EVIDENCE · EVIDENCE_CONFLICT · EVIDENCE_DATE_INVALID · LOCAL_LEDGER_MISMATCH",
+        example = "PG_VERIFIED")
     String reason,
 
     @Schema(description = "기록된 채널 — RECORDED 에만 있다(이미 기록된 claimId 면 요청 채널이 아니라 기록된 채널). 그 밖은 null", example = "PG", nullable = true)
     String channel,
+
+    @Schema(description = "PG 잔액으로 확인하고 기록했는가 — RECORDED 에만 있다. false 면 결제사 대조 없이 관리자가 낸 근거로만 기록한 환불이다. 그 밖은 null",
+        example = "true", nullable = true)
+    Boolean pgReconciled,
 
     @Schema(description = "응답 시점의 결제 상태 — code 가 PaymentStatus 제어 코드다. PG 밖 환불은 결제 상태를 바꾸지 않는다",
         example = "{\"code\":\"PARTIAL_CANCELED\",\"name\":\"부분 취소\",\"description\":\"승인 금액 중 일부가 취소되었습니다.\"}")

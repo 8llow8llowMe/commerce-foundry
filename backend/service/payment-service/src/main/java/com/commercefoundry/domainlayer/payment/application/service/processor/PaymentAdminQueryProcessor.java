@@ -57,10 +57,11 @@ public class PaymentAdminQueryProcessor {
                 continue;
             }
             PaymentAdminInfo.ExternalRefund current = totals.getOrDefault(total.paymentId(),
-                new PaymentAdminInfo.ExternalRefund(Money.zero(currency), Money.zero(currency)));
+                new PaymentAdminInfo.ExternalRefund(Money.zero(currency), Money.zero(currency), Money.zero(currency)));
             totals.put(total.paymentId(), total.status().reducesPgBalance()
-                ? new PaymentAdminInfo.ExternalRefund(current.pgAmount().plus(total.money()), current.offPgAmount())
-                : new PaymentAdminInfo.ExternalRefund(current.pgAmount(), current.offPgAmount().plus(total.money())));
+                ? new PaymentAdminInfo.ExternalRefund(current.pgAmount().plus(total.money()), current.offPgAmount(), current.unreconciledOffPgAmount())
+                : new PaymentAdminInfo.ExternalRefund(current.pgAmount(), current.offPgAmount().plus(total.money()),
+                    current.unreconciledOffPgAmount().plus(total.unreconciledMoney())));
         }
         return totals;
     }

@@ -18,9 +18,11 @@ import com.commercefoundry.domainlayer.payment.application.exception.PaymentExce
 import com.commercefoundry.domainlayer.payment.application.info.PaymentCancelExternalRefundInfo;
 import com.commercefoundry.domainlayer.payment.application.info.PaymentCancelExternalRefundInfo.Channel;
 import com.commercefoundry.domainlayer.payment.application.info.PaymentCancelExternalRefundInfo.Reason;
+import com.commercefoundry.domainlayer.payment.application.port.out.ManualNoRefundEvidenceStore;
 import com.commercefoundry.domainlayer.payment.application.port.out.PaymentCancelPersistencePort;
 import com.commercefoundry.domainlayer.payment.application.port.out.PaymentGatewayPort;
 import com.commercefoundry.domainlayer.payment.application.port.out.PaymentRepositoryPort;
+import com.commercefoundry.domainlayer.payment.application.port.out.UnreconciledRefundEvidenceStore;
 import com.commercefoundry.domainlayer.payment.application.port.out.query.PgRetentionQueryResult;
 import com.commercefoundry.domainlayer.payment.application.service.PaymentCancellationExternalRefundFacade;
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentGatewayProcessor.Retention;
@@ -71,10 +73,13 @@ class PaymentCancelExternalRefundProcessorTest {
     private final PaymentCancelPersistencePort cancelPort = mock(PaymentCancelPersistencePort.class);
     private final PaymentRepositoryPort paymentPort = mock(PaymentRepositoryPort.class);
     private final PaymentGatewayPort gatewayPort = mock(PaymentGatewayPort.class);
-    private final PaymentCancelExternalRefundProcessor processor = new PaymentCancelExternalRefundProcessor(cancelPort, paymentPort,
-        new PaymentCancelVoidProperties(GRACE), new PaymentCancelExternalRefundProperties(null), Clock.fixed(NOW, ZoneOffset.UTC));
-    private final PaymentCancellationExternalRefundFacade facade =
-        new PaymentCancellationExternalRefundFacade(processor, new PaymentGatewayProcessor(gatewayPort), new PaymentInternalPresenter());
+    private final UnreconciledRefundEvidenceStore evidenceStore = mock(UnreconciledRefundEvidenceStore.class);
+    private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+    private final PaymentCancelExternalRefundProcessor processor = new PaymentCancelExternalRefundProcessor(cancelPort, paymentPort, evidenceStore,
+        new PaymentCancelVoidProperties(GRACE), new PaymentCancelExternalRefundProperties(null), clock);
+    private final PaymentCancellationExternalRefundFacade facade = new PaymentCancellationExternalRefundFacade(processor,
+        new PaymentUnreconciledRefundProcessor(processor, cancelPort, mock(ManualNoRefundEvidenceStore.class), evidenceStore, clock),
+        new PaymentGatewayProcessor(gatewayPort), new PaymentInternalPresenter());
     private final Payment payment = PaymentFixtures.done();
 
     private void ledger(Payment locked, PaymentCancel claim, List<PaymentCancel> all) {
@@ -103,7 +108,7 @@ class PaymentCancelExternalRefundProcessorTest {
     }
 
     private PaymentCancelExternalRefundResponse call(long amount, Channel channel) {
-        return facade.recordExternalRefund(payment.id(), payment.orderId(), CLAIM, amount, CurrencyCode.KRW, channel);
+        return facade.recordExternalRefund(payment.id(), payment.orderId(), CLAIM, amount, CurrencyCode.KRW, channel, null);
     }
 
     private static PaymentCancel claim(Status status) {
@@ -131,12 +136,14 @@ class PaymentCancelExternalRefundProcessorTest {
         assertThat(result.outcome()).isEqualTo("UNCONFIRMED");
         assertThat(result.reason()).isEqualTo(reason.name());
         assertThat(result.channel()).isNull();
+        assertThat(result.pgReconciled()).isNull();
     }
 
     private static void assertRecorded(PaymentCancelExternalRefundResponse result, Reason reason, Channel channel) {
         assertThat(result.outcome()).isEqualTo("RECORDED");
         assertThat(result.reason()).isEqualTo(reason.name());
         assertThat(result.channel()).isEqualTo(channel.name());
+        assertThat(result.pgReconciled()).isTrue();
     }
 
     private static void assertCode(Runnable call, PaymentErrorCode code) {
@@ -667,7 +674,7 @@ class PaymentCancelExternalRefundProcessorTest {
         @ValueSource(longs = {0, -1})
         @DisplayName("claimId 가 양수가 아니면 DB · PG 전에 409 PAYMENT_019 다")
         void nonPositiveClaim(long claimId) {
-            assertCode(() -> facade.recordExternalRefund(payment.id(), payment.orderId(), claimId, AMOUNT, CurrencyCode.KRW, Channel.PG),
+            assertCode(() -> facade.recordExternalRefund(payment.id(), payment.orderId(), claimId, AMOUNT, CurrencyCode.KRW, Channel.PG, null),
                 PaymentErrorCode.CANCELLATION_KEY_REUSED);
             verifyNoInteractions(cancelPort, gatewayPort, paymentPort);
         }
@@ -687,7 +694,7 @@ class PaymentCancelExternalRefundProcessorTest {
             ledger(payment, null, List.of());
             given(cancelPort.isAutoClaim(CLAIM)).willReturn(true);
 
-            assertCode(() -> facade.recordExternalRefund(payment.id(), payment.orderId() + 1, CLAIM, AMOUNT, CurrencyCode.USD, Channel.PG),
+            assertCode(() -> facade.recordExternalRefund(payment.id(), payment.orderId() + 1, CLAIM, AMOUNT, CurrencyCode.USD, Channel.PG, null),
                 PaymentErrorCode.CANCELLATION_KEY_REUSED);
             verify(cancelPort, never()).isAutoClaim(CLAIM);
             assertNoPgNoWrite();
@@ -699,7 +706,7 @@ class PaymentCancelExternalRefundProcessorTest {
             ledger(payment, null, List.of());
             given(cancelPort.isAutoClaim(CLAIM)).willReturn(true);
 
-            assertCode(() -> facade.recordExternalRefund(payment.id(), payment.orderId(), CLAIM, AMOUNT, CurrencyCode.USD, Channel.PG),
+            assertCode(() -> facade.recordExternalRefund(payment.id(), payment.orderId(), CLAIM, AMOUNT, CurrencyCode.USD, Channel.PG, null),
                 PaymentErrorCode.CANCELLATION_KEY_REUSED);
             assertNoPgNoWrite();
         }
@@ -709,7 +716,7 @@ class PaymentCancelExternalRefundProcessorTest {
         void currencyBeforeExistingRow() {
             ledger(payment, new PaymentCancel(CLAIM, payment.id() + 1, krw(1), Status.PENDING), List.of());
 
-            assertCode(() -> facade.recordExternalRefund(payment.id(), payment.orderId(), CLAIM, AMOUNT, CurrencyCode.USD, Channel.PG),
+            assertCode(() -> facade.recordExternalRefund(payment.id(), payment.orderId(), CLAIM, AMOUNT, CurrencyCode.USD, Channel.PG, null),
                 PaymentErrorCode.CANCELLATION_AMOUNT_INVALID);
             verify(cancelPort, never()).findByClaimId(CLAIM);
         }
@@ -771,7 +778,7 @@ class PaymentCancelExternalRefundProcessorTest {
         void channelOnlyWhenRecorded() {
             assertThatThrownBy(() -> PaymentCancelExternalRefundInfo.unconfirmed(1, 2, Reason.PG_VERIFIED, payment.status(), krw(0), krw(1)))
                 .isInstanceOf(IllegalArgumentException.class);
-            assertThatThrownBy(() -> PaymentCancelExternalRefundInfo.recorded(1, 2, Reason.RETAINED_SHORT, Channel.PG, payment.status(), krw(0), krw(1)))
+            assertThatThrownBy(() -> PaymentCancelExternalRefundInfo.recorded(1, 2, Reason.RETAINED_SHORT, Channel.PG, true, payment.status(), krw(0), krw(1)))
                 .isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> new Retention(RetentionOutcome.UNKNOWN, krw(1))).isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(() -> new Retention(RetentionOutcome.MATCHED, null)).isInstanceOf(IllegalArgumentException.class);

@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.payment.adapter.out.persistence.reposito
 
 import static com.commercefoundry.domainlayer.payment.adapter.out.persistence.entity.QPaymentEntity.paymentEntity;
 import static com.commercefoundry.domainlayer.payment.adapter.out.persistence.entity.QPaymentCancelEntity.paymentCancelEntity;
+import static com.commercefoundry.domainlayer.payment.adapter.out.persistence.entity.QUnreconciledRefundEvidenceEntity.unreconciledRefundEvidenceEntity;
 
 import com.commercefoundry.domainlayer.payment.application.model.PaymentAdminSearchCriteria;
 import com.commercefoundry.domainlayer.payment.application.model.PaymentAdminStatusFilter;
@@ -58,13 +59,17 @@ public class PaymentAdminCustomRepositoryImpl implements PaymentAdminCustomRepos
         // 페이지의 결제 아이디(최대 100개)를 IN 한 번으로 묶는다 — idx_payment_cancel_payment_id. 행 단위 조회(N+1)를 하지 않는다.
         // SUM(bigint)의 DB별 반환 타입에 기대지 않는다. DB에서 decimal로 합산하고 정확한 long 변환만 허용한다(승인 집계와 같은 방식).
         NumberExpression<BigDecimal> amount = Expressions.numberTemplate(BigDecimal.class, "sum(cast({0} as BigDecimal))", paymentCancelEntity.amount);
-        return queryFactory.select(paymentCancelEntity.paymentId, paymentCancelEntity.status, paymentCancelEntity.currency, amount)
+        // 근거 행은 클레임당 최대 하나(PK 조인)라 합계 행이 늘지 않는다 (#879).
+        NumberExpression<BigDecimal> unreconciled = Expressions.numberTemplate(BigDecimal.class,
+            "coalesce(sum(case when {0} is not null then cast({1} as BigDecimal) end), 0)", unreconciledRefundEvidenceEntity.claimId, paymentCancelEntity.amount);
+        return queryFactory.select(paymentCancelEntity.paymentId, paymentCancelEntity.status, paymentCancelEntity.currency, amount, unreconciled)
             .from(paymentCancelEntity)
+            .leftJoin(unreconciledRefundEvidenceEntity).on(unreconciledRefundEvidenceEntity.claimId.eq(paymentCancelEntity.claimId))
             .where(paymentCancelEntity.paymentId.in(paymentIds), paymentCancelEntity.status.in(EXTERNAL_REFUND_STATUSES))
             .groupBy(paymentCancelEntity.paymentId, paymentCancelEntity.status, paymentCancelEntity.currency)
             .fetch().stream()
             .map(row -> new PaymentAdminExternalRefundQueryResult(row.get(paymentCancelEntity.paymentId), row.get(paymentCancelEntity.status),
-                row.get(amount).longValueExact(), row.get(paymentCancelEntity.currency)))
+                row.get(amount).longValueExact(), row.get(unreconciled).longValueExact(), row.get(paymentCancelEntity.currency)))
             .toList();
     }
 

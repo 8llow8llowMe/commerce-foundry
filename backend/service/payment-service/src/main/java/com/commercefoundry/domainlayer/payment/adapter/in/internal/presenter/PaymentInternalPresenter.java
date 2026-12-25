@@ -51,6 +51,7 @@ public class PaymentInternalPresenter {
             .outcome(info.outcome().name())
             .reason(info.reason().name())
             .channel(info.channel() == null ? null : info.channel().name())
+            .pgReconciled(info.pgReconciled())
             .paymentStatus(info.paymentStatus().toMetadata())
             .refundedAmount(MoneyItems.of(info.refundedAmount()))
             .retainedAmount(MoneyItems.of(info.retainedAmount()))

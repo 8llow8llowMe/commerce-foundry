@@ -79,6 +79,7 @@ public class PaymentInternalController {
      * 외부 확인 환불 기록 (#693, {@code payment-guide.md} §8). order 어드민의 수동 환불 확정 전에 부른다 — 신고 채널(PG · PG 밖)을 PG 잔액으로 검증한 뒤에만
      * 원장에 남긴다. 판정은 200 데이터({@code outcome})다. 멱등 키 헤더가 없다 — 경로의 claimId 가 키이고, 기록된 claimId 를 다시 부르면 PG 를 다시 조회하지 않고
      * 같은 답(기록된 채널)을 준다. 본문 {@code orderId} 는 결제의 주문과 대조한다.
+     * PG 로 대조할 수 없는 결제는 본문에 관리자의 근거가 있을 때만 PG 밖 환불로 남긴다(#879).
      */
     @PreAuthorize("hasAuthority('SERVICE_order-service')")
     @PostMapping("/{paymentId}/cancellations/{claimId}/external-refund")
@@ -88,7 +89,7 @@ public class PaymentInternalController {
         @Valid @RequestBody PaymentCancelExternalRefundRequest request
     ) {
         return ResponseEntity.ok(Response.success(paymentCancellationExternalRefundUseCase.recordExternalRefund(
-            paymentId, request.orderId(), claimId, request.amount(), request.currency(), request.channelValue())));
+            paymentId, request.orderId(), claimId, request.amount(), request.currency(), request.channelValue(), request.evidenceValue())));
     }
 
     /** order-service는 대표 인가 뒤 실제 행위자와 결제사 화면의 확인 근거를 전달한다. */
