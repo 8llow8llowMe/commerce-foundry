@@ -12,8 +12,11 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
+import com.commercefoundry.domainlayer.member.adapter.in.web.presenter.CustomerPasswordResetWebPresenter;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
+import com.commercefoundry.domainlayer.member.application.info.CustomerPasswordResetInfo;
+import com.commercefoundry.domainlayer.member.application.info.CustomerPasswordResetRecipient;
 import com.commercefoundry.domainlayer.member.application.service.processor.CustomerPasswordResetAccountProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.CustomerPasswordResetProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.LoginGuardProcessor;
@@ -21,6 +24,7 @@ import com.commercefoundry.domainlayer.member.application.service.processor.Memb
 import com.commercefoundry.domainlayer.member.domain.model.AttemptKind;
 import com.commercefoundry.domainlayer.member.domain.model.CustomerPasswordResetGrant;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
+import com.commercefoundry.domainlayer.member.domain.model.SocialProvider;
 import com.commercefoundry.security.principal.MemberRole;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,6 +52,9 @@ class CustomerPasswordResetFacadeTest {
     private static final String PASSWORD = "facade-test-password-1";
     private static final Member CUSTOMER = Member.restore(7L, EMAIL, "$2a$10$hash", "홍길동", null, MemberRole.CUSTOMER, 3L);
     private static final CustomerPasswordResetGrant GRANT = CustomerPasswordResetGrant.of(CUSTOMER);
+    private static final CustomerPasswordResetRecipient RECIPIENT = new CustomerPasswordResetRecipient(CUSTOMER, List.of());
+    private static final CustomerPasswordResetRecipient SOCIAL_ONLY = new CustomerPasswordResetRecipient(
+        Member.restore(7L, EMAIL, "$2a$10$hash", "홍길동", null, MemberRole.CUSTOMER, 3L, null, null, false), List.of(SocialProvider.KAKAO));
 
     private final CustomerPasswordResetProcessor resets = mock(CustomerPasswordResetProcessor.class);
     private final CustomerPasswordResetAccountProcessor accounts = mock(CustomerPasswordResetAccountProcessor.class);
@@ -59,7 +66,7 @@ class CustomerPasswordResetFacadeTest {
     @Test
     @DisplayName("요청 스레드는 시도 제한과 등록까지만 한다 — 회원 조회 · 발송은 실행기가 돌릴 때 한다")
     void requestThreadDoesNotLookUp() {
-        given(accounts.findRecipient(EMAIL)).willReturn(Optional.of(CUSTOMER));
+        given(accounts.findRecipient(EMAIL)).willReturn(Optional.of(RECIPIENT));
 
         facade.requestLink(EMAIL, "client");
 
@@ -71,6 +78,20 @@ class CustomerPasswordResetFacadeTest {
 
         queued.getFirst().run();
         verify(resets).send(CUSTOMER);
+        verify(resets, never()).sendSocialLoginNotice(any());
+    }
+
+    @Test
+    @DisplayName("소셜 전용 계정이면 링크 대신 간편 로그인 안내를 보내고, 로그에는 회원 아이디와 종류만 남는다 (#1894)")
+    void socialOnlyGetsNoticeInsteadOfLink(CapturedOutput output) {
+        given(accounts.findRecipient(EMAIL)).willReturn(Optional.of(SOCIAL_ONLY));
+
+        facade.requestLink(EMAIL, null);
+        queued.getFirst().run();
+
+        verify(resets).sendSocialLoginNotice(SOCIAL_ONLY);
+        verify(resets, never()).send(any());
+        assertThat(output.getAll()).contains("social login notice: memberId=7").doesNotContain(EMAIL);
     }
 
     @Test
@@ -117,29 +138,30 @@ class CustomerPasswordResetFacadeTest {
     @MethodSource("deliveryFailures")
     @DisplayName("발송 실패는 실행기 밖으로 나가지 않고, 예외 원문 · 이메일을 로그에 남기지 않는다")
     void deliveryFailureIsContained(RuntimeException failure, CapturedOutput output) {
-        given(accounts.findRecipient(EMAIL)).willReturn(Optional.of(CUSTOMER));
+        given(accounts.findRecipient(EMAIL)).willReturn(Optional.of(RECIPIENT));
         willThrow(failure).given(resets).send(CUSTOMER);
 
         facade.requestLink(EMAIL, null);
 
         assertThatCode(() -> queued.getFirst().run()).doesNotThrowAnyException();
-        assertThat(output.getAll()).contains("customer password reset link not sent").doesNotContain(EMAIL, TOKEN);
+        assertThat(output.getAll()).contains("customer password reset mail not sent").doesNotContain(EMAIL, TOKEN);
     }
 
     @Test
-    @DisplayName("재설정은 링크 소비 → BCrypt → 저장 · 세션 폐기 → 로그인 창 지우기 순서다")
+    @DisplayName("재설정은 링크 소비 → BCrypt → 저장 · 연결 삭제 · 세션 폐기 → 로그인 창 지우기 순서이고, 실제로 해제한 연결이 있었는지 돌려준다")
     void resetOrder(CapturedOutput output) {
         given(resets.consume(TOKEN, "client")).willReturn(GRANT);
         given(signUps.hashPassword(PASSWORD)).willReturn("$2a$10$new");
-        given(accounts.reset(GRANT, "$2a$10$new")).willReturn(CUSTOMER);
+        given(accounts.reset(GRANT, "$2a$10$new")).willReturn(new CustomerPasswordResetInfo(CUSTOMER, true), new CustomerPasswordResetInfo(CUSTOMER, false));
 
-        facade.reset(TOKEN, PASSWORD, "client");
+        assertThat(facade.reset(TOKEN, PASSWORD, "client").socialAccountsUnlinked()).isTrue();
 
         InOrder order = inOrder(resets, signUps, accounts, loginGuard);
         order.verify(resets).consume(TOKEN, "client");
         order.verify(signUps).hashPassword(PASSWORD);
         order.verify(accounts).reset(GRANT, "$2a$10$new");
         order.verify(loginGuard).clear(AttemptKind.LOGIN, EMAIL);
+        assertThat(facade.reset(TOKEN, PASSWORD, "client").socialAccountsUnlinked()).isFalse();
         assertThat(output.getAll()).contains("customer password reset completed: memberId=7").doesNotContain(EMAIL, TOKEN, PASSWORD, "$2a$10$new");
     }
 
@@ -171,6 +193,6 @@ class CustomerPasswordResetFacadeTest {
     }
 
     private CustomerPasswordResetFacade facade(TaskExecutor executor) {
-        return new CustomerPasswordResetFacade(resets, accounts, signUps, loginGuard, executor);
+        return new CustomerPasswordResetFacade(resets, accounts, signUps, loginGuard, new CustomerPasswordResetWebPresenter(), executor);
     }
 }

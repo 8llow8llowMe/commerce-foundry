@@ -21,6 +21,55 @@ class MemberTest {
     private static final String HASH = "$2a$10$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz012345";
 
     @Nested
+    @DisplayName("비밀번호 사용 여부 (#1894)")
+    class PasswordEnabled {
+
+        @Test
+        @DisplayName("이메일 가입 · 운영자 · 칸 없이 되살린 회원은 비밀번호를 쓰고, 소셜 가입만 쓰지 않는다")
+        void onlySocialSignUpIsDisabled() {
+            List<Member> passwordMembers = List.of(
+                Member.signUp(1L, "a@example.com", HASH, "홍길동", null),
+                Member.admin(2L, "admin@example.com", HASH, "운영자"),
+                Member.operator(3L, "staff@example.com", HASH, "운영자", MemberRole.STAFF),
+                Member.restore(4L, "b@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L),
+                Member.restore(5L, "c@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L, null),
+                Member.restore(6L, "d@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L, null, null),
+                new Member(7L, "e@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L, null),
+                new Member(8L, "f@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L, null, null)
+            );
+            assertThat(passwordMembers).allSatisfy(member -> {
+                assertThat(member.passwordEnabled()).isTrue();
+                assertThat(member.isSocialOnly()).isFalse();
+            });
+
+            Member social = Member.socialSignUp(9L, " Social@Example.com ", HASH, " 소셜 회원 ");
+            assertThat(social).isEqualTo(new Member(9L, "social@example.com", HASH, "소셜 회원", null, MemberRole.CUSTOMER, null, null, null, false));
+            assertThat(social.isSocialOnly()).isTrue();
+            assertThat(social.isActiveCustomer()).isTrue();
+        }
+
+        @Test
+        @DisplayName("소셜 가입도 이메일 · 이름 규칙은 가입과 같다")
+        void socialSignUpValidates() {
+            assertThatThrownBy(() -> Member.socialSignUp(1L, "a@" + Member.WITHDRAWN_EMAIL_DOMAIN, HASH, "홍길동")).isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> Member.socialSignUp(1L, "a@example.com", HASH, " ")).isInstanceOf(IllegalArgumentException.class);
+        }
+
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        @DisplayName("상태를 바꾸는 메서드는 모두 이 값을 그대로 옮긴다")
+        void copiesKeepValue(boolean passwordEnabled) {
+            Member customer = Member.restore(1L, "a@example.com", HASH, "홍길동", null, MemberRole.CUSTOMER, 3L, null, null, passwordEnabled);
+            Member operator = Member.restore(2L, "admin@example.com", HASH, "운영자", null, MemberRole.STAFF, 3L, null, null, passwordEnabled);
+
+            assertThat(List.of(
+                customer.changeProfile("다른 이름", "01012345678"), customer.changePassword("$2a$10$next"),
+                operator.deactivate(Instant.EPOCH), operator.deactivate(Instant.EPOCH).reactivate(), operator.changeRole(MemberRole.MANAGER)
+            )).extracting(Member::passwordEnabled).containsOnly(passwordEnabled);
+        }
+    }
+
+    @Nested
     @DisplayName("회원가입")
     class SignUp {
 

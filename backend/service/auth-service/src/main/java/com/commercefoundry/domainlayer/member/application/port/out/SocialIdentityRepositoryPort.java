@@ -8,4 +8,11 @@ public interface SocialIdentityRepositoryPort {
     java.util.List<SocialProvider> findProviders(long memberId);
     Optional<String> findSubject(long memberId, SocialProvider provider);
     void append(long id, long memberId, SocialProvider provider, String subject);
+
+    /**
+     * 그 회원의 연결을 모두 지운다. 회원 행을 잠근 트랜잭션 안에서 부른다 — 연결 · 로그인 재확인과 같은 순서(회원 행 → 연결 행)라 교착하지 않는다 (#1894).
+     *
+     * @return 지운 연결 수
+     */
+    int deleteAllByMemberId(long memberId);
 }

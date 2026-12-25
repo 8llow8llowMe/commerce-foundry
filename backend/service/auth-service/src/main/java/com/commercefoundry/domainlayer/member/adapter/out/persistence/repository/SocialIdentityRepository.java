@@ -4,10 +4,16 @@ import com.commercefoundry.domainlayer.member.adapter.out.persistence.entity.Soc
 import com.commercefoundry.domainlayer.member.domain.model.SocialProvider;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
 
 public interface SocialIdentityRepository extends JpaRepository<SocialIdentityEntity, Long> {
-    @org.springframework.data.jpa.repository.Query("select s.provider from SocialIdentityEntity s where s.memberId = :memberId order by s.provider")
+    @Query("select s.provider from SocialIdentityEntity s where s.memberId = :memberId order by s.provider")
     java.util.List<SocialProvider> findProvidersByMemberId(long memberId);
     Optional<SocialIdentityEntity> findByMemberIdAndProvider(long memberId, SocialProvider provider);
     Optional<SocialIdentityEntity> findByProviderAndSubject(SocialProvider provider, String subject);
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("delete from SocialIdentityEntity s where s.memberId = :memberId")
+    int deleteAllByMemberId(long memberId);
 }

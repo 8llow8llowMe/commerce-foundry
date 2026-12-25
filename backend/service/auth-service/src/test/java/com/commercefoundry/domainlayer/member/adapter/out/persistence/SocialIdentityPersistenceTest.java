@@ -118,6 +118,22 @@ class SocialIdentityPersistenceTest {
             .extracting("errorCode").isEqualTo(MemberErrorCode.SOCIAL_IDENTITY_CONFLICT);
     }
 
+    /** 비밀번호 재설정(#1894)이 쓰는 삭제. 지운 자리에 같은 소셜 계정을 다시 연결할 수 있어야 한다. */
+    @Test
+    void deleteAllByMemberIdRemovesOnlyThatMemberAndFreesSubjects() {
+        identities.append(21, 121, SocialProvider.KAKAO, "unlink-kakao");
+        identities.append(22, 121, SocialProvider.NAVER, "unlink-naver");
+        identities.append(23, 122, SocialProvider.KAKAO, "unlink-other");
+
+        assertThat(identities.deleteAllByMemberId(121)).isEqualTo(2);
+        assertThat(identities.deleteAllByMemberId(121)).isZero();
+
+        assertThat(identities.findProviders(121)).isEmpty();
+        assertThat(identities.findMemberId(SocialProvider.KAKAO, "unlink-other")).contains(122L);
+        identities.append(24, 121, SocialProvider.KAKAO, "unlink-kakao");
+        assertThat(identities.findMemberId(SocialProvider.KAKAO, "unlink-kakao")).contains(121L);
+    }
+
     @Test
     void providerAndSubjectUniqueConstraintMapsToDomainConflict() {
         identities.append(1, 101, SocialProvider.KAKAO, "subject");

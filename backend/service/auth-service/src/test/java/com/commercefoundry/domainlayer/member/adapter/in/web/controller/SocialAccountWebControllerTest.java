@@ -12,6 +12,7 @@ import com.commercefoundry.security.support.TestTokens;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -46,11 +47,12 @@ class SocialAccountWebControllerTest {
 
     @Test
     void customerIdFromJwtAndMinimalNoStoreResponses() throws Exception {
-        when(useCase.list(10)).thenReturn(new SocialAccountsResponse(List.of("kakao")));
+        when(useCase.list(10)).thenReturn(new SocialAccountsResponse(true, List.of("kakao")));
         var result = mvc.get().uri(BASE).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.CUSTOMER)).exchange();
         assertThat(result).hasStatusOk();
         assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
         assertThat(result.getResponse().getContentAsString()).contains("kakao").doesNotContain("subject", "email", "token", "verifier");
+        assertThat(result).bodyJson().extractingPath("$.dataBody").isEqualTo(Map.of("passwordEnabled", true, "providers", List.of("kakao")));
         // access 토큰의 iat(초)를 그대로 넘긴다 — 비밀번호 재설정 전 토큰을 가리는 기준이다 (#1879)
         Instant issuedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         String bearer = "Bearer " + TestTokens.issuer(issuedAt).issueAccessToken(10, MemberRole.CUSTOMER).tokenValue();
@@ -59,7 +61,7 @@ class SocialAccountWebControllerTest {
             .contentType(MediaType.APPLICATION_JSON).content("{\"currentPassword\":\"password\"}").exchange();
         assertThat(authorize).hasStatusOk();
         assertThat(authorize.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
-        when(useCase.link(10, issuedAt, "kakao", "code", "s".repeat(43), "v".repeat(43))).thenReturn(new SocialAccountsResponse(List.of("kakao")));
+        when(useCase.link(10, issuedAt, "kakao", "code", "s".repeat(43), "v".repeat(43))).thenReturn(new SocialAccountsResponse(true, List.of("kakao")));
         var linked = mvc.post().uri(BASE + "/kakao").header(HttpHeaders.AUTHORIZATION, bearer)
             .contentType(MediaType.APPLICATION_JSON).content(body()).exchange();
         assertThat(linked).hasStatusOk();

@@ -61,6 +61,10 @@ tasks.named('test') {
     inputs.file(rootProject.file('service/auth-service/docker-compose-auth-service.yml'))
         .withPropertyName('deploymentCompose')
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    // 문서의 백필 SQL 을 시험한 SQL 과 대조한다. 문서만 바뀌어도 다시 검증한다 (#1894).
+    inputs.file(rootProject.file('docs/api-design-guide.md'))
+        .withPropertyName('passwordEnabledBackfillDocument')
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     // CLI 선택이나 CI의 필수 실행 조건이 바뀌면 local skip 결과를 재사용하지 않는다.
     inputs.property('composeCli', providers.environmentVariable('TEST_DOCKER_COMPOSE_BINARY').orElse('docker compose'))
     inputs.property('composeCliRequired', providers.environmentVariable('CI').orElse('false'))

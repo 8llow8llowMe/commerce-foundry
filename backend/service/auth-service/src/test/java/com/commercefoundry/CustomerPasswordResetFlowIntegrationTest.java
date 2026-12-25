@@ -2,18 +2,30 @@ package com.commercefoundry;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.mock;
 
+import com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.AuthTokenResponse;
+import com.commercefoundry.domainlayer.member.adapter.in.web.presenter.AuthWebPresenter;
+import com.commercefoundry.domainlayer.member.adapter.in.web.presenter.SocialWebPresenter;
+import com.commercefoundry.domainlayer.member.application.command.SocialLoginCommand;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
+import com.commercefoundry.domainlayer.member.application.info.SocialAccountsInfo;
 import com.commercefoundry.domainlayer.member.application.port.out.CustomerPasswordResetStorePort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.SocialIdentityRepositoryPort;
+import com.commercefoundry.domainlayer.member.application.service.SocialAuthWebFacade;
 import com.commercefoundry.domainlayer.member.application.service.processor.AuthTokenProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.MemberLoginProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.SocialAccountProcessor;
+import com.commercefoundry.domainlayer.member.application.service.processor.SocialAuthorizationProcessor;
+import com.commercefoundry.domainlayer.member.application.service.processor.SocialMemberProcessor;
 import com.commercefoundry.domainlayer.member.domain.model.CustomerPasswordResetAttempt;
 import com.commercefoundry.domainlayer.member.domain.model.CustomerPasswordResetGrant;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
+import com.commercefoundry.domainlayer.member.domain.model.SignUpAgreements;
 import com.commercefoundry.domainlayer.member.domain.model.SocialProfile;
 import com.commercefoundry.domainlayer.member.domain.model.SocialProvider;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -34,6 +46,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
@@ -103,6 +116,9 @@ class CustomerPasswordResetFlowIntegrationTest {
     private SocialAccountProcessor socialAccounts;
 
     @Autowired
+    private SocialMemberProcessor socialMembers;
+
+    @Autowired
     private CustomerPasswordResetStorePort storePort;
 
     @Autowired
@@ -162,7 +178,7 @@ class CustomerPasswordResetFlowIntegrationTest {
         MvcTestResult reset = reset(mailbox.latest().token(), NEXT);
         assertThat(reset).hasStatusOk();
         assertThat(reset.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
-        assertThat(reset).bodyJson().extractingPath("$.dataBody").isNull();
+        assertThat(reset).bodyJson().extractingPath("$.dataBody").as("연결이 없던 계정").isEqualTo(Map.of("socialAccountsUnlinked", false));
         clock.advance(Duration.ofSeconds(1));
 
         assertCode(login(customer.email(), OLD), HttpStatus.BAD_REQUEST, "AUTH_001");
@@ -174,25 +190,28 @@ class CustomerPasswordResetFlowIntegrationTest {
     }
 
     @Test
-    @DisplayName("가입 · 미가입 · 운영자 · 탈퇴 · 메일 실패 · 권한 저장 실패 모두 같은 200 빈 봉투이고, 활성 고객에게만 메일이 간다")
+    @DisplayName("가입 · 소셜 전용 · 미가입 · 운영자 · 탈퇴 · 메일 실패 모두 같은 200 빈 봉투이고, 링크는 비밀번호를 쓰는 활성 고객에게만 간다")
     void requestAnswerDoesNotRevealAccount() {
         Member customer = customer();
         Member admin = members.save(Member.admin(ids.generateId(), uniqueEmail(), passwords.encode(OLD), "운영자"));
         Member deactivated = members.save(admin(true));
         Member withdrawn = members.save(Member.restore(ids.generateId(), uniqueEmail(), passwords.encode(OLD), "탈퇴", null,
             MemberRole.CUSTOMER, null, null, Instant.now()));
+        Member socialOnly = socialOnly(UUID.randomUUID().toString());
         List<MvcTestResult> results = new ArrayList<>();
-        for (String email : List.of(customer.email(), uniqueEmail(), admin.email(), deactivated.email(), withdrawn.email())) {
+        for (String email : List.of(customer.email(), socialOnly.email(), uniqueEmail(), admin.email(), deactivated.email(), withdrawn.email())) {
             results.add(request(email));
         }
         awaitDelivery();
         assertThat(mailbox.mails()).extracting(CustomerPasswordResetMailbox.Mail::recipient).containsExactly(customer.email());
+        assertThat(mailbox.notices()).containsExactly(new CustomerPasswordResetMailbox.Notice(socialOnly.email(), List.of(SocialProvider.KAKAO)));
 
         mailbox.unavailable = true;
         results.add(request(customer.email()));
+        results.add(request(socialOnly.email()));
         awaitDelivery();
 
-        assertThat(mailbox.attempts()).isEqualTo(2);
+        assertThat(mailbox.attempts()).isEqualTo(4);
         assertThat(store.grantCount()).as("발송에 실패한 링크는 폐기한다").isEqualTo(1);
         String expected = body(results.getFirst());
         assertThat(results).allSatisfy(result -> {
@@ -242,23 +261,96 @@ class CustomerPasswordResetFlowIntegrationTest {
     }
 
     @Test
-    @DisplayName("쓸 수 없는 난수 비밀번호로 만든 소셜 · 이관 고객도 재설정 뒤 이메일로 로그인되고 소셜 연결은 남는다")
-    void socialCustomerCanUsePasswordAfterReset() {
-        Member customer = members.save(Member.signUp(ids.generateId(), uniqueEmail(), passwords.encode(UUID.randomUUID().toString()), "소셜 회원", null));
-        String subject = "reset-fixture-" + customer.id();
-        socialIdentities.append(ids.generateId(), customer.id(), SocialProvider.KAKAO, subject);
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("소셜 전용 계정의 요청에는 링크를 만들지 않고 간편 로그인 안내만 보낸다. 로그에 이메일 · 소셜 식별자가 없다 (#1894)")
+    void socialOnlyRequestCreatesNoLink(CapturedOutput output) {
+        String subject = "reset-social-only-" + UUID.randomUUID();
+        Member socialOnly = socialOnly(subject);
 
-        assertThat(reset(requestedToken(customer), NEXT)).hasStatusOk();
+        assertThat(request(socialOnly.email())).hasStatusOk();
+        awaitDelivery();
 
-        clock.advance(Duration.ofSeconds(1));
-        assertThat(login(customer.email(), NEXT)).hasStatusOk();
-        assertThat(socialIdentities.findMemberId(SocialProvider.KAKAO, subject)).contains(customer.id());
+        assertThat(mailbox.mails()).isEmpty();
+        assertThat(mailbox.notices()).containsExactly(new CustomerPasswordResetMailbox.Notice(socialOnly.email(), List.of(SocialProvider.KAKAO)));
+        assertThat(store.grantCount()).isZero();
+        assertThat(output.getAll()).contains("social login notice: memberId=" + socialOnly.id()).doesNotContain(socialOnly.email(), subject);
     }
 
     @Test
-    @DisplayName("세션 폐기에 실패하면 503 AUTH_013 이고 비밀번호가 롤백된다 — 옛 세션이 남은 성공은 없다")
+    @DisplayName("소셜 전용 계정을 가리키는 링크가 있어도(정책 전 발급) 사용 시점에 AUTH_066 이고 비밀번호 · 연결 · 세션이 그대로다 (#1894)")
+    void socialOnlyLinkIsRejectedAtUse() {
+        Member socialOnly = socialOnly("reset-social-only-" + UUID.randomUUID());
+        String refresh = authTokens.issueForLogin(socialOnly, clock.instant()).refreshToken();
+        String token = tokens.generate();
+        storePort.save(tokens.fingerprint(token), CustomerPasswordResetGrant.of(socialOnly), Duration.ofMinutes(30));
+
+        assertCode(reset(token, NEXT), HttpStatus.BAD_REQUEST, "AUTH_066");
+
+        assertThat(members.findById(socialOnly.id())).contains(socialOnly);
+        assertThat(socialIdentities.findProviders(socialOnly.id())).containsExactly(SocialProvider.KAKAO);
+        assertThat(reissue(refresh)).hasStatusOk();
+    }
+
+    @Test
+    @DisplayName("소셜 전용 계정은 저장된 해시와 맞는 비밀번호로도 로그인되지 않는다 — 응답은 틀린 비밀번호 · 없는 회원과 같다 (#1894)")
+    void socialOnlyCannotUsePasswordLogin() {
+        Member socialOnly = socialOnly("login-social-only-" + UUID.randomUUID());
+        assertThat(passwords.matches(OLD, socialOnly.passwordHash())).isTrue();
+
+        MvcTestResult matching = login(socialOnly.email(), OLD);
+
+        assertCode(matching, HttpStatus.BAD_REQUEST, "AUTH_001");
+        assertThat(body(matching)).isEqualTo(body(login(socialOnly.email(), "wrong-password-1"))).isEqualTo(body(login(uniqueEmail(), OLD)));
+    }
+
+    @Test
+    @DisplayName("일반 계정이 재설정하면 소셜 연결이 모두 해제돼 그 소셜로 로그인할 수 없고, 새 비밀번호로 로그인해 다시 연결하면 로그인된다 (#1894)")
+    void resetUnlinksSocialAccounts() throws Exception {
+        Member customer = customer();
+        SocialProfile kakao = new SocialProfile(SocialProvider.KAKAO, "reset-unlink-" + UUID.randomUUID(), customer.email(), true, "홍길동");
+        SocialProfile naver = new SocialProfile(SocialProvider.NAVER, kakao.subject(), customer.email(), true, "홍길동");
+        socialIdentities.append(ids.generateId(), customer.id(), kakao.provider(), kakao.subject());
+        socialIdentities.append(ids.generateId(), customer.id(), naver.provider(), naver.subject());
+        Member other = customer();
+        socialIdentities.append(ids.generateId(), other.id(), SocialProvider.KAKAO, "reset-other-" + other.id());
+        String socialRefresh = socialLogin(kakao).refreshToken();
+        clock.advance(Duration.ofSeconds(1));
+
+        MvcTestResult reset = reset(requestedToken(customer), NEXT);
+
+        assertThat(reset).hasStatusOk();
+        assertThat(reset).bodyJson().extractingPath("$.dataBody").isEqualTo(Map.of("socialAccountsUnlinked", true));
+        assertThat(socialIdentities.findProviders(customer.id())).isEmpty();
+        assertThat(socialIdentities.findProviders(other.id())).as("다른 회원의 연결").containsExactly(SocialProvider.KAKAO);
+        assertCode(reissue(socialRefresh), HttpStatus.UNAUTHORIZED, "AUTH_011");
+        for (SocialProfile unlinked : List.of(kakao, naver)) {
+            assertThatThrownBy(() -> socialLogin(unlinked)).isInstanceOfSatisfying(MemberException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(MemberErrorCode.DUPLICATE_EMAIL));
+        }
+
+        clock.advance(Duration.ofSeconds(1));
+        String access = accessOf(login(customer.email(), NEXT));
+        assertThat(socialAccounts.link(customer.id(), issuedAt(access), kakao)).isEqualTo(new SocialAccountsInfo(true, List.of(SocialProvider.KAKAO)));
+        assertThat(reissue(socialLogin(kakao).refreshToken())).hasStatusOk();
+    }
+
+    @Test
+    @DisplayName("이관 회원(아무도 모르는 해시)은 일반 계정이라 링크를 받아 처음 비밀번호를 정하고 로그인한다 (#1894)")
+    void migratedCustomerSetsFirstPassword() {
+        Member migrated = members.save(Member.restore(ids.generateId(), uniqueEmail(), passwords.encode(UUID.randomUUID().toString()), "이관 회원", null, MemberRole.CUSTOMER, null));
+
+        assertThat(reset(requestedToken(migrated), NEXT)).hasStatusOk();
+
+        clock.advance(Duration.ofSeconds(1));
+        assertThat(login(migrated.email(), NEXT)).hasStatusOk();
+        assertThat(mailbox.notices()).isEmpty();
+    }
+
+    @Test
+    @DisplayName("세션 폐기에 실패하면 503 AUTH_013 이고 비밀번호와 소셜 연결 해제가 롤백된다 — 옛 세션이 남은 성공은 없다")
     void revocationFailureRollsBackPassword() {
         Member customer = customer();
+        socialIdentities.append(ids.generateId(), customer.id(), SocialProvider.KAKAO, "reset-rollback-" + customer.id());
         String refresh = refreshOf(login(customer.email(), OLD));
         String token = requestedToken(customer);
         refreshTokens.unavailable = true;
@@ -268,6 +360,7 @@ class CustomerPasswordResetFlowIntegrationTest {
 
         assertThat(login(customer.email(), OLD)).hasStatusOk();
         assertThat(reissue(refresh)).hasStatusOk();
+        assertThat(socialIdentities.findProviders(customer.id())).containsExactly(SocialProvider.KAKAO);
         assertCode(reset(token, NEXT), HttpStatus.BAD_REQUEST, "AUTH_066");
     }
 
@@ -364,7 +457,7 @@ class CustomerPasswordResetFlowIntegrationTest {
         assertThat(socialIdentities.findProviders(customer.id())).isEmpty();
         refreshTokens.unavailable = false;
 
-        assertThat(socialAccounts.link(customer.id(), issuedAt(newAccess), profile)).containsExactly(SocialProvider.KAKAO);
+        assertThat(socialAccounts.link(customer.id(), issuedAt(newAccess), profile).providers()).containsExactly(SocialProvider.KAKAO);
     }
 
     @Test
@@ -416,6 +509,21 @@ class CustomerPasswordResetFlowIntegrationTest {
 
     private Member customer() {
         return members.save(Member.signUp(ids.generateId(), uniqueEmail(), passwords.encode(OLD), "홍길동", null));
+    }
+
+    /** 소셜로 가입한 회원. 정책 전에 재설정한 적이 있는 경우까지 보려고 저장된 해시는 {@link #OLD} 와 맞는 값이다. */
+    private Member socialOnly(String subject) {
+        Member member = members.save(Member.socialSignUp(ids.generateId(), uniqueEmail(), passwords.encode(OLD), "소셜 회원"));
+        socialIdentities.append(ids.generateId(), member.id(), SocialProvider.KAKAO, subject);
+        return member;
+    }
+
+    /** provider 인증만 대신한 실제 소셜 로그인. 약관을 함께 보내 연결이 없으면 새 가입까지 간다. */
+    private AuthTokenResponse socialLogin(SocialProfile profile) {
+        SocialAuthorizationProcessor authorization = mock(SocialAuthorizationProcessor.class);
+        given(authorization.authenticate(any(), any(), any(), any())).willReturn(profile);
+        return new SocialAuthWebFacade(authorization, socialMembers, authTokens, new AuthWebPresenter(), new SocialWebPresenter(), clock)
+            .login(profile.provider().name(), new SocialLoginCommand("code", "state", "verifier", new SignUpAgreements(true, true, false)));
     }
 
     private Member admin(boolean deactivated) {

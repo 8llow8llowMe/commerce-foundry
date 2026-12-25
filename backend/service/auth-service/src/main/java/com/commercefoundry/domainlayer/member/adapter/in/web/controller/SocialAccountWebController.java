@@ -24,14 +24,15 @@ import org.springframework.web.bind.annotation.*;
 public class SocialAccountWebController {
     private final SocialAccountWebUseCase useCase;
 
-    @Operation(summary = "연결된 소셜 제공자 조회")
+    @Operation(summary = "연결된 소셜 제공자 조회", description = "passwordEnabled 가 false 면 간편 로그인으로 처음 가입한 계정이라 연결 · 해제할 수 없다. 화면은 이 값으로 버튼을 가린다.")
     @GetMapping
     @PreAuthorize("hasRole('CUSTOMER')")
     public ResponseEntity<Response<SocialAccountsResponse>> list(@Parameter(hidden = true) @AuthenticationPrincipal MemberPrincipal member) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(useCase.list(member.memberId())));
     }
 
-    @Operation(summary = "비밀번호 재인증 후 연결 인가 URL 발급", description = "로그인용과 별도 목적의 state · verifier를 같은 탭에 보관한다. 비밀번호 재설정 전에 받은 access 토큰은 401 AUTH_011 이다.")
+    @Operation(summary = "비밀번호 재인증 후 연결 인가 URL 발급", description = "로그인용과 별도 목적의 state · verifier를 같은 탭에 보관한다. 비밀번호 재설정 전에 받은 access 토큰은 401 AUTH_011 이다. "
+        + "간편 로그인 전용 계정은 비밀번호를 비교하기 전에 409 AUTH_070 이다.")
     @PostMapping("/{provider}/authorize-url")
     @PreAuthorize("hasRole('CUSTOMER')")
     public ResponseEntity<Response<SocialAuthorizationResponse>> authorize(
@@ -43,7 +44,8 @@ public class SocialAccountWebController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(response));
     }
 
-    @Operation(summary = "기존 계정에 소셜 식별자 연결", description = "이미 같은 계정에 연결됐으면 성공한다. 토큰을 발급하지 않는다. 비밀번호 재설정 전에 받은 access 토큰은 401 AUTH_011 이다.")
+    @Operation(summary = "기존 계정에 소셜 식별자 연결", description = "이미 같은 계정에 연결됐으면 성공한다. 토큰을 발급하지 않는다. 비밀번호 재설정 전에 받은 access 토큰은 401 AUTH_011 이다. "
+        + "간편 로그인 전용 계정은 409 AUTH_070 이다.")
     @PostMapping("/{provider}")
     @PreAuthorize("hasRole('CUSTOMER')")
     public ResponseEntity<Response<SocialAccountsResponse>> link(

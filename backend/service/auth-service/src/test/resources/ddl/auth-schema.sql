@@ -111,6 +111,7 @@
         deactivated_at timestamp(6) with time zone,
         email varchar(254) not null,
         name varchar(50) not null,
+        password_enabled boolean default true not null,
         password_hash varchar(100) not null,
         phone varchar(20),
         role varchar(20) not null check ((role in ('CUSTOMER','ADMIN','OWNER','MANAGER','STAFF'))),
@@ -119,7 +120,8 @@
         primary key (id),
         constraint uk_member_email unique (email),
         constraint ck_member_email_normalized check (email = lower(email)),
-        constraint ck_member_withdrawn_at_customer check (withdrawn_at is null or role = 'CUSTOMER')
+        constraint ck_member_withdrawn_at_customer check (withdrawn_at is null or role = 'CUSTOMER'),
+        constraint ck_member_password_disabled_customer check (password_enabled or role = 'CUSTOMER')
     );
 
     comment on table auth.member is
@@ -142,6 +144,9 @@
 
     comment on column auth.member.name is
         '이름';
+
+    comment on column auth.member.password_enabled is
+        '비밀번호를 인증 수단으로 쓰는 계정인지 (#1894). false 는 소셜로 가입한 고객이고 password_hash 는 난수 자리값이다';
 
     comment on column auth.member.password_hash is
         '비밀번호 BCrypt 해시. 원문은 저장하지 않는다';

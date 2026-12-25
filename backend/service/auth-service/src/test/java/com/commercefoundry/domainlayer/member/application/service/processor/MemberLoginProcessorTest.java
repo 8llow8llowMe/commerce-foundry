@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -110,6 +111,24 @@ class MemberLoginProcessorTest {
         assertLoginFailed(() -> processor.authenticate(Optional.of(withdrawn), "fixture-password"));
         assertThat(processor.findCustomer(withdrawn.id())).isEmpty();
         verify(passwordEncoder).matches("fixture-password", DUMMY_HASH);
+    }
+
+    @Test
+    @DisplayName("소셜 전용 계정은 저장된 해시가 맞는 비밀번호여도 AUTH_001 이다 — 저장된 해시와는 비교하지 않고 더미 해시로 한 번만 비교한다 (#1894)")
+    void socialOnlyIsRejectedWithDummyHash() {
+        Member socialOnly = socialOnly(CUSTOMER);
+        given(passwordEncoder.matches(anyString(), anyString())).willReturn(true);
+
+        assertLoginFailed(() -> processor.authenticate(Optional.of(socialOnly), "mokoyuri2026!"));
+
+        verify(passwordEncoder).matches("mokoyuri2026!", DUMMY_HASH);
+        verify(passwordEncoder, never()).matches(anyString(), eq(CUSTOMER.passwordHash()));
+        given(memberRepositoryPort.findByIdForUpdate(CUSTOMER.id())).willReturn(Optional.of(socialOnly));
+        assertLoginFailed(() -> processor.revalidateCustomer(CUSTOMER));
+    }
+
+    private static Member socialOnly(Member member) {
+        return Member.restore(member.id(), member.email(), member.passwordHash(), member.name(), member.phone(), member.role(), member.version(), null, null, false);
     }
 
     @Test

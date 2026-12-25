@@ -2,12 +2,14 @@ package com.commercefoundry.domainlayer.member.adapter.in.web.controller;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.member.adapter.in.web.dto.request.CustomerPasswordResetLinkRequest;
 import com.commercefoundry.domainlayer.member.adapter.in.web.dto.request.CustomerPasswordResetRequest;
+import com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.CustomerPasswordResetResponse;
 import com.commercefoundry.domainlayer.member.application.exception.LoginAttemptLimitedException;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
@@ -15,6 +17,7 @@ import com.commercefoundry.domainlayer.member.application.port.in.CustomerPasswo
 import com.commercefoundry.security.resourceserver.ResourceServerSecurityConfigurer;
 import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
 import java.time.Duration;
+import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,8 +51,9 @@ class CustomerPasswordResetWebControllerTest {
     private CustomerPasswordResetWebUseCase useCase;
 
     @Test
-    @DisplayName("익명으로 두 API 를 부르면 200 빈 봉투 · no-store 이고 X-Client-Subject 를 그대로 넘긴다")
+    @DisplayName("익명으로 두 API 를 부르면 200 · no-store 이고 X-Client-Subject 를 그대로 넘긴다. 요청은 빈 봉투, 재설정은 해제한 연결이 있었는지만 답한다 (#1894)")
     void ok() {
+        given(useCase.reset(TOKEN, "new-password-1", "subject")).willReturn(new CustomerPasswordResetResponse(true));
         MvcTestResult requested = post(REQUEST, "{\"email\":\"Customer@Example.com\"}");
         MvcTestResult reset = post(RESET, "{\"token\":\"%s\",\"newPassword\":\"new-password-1\"}".formatted(TOKEN));
 
@@ -57,8 +61,9 @@ class CustomerPasswordResetWebControllerTest {
             assertThat(result).hasStatusOk();
             assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
             assertThat(result).bodyJson().extractingPath("$.dataHeader.success").isEqualTo(true);
-            assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
         }
+        assertThat(requested).bodyJson().extractingPath("$.dataBody").isNull();
+        assertThat(reset).bodyJson().extractingPath("$.dataBody").isEqualTo(Map.of("socialAccountsUnlinked", true));
         verify(useCase).requestLink("Customer@Example.com", "subject");
         verify(useCase).reset(TOKEN, "new-password-1", "subject");
     }
