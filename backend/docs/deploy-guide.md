@@ -1218,6 +1218,7 @@ API 가 없으면 404 `REQUEST_REJECTED`, 이전 payment 가 순회 위치를 �
 3. operations 를 모든 인스턴스에 배포한다(게이트 OFF 그대로).
 4. 기준 금액을 정한다 — 기본 KRW 1,000,000원 · USD 100,000**센트**(1,000달러). 바꾸려면 `operations.assistant.findings.high-value-order.min-krw-amount` · `min-usd-amount` 를 준다.
 5. **운영자가** `OPERATIONS_ASSISTANT_HIGH_VALUE_ORDER_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동한다.
+   배포 compose 가 이 변수를 operations 컨테이너로 넘기기 전에는 `.env` 에 적어도 켜지지 않는다(연결은 #1878 뒤).
 6. 첫 주기 로그 `assistant_finding_scan_recorded type=HIGH_VALUE_ORDER` 와 스캔 행의 `last_scan_at` · `incomplete_reason` 을 확인한다.
 
 1이 빠지면 주기마다 `assistant_finding_scan_failed type=HIGH_VALUE_ORDER reason=source source_reason=REQUEST_REJECTED` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고 결과는 바뀌지 않는다.

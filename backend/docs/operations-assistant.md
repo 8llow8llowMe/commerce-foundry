@@ -494,7 +494,7 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
   서킷 `order-repeated-cancellations` — 미출고 · 반품 원천 서킷과 나눈다). 요청 전에 계약 밖 인자(1970 이전 · 마이크로초 밖 · 31일 초과 · 컷오프가 지금 뒤 · 하한 2~100 · 커서 음수 · 상한 1~50)를
   `RepeatedCancellationSourceProcessor` 가 막는다. 401 `UNAUTHENTICATED` · 403 `FORBIDDEN` · 그 밖의 4xx(400 `ORDER_082` · `ORDER_198` · `ORDER_199`, 404) `REQUEST_REJECTED` ·
   408 · 429 · 5xx(503 `ORDER_083`) · 서킷 열림 `UNAVAILABLE` 이고 모두 스캔 행 `SOURCE_UNAVAILABLE` 이다. 로그는 `reason=source source_reason=<고정 코드> pages=<n>`.
-- **종류별 독립** — 락 · 스캔 행 · 저장 트랜잭션이 종류별이라 order 반복 취소 원천 장애는 이 종류만 `SOURCE_UNAVAILABLE` 로 남기고 다른 세 종류는 그대로 돈다(거꾸로도 같다).
+- **종류별 독립** — 락 · 스캔 행 · 저장 트랜잭션이 종류별이라 order 반복 취소 원천 장애는 이 종류만 `SOURCE_UNAVAILABLE` 로 남기고 다른 종류는 그대로 돈다(거꾸로도 같다).
 
 | 설정 (`operations.assistant.findings.repeated-cancellation.*`) | 기본 | 범위 | 뜻 |
 |---------------------------------------------------------------|------|------|----|
@@ -525,7 +525,7 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
   응답에 금액이 없어 operations 는 다시 보지 않는다. 원화와 달러를 섞어 비교하지 않는다.
 - **조회 창** — 주문 생성 시각 `[관측 − lookback, 관측 − 1분)`(기본 31일). `occurred_at` 은 주문 생성 시각이다.
 - **닫힘** — 출고되거나 취소가 접수된 주문은 원천에서 빠져 다음 완전 스캔에서 `RESOLVED`, 생성된 지 `lookback` 이 지난 주문은 `EXPIRED` 다. 기준 금액을 올려도 기준에 못 미치는 결과가 `RESOLVED` 로 닫힌다.
-  취소 접수가 거절돼 출고 전 상태로 돌아오면 다시 열리고 다시 알린다.
+  취소 접수가 거절되거나 부분 취소가 정리돼 출고 전 상태로 돌아오면 다시 열리고 다시 알린다 — 금액은 주문 시점 값이라 부분 환불 뒤 남은 금액이 기준 아래여도 마찬가지다.
 - **쪽 상한** — 50건 × 10쪽 고정(500건). 넘으면 `MAX_PAGES` 로 해소를 판정하지 않고 아이디가 큰(최근) 주문이 빠진다. `assistant_finding_scan_incomplete type=HIGH_VALUE_ORDER` 가 이어지면 기준 금액을 올린다.
 - **알림** — `ANOMALY` · `WARNING`, 출처 `ASSISTANT_HIGH_VALUE_ORDER`. 제목은 "결제 금액이 기준 이상인 출고 전 주문 N건을 새로 확인했습니다. 출고 전에 주문을 확인해 주세요.",
   재알림은 "기준 금액 이상인 출고 전 주문 N건이 아직 남아 있습니다. …"이다. 주문 목록에 금액 필터가 없어 링크는 탐지 결과 목록 `/admin/assistant/findings?type=HIGH_VALUE_ORDER` 이고,

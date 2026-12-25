@@ -181,6 +181,26 @@ class HighValueOrderScanH2Test {
         assertThat(notificationRows()).hasSize(3);
     }
 
+    /** 취소 접수가 거절되거나 부분 취소가 정리돼 출고 전 상태로 돌아온 주문 — 같은 결과 행이 다시 열리고 한 번 더 알린다. */
+    @Test
+    void anOrderThatReturnsToTheSourceReopensTheSameFindingAndAlertsAgain() {
+        highValues.put(ORDER, NOW.minus(Duration.ofHours(2)));
+        highValuesOnly().scan();
+        highValues.leave(ORDER);
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+        highValuesOnly().scan();
+        assertThat(findingStatuses()).containsExactly(Map.entry(ORDER, "RESOLVED"));
+        assertThat(notificationRows()).hasSize(3);
+
+        highValues.put(ORDER, NOW.minus(Duration.ofHours(2)));
+        clock.now = NOW.plus(Duration.ofMinutes(20));
+        highValuesOnly().scan();
+
+        assertThat(findingStatuses()).containsExactly(Map.entry(ORDER, "OPEN"));
+        assertThat(notificationRows()).hasSize(6);
+        assertThat(push.batches).hasSize(2);
+    }
+
     @Test
     void reachingThePageLimitResolvesNothingAndTheNextCompleteScanDoes(CapturedOutput output) {
         var last = ORDER + 10_000;
