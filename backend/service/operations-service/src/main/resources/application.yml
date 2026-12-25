@@ -630,7 +630,7 @@ operations:
       # 허용 목록을 변경해도 이미 만들어진 예약은 같은 소유 서비스가 정산할 수 있다.
       # 켜기 전에 위 budget.monthly-usd · pricing 이 있어야 한다 — 비어 있으면 예약이 503 AI_USAGE_501 이다(AiMeteringReadinessConfig 는 operations 의 ai.enabled 만 본다)
       allowed-features:
-        support-service: ""
+        support-service: ${OPERATIONS_AI_SUPPORT_ALLOWED_FEATURES:}
 
 # Claude API (ai-core, bootstrap-conventions.md AI). 닫힌 기본값 — AI_ENABLED 가 비면 꺼진 채 뜨고 AiClient 호출은 AiException(DISABLED) 다.
 # 켜면 ai-core 기동 가드가 키 · 타임아웃과 계량 인터셉터(AiUsageMeteringInterceptor) 하나를 본다 — 모든 호출이 operations.ai 원장에 예약 · 정산된다.

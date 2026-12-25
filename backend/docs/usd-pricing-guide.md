@@ -629,7 +629,7 @@ B2 에서 확정한 결정은 다음과 같다. 위 시험의 SKU 추가금 0은
   PostgreSQL Testcontainers 에서 PATCH 끼리·PATCH 대 기존 writer 네 경로(pricing·SKU 추가·bulk·옵션 은퇴) 양방향·backfill 양방향 경합.
   저장된 USD 행을 지우거나 고치는 편집(통화 null 대 bulk·옵션 은퇴, SKU null 대 SKU 추가, 금액만 수정 대 pricing)도 양방향으로 보고,
   진 쪽 409 와 USD 행 수·아이디·금액이 이긴 쪽 결과인지 확인한다. `PRICE_BOOK` 모드 편집·고객 목록 대조·`deleteAll` 계약(PostgreSQL 포함)도 있다.
-- **남은 것**: 사전 점검의 "추가 통화 상품행 + 지원 SKU 0개" 코드는 후속이다. 운영에서 켜려면 compose 보간(INFRA 승인)이 필요하다.
+- **남은 것**: 사전 점검의 "추가 통화 상품행 + 지원 SKU 0개" 코드는 후속이다. compose 는 플래그를 넘기므로(#1881) 환경별 배포 값으로 켠다.
 
 ### C1 구현 범위 (고객 상품 상세 명시 통화)
 

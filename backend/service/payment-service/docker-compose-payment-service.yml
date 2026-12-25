@@ -41,6 +41,14 @@ x-payment-service-environment: &payment_service_environment
   TOSS_SECRET_KEY: ${TOSS_SECRET_KEY:?deploy-guide.md 4절}
   # PG 정산 수집 · 대사(#219, payment-guide.md §10). 기본 꺼짐 · 비밀 아님. 정산 응답 계약 확인 · 운영 DDL 적용 뒤에만 true
   PAYMENT_SETTLEMENT_ENABLED: ${PAYMENT_SETTLEMENT_ENABLED:-false}
+  # 결제 복구 · 주문 회신 · 웹훅(비밀 아님). 기본 꺼짐 — DDL · 토픽 선행 조건과 켜는 순서는 deploy-guide.md 4-1절 "결제 · 주문 기능 스위치".
+  # 결제 게이트(payment.enabled)는 넘기지 않는다 — dev 프로파일 yml 이 켜 두어 여기서 넘기면 기본값이 그것을 끈다
+  PAYMENT_RECOVERY_ENABLED: ${PAYMENT_RECOVERY_ENABLED:-false}
+  PAYMENT_AUTO_CANCEL_ENABLED: ${PAYMENT_AUTO_CANCEL_ENABLED:-false}
+  PAYMENT_ORDER_EXPIRY_CONSUMER_ENABLED: ${PAYMENT_ORDER_EXPIRY_CONSUMER_ENABLED:-false}
+  PAYMENT_ORDER_RESULT_CONSUMER_ENABLED: ${PAYMENT_ORDER_RESULT_CONSUMER_ENABLED:-false}
+  PAYMENT_ORDER_RESULT_RECONCILIATION_ENABLED: ${PAYMENT_ORDER_RESULT_RECONCILIATION_ENABLED:-false}
+  PAYMENT_WEBHOOK_ENABLED: ${PAYMENT_WEBHOOK_ENABLED:-false}
   # Kafka 메시징(#308 payment-approved 발행, deploy-guide.md 4-4절). 기본 꺼짐 — 꺼져 있어도 outbox 에는 쌓이고 릴레이만 멈춘다.
   # 켜면 namespace(commerce-foundry.<env>) · 접속 주소(Vault)가 필수다(비면 기동 실패)
   MESSAGING_ENABLED: ${MESSAGING_ENABLED:-false}
