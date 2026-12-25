@@ -19,6 +19,7 @@ import {
   updateBlockSpan,
   updateTextMark,
   type Block,
+  type EditorBlock,
   type PageDocument,
 } from '@/app/grid-preview-prototype/grid-preview-model';
 import { PAGE_DOCUMENT_WRITE_REJECTIONS } from '@/app/grid-preview-prototype/page-document-write-errors';
@@ -3001,7 +3002,7 @@ it('그룹 하위 블록을 지우고 남은 형제로 포커스를 옮기며, �
   });
 });
 
-it('끌기·저장 중에는 삭제를 막는다', async () => {
+it('끌기·저장 중에는 삭제를, 저장 중에는 하위 블록 이동도 막는다', async () => {
   const scrollIntoView = Element.prototype.scrollIntoView;
   Element.prototype.scrollIntoView = vi.fn();
   try {
@@ -3031,10 +3032,12 @@ it('끌기·저장 중에는 삭제를 막는다', async () => {
     for (const label of deletes) expect(button(label).disabled).toBe(false);
 
     await changeSpan('5');
+    const childMoves = ['샘플 그룹 하위 블록 1 순서 바꾸기', '샘플 그룹 하위 블록 1 아래로'];
+    for (const label of childMoves) expect(button(label).disabled).toBe(false);
     await click('초안 저장');
-    for (const label of deletes) expect(button(label).disabled).toBe(true);
+    for (const label of [...deletes, ...childMoves]) expect(button(label).disabled).toBe(true);
     await act(async () => gate.resolve());
-    for (const label of deletes) expect(button(label).disabled).toBe(false);
+    for (const label of [...deletes, ...childMoves]) expect(button(label).disabled).toBe(false);
   } finally {
     Element.prototype.scrollIntoView = scrollIntoView;
   }
@@ -3278,4 +3281,211 @@ it('최상위 이미지 블록을 교체 업로드 중에 지우면 업로드를
     blocks: [IMAGE_DOCUMENT.blocks[0], IMAGE_DOCUMENT.blocks[2]],
   });
   expect(button('초안 저장').disabled).toBe(false);
+});
+
+const PICKED = ['101', '102', '103'];
+
+/** 저장 원문에는 이름이 없어 화면 이름은 `샘플 그룹`, `샘플 그룹 2`다 */
+function pickGroup(key: string): EditorBlock {
+  return {
+    key,
+    label: '샘플 그룹',
+    block: {
+      type: 'group',
+      desktopSpan: 12,
+      mobileSpan: 12,
+      children: PICKED.map((productId) => ({
+        type: 'product',
+        desktopSpan: 3,
+        mobileSpan: 6,
+        productId,
+      })),
+    },
+  };
+}
+
+function childIds() {
+  return renderedDocument().blocks[0].children.map(
+    (child: { productId: string }) => child.productId,
+  );
+}
+
+function previewIds() {
+  return [...host.querySelectorAll('[data-testid="grid-preview-group-grid"] p.font-mono')].map(
+    (element) => element.textContent,
+  );
+}
+
+function handle(label: string) {
+  return button(`${label} 순서 바꾸기`);
+}
+
+async function press(code: string, target: EventTarget = document) {
+  await act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        code,
+        key: code === 'Space' ? ' ' : code,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    // 키보드 센서는 집은 다음 틱에 문서 keydown을 듣는다
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+/** jsdom은 좌표가 모두 0이라, 키보드 끌기가 이웃을 찾도록 행 순서대로 좌표를 준다 */
+async function withRowRects(run: () => Promise<void>) {
+  const scrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = vi.fn();
+  const rects = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: Element,
+  ) {
+    const row = this.closest('li');
+    const index = row ? [...row.parentElement!.children].indexOf(row) : 0;
+    return DOMRect.fromRect({ x: 0, y: index * 100, width: 100, height: 50 });
+  });
+  try {
+    await run();
+  } finally {
+    rects.mockRestore();
+    Element.prototype.scrollIntoView = scrollIntoView;
+  }
+}
+
+it('상품 픽 그룹의 순서를 버튼으로 바꿔 저장하면 다시 열어도 순서·내용·칸 수가 남는다', async () => {
+  const fetchImpl = vi.fn(createSyntheticDraftFetch([pickGroup('picks')]));
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  const [first, second, third] = renderedDocument().blocks[0].children;
+  expect(previewIds()).toEqual(PICKED);
+
+  await click('샘플 그룹 하위 블록 3 위로');
+  expect(announcement()).toBe('‘샘플 그룹 하위 블록 3’ 블록을 2번째로 옮겼습니다.');
+  expect(document.activeElement).toBe(button('샘플 그룹 하위 블록 2 위로'));
+  expect(childIds()).toEqual(['101', '103', '102']);
+  expect(previewIds()).toEqual(['101', '103', '102']);
+
+  await click('초안 저장');
+  await render(null);
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  expect(renderedDocument().blocks[0].children).toEqual([first, third, second]);
+  expect(previewIds()).toEqual(['101', '103', '102']);
+});
+
+it('하위 블록 이동은 끝에서 막고 반대 버튼으로 초점을 옮긴다', async () => {
+  const fetchImpl = vi.fn(createSyntheticDraftFetch([pickGroup('picks')]));
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  expect(button('샘플 그룹 하위 블록 1 위로').disabled).toBe(true);
+  expect(button('샘플 그룹 하위 블록 3 아래로').disabled).toBe(true);
+
+  await click('샘플 그룹 하위 블록 2 위로');
+  expect(document.activeElement).toBe(button('샘플 그룹 하위 블록 1 아래로'));
+  await click('샘플 그룹 하위 블록 2 아래로');
+  expect(document.activeElement).toBe(button('샘플 그룹 하위 블록 3 위로'));
+  expect(childIds()).toEqual(['102', '103', '101']);
+});
+
+it('중첩 그룹 안의 순서와 중첩 그룹 자체의 순서를 바꾸고, 하위가 하나면 옮길 수 없다', async () => {
+  const fetchImpl = vi.fn(createSyntheticDraftFetch());
+  await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+  const [text, nested] = (sampleBlocks[3]!.block as Extract<Block, { type: 'group' }>).children;
+  const [one, two] = (nested as Extract<Block, { type: 'group' }>).children;
+
+  await click('샘플 그룹 하위 블록 2 하위 블록 1 아래로');
+  expect(announcement()).toBe('‘샘플 그룹 하위 블록 2 하위 블록 1’ 블록을 2번째로 옮겼습니다.');
+  expect(document.activeElement).toBe(button('샘플 그룹 하위 블록 2 하위 블록 2 위로'));
+  expect(renderedDocument().blocks[3].children).toEqual([
+    text,
+    { ...nested, children: [two, one] },
+  ]);
+
+  await click('샘플 그룹 하위 블록 2 위로');
+  expect(document.activeElement).toBe(button('샘플 그룹 하위 블록 1 아래로'));
+  expect(renderedDocument().blocks[3].children).toEqual([
+    { ...nested, children: [two, one] },
+    text,
+  ]);
+
+  await click('샘플 그룹 하위 블록 2 삭제');
+  expect(button('샘플 그룹 하위 블록 1 위로').disabled).toBe(true);
+  expect(button('샘플 그룹 하위 블록 1 아래로').disabled).toBe(true);
+});
+
+it('하위 블록을 키보드로 끌어 옮기면 손잡이에 초점이 남고, Esc로 취소하면 그대로다', async () => {
+  await withRowRects(async () => {
+    const fetchImpl = vi.fn(createSyntheticDraftFetch([pickGroup('picks')]));
+    await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+    const moving = handle('샘플 그룹 하위 블록 1');
+    moving.focus();
+
+    await press('Space', moving);
+    await press('ArrowDown');
+    await press('Space');
+    expect(childIds()).toEqual(['102', '101', '103']);
+    expect(document.activeElement).toBe(moving);
+    expect(moving.getAttribute('aria-label')).toBe('샘플 그룹 하위 블록 2 순서 바꾸기');
+
+    const saved = renderedDocument();
+    await press('Space', moving);
+    await press('ArrowDown');
+    await press('Escape');
+    expect(renderedDocument()).toEqual(saved);
+    expect(moving.disabled).toBe(false);
+  });
+});
+
+it('한 목록을 끄는 동안 다른 목록의 손잡이와 저장을 막고, 끄는 손잡이는 막지 않는다', async () => {
+  await withRowRects(async () => {
+    const fetchImpl = vi.fn(createSyntheticDraftFetch([pickGroup('picks'), pickGroup('more')]));
+    await render(<GridDraftEditor fetchImpl={fetchImpl} />);
+    await changeSpan('5', '샘플 그룹 PC 칸 수');
+    const others = () => [handle('샘플 그룹'), handle('샘플 그룹 2 하위 블록 1')];
+
+    const child = handle('샘플 그룹 하위 블록 1');
+    await press('Space', child);
+    for (const other of others()) expect(other.disabled).toBe(true);
+    expect(button('샘플 그룹 아래로').disabled).toBe(true);
+    expect(child.disabled).toBe(false);
+    expect(handle('샘플 그룹 하위 블록 2').disabled).toBe(false);
+    expect(button('초안 저장').disabled).toBe(true);
+    await press('Escape');
+    for (const other of others()) expect(other.disabled).toBe(false);
+    expect(button('초안 저장').disabled).toBe(false);
+
+    const top = handle('샘플 그룹');
+    await press('Space', top);
+    expect(top.disabled).toBe(false);
+    expect(handle('샘플 그룹 하위 블록 1').disabled).toBe(true);
+    expect(handle('샘플 그룹 2 하위 블록 1').disabled).toBe(true);
+    await press('Escape');
+    expect(handle('샘플 그룹 하위 블록 1').disabled).toBe(false);
+  });
+});
+
+it('하위 이미지 교체 중 순서를 바꿔도 올린 자산은 같은 이미지에 들어간다', async () => {
+  stubObjectUrls();
+  const gates = confirmGates();
+  const documentRequests = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(ok(imageDraft(2, GROUPED_IMAGES)));
+  const { fetchImpl, assetPaths } = withUploads(documentRequests, gates.confirm);
+  await render(imageEditor(fetchImpl));
+  const [text, meaningful, decorative] = (
+    GROUPED_IMAGES.blocks[0] as Extract<Block, { type: 'group' }>
+  ).children;
+  const previews = [...assetPaths];
+
+  await pickFile('그룹 하위 블록 2 이미지 교체');
+  await click('그룹 하위 블록 2 위로');
+  expect(host.textContent).toContain('이미지를 올리는 중입니다.');
+  expect(assetPaths).toEqual(previews);
+
+  await act(async () => gates.release());
+  expect(renderedDocument().blocks[0].children).toEqual([
+    { ...meaningful, assetId: NEW_ASSET },
+    text,
+    decorative,
+  ]);
+  expect(assetPaths).toEqual([...previews, `${LIVE_PATH}/assets/${NEW_ASSET}`]);
 });

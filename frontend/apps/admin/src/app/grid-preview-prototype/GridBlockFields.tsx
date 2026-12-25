@@ -30,6 +30,12 @@ import {
   type SpanField,
   type TextMark,
 } from '@/app/grid-preview-prototype/grid-preview-model';
+import {
+  focusControlAfterMove,
+  SortableBlockList,
+  SortableRow,
+  type MoveControl,
+} from '@/app/grid-preview-prototype/SortableBlockList';
 import type { PageImageUploadTarget } from '@/app/grid-preview-prototype/PageImageBlockFields';
 import { ReferenceField } from '@/app/grid-preview-prototype/ReferenceField';
 
@@ -256,6 +262,19 @@ type GroupLayoutProps = {
   draftItems: readonly EditorBlock[];
   draftVersion: number;
   disabled: boolean;
+  /** 손잡이·이동 버튼은 `disabled` 대신 이것을 본다. 자기 목록을 끄는 중에 막으면 키보드 끌기의 초점이 끊긴다 */
+  editLocked: boolean;
+  /** 끄는 중인 목록의 id */
+  dragOwner: string | null;
+  onDragOwnerChange: (owner: string | null) => void;
+  /** 이 그룹 안 순서 바꾸기. `label`은 옮기기 전 하위 블록 이름이다. 옮기지 않았으면 `false` */
+  onMove: (
+    keyPath: BlockKeyPath,
+    from: number,
+    to: number,
+    control: MoveControl,
+    label: string,
+  ) => boolean;
   allowSampleReferences: boolean;
   fetchImpl: typeof fetch;
   /** 이미지는 업로드가 끝날 때 더하므로, 그 사이 앞 형제가 지워져도 같은 그룹을 찾게 키 경로를 함께 준다 */
@@ -286,6 +305,10 @@ export function GroupLayoutFields({
   const {
     draftItems,
     disabled,
+    editLocked,
+    dragOwner,
+    onDragOwnerChange,
+    onMove,
     allowSampleReferences,
     fetchImpl,
     onAdd,
@@ -303,22 +326,45 @@ export function GroupLayoutFields({
   const focusNewChild = useRef(false);
   /** 하위 블록을 지운 뒤 포커스를 둘 형제의 키(다음, 없으면 이전) */
   const focusAfterDelete = useRef<string | null>(null);
+  /** 순서를 바꾼 뒤 포커스를 둘 블록의 키와 조작 */
+  const focusAfterMove = useRef<{ key: string; control: MoveControl }>(null);
+  const moveLocked = editLocked || (dragOwner !== null && dragOwner !== id);
+  const rows = blocks.map((_, index) => ({
+    key: childKeys[index]?.key ?? `c${index}`,
+    label: `${label} 하위 블록 ${index + 1}`,
+  }));
 
   useLayoutEffect(() => {
+    const rowOf = (key: string) =>
+      [...(list.current?.children ?? [])].find((row) => row.getAttribute('data-child-key') === key);
+    const moved = focusAfterMove.current;
+    if (moved) {
+      focusAfterMove.current = null;
+      rowOf(moved.key)
+        ?.querySelector<HTMLButtonElement>(`[data-move-control="${moved.control}"]`)
+        ?.focus();
+      return;
+    }
     const deletedNear = focusAfterDelete.current;
     if (deletedNear !== null) {
       focusAfterDelete.current = null;
-      [...(list.current?.children ?? [])]
-        .find((row) => row.getAttribute('data-child-key') === deletedNear)
-        ?.querySelector('select')
-        ?.focus();
+      rowOf(deletedNear)?.querySelector('select')?.focus();
       return;
     }
     if (!focusNewChild.current) return;
     focusNewChild.current = false;
     const row = list.current?.lastElementChild;
     (row?.querySelector<HTMLElement>('textarea, input') ?? row?.querySelector('select'))?.focus();
-  }, [blocks.length]);
+  }, [blocks]);
+
+  function move(from: number, to: number, control: MoveControl) {
+    const row = rows[from];
+    if (!row || !onMove(keyPath, from, to, control, row.label)) return;
+    focusAfterMove.current = {
+      key: row.key,
+      control: focusControlAfterMove(control, to, blocks.length),
+    };
+  }
 
   function add(type: AddableBlockType, referenceId?: string) {
     const error = onAdd(keyPath, type, referenceId);
@@ -330,81 +376,101 @@ export function GroupLayoutFields({
   return (
     <fieldset className="min-w-0 space-y-3 border border-border p-3">
       <legend className="px-1 text-sm font-semibold">{label} 레이아웃</legend>
-      <ol ref={list} role="list" className="space-y-2">
-        {blocks.map((block, index) => {
-          const childPath = [...path, index];
-          const childKey = childKeys[index]?.key ?? `c${index}`;
-          const childKeyPath = [...keyPath, childKey];
-          const childLabel = `${label} 하위 블록 ${index + 1}`;
-          const childId = `${id}-child-${index}`;
-          return (
-            <li key={childKey} data-child-key={childKey} className="min-w-0 space-y-2 bg-muted p-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p id={childId} className="text-sm font-medium">
-                  {index + 1}. {BLOCK_TYPES[block.type]}
-                </p>
-                <DeleteBlockButton
-                  label={childLabel}
-                  block={block}
-                  disabled={disabled}
-                  blockedReason={blocks.length === 1 ? SOLE_CHILD : undefined}
-                  onDelete={() => {
-                    if (props.onDelete(childPath, childLabel)) {
-                      focusAfterDelete.current =
-                        childKeys[index + 1]?.key ?? childKeys[index - 1]?.key ?? null;
-                    }
-                  }}
-                />
-              </div>
-              <BlockLayoutFields
-                block={block}
+      <SortableBlockList
+        id={id}
+        items={rows}
+        onMove={(from, to) => move(from, to, 'handle')}
+        onDraggingChange={(dragging) => onDragOwnerChange(dragging ? id : null)}
+      >
+        <ol ref={list} role="list" aria-label={`${label} 하위 블록 순서`} className="space-y-2">
+          {blocks.map((block, index) => {
+            const childPath = [...path, index];
+            const { key: childKey, label: childLabel } = rows[index]!;
+            const childKeyPath = [...keyPath, childKey];
+            const childId = `${id}-child-${index}`;
+            return (
+              <SortableRow
+                key={childKey}
+                sortableId={childKey}
+                data-child-key={childKey}
                 label={childLabel}
-                descriptionId={childId}
-                disabled={disabled}
-                onSpanChange={(field, span) => props.onSpanChange(childPath, field, span)}
-                onSpacerSizeChange={(size) => props.onSpacerSizeChange(childPath, size)}
-              />
-              {block.type === 'text' && (
-                <TextRunFields
+                positionId={`${childId}-position`}
+                position={index + 1}
+                total={blocks.length}
+                disabled={moveLocked}
+                onMove={(direction) =>
+                  move(index, index + (direction === 'up' ? -1 : 1), direction)
+                }
+                className="space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p id={childId} className="text-sm font-medium">
+                    {index + 1}. {BLOCK_TYPES[block.type]}
+                  </p>
+                  <DeleteBlockButton
+                    label={childLabel}
+                    block={block}
+                    disabled={disabled}
+                    blockedReason={blocks.length === 1 ? SOLE_CHILD : undefined}
+                    onDelete={() => {
+                      if (props.onDelete(childPath, childLabel)) {
+                        focusAfterDelete.current =
+                          childKeys[index + 1]?.key ?? childKeys[index - 1]?.key ?? null;
+                      }
+                    }}
+                  />
+                </div>
+                <BlockLayoutFields
+                  block={block}
                   label={childLabel}
-                  runs={block.runs}
-                  readOnly={disabled}
-                  onTextChange={(run, text) => props.onTextChange(childPath, run, text)}
-                  onMarkChange={(run, mark, checked) =>
-                    props.onMarkChange(childPath, run, mark, checked)
-                  }
+                  descriptionId={childId}
+                  disabled={disabled}
+                  onSpanChange={(field, span) => props.onSpanChange(childPath, field, span)}
+                  onSpacerSizeChange={(size) => props.onSpacerSizeChange(childPath, size)}
                 />
-              )}
-              {(block.type === 'product' || block.type === 'look') && (
-                <ReferenceField
-                  label={`${childLabel} ${BLOCK_TYPES[block.type]} ID`}
-                  referenceType={block.type}
-                  referenceId={referenceIdOf(block)}
-                  readOnly={disabled}
-                  onChange={(referenceId) => props.onReferenceChange(childPath, referenceId)}
-                />
-              )}
-              {block.type === 'image' &&
-                (renderImage ? (
-                  renderImage(childKeyPath, childLabel, block)
-                ) : (
-                  <ImageBlockFields label={childLabel} block={block} />
-                ))}
-              {isLocalizedBlock(block) && props.renderLocalizedBlock(childPath, childLabel, block)}
-              {block.type === 'group' && (
-                <GroupLayoutFields
-                  {...props}
-                  label={childLabel}
-                  blocks={block.children}
-                  path={childPath}
-                  childKeys={childKeys[index]?.children ?? []}
-                  keyPath={childKeyPath}
-                />
-              )}
-            </li>
-          );
-        })}
-      </ol>
+                {block.type === 'text' && (
+                  <TextRunFields
+                    label={childLabel}
+                    runs={block.runs}
+                    readOnly={disabled}
+                    onTextChange={(run, text) => props.onTextChange(childPath, run, text)}
+                    onMarkChange={(run, mark, checked) =>
+                      props.onMarkChange(childPath, run, mark, checked)
+                    }
+                  />
+                )}
+                {(block.type === 'product' || block.type === 'look') && (
+                  <ReferenceField
+                    label={`${childLabel} ${BLOCK_TYPES[block.type]} ID`}
+                    referenceType={block.type}
+                    referenceId={referenceIdOf(block)}
+                    readOnly={disabled}
+                    onChange={(referenceId) => props.onReferenceChange(childPath, referenceId)}
+                  />
+                )}
+                {block.type === 'image' &&
+                  (renderImage ? (
+                    renderImage(childKeyPath, childLabel, block)
+                  ) : (
+                    <ImageBlockFields label={childLabel} block={block} />
+                  ))}
+                {isLocalizedBlock(block) &&
+                  props.renderLocalizedBlock(childPath, childLabel, block)}
+                {block.type === 'group' && (
+                  <GroupLayoutFields
+                    {...props}
+                    label={childLabel}
+                    blocks={block.children}
+                    path={childPath}
+                    childKeys={childKeys[index]?.children ?? []}
+                    keyPath={childKeyPath}
+                  />
+                )}
+              </SortableRow>
+            );
+          })}
+        </ol>
+      </SortableBlockList>
       <Button
         aria-label={`${label}에 하위 텍스트 추가`}
         aria-describedby={problem ? errorId : undefined}

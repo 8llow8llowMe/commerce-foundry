@@ -7,6 +7,7 @@ import {
   descendantCount,
   documentSchemaVersion,
   findChildPath,
+  moveGroupBlock,
   removeBlock,
   reorderBlocks,
   sampleBlocks,
@@ -223,5 +224,77 @@ describe('이미지 블록 편집(FE-2)', () => {
     expect(removeBlock(nested, 'group', [5])).toBe(nested);
     // 문서에는 키가 없다
     expect(JSON.stringify(toDocument(nested))).not.toContain('childKeys');
+  });
+});
+
+describe('그룹 하위 블록 순서', () => {
+  const product = (productId: string): Block => ({
+    type: 'product',
+    desktopSpan: 3,
+    mobileSpan: 6,
+    productId,
+  });
+  const nested: Block = {
+    type: 'group',
+    desktopSpan: 12,
+    mobileSpan: 12,
+    children: [product('4'), product('5')],
+  };
+  const items: EditorBlock[] = [
+    {
+      key: 'picks',
+      label: '상품 픽',
+      block: {
+        type: 'group',
+        desktopSpan: 12,
+        mobileSpan: 12,
+        children: [product('1'), product('2'), product('3'), nested],
+      },
+    },
+    sampleBlocks[0]!,
+  ];
+  const childrenOf = (list: EditorBlock[], path: number[] = []) =>
+    (blockAt(list, 'picks', path) as Extract<Block, { type: 'group' }>).children;
+
+  it.each([
+    [0, 3, [1, 2, 3, 0]],
+    [3, 0, [3, 0, 1, 2]],
+    [1, 2, [0, 2, 1, 3]],
+  ])('%i에서 %i로 옮기고 고정 키가 블록을 따라간다', (from, to, order) => {
+    const before = childrenOf(items);
+    const moved = moveGroupBlock(items, 'picks', [], from, to);
+    const after = childrenOf(moved);
+
+    // 블록 객체(내용·칸 수)와 다른 최상위 블록은 그대로다
+    order.forEach((source, position) => expect(after[position]).toBe(before[source]));
+    expect(moved[1]).toBe(items[1]);
+    expect(moved[0]!.block).toMatchObject({ desktopSpan: 12, mobileSpan: 12 });
+    expect(childKeysOf(moved[0]!).map(({ key }) => key)).toEqual(order.map((i) => `c${i}`));
+    expect(findChildPath(moved, 'picks', [`c${from}`])).toEqual([to]);
+    expect(findChildPath(moved, 'picks', ['c3', 'c1'])).toEqual([order.indexOf(3), 1]);
+  });
+
+  it('중첩 그룹 안에서 옮기고 바깥 그룹은 그대로 둔다', () => {
+    const moved = moveGroupBlock(items, 'picks', [3], 0, 1);
+
+    expect(childrenOf(moved, [3])).toEqual([product('5'), product('4')]);
+    expect(childrenOf(moved)[0]).toBe(childrenOf(items)[0]);
+    expect(findChildPath(moved, 'picks', ['c3', 'c0'])).toEqual([3, 1]);
+  });
+
+  it('범위 밖·같은 자리·그룹이 아니면 원본을 그대로 돌려준다', () => {
+    for (const [from, to] of [
+      [-1, 0],
+      [0, -1],
+      [4, 0],
+      [0, 4],
+      [1, 1],
+    ] as const) {
+      expect(moveGroupBlock(items, 'picks', [], from, to)).toBe(items);
+    }
+    expect(moveGroupBlock(items, 'picks', [0], 0, 1)).toBe(items);
+    expect(moveGroupBlock(items, 'missing', [], 0, 1)).toBe(items);
+    const sole = removeBlock(items, 'picks', [3, 0]);
+    expect(moveGroupBlock(sole, 'picks', [3], 0, 1)).toBe(sole);
   });
 });
