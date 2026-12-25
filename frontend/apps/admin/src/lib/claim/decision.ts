@@ -1,6 +1,10 @@
 import { ApiError } from '@cf/api-client';
 import { accessDeniedOf } from '@/lib/api-errors';
-import { REFUND_EVIDENCE_CODES, type RefundEvidenceField } from './refund-evidence';
+import {
+  REFUND_EVIDENCE_CODES,
+  REFUND_EVIDENCE_SAME_ON_RETRY,
+  type RefundEvidenceField,
+} from './refund-evidence';
 import {
   adminClaimCancellationRejectionPath,
   adminClaimCompletionPath,
@@ -194,8 +198,15 @@ export type DecisionFailure =
       openNoRefund?: true;
     };
 
-/** 확정 · 종결 실패 → 화면 처리. 결과 모름(502 · 504)과 알 수 없는 실패는 상세를 다시 읽어 실제 상태를 보인다 */
-export function decisionFailure(cause: unknown, decision?: DecisionKind): DecisionFailure {
+/**
+ * 확정 · 종결 실패 → 화면 처리. 결과 모름(502 · 504)과 알 수 없는 실패는 상세를 다시 읽어 실제 상태를 보인다.
+ * `sentEvidence` 는 환불 확정에 결제사 밖 환불의 근거(#879)를 실었는가다 — 결과 모름 문구에 같은 근거로 다시 확정하라는 안내를 더한다
+ */
+export function decisionFailure(
+  cause: unknown,
+  decision?: DecisionKind,
+  sentEvidence = false,
+): DecisionFailure {
   const cancellation = decision === 'cancellationRejection';
   const denied = accessDeniedOf(cause);
   if (denied === 'unauthorized') return { kind: 'form', message: DECISION_SESSION_EXPIRED };
@@ -221,7 +232,11 @@ export function decisionFailure(cause: unknown, decision?: DecisionKind): Decisi
   )
     return {
       kind: 'inline',
-      message: cancellation ? CANCELLATION_REJECT_UNKNOWN : DECISION_UNKNOWN,
+      message: cancellation
+        ? CANCELLATION_REJECT_UNKNOWN
+        : sentEvidence
+          ? `${DECISION_UNKNOWN} ${REFUND_EVIDENCE_SAME_ON_RETRY}`
+          : DECISION_UNKNOWN,
       reload: true,
     };
   if (cause.code === 'ORDER_054')

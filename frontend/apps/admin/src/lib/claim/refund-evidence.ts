@@ -32,6 +32,14 @@ export const REFUND_EVIDENCE_CODES: Readonly<Record<string, RefundEvidenceField>
 /** 결제사 대조 없이 근거로 기록했을 때(응답 `pgReconciled` 가 false)의 안내 */
 export const REFUND_NOT_RECONCILED = '결제사 대조 없이 기록했습니다.';
 
+/** 근거를 보냈지만 결제사 잔액으로 확인돼 서버가 근거를 쓰지 않았을 때(응답 `pgReconciled` 가 true)의 안내 */
+export const REFUND_EVIDENCE_NOT_STORED =
+  '결제사 잔액으로 확인해 환불일 · 이체 확인번호는 저장하지 않았습니다.';
+
+/** 근거를 보낸 확정의 결과를 모를 때 — 이미 기록됐을 수 있어 다른 근거로 다시 보내면 서버가 막는다(`ORDER_062`) */
+export const REFUND_EVIDENCE_SAME_ON_RETRY =
+  '다시 확정할 때는 같은 환불일 · 이체 확인번호를 쓰세요.';
+
 const normalize = ({ refundedOn, transferReference }: RefundEvidence): RefundEvidence => ({
   refundedOn,
   transferReference: transferReference.trim(),

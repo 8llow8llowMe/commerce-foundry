@@ -12,6 +12,7 @@ const input = 'h-10 min-w-0 rounded-md border border-border bg-bg px-3';
 
 /**
  * 결제사 밖 환불의 근거(#879) — 환불일 · 이체 확인번호. 수동 환불 확정에서 경로가 `OFF_PG` 일 때만 그린다.
+ * 기록한 뒤에는 고칠 수 없어 두 칸의 Enter 로는 보내지 않는다 — 확정 버튼으로 보낸다.
  * 확인번호에는 `maxLength` 를 두지 않는다 — 붙여 넣은 값이 조용히 잘리면 고칠 수 없는 틀린 번호가 기록된다.
  */
 export function RefundEvidenceFields({
@@ -19,14 +20,11 @@ export function RefundEvidenceFields({
   errors,
   readOnly,
   onChange,
-  onSubmit,
 }: {
   evidence: RefundEvidence;
   errors: RefundEvidenceErrors;
   readOnly: boolean;
   onChange: (evidence: RefundEvidence) => void;
-  /** 확인번호 칸의 Enter — 사유 칸과 같다 */
-  onSubmit: () => void;
 }) {
   const id = useId();
   const dateId = `${id}-refunded-on`;
@@ -37,7 +35,7 @@ export function RefundEvidenceFields({
   const guideId = `${id}-guide`;
 
   return (
-    <fieldset aria-describedby={guideId} className="flex flex-col gap-3">
+    <fieldset aria-describedby={guideId} className="flex min-w-0 flex-col gap-3">
       <legend className="mb-1 text-sm font-medium">
         결제사로 확인할 수 없는 환불의 근거 (선택)
       </legend>
@@ -93,12 +91,6 @@ export function RefundEvidenceFields({
           onChange={(event) =>
             onChange({ ...evidence, transferReference: event.currentTarget.value })
           }
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              onSubmit();
-            }
-          }}
           className={input}
         />
         <p id={referenceHintId} className="text-xs text-muted-fg">

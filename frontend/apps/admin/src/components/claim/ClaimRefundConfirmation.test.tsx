@@ -3,6 +3,7 @@ import { ApiError, apiFetch } from '@cf/api-client';
 import { act, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import ClaimDetailPage from '@/app/(console)/claims/[claimId]/page';
 import type { ClaimDetail } from '@/lib/claim/types';
 import { ClaimDecisions } from './ClaimDecisions';
 import { ClaimDetailScreen } from './ClaimDetailScreen';
@@ -15,6 +16,7 @@ vi.mock('@cf/api-client', async (importOriginal) => ({
 vi.mock('next/link', () => ({
   default: ({ children, ...props }: ComponentProps<'a'>) => <a {...props}>{children}</a>,
 }));
+vi.mock('next/headers', () => ({ cookies: async () => ({ get: () => undefined }) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 
 const metadata = (code: string, name: string) => ({ code, name, description: '' });
@@ -103,6 +105,7 @@ describe('수동 환불 확정 경로', () => {
     await act(async () => root.unmount());
     container.remove();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('선택은 비어 있고 미선택은 차단한다. 연타는 한 번만 보내며 서버 경로를 표시한다', async () => {
@@ -452,6 +455,96 @@ describe('수동 환불 확정 경로', () => {
       ]);
     });
 
+    it('결과를 모르는 실패 뒤에는 같은 근거를 쓰라고 안내하고 다시 열면 입력이 남아 있다', async () => {
+      vi.mocked(apiFetch)
+        .mockRejectedValueOnce(new ApiError('unknownOutcome', 504, null, null))
+        .mockResolvedValueOnce(recorded);
+      await fill();
+      await click(button(CONFIRM));
+      expect(onReload).toHaveBeenCalledOnce();
+      expect(container.querySelector('[data-focus="decision-notice"]')?.textContent).toContain(
+        '다시 확정할 때는 같은 환불일 · 이체 확인번호를 쓰세요.',
+      );
+
+      await click(button('환불 완료로 확정'));
+      await click(radio('OFF_PG'));
+      await click(button(CONFIRM));
+      expect(sentBody(1)).toBe(JSON.stringify(withEvidence));
+    });
+
+    it('두 칸의 Enter 로는 보내지 않는다', async () => {
+      await fill();
+      for (const target of [refundedOn(), reference()]) {
+        const enter = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        });
+        await act(async () => target.dispatchEvent(enter));
+      }
+      expect(apiFetch).not.toHaveBeenCalled();
+    });
+
+    it('취소했다 다시 열면 경로는 다시 고르고 근거는 남아 있다', async () => {
+      await fill();
+      await click(button('취소'));
+      await click(button('환불 완료로 확정'));
+      expect(radio('OFF_PG').checked).toBe(false);
+      expect(refundedOn()).toBeNull();
+      await click(radio('OFF_PG'));
+      expect(refundedOn().value).toBe('2026-11-02');
+      expect(reference().value).toBe('TEST-0001');
+      expect(apiFetch).not.toHaveBeenCalled();
+    });
+
+    it('다른 클레임으로 옮기면 앞 클레임의 근거가 남지 않는다', async () => {
+      vi.mocked(apiFetch).mockImplementation(async (path) => ({
+        ...initial,
+        claimId: String(path).split('/').at(-1)!,
+      }));
+      const visit = async (claimId: string) => {
+        const page = await ClaimDetailPage({
+          params: Promise.resolve({ claimId }),
+          searchParams: Promise.resolve({}),
+        });
+        await act(async () => root.render(page));
+        await click(button('환불 완료로 확정'));
+        await click(radio('OFF_PG'));
+      };
+      await visit('7');
+      await type(refundedOn(), '2026-11-02');
+      await type(reference(), 'TEST-0001');
+      await visit('8');
+      expect(container.textContent).toContain('클레임 8');
+      expect(refundedOn().value).toBe('');
+      expect(reference().value).toBe('');
+    });
+
+    it.each([
+      [true, true, true],
+      [true, false, false],
+      [false, true, false],
+      [null, true, false],
+      [undefined, true, false],
+    ])(
+      'pgReconciled %s · 근거 보냄 %s 이면 저장하지 않았다는 안내는 %s 다',
+      async (pgReconciled, sent, shown) => {
+        vi.mocked(apiFetch).mockResolvedValue({
+          ...recorded,
+          refundConfirmation: { ...recorded.refundConfirmation!, pgReconciled },
+        });
+        await (sent ? fill() : fill('', ''));
+        await click(button(CONFIRM));
+        expect(
+          container
+            .querySelector('[data-focus="decision-notice"]')!
+            .textContent!.includes(
+              '결제사 잔액으로 확인해 환불일 · 이체 확인번호는 저장하지 않았습니다.',
+            ),
+        ).toBe(shown);
+      },
+    );
+
     it.each([
       [false, true],
       [true, false],
@@ -483,7 +576,6 @@ describe('수동 환불 확정 경로', () => {
       expect(setItem).not.toHaveBeenCalled();
       expect(window.location.href).not.toContain('TEST-0001');
       for (const spy of consoles) expect(spy).not.toHaveBeenCalled();
-      vi.restoreAllMocks();
     });
   });
 });

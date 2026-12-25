@@ -27,6 +27,7 @@ import {
 import { clearSentNoRefundMemo, showsNoRefundConfirmation } from '@/lib/claim/no-refund';
 import {
   EMPTY_REFUND_EVIDENCE,
+  REFUND_EVIDENCE_NOT_STORED,
   REFUND_NOT_RECONCILED,
   refundEvidenceBody,
   refundEvidenceErrors,
@@ -196,6 +197,8 @@ export function ClaimDecisions({
       pendingFocus.current = 'decision-reason';
       return;
     }
+    const evidenceBody = withEvidence ? refundEvidenceBody(evidence) : {};
+    const sentEvidence = Boolean(evidenceBody.refundedOn);
     if (!mutation.start()) return;
     setSending(true);
     setNotice(null);
@@ -209,7 +212,7 @@ export function ClaimDecisions({
         expectedVersion: confirmation.version,
         reason: normalizeDecisionReason(draft),
         ...(kind === 'refundConfirmation' ? { channel: refundChannel } : {}),
-        ...(withEvidence ? refundEvidenceBody(evidence) : {}),
+        ...evidenceBody,
       },
     })
       .then(
@@ -226,11 +229,16 @@ export function ClaimDecisions({
               ? REFUND_CONFIRMATION_REVIEW
               : DECISION_DONE[kind];
           // null(모름)과 칸이 없는 응답은 아무 말도 하지 않는다
-          const notReconciled =
-            kind === 'refundConfirmation' && updated.refundConfirmation?.pgReconciled === false;
+          const pgReconciled =
+            kind === 'refundConfirmation' ? updated.refundConfirmation?.pgReconciled : null;
           setNotice({
             tone: 'info',
-            message: notReconciled ? `${REFUND_NOT_RECONCILED} ${message}` : message,
+            message:
+              pgReconciled === false
+                ? `${REFUND_NOT_RECONCILED} ${message}`
+                : pgReconciled === true && sentEvidence
+                  ? `${message} ${REFUND_EVIDENCE_NOT_STORED}`
+                  : message,
           });
           if (kind === 'refundConfirmation') {
             setRefundChannel(null);
@@ -242,7 +250,7 @@ export function ClaimDecisions({
           onUpdated(updated);
         },
         async (cause: unknown) => {
-          const failure = decisionFailure(cause, kind);
+          const failure = decisionFailure(cause, kind, sentEvidence);
           if (failure.kind === 'reason') {
             // 확인 단계와 입력은 그대로 — 고쳐서 다시 보낸다
             setReasonError(failure.message);
@@ -397,7 +405,6 @@ export function ClaimDecisions({
                 setEvidence(next);
                 setEvidenceErrors({});
               }}
-              onSubmit={() => send(open)}
             />
           )}
           <div className="flex flex-col gap-1">
