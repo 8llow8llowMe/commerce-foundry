@@ -37,6 +37,11 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class PaymentUnreconciledRefundProcessor {
 
+    /** 이미 기록된 클레임에 다른 환불일 · 확인번호가 왔다는 이상 신호 코드 — 같은 환불을 두 번 송금했을 수 있다. */
+    public static final String EVIDENCE_CONFLICT = "PAYMENT_EXTERNAL_REFUND_EVIDENCE_CONFLICT";
+    /** 결과를 모르는 우리 PG 취소({@code PENDING})를 대조 없이 PG 밖 환불로 바꿨다는 이상 신호 코드 — PG 에서도 환불됐을 수 있다. */
+    public static final String UNRECONCILED_PENDING = "PAYMENT_EXTERNAL_REFUND_UNRECONCILED_PENDING";
+
     /** 환불일은 시간대 없는 날짜이고 이 엔진에는 업무 시간대가 없다. 날짜가 가장 앞선 · 뒤진 시간대로 넓게 잡아 정당한 날짜를 거절하지 않는다. */
     private static final ZoneOffset DATE_AHEAD_MOST = ZoneOffset.ofHours(14);
     private static final ZoneOffset DATE_BEHIND_MOST = ZoneOffset.ofHours(-12);
@@ -73,7 +78,8 @@ public class PaymentUnreconciledRefundProcessor {
     }
 
     private static Decided conflict(PaymentCancelExternalRefundInfo recorded) {
-        log.info("external refund evidence differs from the recorded one. paymentId={}, claimId={}", recorded.paymentId(), recorded.claimId());
+        log.warn("external refund evidence differs from the recorded one. code={}, paymentId={}, claimId={}",
+            EVIDENCE_CONFLICT, recorded.paymentId(), recorded.claimId());
         return new Decided(PaymentCancelExternalRefundInfo.unconfirmed(recorded.paymentId(), recorded.claimId(), Reason.EVIDENCE_CONFLICT,
             recorded.paymentStatus(), recorded.refundedAmount(), recorded.retainedAmount()));
     }
@@ -103,8 +109,13 @@ public class PaymentUnreconciledRefundProcessor {
             .map(existing -> existing.externallyRefunded(target))
             .orElseGet(() -> PaymentCancel.externallyRefunded(claimId, payment.id(), candidate.amount(), target)));
         evidenceStore.insert(new UnreconciledRefundEvidence(claimId, payment.id(), statement, now));
-        log.info("external refund recorded without PG reconciliation. paymentId={}, claimId={}, previousClaimStatus={}, paymentStatus={}",
-            payment.id(), claimId, candidate.claimStatus(), payment.status());
+        if (candidate.claimStatus() == PaymentCancel.Status.PENDING) {
+            log.warn("external refund recorded without PG reconciliation over an unconfirmed PG cancel. code={}, paymentId={}, claimId={}, "
+                + "previousClaimStatus={}, paymentStatus={}", UNRECONCILED_PENDING, payment.id(), claimId, candidate.claimStatus(), payment.status());
+        } else {
+            log.info("external refund recorded without PG reconciliation. paymentId={}, claimId={}, previousClaimStatus={}, paymentStatus={}",
+                payment.id(), claimId, candidate.claimStatus(), payment.status());
+        }
         Money refunded = candidate.ledger().refundedTotal().plus(candidate.amount());
         return PaymentCancelExternalRefundInfo.recorded(payment.id(), claimId, Reason.UNRECONCILED_EVIDENCE, candidate.channel(), false,
             payment.status(), refunded, payment.amount().minus(refunded));

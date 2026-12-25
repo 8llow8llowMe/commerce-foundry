@@ -219,22 +219,29 @@ class PaymentUnreconciledRefundPostgresTest extends PaymentUnreconciledRefundCon
         assertThat(cancellations.findByClaimId(42).orElseThrow().status()).isEqualTo(Status.OFF_PG_REFUNDED);
     }
 
-    @RepeatedTest(5)
+    @Test
     void automaticCancellationAndRecordNeverBothProceed() throws Exception {
         given(ids.generateId()).willReturn(9_900_000_001L);
+
+        // 기록이 먼저 — 잠금을 기다린 자동 취소는 PG 밖 환불을 보고 수동 검토로 간다
         save(virtualAccount().markOrderSyncFailed("ORDER_REJECTED"));
         automatic.enqueue(PAYMENT_ID);
+        var recordFirst = race(() -> decide(PAYMENT_ID, 42, AMOUNT), () -> automatic.acquire(PAYMENT_ID));
+        assertThat(recordFirst.first().reason().name()).isEqualTo("UNRECONCILED_EVIDENCE");
+        assertThat(recordFirst.second()).isNull();
+        assertThat(autoCancels.find(PAYMENT_ID).orElseThrow().state()).isEqualTo(PaymentAutoCancel.State.MANUAL_REVIEW);
+        assertThat(cancellations.findByPaymentId(PAYMENT_ID)).singleElement().satisfies(row -> assertThat(row.status()).isEqualTo(Status.OFF_PG_REFUNDED));
+        assertThat(evidenceRows()).isEqualTo(1);
 
-        List<Object> results = this.<Object>together(() -> automatic.acquire(PAYMENT_ID) != null, () -> record(42, EVIDENCE).reason());
-
-        boolean acquired = (boolean) results.get(0);
-        assertThat(results.get(1)).isEqualTo(acquired ? "OTHER_CANCEL_PENDING" : "UNRECONCILED_EVIDENCE");
-        assertThat(cancellations.findByPaymentId(PAYMENT_ID)).singleElement()
-            .satisfies(row -> assertThat(row.status()).isEqualTo(acquired ? Status.PENDING : Status.OFF_PG_REFUNDED));
-        assertThat(evidenceRows()).isEqualTo(acquired ? 0 : 1);
-        if (!acquired) {
-            assertThat(autoCancels.find(PAYMENT_ID).orElseThrow().state()).isEqualTo(PaymentAutoCancel.State.MANUAL_REVIEW);
-        }
+        // 자동 취소가 먼저 — PENDING 이 남아 기록은 미확정이다
+        cleanup();
+        save(virtualAccount().markOrderSyncFailed("ORDER_REJECTED"));
+        automatic.enqueue(PAYMENT_ID);
+        assertThat(automatic.acquire(PAYMENT_ID)).isNotNull();
+        assertThat(record(42, EVIDENCE).reason()).isEqualTo("OTHER_CANCEL_PENDING");
+        assertThat(cancellations.findByPaymentId(PAYMENT_ID)).singleElement().satisfies(row -> assertThat(row.status()).isEqualTo(Status.PENDING));
+        assertThat(evidenceRows()).isZero();
+        verifyNoInteractions(gateway);
     }
 
     @Test

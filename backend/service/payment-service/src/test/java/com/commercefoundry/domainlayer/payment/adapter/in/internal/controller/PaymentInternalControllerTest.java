@@ -409,6 +409,8 @@ class PaymentInternalControllerTest {
             ",\"transferReference\":\"TEST-0001\"    | ``                                    | PAYMENT_135",
             "TEST-0001                                 | ``                                    | PAYMENT_135",
             "TEST-0001                                 | TEST 0001                             | PAYMENT_135",
+            "TEST-0001                                 | -                                     | PAYMENT_135",
+            "TEST-0001                                 | ---                                   | PAYMENT_135",
             "TEST-0001                                 | 시험-0001                             | PAYMENT_135",
             "TEST-0001                                 | 123456789012345678901234567890123456789012345678901 | PAYMENT_135",
             "\"71\"                                    | 71.9                                  | PAYMENT_100",
