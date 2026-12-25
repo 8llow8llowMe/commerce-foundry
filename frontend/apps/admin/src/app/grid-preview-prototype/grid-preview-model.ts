@@ -262,6 +262,29 @@ export function reorderBlocks(items: EditorBlock[], from: number, to: number): E
   return arrayMove(items, from, to);
 }
 
+/** `groupPath` 그룹 안에서만 순서를 바꾼다. 고정 키도 같이 옮겨 블록(과 중첩 블록)을 따라가게 한다 */
+export function moveGroupBlock(
+  items: EditorBlock[],
+  key: string,
+  groupPath: readonly number[],
+  from: number,
+  to: number,
+): EditorBlock[] {
+  const next = updateBlock(
+    items,
+    key,
+    (block) => {
+      if (block.type !== 'group' || from === to || from < 0 || to < 0) return block;
+      if (from >= block.children.length || to >= block.children.length) return block;
+      return { ...block, children: arrayMove(block.children, from, to) };
+    },
+    groupPath,
+  );
+  return next === items
+    ? items
+    : withChildKeys(items, next, key, groupPath, (siblings) => arrayMove([...siblings], from, to));
+}
+
 export function updateBlockSpan(
   items: EditorBlock[],
   key: string,

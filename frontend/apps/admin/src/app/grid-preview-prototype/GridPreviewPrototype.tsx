@@ -2,21 +2,6 @@
 
 import { Button, cx, type Locale, type PageDocumentSpacerSize } from '@cf/ui';
 import {
-  closestCenter,
-  DndContext,
-  KeyboardSensor,
-  PointerSensor,
-  useSensor,
-  useSensors,
-  type Announcements,
-  type UniqueIdentifier,
-} from '@dnd-kit/core';
-import {
-  SortableContext,
-  sortableKeyboardCoordinates,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable';
-import {
   Fragment,
   useCallback,
   useEffect,
@@ -53,6 +38,7 @@ import {
   findChildPath,
   isLocalizedBlock,
   isReferenceType,
+  moveGroupBlock,
   referenceIdOf,
   removeBlock,
   reorderBlocks,
@@ -89,7 +75,13 @@ import {
   type PageImagePreviewSource,
 } from '@/app/grid-preview-prototype/PageImagePreview';
 import { ReferenceField } from '@/app/grid-preview-prototype/ReferenceField';
-import { SortableBlockRow, type MoveControl } from '@/app/grid-preview-prototype/SortableBlockRow';
+import {
+  DRAG_INSTRUCTIONS,
+  focusControlAfterMove,
+  SortableBlockList,
+  type MoveControl,
+} from '@/app/grid-preview-prototype/SortableBlockList';
+import { SortableBlockRow } from '@/app/grid-preview-prototype/SortableBlockRow';
 import { createSyntheticDraftFetch } from '@/app/grid-preview-prototype/synthetic-draft-fetch';
 import { useGridPreviewDraft } from '@/app/grid-preview-prototype/use-grid-preview-draft';
 
@@ -104,9 +96,6 @@ const PREVIEW_LANGUAGES = [
   { locale: 'ko', label: '국문' },
   { locale: 'en', label: '영문' },
 ] as const;
-
-const DRAG_INSTRUCTIONS =
-  '손잡이를 끌어 순서를 바꿀 수 있습니다. 키보드로는 스페이스바나 Enter로 집고 위·아래 방향키로 이동한 뒤 스페이스바나 Enter로 놓습니다. 이동 중 Tab으로도 놓을 수 있으며 Esc로 취소합니다. 위로·아래로 버튼으로도 이동할 수 있습니다.';
 
 const PANEL = 'mx-auto w-full max-w-4xl px-4 sm:px-6';
 
@@ -215,7 +204,9 @@ export function GridDraftEditor({
     [canEditImages, publicationPageId, fetchImpl, changeUploading],
   );
   const editLocked = operation !== null || view.kind !== 'ready';
-  const [isDragging, setIsDragging] = useState(false);
+  /** 끄는 중인 목록(최상위나 한 그룹)의 id. 그동안 다른 목록의 손잡이·이동 버튼을 막는다 */
+  const [dragOwner, setDragOwner] = useState<string | null>(null);
+  const isDragging = dragOwner !== null;
   const fieldsLocked = editLocked || isDragging;
   const [preview, setPreview] = useState<(typeof PRESETS)[number]>(PRESETS[0]);
   const [previewLocale, setPreviewLocale] = useState<Locale>('ko');
@@ -226,14 +217,8 @@ export function GridDraftEditor({
   const list = useRef<HTMLOListElement>(null);
   const addArea = useRef<HTMLDivElement>(null);
   const draftActions = useRef<HTMLDivElement>(null);
-  const hasMovedOverAnotherBlock = useRef(false);
   // 마지막 위쪽 블록을 지우면 `key`가 없고 블록 추가 버튼으로 간다
   const pendingFocus = useRef<{ key: string | null; control: MoveControl }>(null);
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
-    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
-  );
-
   useLayoutEffect(() => {
     const target = pendingFocus.current;
     if (!target) return;
@@ -249,26 +234,12 @@ export function GridDraftEditor({
       ?.focus();
   }, [items]);
 
-  const indexOf = (id: UniqueIdentifier) => items.findIndex(({ key }) => key === id);
-  const nameOf = (id: UniqueIdentifier) => items[indexOf(id)]?.label ?? '블록';
-  const announcements: Announcements = {
-    onDragStart: ({ active }) => `‘${nameOf(active.id)}’ 블록을 집었습니다.`,
-    onDragOver: ({ active, over }) => {
-      if (!over) return;
-      const position = indexOf(over.id) + 1;
-      if (over.id === active.id) {
-        if (!hasMovedOverAnotherBlock.current) return;
-        return `‘${nameOf(active.id)}’ 블록이 원래 위치인 ${position}번째로 돌아왔습니다.`;
-      }
-      hasMovedOverAnotherBlock.current = true;
-      return `‘${nameOf(active.id)}’ 블록을 ${position}번째 위치로 이동 중입니다.`;
-    },
-    onDragEnd: ({ active, over }) =>
-      over && active.id !== over.id
-        ? `‘${nameOf(active.id)}’ 블록을 ${indexOf(over.id) + 1}번째로 옮겼습니다.`
-        : `‘${nameOf(active.id)}’ 블록의 순서를 유지했습니다.`,
-    onDragCancel: ({ active }) => `‘${nameOf(active.id)}’ 블록 이동을 취소했습니다.`,
-  };
+  const indexOf = (key: string) => items.findIndex((item) => item.key === key);
+
+  function changeDragOwner(owner: string | null) {
+    setDragOwner(owner);
+    if (owner !== null) setAnnouncement('');
+  }
 
   function addProblem(type: AddableBlockType, referenceId: string | undefined) {
     if (type === 'image') return imageUpload && isAssetId(referenceId) ? null : IMAGE_NOT_UPLOADED;
@@ -326,13 +297,29 @@ export function GridDraftEditor({
     const item = items[from];
     const next = reorderBlocks(items, from, to);
     if (!item || next === items) return;
-    // 목록 끝에서 같은 버튼을 쓸 수 없으면 옮긴 블록의 반대 버튼으로 돌아간다.
-    let focusControl = control;
-    if (control === 'up' && to === 0) focusControl = 'down';
-    if (control === 'down' && to === items.length - 1) focusControl = 'up';
-    pendingFocus.current = { key: item.key, control: focusControl };
+    pendingFocus.current = {
+      key: item.key,
+      control: focusControlAfterMove(control, to, items.length),
+    };
     if (control !== 'handle') setAnnouncement(`‘${item.label}’ 블록을 ${to + 1}번째로 옮겼습니다.`);
     editItems(() => next);
+  }
+
+  /** 그룹 안 순서 바꾸기. 옮기지 않았으면 `false`다. `childLabel`은 옮기기 전 하위 블록 이름이다 */
+  function moveChildBlock(
+    key: string,
+    keyPath: readonly string[],
+    from: number,
+    to: number,
+    control: MoveControl,
+    childLabel: string,
+  ) {
+    if (editLocked) return false;
+    const path = findChildPath(items, key, keyPath);
+    if (!path || moveGroupBlock(items, key, path, from, to) === items) return false;
+    editItems((current) => moveGroupBlock(current, key, path, from, to));
+    if (control !== 'handle') announce(`‘${childLabel}’ 블록을 ${to + 1}번째로 옮겼습니다.`);
+    return true;
   }
 
   /** 그룹은 키 경로로 찾는다. 이미지는 업로드가 끝날 때 더하므로 그 사이 앞 형제가 지워져도 같은 그룹에 넣는다 */
@@ -617,55 +604,32 @@ export function GridDraftEditor({
             onAddProductPick={publicationPageId ? addProductPick : undefined}
           />
         </div>
-        <DndContext
+        <SortableBlockList
           id={dndId}
-          sensors={sensors}
-          collisionDetection={closestCenter}
-          onDragStart={() => {
-            setIsDragging(true);
-            hasMovedOverAnotherBlock.current = false;
-            setAnnouncement('');
-          }}
-          onDragEnd={({ active, over }) => {
-            setIsDragging(false);
-            if (over) move(indexOf(active.id), indexOf(over.id), 'handle');
-          }}
-          onDragCancel={() => setIsDragging(false)}
-          accessibility={{
-            announcements,
-            screenReaderInstructions: { draggable: DRAG_INSTRUCTIONS },
-          }}
+          items={items}
+          onMove={(from, to) => move(from, to, 'handle')}
+          onDraggingChange={(dragging) => changeDragOwner(dragging ? dndId : null)}
         >
-          <SortableContext
-            items={items.map(({ key }) => key)}
-            strategy={verticalListSortingStrategy}
-          >
-            <ol
-              ref={list}
-              role="list"
-              aria-label="최상위 블록 순서"
-              className="flex flex-col gap-2"
-            >
-              {items.map((item, index) => (
-                <SortableBlockRow
-                  key={`${generation}:${item.key}`}
-                  item={item}
-                  position={index + 1}
-                  total={items.length}
-                  disabled={editLocked}
-                  spanLocked={fieldsLocked}
-                  onMove={(direction) =>
-                    move(index, index + (direction === 'up' ? -1 : 1), direction)
-                  }
-                  onSpanChange={(field, span) => changeSpan(item.key, field, span)}
-                  onSpacerSizeChange={(size) => changeSpacerSize(item.key, size)}
-                  deleteLocked={fieldsLocked}
-                  onDelete={() => deleteBlock(item.key)}
-                />
-              ))}
-            </ol>
-          </SortableContext>
-        </DndContext>
+          <ol ref={list} role="list" aria-label="최상위 블록 순서" className="flex flex-col gap-2">
+            {items.map((item, index) => (
+              <SortableBlockRow
+                key={`${generation}:${item.key}`}
+                item={item}
+                position={index + 1}
+                total={items.length}
+                disabled={editLocked || (isDragging && dragOwner !== dndId)}
+                spanLocked={fieldsLocked}
+                onMove={(direction) =>
+                  move(index, index + (direction === 'up' ? -1 : 1), direction)
+                }
+                onSpanChange={(field, span) => changeSpan(item.key, field, span)}
+                onSpacerSizeChange={(size) => changeSpacerSize(item.key, size)}
+                deleteLocked={fieldsLocked}
+                onDelete={() => deleteBlock(item.key)}
+              />
+            ))}
+          </ol>
+        </SortableBlockList>
         <p role="status" className="sr-only">
           {announcement}
         </p>
@@ -691,6 +655,12 @@ export function GridDraftEditor({
                 draftItems={items}
                 draftVersion={view.kind === 'unopened' ? 0 : view.base.version}
                 disabled={fieldsLocked}
+                editLocked={editLocked}
+                dragOwner={dragOwner}
+                onDragOwnerChange={changeDragOwner}
+                onMove={(keyPath, from, to, control, childLabel) =>
+                  moveChildBlock(key, keyPath, from, to, control, childLabel)
+                }
                 allowSampleReferences={!publicationPageId}
                 fetchImpl={fetchImpl}
                 onAdd={(keyPath, type, referenceId) =>
