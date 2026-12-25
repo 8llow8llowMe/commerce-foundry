@@ -15,6 +15,7 @@ import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
@@ -113,6 +114,8 @@ public class SalesReportJobProcessor implements JobHandler {
                 return outcome(saved.get());
             }
         }
+        // 읽기 전에 잡는다. 앞선 시도가 늦게 저장해도 언제의 행인지 부모 작업 시작 시각과 비교할 수 있다(AI 요약의 매출 0 판정)
+        Instant generatedAt = clock.instant();
         var rows = store.readGenerationRows(period);
 
         SalesReportContent content;
@@ -130,7 +133,7 @@ public class SalesReportJobProcessor implements JobHandler {
 
         execution.checkpoint(80, "매출 리포트를 저장하는 중");
         String definitionVersion = dailyTrendEnabled ? SalesReport.DEFINITION_VERSION : SalesReport.LEGACY_DEFINITION_VERSION;
-        SalesReport candidate = new SalesReport(ids.generateId(), period, requested.source(), execution.jobId(), definitionVersion, resultJson, clock.instant());
+        SalesReport candidate = new SalesReport(ids.generateId(), period, requested.source(), execution.jobId(), definitionVersion, resultJson, generatedAt);
         SalesReport report;
         try {
             report = store.save(candidate, requested.recoveryReceipt());

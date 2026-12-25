@@ -10,7 +10,11 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportInfo;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportContent;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportStoredSummary;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryCandidate;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryFact;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryInput;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportZeroSales;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportAiSummaryPort;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
 import com.commercefoundry.domainlayer.salesreport.application.service.SalesReportAiSummaryInputFacade;
@@ -96,9 +100,9 @@ class SalesReportAiSummaryJobProcessorTest {
     void selectsExactStoredPhrasesFromKnownSavedVersions(String reportVersion) {
         prepare(reportVersion, STORED, 65536);
         when(ai.select(anyList(), eq(SUMMARY_JOB_ID))).thenAnswer(invocation -> {
-            List<SalesReportSummaryFact> facts = invocation.getArgument(0);
-            assertThat(facts).extracting(SalesReportSummaryFact::id).noneMatch(id -> id.endsWith("_CHANGE"));
-            assertThat(facts).extracting(SalesReportSummaryFact::text)
+            List<SalesReportSummaryCandidate> facts = invocation.getArgument(0);
+            assertThat(facts).extracting(SalesReportSummaryCandidate::id).noneMatch(id -> id.endsWith("_CHANGE"));
+            assertThat(facts).extracting(SalesReportSummaryCandidate::evidence)
                 .contains("저장 집계 기준 KRW 결제 금액은 9,223,372,036,854,775,807원입니다.")
                 .allSatisfy(line -> assertThat(line).doesNotContain("TEST-NAME", "TEST-CATEGORY"));
             return SELECTED;
@@ -106,9 +110,9 @@ class SalesReportAiSummaryJobProcessorTest {
 
         SalesReportAiSummaryJobProcessor handler = handler();
         String raw = handler.execute(execution).resultJson();
-        assertThat(summaries.readResult(PARENT_JOB_ID, REPORT_ID, raw)).isEqualTo(LINES);
-        assertThat(summaries.readResult(PARENT_JOB_ID + 1, REPORT_ID, raw)).isEmpty();
-        assertThat(summaries.readResult(PARENT_JOB_ID, REPORT_ID + 1, raw)).isEmpty();
+        assertThat(lines(PARENT_JOB_ID, REPORT_ID, raw)).isEqualTo(LINES);
+        assertThat(lines(PARENT_JOB_ID + 1, REPORT_ID, raw)).isEmpty();
+        assertThat(lines(PARENT_JOB_ID, REPORT_ID + 1, raw)).isEmpty();
         assertThat(handler.options().maxAttempts()).isEqualTo(1);
         assertThat(handler.options().maxConcurrencyPerInstance()).isEqualTo(1);
         assertThat(handler.options().maxRunDuration()).isEqualTo(Duration.ofMinutes(15));
@@ -117,18 +121,18 @@ class SalesReportAiSummaryJobProcessorTest {
 
     @Test
     void refusesUnknownVersionsMissingDatesEmptyCurrenciesAndMalformedTotals() {
-        assertThat(summaries.facts(report("v3", STORED))).isEmpty();
-        assertThat(summaries.facts(report("v1", STORED.replace("\"missingDates\": []", "\"missingDates\": [\"2026-11-28\"]")))).isEmpty();
-        assertThat(summaries.facts(report("v1", "{\"previousMissingDateCount\":0,\"missingDates\":[],\"currencies\":[]}"))).isEmpty();
-        assertThat(summaries.facts(report("v1", STORED.replace("9223372036854775807", "9223372036854775808")))).isEmpty();
-        assertThat(summaries.facts(report("v1", STORED.replace("\"KRW\"", "\"USD\"")))).isEmpty();
-        assertThat(summaries.facts(report("v1", STORED + "{}"))).isEmpty();
+        assertThat(facts(report("v3", STORED))).isEmpty();
+        assertThat(facts(report("v1", STORED.replace("\"missingDates\": []", "\"missingDates\": [\"2026-11-28\"]")))).isEmpty();
+        assertThat(facts(report("v1", "{\"previousMissingDateCount\":0,\"missingDates\":[],\"currencies\":[]}"))).isEmpty();
+        assertThat(facts(report("v1", STORED.replace("9223372036854775807", "9223372036854775808")))).isEmpty();
+        assertThat(facts(report("v1", STORED.replace("\"KRW\"", "\"USD\"")))).isEmpty();
+        assertThat(facts(report("v1", STORED + "{}"))).isEmpty();
     }
 
     @Test
     void skipsSummaryWhenAnyStoredCurrencyHasInconsistentNetAmount() {
         String inconsistent = STORED.replace("\"netAmount\": -15", "\"netAmount\": -14");
-        assertThat(summaries.facts(report("v2", inconsistent))).isEmpty();
+        assertThat(facts(report("v2", inconsistent))).isEmpty();
     }
 
     @Test
@@ -136,14 +140,14 @@ class SalesReportAiSummaryJobProcessorTest {
         var root = mapper.readTree(STORED);
         ((ArrayNode) root.path("currencies")).remove(1);
         String singleCurrency = mapper.writeValueAsString(root);
-        assertThat(summaries.facts(report("v2", singleCurrency))).extracting(SalesReportSummaryFact::text)
+        assertThat(facts(report("v2", singleCurrency))).extracting(SalesReportSummaryFact::text)
             .contains("저장 집계 기준 KRW 직전 기간 대비 순매출 증감액은 9,223,372,036,854,775,707원입니다.");
 
         String previousMissing = singleCurrency.replace("\"previousMissingDateCount\":0", "\"previousMissingDateCount\":1");
-        assertThat(summaries.facts(report("v1", previousMissing))).extracting(SalesReportSummaryFact::id)
+        assertThat(facts(report("v1", previousMissing))).extracting(SalesReportSummaryFact::id)
             .contains("KRW_NET_AMOUNT").noneMatch(id -> id.endsWith("_CHANGE"));
         String overflow = singleCurrency.replace("\"previousNetAmount\":100", "\"previousNetAmount\":-100");
-        assertThat(summaries.facts(report("v1", overflow))).extracting(SalesReportSummaryFact::id).doesNotContain("KRW_NET_AMOUNT_CHANGE");
+        assertThat(facts(report("v1", overflow))).extracting(SalesReportSummaryFact::id).doesNotContain("KRW_NET_AMOUNT_CHANGE");
     }
 
     @ParameterizedTest
@@ -161,8 +165,8 @@ class SalesReportAiSummaryJobProcessorTest {
         SalesReport snapshot = report(version, WEEK, mapper.writeValueAsString(content));
         prepare(snapshot, 65536);
         when(ai.select(anyList(), eq(SUMMARY_JOB_ID))).thenAnswer(invocation -> {
-            List<SalesReportSummaryFact> facts = invocation.getArgument(0);
-            assertThat(facts).extracting(SalesReportSummaryFact::text).noneMatch(line -> line.contains("90,000"));
+            List<SalesReportSummaryCandidate> facts = invocation.getArgument(0);
+            assertThat(facts).extracting(SalesReportSummaryCandidate::evidence).noneMatch(line -> line.contains("90,000"));
             assertThat(facts.stream().anyMatch(fact -> fact.id().equals("KRW_NET_AMOUNT_CHANGE"))).isEqualTo(hasOrderSummary);
             return List.of("KRW_GROSS_AMOUNT", "KRW_NET_AMOUNT", "KRW_NET_AMOUNT_CHANGE");
         });
@@ -171,13 +175,13 @@ class SalesReportAiSummaryJobProcessorTest {
             "저장 집계 기준 KRW 직전 기간 대비 순매출 증감액은 5,000원입니다.");
         String result = handler().execute(execution).resultJson();
         if (hasOrderSummary) {
-            assertThat(summaries.readResult(PARENT_JOB_ID, REPORT_ID, result)).containsExactlyElementsOf(comparisonLines);
+            assertThat(lines(PARENT_JOB_ID, REPORT_ID, result)).containsExactlyElementsOf(comparisonLines);
         } else {
             assertThat(result).isNull();
         }
         var detail = new SalesReportInfo(REPORT_ID, WEEK.type(), WEEK.startDate(), WEEK.endDate(), snapshot.source(), PARENT_JOB_ID,
             version, snapshot.generatedAt(), mapper.readTree(snapshot.resultJson()), content.notices());
-        assertThat(summaries.matchesSnapshot(comparisonLines, detail)).isEqualTo(hasOrderSummary);
+        assertThat(summaries.matchesSnapshot(withoutZeroSales(comparisonLines), detail)).isEqualTo(hasOrderSummary);
     }
 
     @ParameterizedTest
@@ -202,7 +206,7 @@ class SalesReportAiSummaryJobProcessorTest {
 
         assertThat(handler().execute(execution).resultJson()).isNull();
         String result = handler().execute(execution).resultJson();
-        assertThat(summaries.readResult(PARENT_JOB_ID, REPORT_ID, result)).containsExactly(
+        assertThat(lines(PARENT_JOB_ID, REPORT_ID, result)).containsExactly(
             "저장 집계 기준 KRW 결제 금액은 2,000원입니다.", "저장 집계 기준 KRW 순매출은 2,000원입니다.", "저장 집계 기준 KRW 환불 금액은 0원입니다.");
     }
 
@@ -217,11 +221,11 @@ class SalesReportAiSummaryJobProcessorTest {
         when(ai.select(anyList(), eq(SUMMARY_JOB_ID))).thenReturn(List.of("KRW_NET_AMOUNT", "KRW_NET_AMOUNT_CHANGE", "KRW_NET_AMOUNT_CHANGE_RATE"));
 
         String result = handler().execute(execution).resultJson();
-        List<String> lines = summaries.readResult(PARENT_JOB_ID, REPORT_ID, result);
+        List<String> lines = lines(PARENT_JOB_ID, REPORT_ID, result);
         assertThat(lines).hasSize(3).last().isEqualTo(rateLine);
         var detail = new SalesReportInfo(REPORT_ID, DAY.type(), DAY.startDate(), DAY.endDate(), SalesReport.Source.SCHEDULED, PARENT_JOB_ID,
             "v2", Instant.parse("2026-11-30T00:00:00Z"), mapper.readTree(json), content.notices());
-        assertThat(summaries.matchesSnapshot(lines, detail)).isTrue();
+        assertThat(summaries.matchesSnapshot(withoutZeroSales(lines), detail)).isTrue();
 
         // 저장 증감률이 증감액 ÷ 직전 순매출과 다르거나 숫자가 아니면 증감률 문장만 후보에서 빠진다.
         ObjectNode tampered = mapper.valueToTree(content);
@@ -232,11 +236,11 @@ class SalesReportAiSummaryJobProcessorTest {
                 case "string" -> netChange.put("rate", netChange.path("rate").asString());
                 default -> netChange.putNull("rate");
             }
-            assertThat(summaries.facts(report("v2", mapper.writeValueAsString(tampered)))).extracting(SalesReportSummaryFact::id)
+            assertThat(facts(report("v2", mapper.writeValueAsString(tampered)))).extracting(SalesReportSummaryFact::id)
                 .contains("KRW_NET_AMOUNT_CHANGE").doesNotContain("KRW_NET_AMOUNT_CHANGE_RATE");
             var tamperedDetail = new SalesReportInfo(REPORT_ID, DAY.type(), DAY.startDate(), DAY.endDate(), SalesReport.Source.SCHEDULED,
                 PARENT_JOB_ID, "v2", Instant.parse("2026-11-30T00:00:00Z"), tampered.deepCopy(), content.notices());
-            assertThat(summaries.matchesSnapshot(lines, tamperedDetail)).isFalse();
+            assertThat(summaries.matchesSnapshot(withoutZeroSales(lines), tamperedDetail)).isFalse();
         }
     }
 
@@ -264,7 +268,7 @@ class SalesReportAiSummaryJobProcessorTest {
     @Test
     void skipsAiWhenTheParentResultCannotBeVerified() {
         when(execution.payloadJson()).thenReturn(summaries.jobRequest(PARENT_JOB_ID).payloadJson());
-        when(input.findReport(PARENT_JOB_ID)).thenReturn(Optional.empty());
+        when(input.findInput(PARENT_JOB_ID)).thenReturn(Optional.empty());
 
         assertThat(handler().execute(execution).resultJson()).isNull();
         verifyNoInteractions(ai);
@@ -277,8 +281,20 @@ class SalesReportAiSummaryJobProcessorTest {
     private void prepare(SalesReport report, int maxResultBytes) {
         when(execution.payloadJson()).thenReturn(summaries.jobRequest(PARENT_JOB_ID).payloadJson());
         when(execution.jobId()).thenReturn(SUMMARY_JOB_ID);
-        when(input.findReport(PARENT_JOB_ID)).thenReturn(Optional.of(report));
+        when(input.findInput(PARENT_JOB_ID)).thenReturn(Optional.of(new SalesReportSummaryInput(report, SalesReportZeroSales.NONE)));
         when(jobs.result()).thenReturn(new JobProperties.Result(maxResultBytes));
+    }
+
+    private List<SalesReportSummaryFact> facts(SalesReport report) {
+        return summaries.facts(report, SalesReportZeroSales.NONE);
+    }
+
+    private List<String> lines(long parentJobId, long reportId, String resultJson) {
+        return summaries.readResult(parentJobId, reportId, resultJson).map(SalesReportStoredSummary::lines).orElseGet(List::of);
+    }
+
+    private static SalesReportStoredSummary withoutZeroSales(List<String> lines) {
+        return new SalesReportStoredSummary(lines, SalesReportZeroSales.NONE);
     }
 
     private SalesReportAiSummaryJobProcessor handler() {

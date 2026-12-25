@@ -3,8 +3,10 @@ package com.commercefoundry.domainlayer.job.adapter.out.persistence;
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.repository.JobSystemObservationRepository;
 import com.commercefoundry.domainlayer.job.application.port.out.JobSystemObservationRepositoryPort;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import com.commercefoundry.domainlayer.job.domain.model.JobSystemCompletion;
 import com.commercefoundry.domainlayer.job.domain.model.JobSystemExecutionStatus;
 import com.commercefoundry.domainlayer.job.domain.model.JobSystemObservation;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -27,6 +29,11 @@ public class JobSystemObservationRepositoryAdapter implements JobSystemObservati
     @Override
     public List<JobSystemObservation> findRecentOutcomes(String type, String failureCode) {
         return repository.findRecentOutcomes(type, JobStatus.SUCCEEDED, FAILURE_STATES, failureCode, RECENT_OUTCOME_LIMIT);
+    }
+
+    @Override
+    public List<JobSystemCompletion> findRecentCompletions(String type, Instant finishedBefore) {
+        return repository.findRecentCompletions(type, JobStatus.SUCCEEDED, finishedBefore, RECENT_OUTCOME_LIMIT);
     }
 
     @Override
