@@ -294,6 +294,11 @@ public enum OrderErrorCode {
     /** 고액 주문 검토 후보 조회 · 트랜잭션 실패 — 조회 불가를 0 건으로 보이지 않게 503 으로 낸다. */
     HIGH_VALUE_ORDER_REVIEW_QUERY_UNAVAILABLE("ORDER_085", "고액 주문 검토 후보를 지금은 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
         HttpStatus.SERVICE_UNAVAILABLE),
+    /** 같은 배송지 묶음 internal 조회(#224)의 주문 생성 시각 범위 · 회원 수 하한 · 주문 커서 · 반환 상한 오류. 값은 싣지 않는다. */
+    SHARED_SHIPPING_ADDRESS_GROUP_QUERY_INVALID("ORDER_086", "같은 배송지 묶음의 주문 시각 범위, 회원 수 하한, 커서 또는 반환 상한이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
+    /** 같은 배송지 묶음 조회 · 트랜잭션 실패 — 조회 불가를 0 건으로 보이지 않게 503 으로 낸다. */
+    SHARED_SHIPPING_ADDRESS_GROUP_QUERY_UNAVAILABLE("ORDER_087", "같은 배송지 묶음을 지금은 불러올 수 없습니다. 잠시 후 다시 시도해 주세요.",
+        HttpStatus.SERVICE_UNAVAILABLE),
 
     /** 코드 접두어 없는 검증 메시지 · 역직렬화 실패의 폴백. */
     INVALID_REQUEST("ORDER_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
