@@ -336,6 +336,7 @@ export const ko = {
     faqCategoryEmpty: '{category} 카테고리에 게시된 질문이 없습니다.',
     faqSearchEmpty: '‘{keyword}’에 맞는 질문이 없습니다.',
     faqCategorySearchEmpty: '{category} 카테고리에 ‘{keyword}’에 맞는 질문이 없습니다.',
+    faqSearchTooManyWords: '검색어가 너무 깁니다. 낱말 10개 이내로 줄여 다시 검색해 주세요.',
     faqPageEmpty: '이 페이지에는 질문이 없습니다.',
     faqFirstPage: '첫 페이지로',
     faqUnavailable: '자주 묻는 질문을 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.',

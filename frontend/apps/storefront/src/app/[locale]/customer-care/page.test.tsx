@@ -706,4 +706,38 @@ describe('고객센터 FAQ', () => {
       'href="/customer-care?faqKeyword=hem#customer-care-faq"',
     );
   });
+
+  it.each(['ko', 'en'] as const)(
+    '%s 낱말이 너무 많으면 줄여 달라고 안내하고 입력값 · 링크를 남긴다',
+    async (locale) => {
+      const copy = getDictionary(locale).customerCare;
+      const keyword = 'a b c d e f g h i j k';
+      getI18n.mockResolvedValue(i18n(locale));
+      fetchFaqs.mockRejectedValue(new ApiError('server', 400, 'SUPPORT_134', 'fixture message'));
+
+      const html = renderToStaticMarkup(
+        await loadPage({ faqCategory: 'SIZE', faqKeyword: keyword }),
+      );
+      expect(html).toContain(copy.faqSearchTooManyWords);
+      expect(html).not.toContain(copy.faqUnavailable);
+      expect(html).not.toContain('fixture message');
+      expect(html).toContain(`value="${keyword}"`);
+      expect(html).toContain('aria-invalid="true"');
+      expect(html).toContain('aria-describedby="customer-care-faq-keyword-error"');
+      expect(html).toContain('id="customer-care-faq-keyword-error"');
+      expect(anchorByText(html, copy.faqSearchClear)).toContain(
+        'href="/customer-care?faqCategory=SIZE#customer-care-faq"',
+      );
+      expect(anchorByText(html, copy.faqAllCategories)).toContain('faqKeyword=a+b+c');
+    },
+  );
+
+  it('그 밖의 검색 실패는 기존 조회 실패 문구를 보인다', async () => {
+    fetchFaqs.mockRejectedValue(new ApiError('server', 400, 'SUPPORT_198', 'fixture message'));
+    const html = renderToStaticMarkup(await loadPage({ faqKeyword: 'hem' }));
+    const copy = getDictionary('ko').customerCare;
+    expect(html).toContain(copy.faqUnavailable);
+    expect(html).not.toContain(copy.faqSearchTooManyWords);
+    expect(html).not.toContain('aria-invalid');
+  });
 });

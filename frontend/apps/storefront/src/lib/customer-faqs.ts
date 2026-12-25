@@ -1,3 +1,4 @@
+import { ApiError } from '@cf/api-client';
 import type { Locale } from '@cf/ui';
 import { unstable_rethrow } from 'next/navigation';
 import { CUSTOMER_CARE_PATH } from '@/lib/customer-care';
@@ -49,7 +50,10 @@ export type CustomerFaqItem = {
 };
 
 export type CustomerFaqLoad =
-  { kind: 'loaded'; items: CustomerFaqItem[]; totalPages: number } | { kind: 'unavailable' };
+  | { kind: 'loaded'; items: CustomerFaqItem[]; totalPages: number }
+  /** 검색 낱말이 BE 상한을 넘었다(SUPPORT_134). 낱말 나누기 규칙은 BE 에만 둔다 */
+  | { kind: 'tooManyKeywords' }
+  | { kind: 'unavailable' };
 
 type RawSearchParams = Record<string, string | string[] | undefined>;
 
@@ -144,7 +148,10 @@ export async function loadCustomerFaqs(
     return { kind: 'loaded', items, totalPages };
   } catch (cause) {
     unstable_rethrow(cause);
-    // 쿼리는 정규화해 보내므로 4xx(SUPPORT_102 · 113 · 114 · 198 · 검색어 길이) · 시간 초과 · 연결 실패 모두
+    if (cause instanceof ApiError && cause.code === 'SUPPORT_134') {
+      return { kind: 'tooManyKeywords' };
+    }
+    // 쿼리는 정규화해 보내므로 그 밖의 4xx(SUPPORT_102 · 113 · 114 · 198 · 검색어 길이) · 시간 초과 · 연결 실패는 모두
     // FAQ 영역만 장애로 안내한다 — 연락처 · 배송 · 고객 안내는 그대로 보인다
     return { kind: 'unavailable' };
   }
