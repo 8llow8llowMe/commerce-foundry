@@ -633,6 +633,8 @@ function SupportDialog({
     // 차례를 기다리다 창을 벗어나도 보내지 못한 메시지로 안내한다.
     attempt.current = current;
     setAnswer(endSupportAnswer);
+    // 위로 올려 읽다가 보냈어도 새 질문과 답변은 따라간다.
+    atEnd.current = true;
     void run(
       async (signal) => {
         setReceipt(false);
