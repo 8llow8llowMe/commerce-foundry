@@ -14,6 +14,8 @@ import java.util.Locale;
  *   <li>근거 — NFKC · 공백 · 대소문자를 정리한 문장이 정리한 근거 본문에 그대로 있어야 한다. 낱말 · 숫자 · 주소 중간에서 맞은 것은 인정하지 않는다.</li>
  *   <li>금지 — {@link SensitiveContentDetector} · {@link MessageContentPolicy} 가 잡는 값, {@link AnswerPromisePhrases} 의 약속 표현.
  *       값과 이름표가 문장 경계로 나뉘어도 놓치지 않게 통과한 앞 문장과 이어 붙인 글도 함께 본다.</li>
+ *   <li>시작 — 근거 본문 전체에 금지된 것이 있으면 처음부터 막힌 채로 시작한다. 뒤쪽의 금지 표현과 어긋나는 앞 문장이 먼저 나가지 않는다.</li>
+ *   <li>비용 — 문장 길이와 문장 수에 상한이 있다. 한 조각의 문장 수가 상한을 넘으면 하나도 검사하지 않고 막는다.</li>
  * </ul>
  * 문장 경계는 줄바꿈, 뒤에 공백이 오는 {@code . ! ?}, {@code 。} 다. 소수점은 끊지 않고, 약어에서 일찍 끊겨도 조각마다 같은 검사를 거친다.
  * 돌려준 문장을 이어 붙이면 입력의 앞부분과 같다(문장 사이 공백 · 줄바꿈은 다음 문장 앞에 붙는다).
@@ -22,6 +24,8 @@ final class AnswerSentenceGate {
 
     /** 문장 하나의 상한(글자). 끝을 찾지 못한 입력을 이보다 많이 쌓지 않는다. */
     static final int MAX_SENTENCE_LENGTH = 500;
+    /** 답변 하나에서 검사하는 문장 수의 상한. 문장마다 앞 글까지 다시 보므로 짧은 줄이 아주 많은 본문의 비용을 막는다. */
+    static final int MAX_CHECKED_SENTENCES = 60;
 
     private static final String TERMINATORS = ".!?。｡！？．";
     private static final String WIDE_TERMINATORS = "。｡！？．";
@@ -31,18 +35,20 @@ final class AnswerSentenceGate {
     private static final String SIGNS = "-+±~<>≤≥";
 
     enum Rejection {
-        NOT_GROUNDED, SENSITIVE, PROMISE, TOO_LONG
+        NOT_GROUNDED, SENSITIVE, PROMISE, TOO_LONG, TOO_MANY
     }
 
     private final String evidence;
     private final MessageContentPolicy contentPolicy;
     private final StringBuilder pending = new StringBuilder();
     private final StringBuilder passed = new StringBuilder();
+    private int checked;
     private Rejection rejection;
 
     AnswerSentenceGate(String evidence, MessageContentPolicy contentPolicy) {
         this.evidence = normalize(evidence);
         this.contentPolicy = contentPolicy;
+        this.rejection = forbidden(evidence);
     }
 
     /** 이 조각으로 끝난 문장 중 통과한 것. 없으면 빈 목록이다. */
@@ -52,8 +58,17 @@ final class AnswerSentenceGate {
             return sentences;
         }
         pending.append(chunk);
-        for (int end = sentenceEnd(); rejection == null && end > 0; end = sentenceEnd()) {
-            release(end, sentences);
+        List<String> complete = new ArrayList<>();
+        for (int end = sentenceEnd(); end > 0; end = sentenceEnd()) {
+            complete.add(pending.substring(0, end));
+            pending.delete(0, end);
+            if (checked + complete.size() > MAX_CHECKED_SENTENCES) {
+                reject(Rejection.TOO_MANY);
+                return sentences;
+            }
+        }
+        for (String sentence : complete) {
+            release(sentence, sentences);
         }
         if (rejection == null && pending.length() > MAX_SENTENCE_LENGTH) {
             reject(Rejection.TOO_LONG);
@@ -65,7 +80,13 @@ final class AnswerSentenceGate {
     List<String> finish() {
         List<String> sentences = new ArrayList<>();
         if (rejection == null && !pending.toString().isBlank()) {
-            release(pending.length(), sentences);
+            String tail = pending.toString();
+            pending.setLength(0);
+            if (checked == MAX_CHECKED_SENTENCES) {
+                reject(Rejection.TOO_MANY);
+            } else {
+                release(tail, sentences);
+            }
         }
         return sentences;
     }
@@ -75,14 +96,16 @@ final class AnswerSentenceGate {
         return rejection;
     }
 
-    private void release(int end, List<String> sentences) {
-        String sentence = pending.substring(0, end);
+    private void release(String sentence, List<String> sentences) {
+        if (rejection != null) {
+            return;
+        }
+        checked++;
         Rejection failed = check(sentence);
         if (failed != null) {
             reject(failed);
             return;
         }
-        pending.delete(0, end);
         passed.append(sentence);
         sentences.add(sentence);
     }
@@ -99,11 +122,15 @@ final class AnswerSentenceGate {
         if (!grounded(sentence)) {
             return Rejection.NOT_GROUNDED;
         }
-        String soFar = passed + sentence;
-        if (sensitive(sentence) || sensitive(soFar)) {
+        Rejection alone = forbidden(sentence);
+        return alone != null || passed.isEmpty() ? alone : forbidden(passed + sentence);
+    }
+
+    private Rejection forbidden(String text) {
+        if (sensitive(text)) {
             return Rejection.SENSITIVE;
         }
-        return AnswerPromisePhrases.contains(sentence) || AnswerPromisePhrases.contains(soFar) ? Rejection.PROMISE : null;
+        return AnswerPromisePhrases.contains(text) ? Rejection.PROMISE : null;
     }
 
     /** 첫 문장의 배타적 끝. 아직 정해지지 않았으면 -1 이다 — 끝 부호가 마지막 글자면 다음 글자를 보고 정한다. */
@@ -174,7 +201,13 @@ final class AnswerSentenceGate {
             || Character.getType(c) == Character.COMBINING_SPACING_MARK;
     }
 
+    /** 폭 없는 글자를 지운 글도 함께 본다 — 이름표나 번호 사이에 끼워 피하지 못하게 한다. */
     private boolean sensitive(String text) {
+        String visible = AnswerPromisePhrases.withoutInvisible(text);
+        return detects(text) || !visible.equals(text) && detects(visible);
+    }
+
+    private boolean detects(String text) {
         String normalized = Normalizer.normalize(text, Normalizer.Form.NFKC);
         try {
             return SensitiveContentDetector.contains(NormalizedInquiryText.of(normalized).text())

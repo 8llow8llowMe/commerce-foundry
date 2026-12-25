@@ -70,6 +70,11 @@ public class GuestSessionProcessor {
         return new GuestSessionIdentity(session.id(), session.expiresAt());
     }
 
+    /** 세션 행의 짧은 NOWAIT 잠금 경합인가 — 만료 · 폐기와 달리 다시 시도할 수 있다. 다른 컨텍스트의 Facade 가 예외 타입을 알지 않게 여기서 답한다. */
+    public static boolean isLockUnavailable(RuntimeException failure) {
+        return failure instanceof GuestSessionException guest && guest.getErrorCode() == GuestSessionErrorCode.LOCK_UNAVAILABLE;
+    }
+
     /** Rechecks the session bound to a trusted stream ticket while fencing concurrent revocation. */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean isActiveForUpdate(long id) {

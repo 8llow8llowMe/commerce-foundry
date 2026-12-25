@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -37,6 +38,8 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStr
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
+import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionErrorCode;
+import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionException;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSessionIdentity;
 import com.commercefoundry.domainlayer.knowledge.application.service.processor.KnowledgeProcessor;
@@ -46,7 +49,9 @@ import com.commercefoundry.global.properties.SupportFaqAnswerProperties;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
@@ -447,6 +452,120 @@ class ConversationFaqTurnFacadeTest {
         verify(streams, never()).publishNow(any());
     }
 
+    /** 문장을 멈춘 경합이 저장의 첫 시도까지 이어져도 승인된 답변을 놓치지 않는다. */
+    @Test
+    void contentionReachingTheFirstSaveAttemptIsRetried() {
+        stubStreamedTurn("첫 문장. 둘째 문장.");
+        Conversation current = member(ConversationStatus.AI_ACTIVE, 2, VERSION);
+        var busy = new ConversationException(ConversationErrorCode.LOCK_UNAVAILABLE);
+        when(messages.lockForMember(CONVERSATION, MEMBER)).thenReturn(current, current).thenThrow(busy, busy).thenReturn(current);
+
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, MEMBER, null, WRITE).answer().id()).isEqualTo(9L);
+
+        // 준비 1 + 문장 2(둘째 경합) + 저장 2(첫 시도 경합)
+        verify(messages, times(5)).lockForMember(CONVERSATION, MEMBER);
+        verify(streams).publishNow(ConversationStreamEvent.answerDiscarded(CONVERSATION, SOURCE, 2));
+    }
+
+    @Test
+    void guestSessionContentionReachingTheFirstSaveAttemptIsRetried() {
+        stubStreamedTurn("첫 문장. 둘째 문장.");
+        var guest = new GuestSessionIdentity(55L, NOW.plusSeconds(3600));
+        stubGuest(guest);
+        var busy = new GuestSessionException(GuestSessionErrorCode.LOCK_UNAVAILABLE);
+        when(guests.resolveForUpdate(GUEST_TOKEN)).thenReturn(guest, guest).thenThrow(busy, busy).thenReturn(guest);
+
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, null, GUEST_TOKEN, WRITE).answer().id()).isEqualTo(9L);
+
+        verify(guests, times(5)).resolveForUpdate(GUEST_TOKEN);
+        verify(streams).publishNow(ConversationStreamEvent.answerDiscarded(CONVERSATION, SOURCE, 2));
+    }
+
+    /** 경합이 아닌 비회원 세션 오류(만료 · 폐기)는 다시 시도하지 않는다. */
+    @Test
+    void lostGuestSessionIsNotRetried() {
+        stubStreamedTurn("첫 문장. 둘째 문장.");
+        var guest = new GuestSessionIdentity(55L, NOW.plusSeconds(3600));
+        stubGuest(guest);
+        var lost = Arrays.stream(GuestSessionErrorCode.values()).filter(code -> code != GuestSessionErrorCode.LOCK_UNAVAILABLE).findFirst().orElseThrow();
+        when(guests.resolveForUpdate(GUEST_TOKEN)).thenReturn(guest).thenThrow(new GuestSessionException(lost));
+
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, null, GUEST_TOKEN, WRITE)).isEqualTo(FaqTurnResult.NONE);
+
+        // 준비 1 + 문장 1 + 저장 1 + 고정 안내 1
+        verify(guests, times(4)).resolveForUpdate(GUEST_TOKEN);
+    }
+
+    /** 꺼져 있으면 저장은 기존처럼 한 번만 시도한다. */
+    @Test
+    void saveIsNotRetriedWhenStreamingIsOff() {
+        stubStreamedTurn("첫 문장.");
+        Conversation current = member(ConversationStatus.AI_ACTIVE, 2, VERSION);
+        when(messages.lockForMember(CONVERSATION, MEMBER)).thenReturn(current)
+            .thenThrow(new ConversationException(ConversationErrorCode.LOCK_UNAVAILABLE)).thenReturn(current);
+
+        assertThat(facade(true).answer(CONVERSATION, MEMBER, null, WRITE)).isEqualTo(new FaqTurnResult(null, KO_NOTICE));
+
+        verify(messages, times(3)).lockForMember(CONVERSATION, MEMBER);
+    }
+
+    /** 판정 장애 이관도 문서대로 비회원 세션 경합을 다시 시도한다 — 여기서 놓치면 그 턴은 이관되지 않는다. */
+    @Test
+    void guestSessionContentionDuringTheDecisionFailureHandoffIsRetried() {
+        stubStreamedTurn("첫 문장.");
+        var guest = new GuestSessionIdentity(55L, NOW.plusSeconds(3600));
+        Conversation current = stubGuest(guest);
+        when(guests.resolveForUpdate(GUEST_TOKEN)).thenReturn(guest)
+            .thenThrow(new GuestSessionException(GuestSessionErrorCode.LOCK_UNAVAILABLE)).thenReturn(guest);
+        when(decisions.permitsAnswer(CONVERSATION, SOURCE, TITLE)).thenThrow(new AiException(AiException.Reason.UNAVAILABLE, "synthetic"));
+        when(handoffs.acceptsAutomationFailure(current)).thenReturn(true);
+        when(handoffs.requestForAutomationFailure(current)).thenReturn(
+            new ConversationInfo(CONVERSATION, ConversationLocale.KO, ConversationChannel.WEB, ConversationStatus.WAITING_AGENT, 2));
+
+        assertThat(facade(true).answer(CONVERSATION, null, GUEST_TOKEN, WRITE)).isEqualTo(FaqTurnResult.NONE);
+
+        verify(handoffs).requestForAutomationFailure(current);
+        verify(decisions, times(1)).permitsAnswer(CONVERSATION, SOURCE, TITLE);
+    }
+
+    /** 발행이 막혀 시간을 다 쓰면 다음 문장을 시작하지 않고, 거두지 않은 채 저장으로 간다. */
+    @Test
+    void timeBudgetStopsWithoutDiscardAndTheAnswerIsStored() {
+        stubStreamedTurn("첫 문장. 둘째 문장. 셋째 문장.");
+        long budget = FaqAnswerStreamProcessor.TIME_BUDGET.toNanos();
+        var now = new AtomicLong(Long.MAX_VALUE - 10); // 단조 시계는 넘칠 수 있다
+        doAnswer(call -> now.addAndGet(budget / 2)).when(streams)
+            .publishAfterCommit(argThat(event -> event != null && event.type() == ConversationStreamEvent.Type.ANSWER_DELTA));
+        var processor = new FaqAnswerStreamProcessor(new PublishedFaqAnswerSource(), new MessageContentPolicy(), now::get);
+
+        assertThat(facade(new SupportFaqAnswerProperties(true, true), processor).answer(CONVERSATION, MEMBER, null, WRITE).answer().id()).isEqualTo(9L);
+
+        verify(streams, times(2)).publishAfterCommit(argThat(event -> event.type() == ConversationStreamEvent.Type.ANSWER_DELTA));
+        verify(streams, never()).publishNow(any());
+        // 준비 1 + 문장 2 + 저장 1
+        verify(messages, times(4)).lockForMember(CONVERSATION, MEMBER);
+    }
+
+    /** 검사할 문장 수를 넘는 본문은 아예 먼저 보내지 않는다. */
+    @Test
+    void bodyWithTooManySentencesIsOnlyStored() {
+        String body = "가\n".repeat(999).strip();
+        stubStreamedTurn(body);
+
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, MEMBER, null, WRITE).answer().content()).isEqualTo(body);
+
+        verify(streams, times(1)).publishAfterCommit(any());
+        verify(streams, never()).publishNow(any());
+        verify(messages, times(2)).lockForMember(CONVERSATION, MEMBER);
+    }
+
+    private Conversation stubGuest(GuestSessionIdentity guest) {
+        Conversation current = new Conversation(CONVERSATION, null, guest.id(), ConversationLocale.KO, ConversationChannel.WEB,
+            ConversationStatus.AI_ACTIVE, 2, VERSION);
+        when(messages.lockForGuest(CONVERSATION, guest)).thenReturn(current);
+        return current;
+    }
+
     private void assertOnlyFirstSentenceShownAndDiscarded() {
         InOrder order = inOrder(streams);
         order.verify(streams).publishAfterCommit(ConversationStreamEvent.answerDelta(CONVERSATION, SOURCE, 2, 0, "첫 문장."));
@@ -473,8 +592,11 @@ class ConversationFaqTurnFacadeTest {
     }
 
     private ConversationFaqTurnFacade facade(SupportFaqAnswerProperties properties, AnswerTextSource source) {
-        return new ConversationFaqTurnFacade(messages, decisions, guests, knowledge, handoffs, streams,
-            new FaqAnswerStreamProcessor(source, new MessageContentPolicy()), properties, clock, mock(PlatformTransactionManager.class));
+        return facade(properties, new FaqAnswerStreamProcessor(source, new MessageContentPolicy()));
+    }
+
+    private ConversationFaqTurnFacade facade(SupportFaqAnswerProperties properties, FaqAnswerStreamProcessor processor) {
+        return new ConversationFaqTurnFacade(messages, decisions, guests, knowledge, handoffs, streams, processor, properties, clock, mock(PlatformTransactionManager.class));
     }
 
     private void stubPreparedMemberTurn(Conversation current) {
