@@ -40,6 +40,7 @@ export {
   type LoginHandlerOptions,
 } from './login';
 export { createLogoutHandler, LOGOUT_PATH, type LogoutHandlerOptions } from './logout';
+export { createPasswordResetHandler, PASSWORD_RESET_PATH } from './password-reset';
 export { createProxyHandler, type ProxyOptions } from './proxy';
 export { createSignUpHandler, SIGN_UP_PATH, type SignUpResult } from './sign-up';
 export { createSocialLoginHandler, socialLoginPath, type SocialLoginContext } from './social-login';
