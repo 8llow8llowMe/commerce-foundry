@@ -106,7 +106,7 @@ type ConversationWaitPreset = keyof typeof CONVERSATION_WAIT_PRESETS;
 export const CONVERSATION_CATEGORIES = {
   ORDER: '주문',
   DELIVERY: '배송',
-  EXCHANGE_RETURN: '교환·반품',
+  EXCHANGE_RETURN: '교환 · 반품',
   SIZE: '사이즈',
   OTHER: '기타',
 } as const;

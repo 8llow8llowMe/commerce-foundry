@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, type ComponentProps } from 'react';
+import { act, use, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -344,6 +344,31 @@ describe('상담 인박스 목록', () => {
     expect(push).toHaveBeenLastCalledWith(`${base}&page=0&urgency=URGENT&${wait}`);
   });
 
+  it('이동이 끝나기 전에 필터를 이어서 골라도 앞 선택을 함께 보낸다', async () => {
+    fetchMock.mockImplementation(async () => page([]));
+    const screen = await ConversationsPage({
+      params: Promise.resolve({}),
+      searchParams: Promise.resolve({}),
+    });
+    const loading = new Promise<never>(() => {});
+    // 새 화면이 준비되지 않아 이동이 끝나지 않는 상태를 만든다
+    function Host() {
+      const [pending, setPending] = useState(false);
+      push.mockImplementation(() => setPending(true));
+      if (pending) use(loading);
+      return screen;
+    }
+    await act(async () => root.render(<Host />));
+
+    await selectFilter('분류', 'DELIVERY');
+    expect(filter('분류').value).toBe('DELIVERY');
+    await selectFilter('긴급도', 'URGENT');
+
+    expect(push).toHaveBeenLastCalledWith(
+      '/support/conversations?status=WAITING_AGENT&page=0&category=DELIVERY&urgency=URGENT',
+    );
+  });
+
   it('진행 목록의 분류 · 긴급도는 담당 필터와 함께 조회하고 새로고침에도 남는다', async () => {
     fetchMock.mockImplementation(async () => page([]));
     const path =
@@ -379,7 +404,7 @@ describe('상담 인박스 목록', () => {
       page([
         {
           ...summary('1', null),
-          category: metadata('EXCHANGE_RETURN', '교환·반품'),
+          category: metadata('EXCHANGE_RETURN', '교환 · 반품'),
           urgency: metadata('URGENT', '긴급'),
         },
         { ...summary('2', null), category: null, urgency: null },
@@ -392,7 +417,7 @@ describe('상담 인박스 목록', () => {
         Array.from(row.querySelectorAll('td'), (cell) => cell.textContent).slice(1, 3),
       ),
     ).toEqual([
-      ['교환·반품', '긴급'],
+      ['교환 · 반품', '긴급'],
       ['—', '—'],
       ['—', '—'],
     ]);

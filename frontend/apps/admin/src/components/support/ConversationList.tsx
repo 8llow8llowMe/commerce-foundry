@@ -4,7 +4,14 @@ import { apiFetch, type PageResponse } from '@cf/api-client';
 import { Button, cx } from '@cf/ui';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState, useTransition, type ComponentProps } from 'react';
+import {
+  useEffect,
+  useOptimistic,
+  useRef,
+  useState,
+  useTransition,
+  type ComponentProps,
+} from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { AreaGuide } from '@/components/member-support-guide/AreaGuide';
 import { SUPPORT_INBOX_TOUR } from '@/components/member-support-guide/guides';
@@ -48,6 +55,8 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
   );
   const [refresh, setRefresh] = useState<Refresh>({ count: 0, background: false });
   const [navigating, startNavigation] = useTransition();
+  // 이동이 끝나기 전에 다른 필터를 이어서 골라도 앞 선택을 잃지 않는다
+  const [chosen, setChosen] = useOptimistic(query);
   /** 대기 시간 필터가 걸린 목록에서 새 이관 알림을 받은 조회 경로. 그 경로를 보는 동안 새로고침을 권한다 */
   const [handoffNoticePath, setHandoffNoticePath] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -130,7 +139,7 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
   const current = navigating ? null : matchingResult;
   const active = query.status === 'HUMAN_ACTIVE';
   const wait = active ? undefined : query.wait;
-  const { category, urgency } = query;
+  const { category, urgency } = chosen;
   const handoffNotice =
     waitFiltered && handoffNoticePath === path
       ? '새 이관 상담이 있습니다. 새로고침하면 지금 시각 기준으로 다시 조회합니다.'
@@ -140,11 +149,12 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
     startNavigation(() => router.push(href));
   }
 
-  function selectWait(value: string) {
-    const filter = isConversationWaitPreset(value)
-      ? { preset: value, asOf: new Date().toISOString() }
-      : undefined;
-    navigate(conversationListHref({ ...query, page: 0, wait: filter }));
+  function select(filter: Pick<ConversationQuery, 'wait' | 'category' | 'urgency'>) {
+    const next = { ...chosen, ...filter, page: 0 };
+    startNavigation(() => {
+      setChosen(next);
+      router.push(conversationListHref(next));
+    });
   }
 
   function refreshList() {
@@ -185,7 +195,14 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
       <nav data-tour="support-inbox-status" aria-label="상담 상태" className="flex flex-wrap gap-2">
         <FilterLink
           selected={!active}
-          query={{ status: 'WAITING_AGENT', mine: false, page: 0, wait, category, urgency }}
+          query={{
+            status: 'WAITING_AGENT',
+            mine: false,
+            page: 0,
+            wait: active ? undefined : chosen.wait,
+            category,
+            urgency,
+          }}
           navigate={navigate}
         >
           수락 대기
@@ -202,14 +219,14 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
         <nav aria-label="상담 담당자" className="flex flex-wrap gap-2">
           <FilterLink
             selected={!query.mine}
-            query={{ ...query, mine: false, page: 0 }}
+            query={{ ...chosen, mine: false, page: 0 }}
             navigate={navigate}
           >
             전체 담당
           </FilterLink>
           <FilterLink
             selected={query.mine}
-            query={{ ...query, mine: true, page: 0 }}
+            query={{ ...chosen, mine: true, page: 0 }}
             navigate={navigate}
           >
             내 담당
@@ -220,12 +237,18 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
         {!active && (
           <FilterSelect
             label="대기 시간"
-            value={wait?.preset}
+            value={chosen.wait?.preset}
             options={Object.entries(CONVERSATION_WAIT_PRESETS).map(([value, { label }]) => [
               value,
               label,
             ])}
-            onSelect={selectWait}
+            onSelect={(value) =>
+              select({
+                wait: isConversationWaitPreset(value)
+                  ? { preset: value, asOf: new Date().toISOString() }
+                  : undefined,
+              })
+            }
           />
         )}
         <FilterSelect
@@ -233,13 +256,7 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
           value={category}
           options={Object.entries(CONVERSATION_CATEGORIES)}
           onSelect={(value) =>
-            navigate(
-              conversationListHref({
-                ...query,
-                page: 0,
-                category: isConversationCategory(value) ? value : undefined,
-              }),
-            )
+            select({ category: isConversationCategory(value) ? value : undefined })
           }
         />
         <FilterSelect
@@ -247,13 +264,7 @@ export function ConversationList({ query }: { query: ConversationQuery }) {
           value={urgency}
           options={Object.entries(CONVERSATION_URGENCIES)}
           onSelect={(value) =>
-            navigate(
-              conversationListHref({
-                ...query,
-                page: 0,
-                urgency: isConversationUrgency(value) ? value : undefined,
-              }),
-            )
+            select({ urgency: isConversationUrgency(value) ? value : undefined })
           }
         />
         {wait && current?.kind === 'ready' && (
