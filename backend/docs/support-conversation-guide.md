@@ -345,7 +345,7 @@ WAITING_AGENT 에 올린다(이관 기록 · outbox 도 같은 트랜잭션). �
   로 넘기고, 이관 · FAQ 턴 · 공개 근거 검증이 저장 본문 분류와 함께 본다. 이 값은 **새로 저장한 고객 메시지**(`inserted=true`)에만 싣는다 —
   같은 키 재생(`inserted=false`)은 원문을 판정하지 않고 false 로 싣고, 이관 · FAQ 차단에 쓰지 않는다(재생 판정은 마스킹된 본문을 비교하므로 원문이 처음과
   다를 수 있다. 재생은 이관 · 자동 답변을 다시 열지 않는다). 상담원 메시지는 판정하지 않는다.
-  서비스 간 쓰기(`ConversationMessageInternalFacade.appendForMember` · `appendForGuest`)는 이 값을 버리고 이관하지 않는다 — 이후 internal 경로로 받은 고객
+  서비스 간 쓰기(`ConversationMessageInternalFacade.appendForMember` · `appendForGuest`)는 이 값을 대화 긴급도에만 반영하고(#222) 이관하지 않는다 — 이후 internal 경로로 받은 고객
   메시지에 자동 답변을 붙이려면 웹 경로처럼 같은 트랜잭션에서 `ConversationHandoffProcessor.requestForInquiry` 를 먼저 거쳐야 한다.
 - **민감 정보 오탐 정책** — 상담원 큐를 채우지 않도록 형식만으로 잡지 않는다(`SensitiveContentDetector`). 입력은 NFKC(전각 숫자 · 전각 하이픈 · 전각 공백) ·
   소문자 · 공백 정리 뒤다.
@@ -396,7 +396,7 @@ WAITING_AGENT 에 올린다(이관 기록 · outbox 도 같은 트랜잭션). �
   - **null** — 두 칸은 함께 있거나 함께 없다(도메인 + `ck_support_conversation_inquiry`). 고객 메시지가 없거나 이 칸이 생기기 전 대화는 null 이고 소급 분류하지 않는다.
     칸이 생기기 전 대화에 새 고객 메시지가 오면 그 메시지부터 쌓는다.
   - 고객 응답 · WebSocket · 이관 outbox · 지표에는 싣지 않는다.
-- **저장하지 않는 것**: 민감 정보 판정은 `MessageAppendInfo` 의 참 · 거짓만 메모리에서 쓴다.
+- **저장하지 않는 것**: 민감 정보 판정은 `MessageAppendInfo` 의 참 · 거짓만 메모리에서 쓰고, 결과는 대화 긴급도(ELEVATED 이상)로만 남는다(#222).
   판정기가 찾은 구간은 저장 전 마스킹에만 쓰고 로그에 남기지 않는다. 이관 기록 · outbox · 알림에는 민감 값 · 일치 구간을 싣지 않는다.
 - **저장 본문**: 비밀번호류 값과 남은 민감 번호는 저장 전에 `[SECRET]`으로 가린다(#1783, "고객 메시지 추가와 재생"). 저장 본문을 다시 분류할 때 `[SECRET]`이 있으면
   사람 검토로 본다. 비회원 이관이 꺼져 이관하지 못한 턴도 가리기 전과 같이 모델을 부르지 않는다.
