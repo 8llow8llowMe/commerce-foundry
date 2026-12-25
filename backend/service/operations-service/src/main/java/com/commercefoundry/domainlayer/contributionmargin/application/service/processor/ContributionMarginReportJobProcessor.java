@@ -1,6 +1,7 @@
 package com.commercefoundry.domainlayer.contributionmargin.application.service.processor;
 
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportException;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportJob;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportSnapshot;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
@@ -36,7 +37,7 @@ public class ContributionMarginReportJobProcessor implements JobHandler {
 
     @Override
     public String type() {
-        return ContributionMarginReportRequestProcessor.TYPE;
+        return ContributionMarginReportJob.TYPE;
     }
 
     @Override

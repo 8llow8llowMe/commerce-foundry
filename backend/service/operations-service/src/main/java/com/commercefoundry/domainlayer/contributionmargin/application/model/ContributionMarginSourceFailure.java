@@ -10,6 +10,14 @@ public final class ContributionMarginSourceFailure extends RuntimeException {
         this.kind = kind;
     }
 
+    public static ContributionMarginSourceFailure rejected() {
+        return new ContributionMarginSourceFailure(Kind.REJECTED);
+    }
+
+    public static ContributionMarginSourceFailure outOfBounds() {
+        return new ContributionMarginSourceFailure(Kind.OUT_OF_BOUNDS);
+    }
+
     public Kind kind() {
         return kind;
     }

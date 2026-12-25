@@ -5,6 +5,7 @@ import static com.commercefoundry.domainlayer.contributionmargin.application.exc
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportException;
 import com.commercefoundry.domainlayer.contributionmargin.application.info.ContributionMarginReportDetailInfo;
 import com.commercefoundry.domainlayer.contributionmargin.application.info.ContributionMarginReportDetailInfo.CurrencyInfo;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportJob;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportSnapshot;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportSnapshot.CurrencyRow;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderSourcePort.Query;
@@ -62,7 +63,8 @@ public class ContributionMarginReportReadProcessor {
 
     Query readRequest(String payloadJson) {
         JsonNode payload = reader.readTree(payloadJson);
-        if (payload == null || !payload.isObject() || !payload.path("version").isInt() || payload.path("version").intValue() != 1) {
+        if (payload == null || !payload.isObject() || !payload.path("version").isInt()
+            || payload.path("version").intValue() != ContributionMarginReportJob.PAYLOAD_VERSION) {
             throw new ContributionMarginReportException(REPORT_NOT_FOUND);
         }
         JsonNode currency = payload.get("currency");

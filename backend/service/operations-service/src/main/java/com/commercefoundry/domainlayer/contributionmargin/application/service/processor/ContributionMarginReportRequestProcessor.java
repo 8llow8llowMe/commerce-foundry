@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.contributionmargin.application.service.p
 
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportErrorCode;
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportException;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportJob;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderSourcePort;
 import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
@@ -18,7 +19,6 @@ import tools.jackson.databind.ObjectMapper;
 @RequiredArgsConstructor
 public class ContributionMarginReportRequestProcessor {
 
-    public static final String TYPE = "CONTRIBUTION_MARGIN_REPORT";
     private static final String AUDIT_ACTION = "CONTRIBUTION_MARGIN_REPORT_REGISTER";
     private static final String DEDUP_PREFIX = "contribution-margin-report:";
 
@@ -27,12 +27,13 @@ public class ContributionMarginReportRequestProcessor {
 
     public JobRequest jobRequest(long memberId, String requestKey, Instant from, Instant to, CurrencyCode currency) {
         ContributionMarginOrderSourcePort.Query query = finishedApprovalPeriod(from, to, currency);
-        var payload = mapper.createObjectNode().put("version", 1)
+        var payload = mapper.createObjectNode().put("version", ContributionMarginReportJob.PAYLOAD_VERSION)
             .put("from", query.from().toString()).put("to", query.to().toString());
         if (query.currency() != null) {
             payload.put("currency", query.currency().name());
         }
-        return new JobRequest(TYPE, mapper.writeValueAsString(payload), DEDUP_PREFIX + memberId + ":" + UUID.fromString(requestKey), memberId, 0, null);
+        return new JobRequest(ContributionMarginReportJob.TYPE, mapper.writeValueAsString(payload), DEDUP_PREFIX + memberId + ":" + UUID.fromString(requestKey),
+            memberId, 0, null);
     }
 
     public void requireSameRequest(Job job, JobRequest request) {

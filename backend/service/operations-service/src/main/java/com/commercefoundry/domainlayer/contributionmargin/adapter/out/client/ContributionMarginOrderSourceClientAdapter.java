@@ -1,14 +1,14 @@
 package com.commercefoundry.domainlayer.contributionmargin.adapter.out.client;
 
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.array;
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.id;
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.instant;
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.rejected;
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.required;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.rejected;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceJson.array;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceJson.id;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceJson.instant;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceJson.required;
 
 import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.feign.ContributionMarginOrderSourceClient;
-import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginOrderFactsJson;
 import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFactsJson;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderSourcePort;
 import java.time.format.DateTimeParseException;
 import lombok.RequiredArgsConstructor;

@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.contributionmargin.adapter.in.admin.prese
 import com.commercefoundry.domainlayer.contributionmargin.adapter.in.admin.presenter.ContributionMarginReportDetailPresenter;
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportErrorCode;
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportException;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportJob;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.in.ContributionMarginReportAdminUseCase;
 import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginReportReadProcessor;
 import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginReportRequestProcessor;
@@ -39,7 +40,7 @@ public class ContributionMarginReportAdminFacade implements ContributionMarginRe
     @Transactional(readOnly = true)
     public ContributionMarginReportDetailResponse get(long reportId) {
         Job job = jobReads.findById(reportId)
-            .filter(candidate -> ContributionMarginReportRequestProcessor.TYPE.equals(candidate.type()) && candidate.status() == JobStatus.SUCCEEDED)
+            .filter(candidate -> ContributionMarginReportJob.TYPE.equals(candidate.type()) && candidate.status() == JobStatus.SUCCEEDED)
             .orElseThrow(() -> new ContributionMarginReportException(ContributionMarginReportErrorCode.REPORT_NOT_FOUND));
         return details.toResponse(reportReads.read(job.id(), job.finishedAt(), job.payloadJson(), job.resultJson()));
     }

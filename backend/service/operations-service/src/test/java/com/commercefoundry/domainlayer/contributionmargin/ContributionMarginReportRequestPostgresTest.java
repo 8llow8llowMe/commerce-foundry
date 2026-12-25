@@ -1,6 +1,6 @@
 package com.commercefoundry.domainlayer.contributionmargin;
 
-import static com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginReportRequestProcessor.TYPE;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportJob.TYPE;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
