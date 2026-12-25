@@ -670,6 +670,24 @@ class ClaimAdminControllerTest {
     }
 
     @Test
+    @DisplayName("환불 근거 검증은 payment UnreconciledRefundEvidence 와 같은 규칙이다 — 어긋나면 payment 의 400 이 운영자에게 '결제 기록 이상'으로 보인다 (#879)")
+    void refundEvidenceValidationMatchesPaymentEvidence() throws Exception {
+        String evidence = Files.readString(PAYMENT_EVIDENCE.resolveSibling("UnreconciledRefundEvidence.java"), StandardCharsets.UTF_8);
+        String memo = Files.readString(PAYMENT_EVIDENCE, StandardCharsets.UTF_8);
+        String allowedCharacters = "[^\\p{Cc}\\p{Cs}\\p{Cf}\\p{Zl}\\p{Zp}]*";
+        Field reason = ClaimRefundConfirmationRequest.class.getDeclaredField("reason");
+
+        assertThat(evidence).contains("TRANSFER_REFERENCE_PATTERN = \"" + ClaimRefundConfirmationRequest.TRANSFER_REFERENCE_PATTERN + "\";")
+            .contains("REASON_PATTERN = ManualNoRefundEvidence.MEMO_PATTERN;")
+            .contains("REASON_MAX_LENGTH = ManualNoRefundEvidence.MEMO_MAX_LENGTH;");
+        assertThat(memo).contains("MEMO_PATTERN = \"" + allowedCharacters.replace("\\", "\\\\") + "\";")
+            .contains("MEMO_MAX_LENGTH = " + reason.getAnnotation(jakarta.validation.constraints.Size.class).max() + ";");
+        // 공백만인 사유는 '필수' 문구로 따로 거절하려고 문자 규칙에서는 통과시킨다. 나머지는 payment 규칙과 같다.
+        assertThat(reason.getAnnotationsByType(jakarta.validation.constraints.Pattern.class)).extracting(jakarta.validation.constraints.Pattern::regexp)
+            .contains(allowedCharacters + "|\\p{javaWhitespace}*");
+    }
+
+    @Test
     @DisplayName("수동 확정 요청 · 명령의 toString 에는 메모 원문이 없다 — 로그로 새지 않는다 (#795)")
     void noRefundConfirmationToStringOmitsMemo() {
         ClaimNoRefundConfirmationRequest request = new ClaimNoRefundConfirmationRequest(3L, NO_REFUND_MEMO, "PG_CONSOLE", true);
