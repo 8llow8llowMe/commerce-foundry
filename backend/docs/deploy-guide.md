@@ -1242,13 +1242,14 @@ API 가 없으면 404 `REQUEST_REJECTED`, 이전 payment 가 순회 위치를 �
 1. order 같은 배송지 묶음 API(`GET /internal/v1/orders/shared-shipping-address-groups`, operations 서비스 토큰만 허용)를 모든 order 인스턴스에 배포한다.
 2. auth 운영자 권한별 수신자 API 와 P1-2 운영 DDL 이 끝나 있는지 확인한다(위 절).
 3. operations 를 모든 인스턴스에 배포한다(게이트 OFF 그대로).
-4. 최근 30일 주문 규모에서 원천 질의가 읽기 트랜잭션 5초 안에 끝나는지 확인한다 — 쪽마다 창 안 주문 전체를 다시 묶는다.
-   실행 계획만 보고, **배송지 · 회원 아이디가 든 조회 결과를 이슈 · 공개 채널에 붙이지 않는다.**
-5. 기준을 정한다 — 기본 30일 · 계정 3개. 바꾸려면 `operations.assistant.findings.shared-shipping-address.window` · `min-members` 를 준다.
+4. **최근 30일(창 안) 주문 수를 확인한다** — 원천은 부를 때마다 창 안 주문 전체를 묶고 읽기 제한은 5초다. PostgreSQL 17 · 합성 주문 100만 건 실측으로
+   창 안 약 8.5만 건이면 약 0.25초, 창 안이 100만 건이면 2.1~2.9초(병렬 워커가 없으면 4.2~4.9초)다. 수십만 건이면 5번에서 `window` 를 줄인다. `work_mem` 을 올려도 빨라지지 않았다.
+   건수와 실행 계획만 보고, **배송지 · 회원 아이디가 든 조회 결과를 이슈 · 공개 채널에 붙이지 않는다.**
+5. 기준을 정한다 — 기본 30일 · 계정 3개(3 미만은 기동이 실패한다). 바꾸려면 `operations.assistant.findings.shared-shipping-address.window` · `min-members` 를 준다.
 6. **운영자가** `OPERATIONS_ASSISTANT_SHARED_SHIPPING_ADDRESS_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동한다.
 7. 첫 주기 로그 `assistant_finding_scan_recorded type=SHARED_SHIPPING_ADDRESS` 와 스캔 행의 `last_scan_at` · `incomplete_reason` 을 확인한다.
 
-1이 빠지면 주기마다 `assistant_finding_scan_failed type=SHARED_SHIPPING_ADDRESS reason=source` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고 결과는 바뀌지 않는다.
+1이 빠지면 주기마다 `assistant_finding_scan_failed type=SHARED_SHIPPING_ADDRESS reason=source source_reason=REQUEST_REJECTED` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고 결과는 바뀌지 않는다.
 락은 `operations-assistant-finding-scan-shared-shipping-address`, 서킷은 `order-shared-shipping-addresses`, Feign `sharedShippingAddressSourceClient` 타임아웃은 연결 2초 · 읽기 7초다.
 설정 범위는 [operations-assistant.md](operations-assistant.md) "같은 배송지 여러 계정" 표를 따른다. 롤백은 종류 게이트를 `false` 로 재기동하는 것이고(OPEN 목록에서 이 종류가 숨는다) 탐지 결과 · 알림 행은 남겨도 무해하다.
 알림 링크는 `/admin/assistant/findings?type=SHARED_SHIPPING_ADDRESS` 다 — 콘솔 탐지 결과 화면이 이 종류 코드를 알기 전에는 종류 필터 없이 전체 목록이 열린다.

@@ -27,8 +27,8 @@ public record AssistantFindingProperties(
      */
     public static final int MAX_ITEMS_PER_SCAN = 1_000;
     /**
-     * 원천(order overdue-fulfillment-candidates · unresolved-return-review-candidates · repeated-cancellation-members · high-value-review-candidates ·
-     * shared-shipping-address-groups, payment unknown-candidates) 한 쪽 상한.
+     * 원천(order overdue-fulfillment-candidates · unresolved-return-review-candidates · repeated-cancellation-members · high-value-review-candidates,
+     * payment unknown-candidates) 한 쪽 상한. order shared-shipping-address-groups 는 한 번에 읽으려고 전용 상한(500)을 쓴다.
      */
     public static final int MAX_PAGE_SIZE = 50;
 
@@ -221,11 +221,12 @@ public record AssistantFindingProperties(
 
     /**
      * 같은 배송지 여러 계정 탐지 (#224). 원천(order {@code shared-shipping-address-groups})은 주문 생성 시각 창 {@code [관측 − window, 관측 − 1분)} 의 결제된 주문을
-     * 배송지로 묶어 서로 다른 회원이 {@code minMembers} 명 이상인 묶음을 대표 주문 아이디 keyset 으로 준다. 쪽 크기 50 × 10쪽 고정이다.
+     * 배송지로 묶어 서로 다른 회원이 {@code minMembers} 명 이상인 묶음을 대표 주문 아이디 keyset 으로 준다. 한 번에 최대 500묶음을 읽는다(고정).
      *
      * @param enabled 같은 배송지 여러 계정 탐지 여부
      * @param window 주문 생성 시각 조회 기간(1일~31일, 분 단위, 기본 30일). 알림 제목에 쓴다
-     * @param minMembers 한 배송지의 서로 다른 회원 수 하한(2~100, 기본 3)
+     * @param minMembers 한 배송지의 서로 다른 회원 수 하한(3~100, 기본 3). 2 는 받지 않는다 —
+     *     운영자가 본인 계정 하나로 가려진 다른 고객의 상세 주소를 맞혀 볼 수 있다
      * @param reminderInterval 남은 묶음 재알림 간격(0 이면 재알림 없음 — 기본, 아니면 1분~30일). 다른 종류와 같은 규칙이다
      */
     public record SharedShippingAddress(boolean enabled, Duration window, Integer minMembers, Duration reminderInterval) {
@@ -234,8 +235,8 @@ public record AssistantFindingProperties(
             window = minutes(bounded(window, Duration.ofDays(30), Duration.ofDays(1), Duration.ofDays(31), "shared-shipping-address.window"),
                 "shared-shipping-address.window");
             minMembers = minMembers == null ? 3 : minMembers;
-            if (minMembers < 2 || minMembers > 100) {
-                throw new IllegalArgumentException("운영 비서 같은 배송지 여러 계정 탐지 min-members 는 2~100이어야 합니다.");
+            if (minMembers < 3 || minMembers > 100) {
+                throw new IllegalArgumentException("운영 비서 같은 배송지 여러 계정 탐지 min-members 는 3~100이어야 합니다.");
             }
             reminderInterval = reminderInterval == null ? Duration.ZERO : reminderInterval;
             if (!reminderInterval.isZero()) {

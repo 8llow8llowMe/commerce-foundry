@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -92,6 +93,22 @@ class SharedShippingAddressSourceClientAdapterTest {
         var truncated = adapter.readGroups(FROM, CUTOFF, 3, Long.parseLong(ORDER) - 1, 2);
         assertThat(truncated.truncated()).isTrue();
         assertThat(truncated.groups()).hasSize(2);
+    }
+
+    /** 스캔이 실제로 쓰는 쪽 크기 — 500묶음이 가득 찬 잘린 쪽을 그대로 받고, 하나라도 많으면 거절한다. */
+    @Test
+    void aFullPageOfFiveHundredGroupsIsAcceptedAndOneMoreIsRejected() {
+        var rows = LongStream.rangeClosed(1, 501).mapToObj(index -> row(Long.toString(index), 3, AT)).toList();
+        reply(page(true, rows.subList(0, 500).toArray(String[]::new)));
+
+        var page = adapter.readGroups(FROM, CUTOFF, 3, 0L, 500);
+
+        assertThat(page.truncated()).isTrue();
+        assertThat(page.groups()).hasSize(500);
+        assertThat(page.groups().getLast().representativeOrderId()).isEqualTo(500);
+
+        reply(page(false, rows.toArray(String[]::new)));
+        assertThatThrownBy(() -> adapter.readGroups(FROM, CUTOFF, 3, 0L, 500)).isInstanceOf(SharedShippingAddressSourceException.class);
     }
 
     @Test

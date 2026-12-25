@@ -84,7 +84,7 @@ class AssistantFindingAdminControllerTest {
     @TestConfiguration(proxyBeanMethods = false)
     static class Fixtures {
 
-        /** 스캔과 네 종류가 모두 켜져 있다. */
+        /** 스캔과 모든 종류가 켜져 있다. */
         @Bean
         AssistantFindingProperties assistantFindingProperties() {
             return new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),

@@ -63,13 +63,14 @@ class SharedShippingAddressGroupPostgresTest extends SharedShippingAddressGroupQ
         long representativeOrderId = 9_007_199_254_740_993L;
         order(representativeOrderId, 1, FROM, HOME);
         order(representativeOrderId + 1, 2, FROM.plusSeconds(1), HOME);
+        order(representativeOrderId + 2, 3, FROM, HOME);
 
         try (var blocker = dataSource.getConnection()) {
             blocker.setAutoCommit(false);
             try (var statement = blocker.createStatement()) {
                 statement.execute("lock table orders.order_shipping_address in access exclusive mode");
 
-                assertThatThrownBy(() -> internalUseCase.read(FROM, CUTOFF, 2, 0, 1)).isInstanceOfSatisfying(OrderException.class, exception -> {
+                assertThatThrownBy(() -> internalUseCase.read(FROM, CUTOFF, 3, 0, 1)).isInstanceOfSatisfying(OrderException.class, exception -> {
                     assertThat(exception.getErrorCode()).isEqualTo(OrderErrorCode.SHARED_SHIPPING_ADDRESS_GROUP_QUERY_UNAVAILABLE);
                     assertThat(NestedExceptionUtils.getMostSpecificCause(exception))
                         .isInstanceOfSatisfying(SQLException.class, cause -> assertThat(cause.getSQLState()).isEqualTo("55P03"));
@@ -79,8 +80,8 @@ class SharedShippingAddressGroupPostgresTest extends SharedShippingAddressGroupQ
             }
         }
 
-        var recovered = internalUseCase.read(FROM, CUTOFF, 2, 0, 1);
-        assertThat(recovered.groups()).containsExactly(new Group(Long.toString(representativeOrderId), 2, FROM.plusSeconds(1)));
+        var recovered = internalUseCase.read(FROM, CUTOFF, 3, 0, 1);
+        assertThat(recovered.groups()).containsExactly(new Group(Long.toString(representativeOrderId), 3, FROM.plusSeconds(1)));
         assertThat(recovered.truncated()).isFalse();
     }
 }

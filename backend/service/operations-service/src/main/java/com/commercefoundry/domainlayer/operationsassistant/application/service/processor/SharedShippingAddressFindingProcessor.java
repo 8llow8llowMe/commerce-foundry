@@ -19,7 +19,8 @@ import org.springframework.stereotype.Component;
  * 원격 호출 · 저장은 하지 않는다 — 원천 조회는 {@link SharedShippingAddressSourceProcessor}, 수신자(notification)는 스캔 Facade, 저장은 {@link AssistantFindingStateProcessor} 다.
  *
  * <p>원천이 준 묶음은 모두 1 · WARNING 이다. 배송지 비교와 하한 판정은 원천 몫이고 여기서는 원천이 하한({@code min-members})을 지켰는지만 다시 본다(어기면 계약 위반 → 원천 실패).
- * 원천 아이디는 창 안 그 묶음의 가장 작은 주문 아이디(대표 주문)다 — 대표 주문이 창 밖으로 빠지면 다음 주문이 대표가 되어 이전 결과는 닫히고 새 결과로 다시 알린다.
+ * 원천 아이디는 창 안 그 묶음의 가장 작은 주문 아이디(대표 주문)다 — 대표 주문이 창 밖으로 빠지거나 취소 완료되면 다음 주문이, 더 앞선 주문이 늦게 결제되면
+ * 그 주문이 대표가 되어 이전 결과는 닫히고 새 결과로 다시 알린다(미완 관측이면 이전 결과가 열린 채 남는다).
  * {@code occurred_at} 은 묶음의 마지막 주문 생성 시각이다 — 관측마다 새 값으로 바뀌고, 창보다 이르면 만료 판정의 축이 된다.
  * 순회는 대표 주문 아이디 keyset({@link AssistantFindingKeysetWalk})이라 쪽 수 상한에 닿으면 아무것도 해소하지 않는다.
  * 알림에는 건수 · 창 길이 · 하한 · 고정 화면 경로만 둔다 — 배송지 · 주문 아이디 · 회원을 넣지 않고, 이 클래스는 로그를 남기지 않는다.
@@ -36,13 +37,16 @@ public class SharedShippingAddressFindingProcessor {
     public static final String SOURCE_UNAVAILABLE = "SOURCE_UNAVAILABLE";
     /** 창 끝을 관측 시각보다 앞당기는 양. 원천은 컷오프가 원천 서버의 현재 시각을 넘으면 400 으로 거절하므로 인스턴스 간 시계 차를 흡수한다. */
     public static final Duration SOURCE_CUTOFF_MARGIN = Duration.ofMinutes(1);
-    /** 원천 한 쪽(계약 상한). */
-    static final int PAGE_SIZE = AssistantFindingProperties.MAX_PAGE_SIZE;
     /**
-     * 쪽 수 상한 — 쪽 크기 × 쪽 수 = 500묶음으로 다른 종류의 기본값과 같다(저장 트랜잭션 상한 1,000 이하). order 원천은 쪽마다 창 안 주문 전체를 다시 묶으므로
-     * 한 스캔의 원천 비용은 쪽 수 × 창 안 주문 수다({@code operations-assistant.md} "같은 배송지 여러 계정").
+     * 원천 한 쪽(이 원천의 계약 상한). order 원천은 쪽마다 창 안 주문 전체를 다시 묶으므로 50 × 10쪽이면 같은 집계를 열 번 한다 — 그래서 다른 종류의 공용 상한
+     * ({@link AssistantFindingProperties#MAX_PAGE_SIZE})을 쓰지 않고 한 번에 읽는다.
      */
-    static final int MAX_PAGES = 10;
+    static final int PAGE_SIZE = 500;
+    /**
+     * 쪽 수 상한 — 한 스캔에 한 번만 부른다. 500묶음은 다른 종류의 기본값과 같다(저장 트랜잭션 상한 {@link AssistantFindingProperties#MAX_ITEMS_PER_SCAN} 이하).
+     * 넘으면 미완 관측({@code MAX_PAGES})이라 아무것도 해소하지 않는다({@code operations-assistant.md} "같은 배송지 여러 계정").
+     */
+    static final int MAX_PAGES = 1;
 
     static final int STAGE = 1;
 

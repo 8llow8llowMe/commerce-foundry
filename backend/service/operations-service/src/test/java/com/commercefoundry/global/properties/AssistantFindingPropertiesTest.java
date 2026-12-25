@@ -49,10 +49,10 @@ class AssistantFindingPropertiesTest {
     void bindsTheSharedShippingAddressKeys() {
         var properties = bind(Map.of(
             PREFIX + ".shared-shipping-address.enabled", "true", PREFIX + ".shared-shipping-address.window", "31d",
-            PREFIX + ".shared-shipping-address.min-members", "2", PREFIX + ".shared-shipping-address.reminder-interval", "12h"));
+            PREFIX + ".shared-shipping-address.min-members", "3", PREFIX + ".shared-shipping-address.reminder-interval", "12h"));
 
         assertThat(properties.sharedShippingAddress()).isEqualTo(
-            new AssistantFindingProperties.SharedShippingAddress(true, Duration.ofDays(31), 2, Duration.ofHours(12)));
+            new AssistantFindingProperties.SharedShippingAddress(true, Duration.ofDays(31), 3, Duration.ofHours(12)));
         assertThat(properties.sharedShippingAddress().remindersEnabled()).isTrue();
         assertThat(properties.repeatedCancellation().enabled()).isFalse();
         assertThat(properties.highValueOrder().enabled()).isFalse();
@@ -156,7 +156,7 @@ class AssistantFindingPropertiesTest {
         "high-value-order.min-krw-amount, 0", "high-value-order.min-krw-amount, -1", "high-value-order.min-usd-amount, 0", "high-value-order.min-usd-amount, -1",
         "high-value-order.reminder-interval, 30s", "high-value-order.reminder-interval, 31d",
         "shared-shipping-address.window, 23h", "shared-shipping-address.window, 32d", "shared-shipping-address.window, 86401s",
-        "shared-shipping-address.min-members, 1", "shared-shipping-address.min-members, 101",
+        "shared-shipping-address.min-members, 2", "shared-shipping-address.min-members, 101",
         "shared-shipping-address.reminder-interval, 30s", "shared-shipping-address.reminder-interval, 31d"
     })
     @DisplayName("범위 밖이면 기동하지 않는다 — 한 스캔 원천은 1,000건(쪽 크기 × 쪽 수) 이하다")

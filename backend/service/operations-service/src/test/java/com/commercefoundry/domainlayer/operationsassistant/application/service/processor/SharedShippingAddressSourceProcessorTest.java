@@ -29,14 +29,14 @@ class SharedShippingAddressSourceProcessorTest {
     @Test
     void aRequestInsideTheContractIsForwardedUnchanged() {
         var page = new SharedShippingAddressGroupPage(List.of(), false);
-        when(port.readGroups(FROM, CUTOFF, 2, 0L, 50)).thenReturn(page);
+        when(port.readGroups(FROM, CUTOFF, 3, 0L, 500)).thenReturn(page);
         when(port.readGroups(CUTOFF, NOW, 100, Long.MAX_VALUE, 1)).thenReturn(page);
 
-        // 31일 창 · 하한 2 · 커서 0 · 상한 50 그대로 받는다.
-        assertThat(processor.readGroups(FROM, CUTOFF, 2, 0L, 50)).isSameAs(page);
+        // 31일 창 · 하한 3 · 커서 0 · 상한 500 그대로 받는다.
+        assertThat(processor.readGroups(FROM, CUTOFF, 3, 0L, 500)).isSameAs(page);
         // 컷오프가 정확히 지금이어도 된다(원천은 현재 시각 이하를 받는다).
         assertThat(processor.readGroups(CUTOFF, NOW, 100, Long.MAX_VALUE, 1)).isSameAs(page);
-        verify(port).readGroups(FROM, CUTOFF, 2, 0L, 50);
+        verify(port).readGroups(FROM, CUTOFF, 3, 0L, 500);
     }
 
     @Test
@@ -47,11 +47,11 @@ class SharedShippingAddressSourceProcessorTest {
         assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(FROM.minusNanos(1_000), CUTOFF, 3, 0L, 50));
         assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(FROM.plusNanos(1), CUTOFF, 3, 0L, 50));
         assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(Instant.EPOCH.minusSeconds(1), Instant.EPOCH.plusSeconds(1), 3, 0L, 50));
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(FROM, CUTOFF, 1, 0L, 50));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(FROM, CUTOFF, 2, 0L, 50));
         assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(FROM, CUTOFF, 101, 0L, 50));
         assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(FROM, CUTOFF, 3, -1L, 50));
         assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(FROM, CUTOFF, 3, 0L, 0));
-        assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(FROM, CUTOFF, 3, 0L, 51));
+        assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(FROM, CUTOFF, 3, 0L, 501));
         assertThatIllegalArgumentException().isThrownBy(() -> processor.readGroups(FROM.plusSeconds(120), NOW.plusSeconds(1), 3, 0L, 50));
         verifyNoInteractions(port);
     }

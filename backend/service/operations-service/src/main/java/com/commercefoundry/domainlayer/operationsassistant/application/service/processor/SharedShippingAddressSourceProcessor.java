@@ -12,16 +12,17 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 같은 배송지 묶음 원천 한 쪽 조회 (#224). 원천 계약(주문 생성 시각 범위 · 1970-01-01Z 이후 · 최대 31일 · 마이크로초 · 컷오프는 원천 현재 시각 이하 ·
- * 하한 2~100 · 커서 0 이상 · 상한 1~50) 밖의 요청은 부르기 전에 막는다. 판정 · 쪽 이음은 하지 않는다 — {@link SharedShippingAddressFindingProcessor} 와 순회가 한다.
+ * 하한 3~100 · 커서 0 이상 · 상한 1~500) 밖의 요청은 부르기 전에 막는다. 판정 · 쪽 이음은 하지 않는다 — {@link SharedShippingAddressFindingProcessor} 와 순회가 한다.
  */
 @Component
 @RequiredArgsConstructor
 public class SharedShippingAddressSourceProcessor {
 
     private static final Duration MAX_WINDOW = Duration.ofDays(31);
-    private static final int MIN_MEMBERS_LOWER = 2;
+    /** order 원천과 같은 하한. 2 면 운영자가 본인 계정 하나로 가려진 다른 고객의 상세 주소를 맞혀 볼 수 있다. */
+    private static final int MIN_MEMBERS_LOWER = 3;
     private static final int MIN_MEMBERS_UPPER = 100;
-    private static final int MAX_LIMIT = 50;
+    private static final int MAX_LIMIT = 500;
 
     private final SharedShippingAddressSourcePort source;
     private final Clock clock;
@@ -39,13 +40,13 @@ public class SharedShippingAddressSourceProcessor {
             throw new IllegalArgumentException("주문 생성 시각 범위는 1970년 이후의 마이크로초 정밀도로 최대 31일까지 지정해야 합니다.");
         }
         if (minMembers < MIN_MEMBERS_LOWER || minMembers > MIN_MEMBERS_UPPER) {
-            throw new IllegalArgumentException("회원 수 하한은 2~100이어야 합니다.");
+            throw new IllegalArgumentException("회원 수 하한은 3~100이어야 합니다.");
         }
         if (afterOrderId < 0) {
             throw new IllegalArgumentException("주문 커서는 0 이상이어야 합니다.");
         }
         if (limit < 1 || limit > MAX_LIMIT) {
-            throw new IllegalArgumentException("반환 상한은 1~50이어야 합니다.");
+            throw new IllegalArgumentException("반환 상한은 1~500이어야 합니다.");
         }
         if (cutoffExclusive.isAfter(clock.instant())) {
             throw new IllegalArgumentException("주문 생성 시각의 상한은 현재 시각을 넘을 수 없습니다.");

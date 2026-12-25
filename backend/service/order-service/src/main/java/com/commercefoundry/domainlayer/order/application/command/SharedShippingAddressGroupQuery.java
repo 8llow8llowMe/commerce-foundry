@@ -9,9 +9,14 @@ import java.time.Instant;
  */
 public record SharedShippingAddressGroupQuery(Instant fromInclusive, Instant cutoffExclusive, int minMembers, long afterOrderId, int limit) {
 
-    private static final int MIN_MEMBERS_LOWER = 2;
+    /**
+     * 하한은 3부터다. 어드민 주문 상세는 상세 주소를 가려서 보여 주는데, 2명부터 받으면 운영자가 본인 계정 하나로 주소를 넣어 가며
+     * 다른 고객의 상세 주소를 맞혀 볼 수 있다.
+     */
+    private static final int MIN_MEMBERS_LOWER = 3;
     private static final int MIN_MEMBERS_UPPER = 100;
-    private static final int MAX_LIMIT = 50;
+    /** 쪽마다 창 안 주문 전체를 다시 묶으므로 한 번에 많이 읽게 한다 — 묶음이 늘어도 집계 비용은 거의 같다. */
+    private static final int MAX_LIMIT = 500;
     private static final Duration MAX_WINDOW = Duration.ofDays(31);
 
     public SharedShippingAddressGroupQuery {
@@ -20,13 +25,13 @@ public record SharedShippingAddressGroupQuery(Instant fromInclusive, Instant cut
             throw new IllegalArgumentException("주문 생성 시각 범위는 1970년 이후의 마이크로초 정밀도로 최대 31일까지 지정해야 합니다.");
         }
         if (minMembers < MIN_MEMBERS_LOWER || minMembers > MIN_MEMBERS_UPPER) {
-            throw new IllegalArgumentException("회원 수 하한은 2~100이어야 합니다.");
+            throw new IllegalArgumentException("회원 수 하한은 3~100이어야 합니다.");
         }
         if (afterOrderId < 0) {
             throw new IllegalArgumentException("주문 커서는 0 이상이어야 합니다.");
         }
         if (limit < 1 || limit > MAX_LIMIT) {
-            throw new IllegalArgumentException("반환 상한은 1~50이어야 합니다.");
+            throw new IllegalArgumentException("반환 상한은 1~500이어야 합니다.");
         }
     }
 

@@ -334,7 +334,7 @@ class AssistantFindingScanSchedulerFacadeTest {
         verify(recipients).findRecipients(AdminPermission.ORDER_READ);
         verify(recipients, never()).findRecipients(AdminPermission.SETTLEMENT_READ);
 
-        // 거꾸로 결제 원천이 실패해도 앞의 두 종류는 이미 제 몫을 끝냈다(순서상 마지막) — 결제 실패는 스캔 밖으로 새지 않는다.
+        // 거꾸로 결제 원천이 실패해도 먼저 돈 종류는 이미 제 몫을 끝냈다 — 결제 실패는 스캔 밖으로 새지 않는다.
         when(paymentSource.readCandidates(any(), any(), anyInt(), any())).thenThrow(new IllegalStateException("synthetic payment"));
         assertThatCode(() -> facade(true, true, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock)).scan())
             .doesNotThrowAnyException();
@@ -417,7 +417,7 @@ class AssistantFindingScanSchedulerFacadeTest {
 
     @Test
     void otherTypesFailingDoNotStopTheRepeatedCancellationScanAndItsFailureDoesNotStopThem(CapturedOutput output) {
-        // 미출고는 락 실패, 반품은 원천 실패, 결제 결과 미확정은 정상 — 반복 취소 회원은 그대로 돈다(순서상 마지막).
+        // 미출고는 락 실패, 반품은 원천 실패, 결제 결과 미확정은 정상 — 뒤에 도는 반복 취소 회원은 그대로 돈다.
         var locked = new ArrayList<AssistantFindingType>();
         AssistantFindingScanLockPort lock = (type, action) -> {
             locked.add(type);
@@ -576,7 +576,7 @@ class AssistantFindingScanSchedulerFacadeTest {
         sharedAddressesOnly().scan();
 
         // 창은 주문 생성 시각 [관측 − 30일, 관측 − 1분), 하한 3명, 첫 쪽 커서 0, 50묶음씩.
-        verify(sharedAddressSource).readGroups(NOW.minus(Duration.ofDays(30)), NOW.minus(Duration.ofMinutes(1)), 3, 0L, 50);
+        verify(sharedAddressSource).readGroups(NOW.minus(Duration.ofDays(30)), NOW.minus(Duration.ofMinutes(1)), 3, 0L, 500);
         var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
         verify(states).record(observation.capture());
         assertThat(observation.getValue().complete()).isTrue();
@@ -590,19 +590,19 @@ class AssistantFindingScanSchedulerFacadeTest {
     }
 
     @Test
-    void sharedShippingAddressPagesFollowTheRepresentativeOrderKeyset() {
-        var full = LongStream.range(0, 50).mapToObj(offset -> new SharedShippingAddressGroup(ORDER + offset, 3, NOW.minus(Duration.ofHours(3)))).toList();
-        when(sharedAddressSource.readGroups(any(), any(), anyInt(), eq(0L), anyInt())).thenReturn(new SharedShippingAddressGroupPage(full, true));
-        when(sharedAddressSource.readGroups(any(), any(), anyInt(), eq(ORDER + 49), anyInt()))
-            .thenReturn(new SharedShippingAddressGroupPage(List.of(new SharedShippingAddressGroup(ORDER + 60, 3, NOW.minus(Duration.ofHours(3)))), false));
+    void aTruncatedSharedShippingAddressPageIsReadOnceAndRecordedAsAnIncompleteObservation() {
+        var full = LongStream.range(0, 500).mapToObj(offset -> new SharedShippingAddressGroup(ORDER + offset, 3, NOW.minus(Duration.ofHours(3)))).toList();
+        when(sharedAddressSource.readGroups(any(), any(), anyInt(), anyLong(), anyInt())).thenReturn(new SharedShippingAddressGroupPage(full, true));
         when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
 
         sharedAddressesOnly().scan();
 
         var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
         verify(states).record(observation.capture());
-        assertThat(observation.getValue().complete()).isTrue();
-        assertThat(observation.getValue().items()).hasSize(51);
+        // 원천은 부를 때마다 창 전체를 묶으므로 남은 묶음이 있어도 다음 쪽을 부르지 않는다.
+        verify(sharedAddressSource).readGroups(any(), any(), anyInt(), anyLong(), anyInt());
+        assertThat(observation.getValue().incompleteReason()).isEqualTo("MAX_PAGES");
+        assertThat(observation.getValue().items()).hasSize(500);
     }
 
     @Test
