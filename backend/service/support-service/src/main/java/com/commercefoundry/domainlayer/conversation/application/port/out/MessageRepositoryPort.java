@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.conversation.application.port.out;
 
+import com.commercefoundry.domainlayer.conversation.application.model.MessageAudience;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.MessageQueryResult;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
@@ -23,7 +24,7 @@ public interface MessageRepositoryPort {
     List<MessageQueryResult> findByConversationIdAndAuthorTypeInSequenceRange(long conversationId, MessageAuthorType authorType, long afterSeq, long lastSeq,
                                                                              int limit);
 
-    /** 고객과 상담원 메시지에 더해 회원 이력에서만 전용 배송 답변을 읽을 수 있다. */
-    List<Message> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq, boolean includeShipmentAnswers, int limit);
+    /** 고객 · 상담원 메시지에 더해 {@code audience} 가 볼 수 있는 공개 AI 답변을 순번 오름차순으로 읽는다. */
+    List<Message> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq, MessageAudience audience, int limit);
     Message insertAndFlush(Message message);
 }

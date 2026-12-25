@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.conversation.application.info.Conversatio
 import com.commercefoundry.domainlayer.conversation.application.info.FaqAnswerInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.FaqTurnResult;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
+import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
@@ -161,7 +162,12 @@ public class ConversationFaqTurnFacade {
             return null;
         }
         return knowledge.lockCurrentFaqBody(candidate.documentId(), candidate.revisionNumber(), locale, clock)
-            .map(body -> FaqAnswerInfo.from(messages.storeGroundedAi(conversation, sourceId, body, candidate.documentId(), candidate.revisionNumber())))
+            .map(body -> {
+                Message answer = messages.storeGroundedAi(conversation, sourceId, body, candidate.documentId(), candidate.revisionNumber());
+                // 응답을 잃은 탭과 다른 탭도 새로고침 없이 받는다. 저장이 롤백되면 나가지 않는다(#222)
+                streams.publishAfterCommit(ConversationStreamProcessor.faqAnswerCreated(MessageInfo.from(answer)));
+                return FaqAnswerInfo.from(answer);
+            })
             .orElse(null);
     }
 

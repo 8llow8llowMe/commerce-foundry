@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.conversation.application.info.Conversatio
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationStreamSnapshotInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessagePageInfo;
+import com.commercefoundry.domainlayer.conversation.application.model.MessageAudience;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventPublishPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationStreamTicketPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
@@ -68,8 +69,9 @@ public class ConversationStreamProcessor {
             : conversationProcessor.getForGuest(grant.conversationId(), guest);
         List<MessageInfo> messages = new ArrayList<>();
         long cursor = Math.max(0, afterSeq);
+        MessageAudience audience = grant.guest() ? MessageAudience.GUEST : MessageAudience.MEMBER;
         while (true) {
-            MessagePageInfo page = conversationMessageProcessor.readOwnedPage(conversation, cursor, PAGE_SIZE, !grant.guest());
+            MessagePageInfo page = conversationMessageProcessor.readOwnedPage(conversation, cursor, PAGE_SIZE, audience);
             for (MessageInfo message : page.messages()) {
                 if (messages.size() == properties.snapshotMaxMessages()) {
                     return new ConversationStreamSnapshotInfo(conversation, messages, true);
@@ -104,6 +106,10 @@ public class ConversationStreamProcessor {
 
     public static ConversationStreamEvent shipmentAnswerCreated(MessageInfo message) {
         return ConversationStreamEvent.shipmentAnswerCreated(message.conversationId(), message.id(), message.seq(), message.status(), message.content());
+    }
+
+    public static ConversationStreamEvent faqAnswerCreated(MessageInfo message) {
+        return ConversationStreamEvent.faqAnswerCreated(message.conversationId(), message.id(), message.seq(), message.status(), message.content());
     }
 
     public static ConversationStreamEvent statusChanged(ConversationInfo conversation) {

@@ -165,6 +165,7 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
     /** 커밋된 이벤트 — 그 대화를 구독한 연결에만 보낸다. snapshot 조회 중에 도착하면 조회 뒤에 순번으로 걸러 보낸다. */
     @EventListener
     public void onEvent(ConversationStreamEvent event) {
+        // 공개로 판정한 AI 답변은 전용 유형(FAQ · 배송)으로만 온다. 일반 유형의 AI 메시지는 저장 전용이라 내보내지 않는다
         if (event.type() == ConversationStreamEvent.Type.MESSAGE_CREATED && event.authorType() == MessageAuthorType.AI) {
             return;
         }
@@ -213,8 +214,7 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
     }
 
     private void deliver(Connection connection, ConversationStreamEvent event) throws IOException {
-        boolean created = event.type() == ConversationStreamEvent.Type.MESSAGE_CREATED
-            || event.type() == ConversationStreamEvent.Type.SHIPMENT_ANSWER_CREATED;
+        boolean created = event.type() != ConversationStreamEvent.Type.CONVERSATION_STATUS_CHANGED;
         // 순번 빈틈 — 다른 인스턴스의 이벤트가 늦게 오거나 pub/sub 에서 빠졌다. 보낸 순번 다음부터 DB 에서 다시 읽어 순서대로 메운다 (#470 PR-1b)
         if (event.seq() > connection.lastSentSeq + (created ? 1 : 0)) {
             ConversationWebResponses.StreamSnapshot recovered = useCase.snapshot(connection.grant, connection.lastSentSeq);

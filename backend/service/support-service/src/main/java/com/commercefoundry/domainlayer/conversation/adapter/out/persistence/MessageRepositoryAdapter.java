@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapper;
+import com.commercefoundry.domainlayer.conversation.application.model.MessageAudience;
 import com.commercefoundry.domainlayer.conversation.application.port.out.MessageRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.MessageQueryResult;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
@@ -61,9 +62,9 @@ public class MessageRepositoryAdapter implements MessageRepositoryPort {
 
     @Override
     public List<Message> findByConversationIdAndSequenceRange(long conversationId, long afterSeq, long lastSeq,
-                                                              boolean includeShipmentAnswers, int limit) {
-        return repository.findByConversationIdAndSequenceRange(conversationId, afterSeq, lastSeq, includeShipmentAnswers, PageRequest.of(0, limit))
-            .stream().map(mapper::toDomain).toList();
+                                                              MessageAudience audience, int limit) {
+        return repository.findByConversationIdAndSequenceRange(conversationId, afterSeq, lastSeq, audience.readsFaqAnswers(),
+            audience.readsShipmentAnswers(), PageRequest.of(0, limit)).stream().map(mapper::toDomain).toList();
     }
 
     @Override

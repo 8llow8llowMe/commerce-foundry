@@ -172,6 +172,35 @@ class ConversationStreamWebSocketHandlerTest {
     }
 
     @Test
+    void faqAnswerIsDeliveredOnceToMemberAndGuestAsAnOrdinaryMessageFrame() throws Exception {
+        String guestTicket = "G".repeat(43);
+        var guestGrant = ConversationStreamGrant.guest(CONVERSATION, 8, NOW.plusSeconds(120));
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.open(guestTicket)).thenReturn(Optional.of(guestGrant));
+        when(useCase.snapshot(GRANT, 0)).thenReturn(snapshot(message(1)));
+        when(useCase.snapshot(guestGrant, 0)).thenReturn(snapshot(message(1)));
+        WebSocketSession member = session("member", "/ws/v1/support?ticket=" + TICKET);
+        WebSocketSession guest = session("guest", "/ws/v1/support?ticket=" + guestTicket);
+        for (WebSocketSession session : List.of(member, guest)) {
+            handler.afterConnectionEstablished(session);
+            handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":0}"));
+        }
+
+        var answer = ConversationStreamEvent.faqAnswerCreated(CONVERSATION, 1002, 2, MessageStatus.COMPLETED, "Published guide.");
+        handler.onEvent(answer);
+        handler.onEvent(answer);
+
+        for (WebSocketSession session : List.of(member, guest)) {
+            List<JsonNode> frames = sent(session);
+            assertThat(frames).extracting(frame -> frame.path("type").asString()).containsExactly("snapshot", "message.created");
+            JsonNode message = frames.getLast().path("message");
+            assertThat(message.path("id").asString()).isEqualTo("1002");
+            assertThat(message.path("authorType").asString()).isEqualTo("AI");
+            assertThat(message.path("content").asString()).isEqualTo("Published guide.");
+        }
+    }
+
+    @Test
     void resubscribeReplacesCursorAndPingAnswersPong() throws Exception {
         when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
         when(useCase.snapshot(GRANT, 0)).thenReturn(new ConversationWebResponses.StreamSnapshot(

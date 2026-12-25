@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.ai.client.AiException;
+import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses.AppendedMessage;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.presenter.ConversationWebPresenter;
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
@@ -346,7 +347,8 @@ abstract class MessagePersistenceContract {
         assertThat(storedAnswer.getContent()).isEqualTo(answer.content());
         assertThat(storedAnswer.getKnowledgeDocumentId()).isEqualTo(published.documentId());
         assertThat(storedAnswer.getKnowledgeRevisionNumber()).isEqualTo(1);
-        assertThat(web.messages(id, 11L, null, 0, 10).messages()).extracting(item -> item.authorType()).containsExactly("CUSTOMER");
+        // 새로고침한 고객은 같은 답변을 이력에서 다시 본다(#222). 어드민 이력에는 AI 본문이 없다
+        assertRestored(web.messages(id, 11L, null, 0, 10).messages(), result);
         var admin = tx.execute(status -> messageProcessor.getForAdmin(id, 0, 1));
         assertThat(admin.messages()).extracting(MessageInfo::id).containsExactly(Long.parseLong(result.id()));
         assertThat(admin.hasNext()).isFalse();
@@ -363,6 +365,7 @@ abstract class MessagePersistenceContract {
 
         requestHandoff(id, 11L);
         tx.executeWithoutResult(status -> accept(id));
+        assertRestored(web.messages(id, 11L, null, 0, 10).messages(), result);
         var afterAcceptance = web.appendWithFaq(id, 11L, null, KEY, "fit guide?", true);
         assertThat(afterAcceptance.id()).isEqualTo(result.id());
         assertThat(afterAcceptance.faqAnswer()).isNull();
@@ -458,7 +461,8 @@ abstract class MessagePersistenceContract {
         assertStoredFaq(id, whileApproved, published);
         assertThat(messageRepository.count()).isEqualTo(6);
         assertThat(web.messages(id, 11L, null, 0, 10).messages()).extracting(item -> item.id())
-            .containsExactly(whileDraft.id(), whileApproved.id(), afterPublication.id());
+            .containsExactly(whileDraft.id(), whileDraft.faqAnswer().id(), whileApproved.id(), whileApproved.faqAnswer().id(),
+                afterPublication.id(), afterPublication.faqAnswer().id());
         for (var result : List.of(whileDraft, whileApproved, afterPublication)) {
             verify(model).permitsAnswer(id, Long.parseLong(result.id()), question);
         }
@@ -741,6 +745,32 @@ abstract class MessagePersistenceContract {
     }
 
     @Test
+    void guestRestoresTheStoredFaqAnswerAcrossPagesWithoutUngroundedAiRows() {
+        var guest = guests.issue();
+        long id = conversations.createForGuest(guest.token(), ConversationLocale.KO).id();
+        String question = "소재는 무엇인가요?";
+        publishFaq(KnowledgeLocale.KO, question, "면 소재입니다.");
+        when(model.permitsAnswer(eq(id), anyLong(), eq(question))).thenReturn(true);
+        var ungrounded = web.appendWithFaq(id, null, guest.token(), NEXT_KEY, "다른 질문", false);
+        aiMessages.appendAiForGuest(id, guest.token(), Long.parseLong(ungrounded.id()), "저장 전용 답변");
+
+        var answered = web.appendWithFaq(id, null, guest.token(), KEY, question, true);
+
+        assertThat(answered.faqAnswer().seq()).isEqualTo(4);
+        var first = web.messages(id, null, guest.token(), 0, 2);
+        assertThat(first.messages()).extracting(ConversationWebResponses.Message::seq).containsExactly(1L, 3L);
+        assertThat(first.hasNext()).isTrue();
+        var second = web.messages(id, null, guest.token(), first.nextCursor(), 2);
+        assertThat(second.messages()).singleElement().satisfies(message -> {
+            assertThat(message.id()).isEqualTo(answered.faqAnswer().id());
+            assertThat(message.authorType()).isEqualTo("AI");
+            assertThat(message.content()).isEqualTo("면 소재입니다.");
+        });
+        assertThat(second.hasNext()).isFalse();
+        assertThat(second.nextCursor()).isEqualTo(4);
+    }
+
+    @Test
     void oldUnpublishedAiReplyCannotBecomeAnOptInResponse() {
         long id = conversations.createForMember(11, ConversationLocale.KO).id();
         String question = "소재는 무엇인가요?";
@@ -807,6 +837,9 @@ abstract class MessagePersistenceContract {
         assertThat(conversation.getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
         assertThat(conversation.getLastSeq()).isEqualTo(5);
         assertThat(eventRepository.count()).isZero();
+        // 교체 · 철회 뒤에도 이미 보여 준 답변은 저장본 그대로 남는다
+        assertThat(web.messages(id, 11L, null, 0, 10).messages()).extracting(ConversationWebResponses.Message::content)
+            .containsExactly(question, originalBody, question, replacementBody, question);
         verify(model).permitsAnswer(id, Long.parseLong(original.id()), question);
         verify(model).permitsAnswer(id, Long.parseLong(revised.id()), question);
         verify(model).permitsAnswer(otherId, Long.parseLong(other.id()), question);
@@ -831,6 +864,15 @@ abstract class MessagePersistenceContract {
                 assertThat(saved.getKnowledgeDocumentId()).isEqualTo(revision.documentId());
                 assertThat(saved.getKnowledgeRevisionNumber()).isEqualTo(revision.revisionNumber());
             });
+    }
+
+    private static void assertRestored(List<ConversationWebResponses.Message> history, AppendedMessage result) {
+        assertThat(history).extracting(ConversationWebResponses.Message::authorType).containsExactly("CUSTOMER", "AI");
+        var restored = history.getLast();
+        assertThat(restored.id()).isEqualTo(result.faqAnswer().id());
+        assertThat(restored.seq()).isEqualTo(result.faqAnswer().seq());
+        assertThat(restored.status()).isEqualTo("COMPLETED");
+        assertThat(restored.content()).isEqualTo(result.faqAnswer().content());
     }
 
     private static void assertCustomerOnlyReplay(AppendedMessage replay, AppendedMessage original) {

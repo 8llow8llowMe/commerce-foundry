@@ -10,24 +10,24 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.mapper.ConversationMapper;
 import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapper;
+import com.commercefoundry.domainlayer.conversation.application.model.MessageAudience;
 import jakarta.persistence.EntityManager;
-import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.Pageable;
 
 class MessageReadAdapterTest {
-    @Test
-    void pageLimitIsAppliedInPersistenceWithoutPageOrCountResult() {
+    @ParameterizedTest
+    @CsvSource({"MEMBER, true, true", "GUEST, true, false", "STAFF, false, false"})
+    void audienceDecidesWhichAiAnswersAreReadAndPageLimitIsAppliedWithoutCount(MessageAudience audience, boolean faq, boolean shipment) {
         var repository = mock(MessageRepository.class);
         var adapter = new MessageRepositoryAdapter(repository, mock(MessageMapper.class));
         var pageable = ArgumentCaptor.forClass(Pageable.class);
-        when(repository.findByConversationIdAndSequenceRange(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(7L),
-            org.mockito.ArgumentMatchers.eq(20L), eq(true), org.mockito.ArgumentMatchers.any(Pageable.class))).thenReturn(List.of());
-        assertThat(adapter.findByConversationIdAndSequenceRange(1, 7, 20, true, 101)).isEmpty();
-        verify(repository).findByConversationIdAndSequenceRange(org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(7L),
-            org.mockito.ArgumentMatchers.eq(20L), eq(true), pageable.capture());
+        assertThat(adapter.findByConversationIdAndSequenceRange(1, 7, 20, audience, 101)).isEmpty();
+        verify(repository).findByConversationIdAndSequenceRange(eq(1L), eq(7L), eq(20L), eq(faq), eq(shipment), pageable.capture());
         assertThat(pageable.getValue().getOffset()).isZero();
         assertThat(pageable.getValue().getPageSize()).isEqualTo(101);
         org.mockito.Mockito.verifyNoMoreInteractions(repository);

@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.conversation.application.info.Conversatio
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessagePageInfo;
+import com.commercefoundry.domainlayer.conversation.application.model.MessageAudience;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.MessageRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
@@ -39,21 +40,21 @@ public class ConversationMessageProcessor {
         }
         long lastSeq = conversations.findLastSeqByIdAndMemberId(id, memberId)
             .orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
-        return page(id, afterSeq, size, lastSeq, true);
+        return page(id, afterSeq, size, lastSeq, MessageAudience.MEMBER);
     }
 
     public MessagePageInfo getForGuest(long id, GuestSessionIdentity guest, long afterSeq, int size) {
         long lastSeq = conversations.findLastSeqByIdAndGuestSessionId(id, guest.id())
             .orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
-        return page(id, afterSeq, size, lastSeq, false);
+        return page(id, afterSeq, size, lastSeq, MessageAudience.GUEST);
     }
 
     // Streams reuse the customer filters with the upper bound from the owner-checked conversation.
-    MessagePageInfo readOwnedPage(ConversationInfo conversation, long afterSeq, int size, boolean includeShipmentAnswers) {
-        return page(conversation.id(), afterSeq, size, conversation.lastSeq(), includeShipmentAnswers);
+    MessagePageInfo readOwnedPage(ConversationInfo conversation, long afterSeq, int size, MessageAudience audience) {
+        return page(conversation.id(), afterSeq, size, conversation.lastSeq(), audience);
     }
 
-    private MessagePageInfo page(long id, long afterSeq, int size, long lastSeq, boolean includeShipmentAnswers) {
+    private MessagePageInfo page(long id, long afterSeq, int size, long lastSeq, MessageAudience audience) {
         if (afterSeq < 0 || afterSeq > lastSeq) {
             throw new ConversationException(ConversationErrorCode.INVALID_MESSAGE_CURSOR);
         }
@@ -63,7 +64,7 @@ public class ConversationMessageProcessor {
         if (afterSeq == lastSeq) {
             return new MessagePageInfo(java.util.List.of(), false, afterSeq, lastSeq);
         }
-        var found = messages.findByConversationIdAndSequenceRange(id, afterSeq, lastSeq, includeShipmentAnswers, size + 1);
+        var found = messages.findByConversationIdAndSequenceRange(id, afterSeq, lastSeq, audience, size + 1);
         boolean hasNext = found.size() > size;
         var items = found.stream().limit(size).map(MessageInfo::from).toList();
         long nextCursor = items.isEmpty() ? afterSeq : items.getLast().seq();
@@ -172,7 +173,7 @@ public class ConversationMessageProcessor {
     /** 어드민 상담 메시지 읽기 — 소유자 제한 없이 고객 쪽과 같은 커서 규칙. 호출자(어드민 Processor)의 읽기 트랜잭션에 참여한다. */
     public MessagePageInfo getForAdmin(long id, long afterSeq, int size) {
         Conversation conversation = conversations.findById(id).orElseThrow(() -> new ConversationException(ConversationErrorCode.NOT_FOUND));
-        return page(id, afterSeq, size, conversation.lastSeq(), false);
+        return page(id, afterSeq, size, conversation.lastSeq(), MessageAudience.STAFF);
     }
 
     /**
