@@ -334,7 +334,8 @@ FAQ 판정 AI 호출이 예외로 끝나면(타임아웃 · 공급자 오류 · 
 WAITING_AGENT 에 넣는다(#471). 새 트랜잭션에서 대화를 다시 잠그고, 이 턴이 아직 현재일 때만 이관한다 — AI_ACTIVE 이고 이 고객 메시지가 마지막이며 버전이 같다.
 상담원이 이미 받았거나 새 메시지가 왔으면 아무것도 바꾸지 않는다. 운영자 사용 한도 초과(`AiException` `BUDGET_EXCEEDED`)는 한도가 풀릴 때까지
 모든 FAQ 턴이 상담원 큐로 몰리지 않도록 이관하지 않고 고정 안내를 준다. 비회원 대화는 `store.support.guest-handoff=true` 일 때만 이관하고 아니면 고정 안내다.
-판정이 '답하지 않음'을 정상 반환한 경우와 저장 단계의 DB 예외는 AI 장애가 아니므로 고정 안내다. 이관 자체가 실패하면 롤백하고 고정 안내를 준다.
+판정이 '답하지 않음'을 정상 반환한 경우와 저장 단계의 DB 예외는 AI 장애가 아니므로 고정 안내다. 대화 · 비회원 세션 잠금이 겹치면 이관만 짧게
+최대 3회 시도하고(판정은 반복하지 않는다), 그래도 실패하면 롤백하고 고정 안내를 준다.
 이관한 턴의 응답에는 `faqAnswer` · `faqNotice` 가 없고 상태 변화는 WebSocket 상태 프레임으로 전한다(AI_DECISION 이관과 같은 모양).
 `support.faq-answer.decision-failure-handoff=false`(`SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED`)면 모든 실패에 고정 안내만 준다. 기본은 켜짐이다.
 
