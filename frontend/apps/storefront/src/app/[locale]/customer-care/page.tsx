@@ -14,7 +14,7 @@ import { loadStoreProfile } from '@/lib/store-profile';
 export async function generateMetadata(): Promise<Metadata> {
   const [{ dict }, store] = await Promise.all([getI18n(), loadStoreProfile()]);
   const title = dict.customerCare.title;
-  // FAQ 카테고리 · 페이지 쿼리는 같은 화면의 보기라 정식 주소는 /customer-care 하나로 둔다
+  // FAQ 카테고리 · 검색어 · 페이지 쿼리는 같은 화면의 보기라 정식 주소는 /customer-care 하나로 둔다
   if (!customerCareContact(store)) return { title, robots: { index: false } };
   return { title, alternates: await localeAlternates(CUSTOMER_CARE_PATH) };
 }
@@ -22,7 +22,7 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function CustomerCarePage({
   searchParams,
 }: PageProps<'/[locale]/customer-care'>) {
-  const [{ locale, dict }, store, faqQuery] = await Promise.all([
+  const [{ locale, dict, href }, store, faqQuery] = await Promise.all([
     getI18n(),
     loadStoreProfile(),
     searchParams.then(parseCustomerFaqQuery),
@@ -77,7 +77,12 @@ export default async function CustomerCarePage({
           </ul>
         </section>
       )}
-      <CustomerFaqSection faqs={faqs} query={faqQuery} labels={labels} />
+      <CustomerFaqSection
+        faqs={faqs}
+        query={faqQuery}
+        labels={labels}
+        searchAction={href(CUSTOMER_CARE_PATH)}
+      />
       <CustomerCareHelp key={locale} guide={guide} labels={labels} support={support}>
         <a href={`#${contactId}`} className="underline underline-offset-4">
           {labels.viewContact}

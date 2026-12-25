@@ -295,6 +295,9 @@ export const en: Dictionary = {
     shippingCheckout:
       'Shipping availability and the final fee depend on destination and parcel weight.',
     faqHeading: 'Frequently asked questions',
+    faqSearch: 'Search FAQs',
+    faqSearchSubmit: 'Search questions',
+    faqSearchClear: 'Clear FAQ search',
     faqCategoryNav: 'FAQ categories',
     faqAllCategories: 'All',
     faqCategories: {
@@ -310,6 +313,8 @@ export const en: Dictionary = {
     },
     faqEmpty: 'There are no published FAQs in this language yet.',
     faqCategoryEmpty: 'There are no published questions in {category}.',
+    faqSearchEmpty: 'No questions match “{keyword}”.',
+    faqCategorySearchEmpty: 'No questions in {category} match “{keyword}”.',
     faqPageEmpty: 'There are no questions on this page.',
     faqFirstPage: 'Go to the first page',
     faqUnavailable: 'FAQs could not be loaded. Please check again later.',

@@ -25,8 +25,18 @@ export const FAQ_CATEGORIES = [
 ] as const;
 export type FaqCategory = (typeof FAQ_CATEGORIES)[number];
 
-/** 고객센터 화면의 FAQ 상태. URL 쿼리(`?faqCategory=&faqPage=`)가 정본이고 page 는 1 부터다 */
-export type CustomerFaqQuery = { category: FaqCategory | null; page: number };
+/** BE 검색어 상한(앞뒤 공백 제외, UTF-16 길이). 넘으면 400 이다 */
+export const CUSTOMER_FAQ_KEYWORD_MAX_LENGTH = 100;
+
+/**
+ * 고객센터 화면의 FAQ 상태. URL 쿼리(`?faqCategory=&faqKeyword=&faqPage=`)가 정본이고 page 는 1 부터다.
+ * keyword 는 고객이 쓴 글이라 로그로 남기지 않는다.
+ */
+export type CustomerFaqQuery = {
+  category: FaqCategory | null;
+  keyword: string | null;
+  page: number;
+};
 
 /** FAQ 링크가 고객센터의 FAQ 섹션으로 돌아오게 한다 */
 export const CUSTOMER_FAQ_SECTION_ID = 'customer-care-faq';
@@ -49,13 +59,15 @@ export function isFaqCategory(value: unknown): value is FaqCategory {
   return FAQ_CATEGORIES.some((category) => category === value);
 }
 
-/** 잘못된 값은 API 에 보내지 않고 기본값(전체 · 1페이지)으로 둔다 */
+/** 잘못된 값은 API 에 보내지 않고 기본값(전체 · 검색 없음 · 1페이지)으로 둔다 */
 export function parseCustomerFaqQuery(raw: RawSearchParams): CustomerFaqQuery {
   const category = first(raw.faqCategory);
+  const keyword = first(raw.faqKeyword)?.trim() ?? '';
   const page = first(raw.faqPage);
   const pageNumber = page && /^\d{1,5}$/.test(page) ? Number(page) : 1;
   return {
     category: isFaqCategory(category) ? category : null,
+    keyword: keyword && keyword.length <= CUSTOMER_FAQ_KEYWORD_MAX_LENGTH ? keyword : null,
     page: pageNumber >= 1 && pageNumber <= MAX_FAQ_PAGE ? pageNumber : 1,
   };
 }
@@ -64,6 +76,7 @@ export function parseCustomerFaqQuery(raw: RawSearchParams): CustomerFaqQuery {
 export function customerFaqHref(query: CustomerFaqQuery): string {
   const params = new URLSearchParams();
   if (query.category) params.set('faqCategory', query.category);
+  if (query.keyword) params.set('faqKeyword', query.keyword);
   if (query.page > 1) params.set('faqPage', String(query.page));
   const search = params.toString();
   return `${CUSTOMER_CARE_PATH}${search ? `?${search}` : ''}#${CUSTOMER_FAQ_SECTION_ID}`;
@@ -106,6 +119,7 @@ export async function loadCustomerFaqs(
 ): Promise<CustomerFaqLoad> {
   const params = new URLSearchParams({ locale: API_LOCALES[locale] });
   if (query.category) params.set('category', query.category);
+  if (query.keyword) params.set('keyword', query.keyword);
   params.set('page', String(query.page - 1));
   params.set('size', String(CUSTOMER_FAQ_PAGE_SIZE));
   try {
@@ -130,7 +144,7 @@ export async function loadCustomerFaqs(
     return { kind: 'loaded', items, totalPages };
   } catch (cause) {
     unstable_rethrow(cause);
-    // 쿼리는 정규화해 보내므로 4xx(SUPPORT_102 · 113 · 114 · 198) · 시간 초과 · 연결 실패 모두
+    // 쿼리는 정규화해 보내므로 4xx(SUPPORT_102 · 113 · 114 · 198 · 검색어 길이) · 시간 초과 · 연결 실패 모두
     // FAQ 영역만 장애로 안내한다 — 연락처 · 배송 · 고객 안내는 그대로 보인다
     return { kind: 'unavailable' };
   }

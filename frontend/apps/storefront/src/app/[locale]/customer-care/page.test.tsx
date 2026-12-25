@@ -52,6 +52,11 @@ const fetchShippingPolicy = vi.fn();
 const fetchGuide = vi.fn();
 const fetchFaqs = vi.fn();
 
+function i18n(locale: 'ko' | 'en') {
+  const href = (path: string) => (locale === 'en' ? `/en${path}` : path);
+  return { locale, dict: getDictionary(locale), href };
+}
+
 function loadPage(searchParams: Record<string, string | string[]> = {}) {
   return CustomerCarePage({
     params: Promise.resolve({ locale: 'ko' }),
@@ -60,7 +65,7 @@ function loadPage(searchParams: Record<string, string | string[]> = {}) {
 }
 
 beforeEach(() => {
-  getI18n.mockReset().mockResolvedValue({ locale: 'ko', dict: getDictionary('ko') });
+  getI18n.mockReset().mockResolvedValue(i18n('ko'));
   loadStoreProfile.mockReset();
   localeAlternates.mockReset();
   fetchShippingPolicy.mockReset().mockResolvedValue(null);
@@ -78,7 +83,7 @@ describe('고객센터 화면', () => {
     '%s 공개 공용 연락처를 이 언어의 제목과 함께 표시한다',
     async (locale) => {
       const dict = getDictionary(locale);
-      getI18n.mockResolvedValue({ locale, dict });
+      getI18n.mockResolvedValue(i18n(locale));
       loadStoreProfile.mockResolvedValue(registered);
 
       const html = renderToStaticMarkup(await loadPage());
@@ -193,7 +198,7 @@ describe('고객센터 배송비 안내', () => {
   });
 
   it('영문에는 대상 국가, 무게 요금 조건과 기본료가 0이어도 적용되는 무료 기준을 표시한다', async () => {
-    getI18n.mockResolvedValue({ locale: 'en', dict: getDictionary('en') });
+    getI18n.mockResolvedValue(i18n('en'));
     loadStoreProfile.mockResolvedValue(registered);
     fetchShippingPolicy.mockResolvedValue(international);
 
@@ -234,7 +239,7 @@ describe('고객센터 배송비 안내', () => {
     ['해외 정책 꺼짐', 'en', null],
   ] as const)('%s이면 배송비 섹션만 숨긴다', async (_case, locale, policy) => {
     const dict = getDictionary(locale);
-    getI18n.mockResolvedValue({ locale, dict });
+    getI18n.mockResolvedValue(i18n(locale));
     loadStoreProfile.mockResolvedValue(registered);
     fetchShippingPolicy.mockResolvedValue(policy);
 
@@ -278,7 +283,7 @@ describe('고객센터 게시 안내', () => {
   ] as const)(
     '$0.locale 게시본에만 현재 언어의 본문과 링크를 표시한다',
     async (guide, deliveryHeading, returnsHeading, deliveryMarkup) => {
-      getI18n.mockResolvedValue({ locale: guide.locale, dict: getDictionary(guide.locale) });
+      getI18n.mockResolvedValue(i18n(guide.locale));
       fetchGuide.mockResolvedValue({
         ...guide,
         draft: { deliveryPeriodText: 'Unpublished fixture' },
@@ -358,7 +363,7 @@ describe('고객센터 게시 안내', () => {
   ] as const)(
     '%s는 미게시와 장애를 구분하고 영어 연락처 및 기존 페이지를 보존한다',
     async (scenario, cause) => {
-      getI18n.mockResolvedValue({ locale: 'en', dict: getDictionary('en') });
+      getI18n.mockResolvedValue(i18n('en'));
       fetchGuide.mockRejectedValue(cause);
       fetchShippingPolicy.mockResolvedValue(international);
 
@@ -490,7 +495,7 @@ describe('고객센터 FAQ', () => {
     '%s 게시 FAQ를 이 언어 라벨과 함께 plain text로 표시한다',
     async (locale, apiLocale, sizeLabel, allLabel) => {
       const dict = getDictionary(locale);
-      getI18n.mockResolvedValue({ locale, dict });
+      getI18n.mockResolvedValue(i18n(locale));
       fetchFaqs.mockResolvedValue(
         faqPage([
           faqItem('1', 'SIZE', 'Example size question <script>alert(1)</script>', '첫 줄\n둘째 줄'),
@@ -608,7 +613,7 @@ describe('고객센터 FAQ', () => {
     ['시간 초과', new DOMException('fixture timeout', 'TimeoutError')],
     ['형식 오류', null],
   ] as const)('FAQ %s에도 연락처 · 배송비 · 고객 안내는 유지한다', async (_case, cause) => {
-    getI18n.mockResolvedValue({ locale: 'en', dict: getDictionary('en') });
+    getI18n.mockResolvedValue(i18n('en'));
     if (cause) fetchFaqs.mockRejectedValue(cause);
     else fetchFaqs.mockResolvedValue({ contents: 'not-a-list', totalPages: 1 });
     fetchShippingPolicy.mockResolvedValue(international);
@@ -624,5 +629,81 @@ describe('고객센터 FAQ', () => {
     expect(html).toContain('International shipping fees');
     expect(html).toContain(enGuide.deliveryPeriodText);
     expect(html).toContain('href="#customer-care-contact"');
+  });
+
+  it.each([
+    ['ko', 'KO', '/customer-care'],
+    ['en', 'EN', '/en/customer-care'],
+  ] as const)(
+    '%s 검색 폼은 카테고리를 숨은 값으로 싣고 검색어를 필터 · 페이지 링크에 유지한다',
+    async (locale, apiLocale, path) => {
+      const copy = getDictionary(locale).customerCare;
+      getI18n.mockResolvedValue(i18n(locale));
+      fetchFaqs.mockResolvedValue(
+        faqPage([faqItem('1', 'SIZE', 'Example question', 'Example answer')], 1, 3),
+      );
+
+      const html = renderToStaticMarkup(
+        await loadPage({ faqCategory: 'SIZE', faqKeyword: '  hem  ', faqPage: '2' }),
+      );
+      expect(
+        faqPath(
+          `/api/v1/support/faqs?locale=${apiLocale}&category=SIZE&keyword=hem&page=1&size=10`,
+        ),
+      ).toBe(true);
+      const form = html.match(/<form[^>]*>.*?<\/form>/)?.[0] ?? '';
+      expect(form).toContain(`action="${path}#customer-care-faq"`);
+      expect(form).toContain('method="get"');
+      expect(form).toContain('role="search"');
+      expect(form).toContain(`aria-label="${copy.faqSearch}"`);
+      expect(form).toContain('<input type="hidden" name="faqCategory" value="SIZE"/>');
+      expect(form).toContain('name="faqKeyword"');
+      expect(form).toContain('value="hem"');
+      expect(form).toContain('maxLength="100"');
+      expect(form).not.toContain('faqPage');
+      expect(form).toContain(`>${copy.faqSearchSubmit}</button>`);
+      // Link 의 언어 접두어는 LocaleProvider 가 붙이므로 여기서는 앱 경로다
+      expect(anchorByText(html, copy.faqSearchClear)).toContain(
+        'href="/customer-care?faqCategory=SIZE#customer-care-faq"',
+      );
+      expect(anchorByText(html, copy.faqAllCategories)).toContain(
+        'href="/customer-care?faqKeyword=hem#customer-care-faq"',
+      );
+      expect(anchorByText(html, copy.faqPrevious)).toContain(
+        'href="/customer-care?faqCategory=SIZE&amp;faqKeyword=hem#customer-care-faq"',
+      );
+      expect(anchorByText(html, copy.faqNext)).toContain(
+        'href="/customer-care?faqCategory=SIZE&amp;faqKeyword=hem&amp;faqPage=3#customer-care-faq"',
+      );
+    },
+  );
+
+  it('검색 중이 아니면 숨은 값과 지우기 링크가 없고, 100자를 넘는 검색어는 보내지 않는다', async () => {
+    const html = renderToStaticMarkup(await loadPage({ faqKeyword: 'a'.repeat(101) }));
+    expect(faqPath('/api/v1/support/faqs?locale=KO&page=0&size=10')).toBe(true);
+    expect(html).not.toContain('type="hidden"');
+    expect(html).not.toContain(getDictionary('ko').customerCare.faqSearchClear);
+    expect(html).not.toContain('a'.repeat(101));
+  });
+
+  it.each([
+    ['ko', {}, '‘&lt;b&gt;$&amp;’에 맞는 질문이 없습니다.'],
+    ['ko', { faqCategory: 'SIZE' }, '사이즈 카테고리에 ‘&lt;b&gt;$&amp;’에 맞는 질문이 없습니다.'],
+    ['en', {}, 'No questions match “&lt;b&gt;$&amp;”.'],
+    ['en', { faqCategory: 'SIZE' }, 'No questions in Sizing match “&lt;b&gt;$&amp;”.'],
+  ] as const)('%s 검색 결과가 없으면 검색어를 텍스트로 알린다', async (locale, query, message) => {
+    getI18n.mockResolvedValue(i18n(locale));
+    fetchFaqs.mockResolvedValue(faqPage([], 0, 0));
+    const html = renderToStaticMarkup(await loadPage({ ...query, faqKeyword: '<b>$&' }));
+    expect(html).toContain(message);
+    expect(html).not.toContain('<b>');
+  });
+
+  it('검색 중 페이지 범위를 넘으면 검색어를 유지한 첫 페이지 링크를 표시한다', async () => {
+    fetchFaqs.mockResolvedValue(faqPage([], 7, 2));
+    const html = renderToStaticMarkup(await loadPage({ faqKeyword: 'hem', faqPage: '8' }));
+    expect(anchorByText(html, '첫 페이지로')).toContain(
+      'href="/customer-care?faqKeyword=hem#customer-care-faq"',
+    );
   });
 });
