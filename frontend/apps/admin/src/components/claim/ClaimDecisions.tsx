@@ -25,9 +25,17 @@ import {
   type DecisionKind,
 } from '@/lib/claim/decision';
 import { clearSentNoRefundMemo, showsNoRefundConfirmation } from '@/lib/claim/no-refund';
+import {
+  EMPTY_REFUND_EVIDENCE,
+  REFUND_NOT_RECONCILED,
+  refundEvidenceBody,
+  refundEvidenceErrors,
+  type RefundEvidenceErrors,
+} from '@/lib/claim/refund-evidence';
 import type { ClaimDetail, ManualRefundChannel } from '@/lib/claim/types';
 import { useClaimMutation } from './claim-mutation';
 import { ClaimNoRefundConfirmation } from './ClaimNoRefundConfirmation';
+import { REFUND_EVIDENCE_FOCUS, RefundEvidenceFields } from './RefundEvidenceFields';
 
 const REFUND_CHANNEL_OPTIONS = [
   { value: 'PG', label: '결제사 관리 화면에서 환불' },
@@ -80,6 +88,7 @@ const REASON_EXAMPLE: Record<DecisionKind, string> = {
  * 버튼은 서버 플래그(`refundConfirmable` · `completable` · `cancellationRejectable`)가 true 이고 대표 관리자(`canSettle`)일 때만 둔다. 역할을 모르면(null) 두고 서버 403 에 맡긴다.
  * 확인 단계에서 사유(필수)를 받고, 보내는 중에는 다시 보낼 수 없다(ref 로 연타도 막는다). 409 · 결과 모름은 상세를 다시 읽는다.
  * 취소 거절이 409 `ORDER_078`(결제사 조회로 확인할 수 없는 결제)이면 '환불 없음' 수동 확정 폼(`ClaimNoRefundConfirmation`, #795)을 연다.
+ * 환불 확정의 경로가 결제사 밖(`OFF_PG`)이면 환불일 · 이체 확인번호(#879)를 선택으로 받는다 — 실패로 닫혀도 다시 확정할 수 있게 사유처럼 남긴다.
  */
 export function ClaimDecisions({
   claim,
@@ -102,6 +111,9 @@ export function ClaimDecisions({
   const [drafts, setDrafts] = useState<Partial<Record<DecisionKind, string>>>({});
   const [refundChannel, setRefundChannel] = useState<ManualRefundChannel | null>(null);
   const [channelError, setChannelError] = useState<string | null>(null);
+  /** 결제사 밖 환불의 근거(#879) — 경로를 바꾸거나 확인 단계를 닫아도 남지만 경로가 `OFF_PG` 일 때만 보낸다 */
+  const [evidence, setEvidence] = useState(EMPTY_REFUND_EVIDENCE);
+  const [evidenceErrors, setEvidenceErrors] = useState<RefundEvidenceErrors>({});
   const [reasonError, setReasonError] = useState<string | null>(null);
   /** 확인 단계 전체 오류(쓰기 401 등) — 사유 칸이 틀린 것이 아니라 칸에 붙이지 않는다 */
   const [formError, setFormError] = useState<string | null>(null);
@@ -161,6 +173,22 @@ export function ClaimDecisions({
       rootRef.current?.querySelector<HTMLElement>('[data-focus="decision-channel"]')?.focus();
       return;
     }
+    const withEvidence = kind === 'refundConfirmation' && refundChannel === 'OFF_PG';
+    if (withEvidence) {
+      const dateInput = rootRef.current?.querySelector<HTMLInputElement>(
+        `[data-focus="${REFUND_EVIDENCE_FOCUS.refundedOn}"]`,
+      );
+      const errors = refundEvidenceErrors(evidence, dateInput?.validity.badInput);
+      setEvidenceErrors(errors);
+      if (errors.refundedOn || errors.transferReference) {
+        const field = errors.refundedOn ? 'refundedOn' : 'transferReference';
+        // 같은 오류를 다시 고르면 다시 그리지 않으니 effect 를 기다리지 않고 바로 옮긴다(칸은 이미 있다)
+        rootRef.current
+          ?.querySelector<HTMLElement>(`[data-focus="${REFUND_EVIDENCE_FOCUS[field]}"]`)
+          ?.focus();
+        return;
+      }
+    }
     const draft = drafts[kind] ?? '';
     const invalid = decisionReasonError(draft);
     if (invalid) {
@@ -181,6 +209,7 @@ export function ClaimDecisions({
         expectedVersion: confirmation.version,
         reason: normalizeDecisionReason(draft),
         ...(kind === 'refundConfirmation' ? { channel: refundChannel } : {}),
+        ...(withEvidence ? refundEvidenceBody(evidence) : {}),
       },
     })
       .then(
@@ -191,15 +220,22 @@ export function ClaimDecisions({
           const alreadyRefunded =
             kind === 'refundConfirmation' &&
             updated.refundConfirmation?.outcome.code === 'ALREADY_REFUNDED';
+          const message = alreadyRefunded
+            ? '결제사에서 이미 처리한 환불을 클레임에 반영했습니다.'
+            : requiresReview
+              ? REFUND_CONFIRMATION_REVIEW
+              : DECISION_DONE[kind];
+          // null(모름)과 칸이 없는 응답은 아무 말도 하지 않는다
+          const notReconciled =
+            kind === 'refundConfirmation' && updated.refundConfirmation?.pgReconciled === false;
           setNotice({
             tone: 'info',
-            message: alreadyRefunded
-              ? '결제사에서 이미 처리한 환불을 클레임에 반영했습니다.'
-              : requiresReview
-                ? REFUND_CONFIRMATION_REVIEW
-                : DECISION_DONE[kind],
+            message: notReconciled ? `${REFUND_NOT_RECONCILED} ${message}` : message,
           });
-          if (kind === 'refundConfirmation') setRefundChannel(null);
+          if (kind === 'refundConfirmation') {
+            setRefundChannel(null);
+            setEvidence(EMPTY_REFUND_EVIDENCE);
+          }
           setDrafts((current) => ({ ...current, [kind]: '' }));
           setConfirmation(null);
           pendingFocus.current = 'decision-notice';
@@ -216,6 +252,11 @@ export function ClaimDecisions({
           if (failure.kind === 'channel') {
             setChannelError(failure.message);
             pendingFocus.current = 'decision-channel';
+            return;
+          }
+          if (failure.kind === 'evidence') {
+            setEvidenceErrors({ [failure.field]: failure.message });
+            pendingFocus.current = REFUND_EVIDENCE_FOCUS[failure.field];
             return;
           }
           if (failure.kind === 'form') {
@@ -289,6 +330,7 @@ export function ClaimDecisions({
                 if (mutation.isLocked()) return;
                 setConfirmation({ kind, version: claim.recovery.version });
                 setChannelError(null);
+                setEvidenceErrors({});
                 setReasonError(null);
                 setFormError(null);
                 setNotice(null);
@@ -336,6 +378,7 @@ export function ClaimDecisions({
                     onChange={() => {
                       setRefundChannel(value);
                       setChannelError(null);
+                      setEvidenceErrors({});
                     }}
                     className="accent-primary"
                   />
@@ -344,6 +387,18 @@ export function ClaimDecisions({
               ))}
               <FieldError id={channelErrorId} messages={channelError ? [channelError] : []} />
             </fieldset>
+          )}
+          {open === 'refundConfirmation' && refundChannel === 'OFF_PG' && (
+            <RefundEvidenceFields
+              evidence={evidence}
+              errors={evidenceErrors}
+              readOnly={sending}
+              onChange={(next) => {
+                setEvidence(next);
+                setEvidenceErrors({});
+              }}
+              onSubmit={() => send(open)}
+            />
           )}
           <div className="flex flex-col gap-1">
             <label htmlFor={reasonId} className="text-sm font-medium">

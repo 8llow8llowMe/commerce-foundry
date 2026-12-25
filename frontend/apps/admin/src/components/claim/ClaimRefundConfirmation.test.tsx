@@ -78,15 +78,17 @@ describe('수동 환불 확정 경로', () => {
     await click(button('환불 완료로 확정'));
   }
 
-  async function enterReason() {
+  async function type(target: HTMLInputElement, value: string) {
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(
-        reason(),
-        '  합성 환불 내역 확인  ',
+        target,
+        value,
       );
-      reason().dispatchEvent(new Event('input', { bubbles: true }));
+      target.dispatchEvent(new Event('input', { bubbles: true }));
     });
   }
+
+  const enterReason = () => type(reason(), '  합성 환불 내역 확인  ');
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -267,5 +269,221 @@ describe('수동 환불 확정 경로', () => {
     await click(button('환불 완료로 확정'));
     expect(radio('PG').checked).toBe(false);
     expect(radio('OFF_PG').checked).toBe(false);
+  });
+
+  describe('결제사로 대조할 수 없는 환불의 근거(#879)', () => {
+    const PATH = '/api/v1/admin/claims/7/refund-confirmation';
+    const CONFIRM = '환불 완료로 확정 확인';
+    const refundedOn = () =>
+      container.querySelector<HTMLInputElement>('[data-focus="decision-refunded-on"]')!;
+    const reference = () =>
+      container.querySelector<HTMLInputElement>('[data-focus="decision-transfer-reference"]')!;
+    const describedText = (target: HTMLInputElement) =>
+      (target.getAttribute('aria-describedby') ?? '')
+        .split(' ')
+        .map((id) => document.getElementById(id)?.textContent ?? '')
+        .join(' ');
+    const withEvidence = {
+      expectedVersion: 4,
+      reason: '합성 환불 내역 확인',
+      channel: 'OFF_PG',
+      refundedOn: '2026-11-02',
+      transferReference: 'TEST-0001',
+    };
+    const sentBody = (call: number) =>
+      JSON.stringify((vi.mocked(apiFetch).mock.calls[call]![1] as { json: unknown }).json);
+
+    async function fill(date = '2026-11-02', number = 'TEST-0001') {
+      await open();
+      await enterReason();
+      await click(radio('OFF_PG'));
+      await type(refundedOn(), date);
+      await type(reference(), number);
+    }
+
+    it('결제사 밖 환불을 골랐을 때만 라벨이 붙은 두 칸과 확인 문구를 보인다', async () => {
+      await open();
+      expect(refundedOn()).toBeNull();
+      await click(radio('PG'));
+      expect(refundedOn()).toBeNull();
+      expect(reference()).toBeNull();
+
+      await click(radio('OFF_PG'));
+      expect(refundedOn().labels?.[0]?.textContent).toBe('환불일');
+      expect(reference().labels?.[0]?.textContent).toBe('이체 확인번호');
+      expect(container.textContent).toContain(
+        '결제사 관리자 화면에서 이 취소가 처리되지 않았는지 먼저 확인',
+      );
+      expect(container.textContent).toContain('계좌번호 · 고객 정보는 입력하지 마세요.');
+      expect(container.textContent).toContain('기록한 뒤에는 고칠 수 없습니다.');
+      // 잘린 번호가 조용히 기록되지 않게 길이는 검사로만 막는다
+      expect(reference().hasAttribute('maxlength')).toBe(false);
+    });
+
+    it('두 칸을 채우면 함께 보내고, 비우면 기존 본문과 같다', async () => {
+      vi.mocked(apiFetch).mockRejectedValue(
+        new ApiError('conflict', 409, 'ORDER_062', '합성 서버 안내'),
+      );
+      await fill('2026-11-02', ' TEST-0001 ');
+      await click(button(CONFIRM));
+      expect(vi.mocked(apiFetch).mock.calls[0]).toEqual([
+        PATH,
+        { method: 'POST', json: withEvidence },
+      ]);
+
+      await type(refundedOn(), '');
+      await type(reference(), '');
+      await click(button(CONFIRM));
+      expect(sentBody(1)).toBe(
+        '{"expectedVersion":4,"reason":"합성 환불 내역 확인","channel":"OFF_PG"}',
+      );
+    });
+
+    it('채운 뒤 결제사 환불로 바꾸면 근거를 보내지 않는다', async () => {
+      vi.mocked(apiFetch).mockResolvedValue(recorded);
+      await fill();
+      await click(radio('PG'));
+      await click(button(CONFIRM));
+      expect(sentBody(0)).toBe(
+        '{"expectedVersion":4,"reason":"합성 환불 내역 확인","channel":"PG"}',
+      );
+    });
+
+    it('한 칸만 채우면 보내지 않고 빈 칸에 오류를 붙여 포커스를 옮긴다', async () => {
+      await fill('', 'TEST-0001');
+      await click(button(CONFIRM));
+      expect(describedText(refundedOn())).toContain('환불일이 비어 있습니다.');
+      expect(refundedOn().getAttribute('aria-invalid')).toBe('true');
+      expect(reference().hasAttribute('aria-invalid')).toBe(false);
+      expect(document.activeElement).toBe(refundedOn());
+
+      await type(refundedOn(), '2026-11-02');
+      await type(reference(), '');
+      expect(refundedOn().hasAttribute('aria-invalid')).toBe(false);
+      await click(button(CONFIRM));
+      expect(describedText(reference())).toContain('이체 확인번호가 비어 있습니다.');
+      expect(document.activeElement).toBe(reference());
+      expect(apiFetch).not.toHaveBeenCalled();
+    });
+
+    it('확인번호 형식 오류와 치다 만 날짜는 보내기 전에 막는다', async () => {
+      await fill('2026-11-02', 'TEST_0001');
+      await click(button(CONFIRM));
+      expect(describedText(reference())).toContain('영문 · 숫자 · 하이픈');
+      expect(document.activeElement).toBe(reference());
+
+      // 치다 만 날짜는 값이 빈 문자열이다 — 근거 없는 요청으로 보내지 않는다
+      await type(reference(), '');
+      await type(refundedOn(), '');
+      Object.defineProperty(refundedOn(), 'validity', { value: { badInput: true } });
+      await click(button(CONFIRM));
+      expect(describedText(refundedOn())).toContain('실제 날짜');
+      expect(document.activeElement).toBe(refundedOn());
+      expect(apiFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['ORDER_180', refundedOn, reference],
+      ['ORDER_181', reference, refundedOn],
+    ])('%s 는 해당 칸에 서버 문구를 붙이고 입력을 남긴다', async (code, target, other) => {
+      vi.mocked(apiFetch).mockRejectedValueOnce(
+        new ApiError('validation', 400, code, '합성 칸 오류', [
+          { code, field: 'request', message: '합성 칸 오류' },
+        ]),
+      );
+      await fill();
+      await click(button(CONFIRM));
+      expect(describedText(target())).toContain('합성 칸 오류');
+      expect(target().getAttribute('aria-invalid')).toBe('true');
+      expect(other().hasAttribute('aria-invalid')).toBe(false);
+      expect(document.activeElement).toBe(target());
+      expect(refundedOn().value).toBe('2026-11-02');
+      expect(reference().value).toBe('TEST-0001');
+    });
+
+    it.each([
+      ['conflict', 409, 'ORDER_062', '합성 서버 안내', '합성 서버 안내'],
+      ['unavailable', 503, 'ORDER_063', null, '환불일과 이체 확인번호를 적었다면 그대로 두세요.'],
+    ] as const)(
+      '%s %i %s 뒤에는 입력이 남아 같은 본문으로 다시 확정한다',
+      async (kind, status, code, message, shown) => {
+        vi.mocked(apiFetch)
+          .mockRejectedValueOnce(new ApiError(kind, status, code, message))
+          .mockResolvedValueOnce(recorded);
+        await fill();
+        await click(button(CONFIRM));
+        expect(container.querySelector('[role="alert"]')?.textContent).toContain(shown);
+        expect(radio('OFF_PG').checked).toBe(true);
+        expect(refundedOn().value).toBe('2026-11-02');
+        expect(reference().value).toBe('TEST-0001');
+
+        await click(button(CONFIRM));
+        expect(sentBody(1)).toBe(JSON.stringify(withEvidence));
+        expect(sentBody(1)).toBe(sentBody(0));
+      },
+    );
+
+    it('버전 충돌 뒤 다시 열어 경로를 고르면 같은 근거를 새 버전으로 보낸다', async () => {
+      const refreshed = { ...initial, recovery: { ...initial.recovery, version: 5 } };
+      vi.mocked(apiFetch)
+        .mockResolvedValueOnce(initial)
+        .mockRejectedValueOnce(new ApiError('conflict', 409, 'ORDER_037', '합성 충돌'))
+        .mockResolvedValueOnce(refreshed)
+        .mockResolvedValueOnce(recorded);
+      await act(async () => {
+        root.render(<ClaimDetailScreen claimId="7" canSettle canManageOrders showPayments />);
+      });
+      await click(button('환불 완료로 확정'));
+      await enterReason();
+      await click(radio('OFF_PG'));
+      await type(refundedOn(), '2026-11-02');
+      await type(reference(), 'TEST-0001');
+      await click(button(CONFIRM));
+      expect(container.textContent).toContain('합성 충돌');
+
+      await click(button('환불 완료로 확정'));
+      await click(radio('OFF_PG'));
+      expect(refundedOn().value).toBe('2026-11-02');
+      expect(reference().value).toBe('TEST-0001');
+      await click(button(CONFIRM));
+      expect(vi.mocked(apiFetch).mock.calls[3]).toEqual([
+        PATH,
+        { method: 'POST', json: { ...withEvidence, expectedVersion: 5 } },
+      ]);
+    });
+
+    it.each([
+      [false, true],
+      [true, false],
+      [null, false],
+      [undefined, false],
+    ])('pgReconciled %s 이면 대조 없음 안내 표시는 %s 다', async (pgReconciled, shown) => {
+      vi.mocked(apiFetch).mockResolvedValue({
+        ...recorded,
+        refundConfirmation: { ...recorded.refundConfirmation!, pgReconciled },
+      });
+      await fill();
+      await click(button(CONFIRM));
+      const text = '결제사 대조 없이 기록했습니다.';
+      const status = container.querySelector('[data-focus="decision-notice"]')!;
+      expect(status.textContent).toContain('환불 완료로 기록했습니다.');
+      expect(status.textContent!.includes(text)).toBe(shown);
+      expect(container.querySelector('dl')!.textContent!.includes(text)).toBe(shown);
+    });
+
+    it('입력한 값을 저장소 · 주소 · 콘솔에 남기지 않는다', async () => {
+      const consoles = (['log', 'info', 'warn', 'error', 'debug'] as const).map((method) =>
+        vi.spyOn(console, method).mockImplementation(() => {}),
+      );
+      const setItem = vi.spyOn(Storage.prototype, 'setItem');
+      vi.mocked(apiFetch).mockRejectedValueOnce(new ApiError('unknownOutcome', 504, null, null));
+      await fill();
+      await click(button(CONFIRM));
+      expect(apiFetch).toHaveBeenCalledOnce();
+      expect(setItem).not.toHaveBeenCalled();
+      expect(window.location.href).not.toContain('TEST-0001');
+      for (const spy of consoles) expect(spy).not.toHaveBeenCalled();
+      vi.restoreAllMocks();
+    });
   });
 });

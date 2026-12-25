@@ -1,3 +1,4 @@
+import type { Money } from '@cf/api-client';
 import Link from 'next/link';
 import { formatAdminMoney } from '@/lib/admin-money';
 import { orderHref } from '@/lib/order/query';
@@ -18,6 +19,16 @@ const formatTime = (value: string | null) => (value ? dateTime.format(new Date(v
 export function orderSyncLabel(payment: PaymentListItem): string {
   if (payment.orderSynced) return '수신';
   return payment.orderSyncFailureCode ? `거절(${payment.orderSyncFailureCode})` : '미수신';
+}
+
+/** 결제사 대조 없이 근거로 기록한 몫(#879) — 위 "결제사 밖" 금액에 이미 들어 있다. 0원이거나 칸이 없는 응답이면 그리지 않는다 */
+function UnreconciledRefund({ amount }: { amount: Money | null | undefined }) {
+  if (!amount || amount.amount <= 0) return null;
+  return (
+    <span className="block text-xs text-muted-fg">
+      그중 결제사 대조 없음 {formatAdminMoney(amount)}
+    </span>
+  );
 }
 
 /**
@@ -111,6 +122,7 @@ export function PaymentTable({ payments }: { payments: PaymentListItem[] }) {
                     <dt>결제사 밖</dt>
                     <dd className="text-right">
                       {formatAdminMoney(payment.externalRefund.offPgAmount)}
+                      <UnreconciledRefund amount={payment.externalRefund.unreconciledOffPgAmount} />
                     </dd>
                   </dl>
                 ) : (
