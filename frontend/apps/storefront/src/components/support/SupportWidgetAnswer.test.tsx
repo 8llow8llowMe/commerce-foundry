@@ -206,7 +206,7 @@ describe('작성 중인 자동 답변', () => {
     async (locale) => {
       await openWriting({ locale });
       const reads = historyReads;
-      await delta(1, '<b>Second</b> sentence.');
+      await delta(1, ' <b>Second</b> sentence.');
       await advance(1_000);
       expect(history()).toEqual([
         ...settled(),
@@ -246,12 +246,12 @@ describe('작성 중인 자동 답변', () => {
       if (first === '이력') {
         await store(answer);
         expect(history()).toEqual(done);
-        await delta(1, 'Late sentence.');
+        await delta(1, ' Late sentence.');
         await finishSend(envelope(sent));
       } else {
         await finishSend(envelope(sent));
         expect(history()).toEqual(done);
-        await delta(1, 'Late sentence.');
+        await delta(1, ' Late sentence.');
         await store(answer);
       }
       await advance(100);
@@ -282,7 +282,7 @@ describe('작성 중인 자동 답변', () => {
           sourceCustomerMessageId: question.id,
         }),
     ],
-    ['순번 빈틈', () => delta(2, 'Third sentence.')],
+    ['순번 빈틈', () => delta(2, ' Third sentence.')],
     ['순번 중복', () => delta(0, 'First sentence.')],
     ['전송 실패', () => finishSend(envelope(null, 503))],
     [
@@ -297,7 +297,7 @@ describe('작성 중인 자동 답변', () => {
     await openWriting();
     await end();
     expect(history()).toEqual(settled());
-    await delta(1, 'Second sentence.');
+    await delta(1, ' Second sentence.');
     await delta(0, 'First sentence.');
     expect(history()).toEqual(settled());
   });
@@ -326,7 +326,7 @@ describe('작성 중인 자동 답변', () => {
     await advance(1_000);
     expect(sockets).toHaveLength(2);
     await frame('snapshot');
-    await delta(1, 'Second sentence.');
+    await delta(1, ' Second sentence.');
     expect(history()).toEqual(settled());
     await store(answer);
     expect(history()).toEqual([...settled(), `${copy.ai}${answerText}`]);
@@ -348,7 +348,7 @@ describe('작성 중인 자동 답변', () => {
     await frame('snapshot');
     await advance(100);
     expect(history()).toEqual(settled());
-    await delta(1, 'Second sentence.');
+    await delta(1, ' Second sentence.');
     expect(history()).toEqual(settled());
   });
 
@@ -385,7 +385,7 @@ describe('작성 중인 자동 답변', () => {
     expect(history()).toHaveLength(3);
     await send('Next question');
     expect(history()).toEqual(settled());
-    await delta(1, 'Second sentence.');
+    await delta(1, ' Second sentence.');
     expect(history()).toEqual(settled());
 
     const next = { ...question, id: '105', seq: 4, content: 'Next question' };
@@ -402,12 +402,12 @@ describe('작성 중인 자동 답변', () => {
     const { scroll, resize, scrollTo } = scrollable(500);
     scrollTo(300);
     resize(600);
-    await delta(1, 'Second sentence.');
+    await delta(1, ' Second sentence.');
     expect(scroll.scrollTop).toBe(600);
 
     scrollTo(100);
     resize(700);
-    await delta(2, 'Third sentence.');
+    await delta(2, ' Third sentence.');
     expect(scroll.scrollTop).toBe(100);
     await store(answer);
     expect(scroll.scrollTop).toBe(100);
@@ -435,7 +435,7 @@ it.each([true, false])(
     await delta(0, 'First sentence.');
     expect(scroll.scrollTop).toBe(600);
     resize(700);
-    await delta(1, 'Second sentence.');
+    await delta(1, ' Second sentence.');
     expect(scroll.scrollTop).toBe(700);
     resize(800);
     await finishSend(envelope(sent));
@@ -453,7 +453,7 @@ describe('비회원의 작성 중인 자동 답변', () => {
     expect(history()).toEqual([]);
     await delta(0, 'First sentence.');
     await frame('message.created');
-    await delta(1, 'Second sentence.');
+    await delta(1, ' Second sentence.');
     await advance(1_000);
     expect(historyReads).toBe(reads);
     expect(history()).toEqual([
@@ -478,7 +478,7 @@ describe('비회원의 작성 중인 자동 답변', () => {
     await advance(15_000);
     const done = [...settled(), `${copy.ai}${answerText}`];
     expect(history()).toEqual(done);
-    await delta(1, 'Second sentence.');
+    await delta(1, ' Second sentence.');
     await finishSend(envelope(sent));
     expect(history()).toEqual(done);
   });
