@@ -122,6 +122,13 @@ describe('loadCustomerFaqs', () => {
     });
   });
 
+  it('낱말 수 초과(SUPPORT_134)는 조회 실패와 구분한다', async () => {
+    serverFetch.mockRejectedValue(new ApiError('server', 400, 'SUPPORT_134', 'fixture'));
+    expect(await loadCustomerFaqs('ko', { category: null, keyword: 'a b c', page: 1 })).toEqual({
+      kind: 'tooManyKeywords',
+    });
+  });
+
   it.each([
     ['locale 누락', new ApiError('server', 400, 'SUPPORT_102', 'fixture')],
     ['형식 오류', new ApiError('server', 400, 'SUPPORT_198', 'fixture')],

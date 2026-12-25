@@ -314,6 +314,8 @@ export const en: Dictionary = {
     faqCategoryEmpty: 'There are no published questions in {category}.',
     faqSearchEmpty: 'No questions match “{keyword}”.',
     faqCategorySearchEmpty: 'No questions in {category} match “{keyword}”.',
+    faqSearchTooManyWords:
+      'Your search is too long. Please use 10 words or fewer and search again.',
     faqPageEmpty: 'There are no questions on this page.',
     faqFirstPage: 'Go to the first page',
     faqUnavailable: 'FAQs could not be loaded. Please check again later.',

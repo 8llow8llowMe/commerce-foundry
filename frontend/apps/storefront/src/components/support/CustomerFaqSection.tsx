@@ -13,6 +13,7 @@ import { fill } from '@/lib/i18n/format';
 
 const headingId = `${CUSTOMER_FAQ_SECTION_ID}-heading`;
 const keywordId = `${CUSTOMER_FAQ_SECTION_ID}-keyword`;
+const keywordErrorId = `${keywordId}-error`;
 const FILTER_ITEM = 'inline-block py-1 whitespace-nowrap';
 
 /**
@@ -66,6 +67,8 @@ export function CustomerFaqSection({
             type="search"
             defaultValue={query.keyword ?? ''}
             maxLength={CUSTOMER_FAQ_KEYWORD_MAX_LENGTH}
+            aria-invalid={faqs.kind === 'tooManyKeywords' || undefined}
+            aria-describedby={faqs.kind === 'tooManyKeywords' ? keywordErrorId : undefined}
             className="h-11 min-w-0 flex-1 rounded-md border border-border bg-bg px-3 text-base text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fg"
           />
           <Button type="submit" className="h-11 shrink-0">
@@ -131,6 +134,13 @@ function CustomerFaqList({
   query: CustomerFaqQuery;
   labels: Dictionary['customerCare'];
 }) {
+  if (faqs.kind === 'tooManyKeywords') {
+    return (
+      <p id={keywordErrorId} className="mt-4 text-sm">
+        {labels.faqSearchTooManyWords}
+      </p>
+    );
+  }
   if (faqs.kind === 'unavailable') {
     return <p className="mt-4 text-sm">{labels.faqUnavailable}</p>;
   }
