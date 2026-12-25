@@ -48,15 +48,16 @@ public class CustomerPasswordResetFacade implements CustomerPasswordResetWebUseC
 
     /**
      * 요청 스레드는 시도 제한과 실행기 등록까지만 한다. 회원 조회부터 전용 실행기에서 해 응답 내용 · 시간이 가입 여부 · 계정 종류 · 발송 결과에 따라 달라지지 않는다.
-     * 큐가 차면 버린다 — 등록은 조회 전이라 이것도 계정과 무관하고, 응답은 같다.
+     * 큐가 차면 버린다 — 등록은 조회 전이라 이것도 계정과 무관하고, 응답은 같다. 메일이 나가지 않았으므로 센 이메일 한도는 되돌린다.
      */
     @Override
     public void requestLink(String email, String clientSubject) {
         customerPasswordResetProcessor.admitRequest(email, clientSubject);
         try {
             deliveryExecutor.execute(() -> deliver(email));
-        } catch (TaskRejectedException full) {
-            log.warn("customer password reset request dropped: delivery queue is full");
+        } catch (TaskRejectedException rejected) {
+            log.warn("customer password reset request dropped: delivery executor rejected it");
+            customerPasswordResetProcessor.releaseRequestEmail(email);
         }
     }
 

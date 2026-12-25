@@ -31,7 +31,7 @@ public class SocialAccountWebController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(useCase.list(member.memberId())));
     }
 
-    @Operation(summary = "비밀번호 재인증 후 연결 인가 URL 발급", description = "로그인용과 별도 목적의 state · verifier를 같은 탭에 보관한다.")
+    @Operation(summary = "비밀번호 재인증 후 연결 인가 URL 발급", description = "로그인용과 별도 목적의 state · verifier를 같은 탭에 보관한다. 비밀번호 재설정 전에 받은 access 토큰은 401 AUTH_011 이다.")
     @PostMapping("/{provider}/authorize-url")
     @PreAuthorize("hasRole('CUSTOMER')")
     public ResponseEntity<Response<SocialAuthorizationResponse>> authorize(
@@ -39,10 +39,11 @@ public class SocialAccountWebController {
         @Parameter(description = "kakao 또는 naver", required = true) @PathVariable String provider,
         @Valid @RequestBody SocialAccountAuthorizationRequest request
     ) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(useCase.authorize(member.memberId(), provider, request.currentPassword())));
+        var response = useCase.authorize(member.memberId(), member.issuedAt(), provider, request.currentPassword());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(response));
     }
 
-    @Operation(summary = "기존 계정에 소셜 식별자 연결", description = "이미 같은 계정에 연결됐으면 성공한다. 토큰을 발급하지 않는다.")
+    @Operation(summary = "기존 계정에 소셜 식별자 연결", description = "이미 같은 계정에 연결됐으면 성공한다. 토큰을 발급하지 않는다. 비밀번호 재설정 전에 받은 access 토큰은 401 AUTH_011 이다.")
     @PostMapping("/{provider}")
     @PreAuthorize("hasRole('CUSTOMER')")
     public ResponseEntity<Response<SocialAccountsResponse>> link(
@@ -50,7 +51,7 @@ public class SocialAccountWebController {
         @Parameter(description = "kakao 또는 naver", required = true) @PathVariable String provider,
         @Valid @RequestBody SocialAccountLinkRequest request
     ) {
-        var response = useCase.link(member.memberId(), provider, request.code(), request.state(), request.verifier());
+        var response = useCase.link(member.memberId(), member.issuedAt(), provider, request.code(), request.state(), request.verifier());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(Response.success(response));
     }
 }

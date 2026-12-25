@@ -4,6 +4,7 @@ import java.time.Duration;
 
 /**
  * 고객 비밀번호 재설정의 시도 제한 차원과 한도 (#1879). 모두 고정 창이고 회원 조회 전에 센다 — 한도를 넘었다는 사실이 가입 여부와 무관하게.
+ * 링크 요청의 세 차원은 모두 남았을 때만 함께 센다 — 한 차원에 걸려 받지 못한 요청이 다른 차원을 쓰지 않는다.
  * 한도의 근거는 {@code service/auth-service/docs/customer-password-reset.md} "횟수 제한" 에 있다.
  */
 public enum CustomerPasswordResetAttempt {

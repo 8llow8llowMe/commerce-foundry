@@ -155,6 +155,24 @@ class RefreshTokenRedisAdapterArgumentsTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    @DisplayName("회원 폐기 시각 읽기 — 없으면 빈 값, 정수가 아니면 빈 값이 아니라 AUTH_013 이고 값을 싣지 않는다")
+    void findMemberRevokedAt() {
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        given(redisTemplate.opsForValue()).willReturn(values);
+        String key = "auth:refresh-member-cutoff:42";
+        given(values.get(key)).willReturn(null, "1760745600123");
+
+        assertThat(adapter.findMemberRevokedAt(42L)).isEmpty();
+        assertThat(adapter.findMemberRevokedAt(42L)).contains(Instant.ofEpochMilli(1_760_745_600_123L));
+        for (String corrupted : List.of("", "nan", "-1", "1e3", "9".repeat(19))) {
+            given(values.get(key)).willReturn(corrupted);
+            assertThatThrownBy(() -> adapter.findMemberRevokedAt(42L)).as(corrupted).isInstanceOfSatisfying(MemberException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(MemberErrorCode.TOKEN_STORE_UNAVAILABLE));
+        }
+    }
+
+    @Test
     @DisplayName("Redis 오류(연결 실패 등)는 AUTH_013 이고 원인을 잇는다")
     void redisFailureBecomesUnavailable() {
         RedisConnectionFailureException failure = new RedisConnectionFailureException("connection refused");

@@ -132,6 +132,21 @@ public class InMemoryRefreshTokenStore implements RefreshTokenStorePort, AccessT
             (previous, next) -> Long.parseLong(previous) > Long.parseLong(next) ? previous : next);
     }
 
+    /** 어댑터와 같다 — 손상된 값은 빈 값이 아니라 저장소 장애다. */
+    @Override
+    public Optional<Instant> findMemberRevokedAt(long memberId) {
+        failIfUnavailable();
+        String value = memberCutoffs.get(memberId);
+        if (value == null) {
+            return Optional.empty();
+        }
+        Long revokedAt = epochMillis(value, Long.MAX_VALUE);
+        if (revokedAt == null) {
+            throw new MemberException(MemberErrorCode.TOKEN_STORE_UNAVAILABLE);
+        }
+        return Optional.of(Instant.ofEpochMilli(revokedAt));
+    }
+
     /** 회원 전체 폐기 시각을 손상시킨다. */
     public void corruptMemberCutoff(long memberId, String value) {
         memberCutoffs.put(memberId, value);

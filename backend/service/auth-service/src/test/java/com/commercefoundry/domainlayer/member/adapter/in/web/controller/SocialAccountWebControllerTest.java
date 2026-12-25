@@ -10,6 +10,7 @@ import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -50,17 +51,20 @@ class SocialAccountWebControllerTest {
         assertThat(result).hasStatusOk();
         assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
         assertThat(result.getResponse().getContentAsString()).contains("kakao").doesNotContain("subject", "email", "token", "verifier");
-        when(useCase.authorize(10, "kakao", "password")).thenReturn(new SocialAuthorizationResponse("https://example.com", "state", "verifier"));
-        var authorize = mvc.post().uri(BASE + "/kakao/authorize-url").header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.CUSTOMER))
+        // access 토큰의 iat(초)를 그대로 넘긴다 — 비밀번호 재설정 전 토큰을 가리는 기준이다 (#1879)
+        Instant issuedAt = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        String bearer = "Bearer " + TestTokens.issuer(issuedAt).issueAccessToken(10, MemberRole.CUSTOMER).tokenValue();
+        when(useCase.authorize(10, issuedAt, "kakao", "password")).thenReturn(new SocialAuthorizationResponse("https://example.com", "state", "verifier"));
+        var authorize = mvc.post().uri(BASE + "/kakao/authorize-url").header(HttpHeaders.AUTHORIZATION, bearer)
             .contentType(MediaType.APPLICATION_JSON).content("{\"currentPassword\":\"password\"}").exchange();
         assertThat(authorize).hasStatusOk();
         assertThat(authorize.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
-        when(useCase.link(10, "kakao", "code", "s".repeat(43), "v".repeat(43))).thenReturn(new SocialAccountsResponse(List.of("kakao")));
-        var linked = mvc.post().uri(BASE + "/kakao").header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.CUSTOMER))
+        when(useCase.link(10, issuedAt, "kakao", "code", "s".repeat(43), "v".repeat(43))).thenReturn(new SocialAccountsResponse(List.of("kakao")));
+        var linked = mvc.post().uri(BASE + "/kakao").header(HttpHeaders.AUTHORIZATION, bearer)
             .contentType(MediaType.APPLICATION_JSON).content(body()).exchange();
         assertThat(linked).hasStatusOk();
         assertThat(linked.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
-        verify(useCase).link(10, "kakao", "code", "s".repeat(43), "v".repeat(43));
+        verify(useCase).link(10, issuedAt, "kakao", "code", "s".repeat(43), "v".repeat(43));
     }
 
     @Test

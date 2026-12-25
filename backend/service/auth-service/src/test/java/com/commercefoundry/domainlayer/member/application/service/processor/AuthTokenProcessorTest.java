@@ -29,6 +29,7 @@ import com.commercefoundry.security.issuer.OpaqueTokenGenerator;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.nimbusds.jwt.SignedJWT;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -65,7 +66,7 @@ class AuthTokenProcessorTest {
     @Test
     @DisplayName("로그인은 새 family(UUID)로 refresh 지문을 지금(로그인 시각)과 함께 14일 저장하고, 원문 43자 · access 30분(1800초) · refresh 14일(초)을 준다")
     void issueForLogin() {
-        AuthTokenInfo info = processor.issueForLogin(CUSTOMER);
+        AuthTokenInfo info = processor.issueForLogin(CUSTOMER, TestTokens.NOW);
 
         ArgumentCaptor<String> fingerprint = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> familyId = ArgumentCaptor.forClass(String.class);
@@ -79,13 +80,30 @@ class AuthTokenProcessorTest {
     }
 
     @Test
-    @DisplayName("비밀번호 로그인은 넘겨받은 로그인 시작 시각을 family 에 남긴다 — 지금 시각이 아니다 (#1879)")
-    void issueForLoginKeepsStartedAt() {
+    @DisplayName("로그인은 넘겨받은 로그인 시작 시각을 family 와 access 의 iat 에 남긴다 — 지금 시각이 아니고, 만료도 그 시각부터다 (#1879)")
+    void issueForLoginKeepsStartedAt() throws Exception {
         Instant startedAt = TestTokens.NOW.minusSeconds(3);
 
-        processor.issueForLogin(CUSTOMER, startedAt);
+        AuthTokenInfo info = processor.issueForLogin(CUSTOMER, startedAt);
 
         verify(store).saveNewFamily(anyString(), eq(TestTokens.MEMBER_ID), anyString(), eq(startedAt), eq(REFRESH_TTL));
+        assertThat(SignedJWT.parse(info.accessToken()).getJWTClaimsSet().getIssueTime().toInstant()).isEqualTo(startedAt);
+        assertThat(info.accessTokenExpiresIn()).isEqualTo(1797);
+    }
+
+    @Test
+    @DisplayName("재발급한 access 의 iat 는 회전에 넘긴 시각이다 — 회전 뒤에 시간이 흘러도 늦어지지 않는다 (#1879)")
+    void reissuedAccessUsesRotationTime() throws Exception {
+        Clock ticking = mock(Clock.class);
+        given(ticking.instant()).willReturn(TestTokens.NOW, TestTokens.NOW.plusSeconds(5));
+        AuthTokenProcessor late = new AuthTokenProcessor(
+            store, revocation, TestTokens.issuer(TestTokens.NOW.plusSeconds(5)), opaqueTokenGenerator, POLICY, ticking);
+        given(store.rotate(any(), anyString(), eq(TestTokens.NOW), any())).willReturn(new RefreshTokenRotationResult(RefreshTokenRotation.ROTATED, REFRESH_TTL));
+
+        AuthTokenInfo info = late.reissue(session(), CUSTOMER);
+
+        assertThat(SignedJWT.parse(info.accessToken()).getJWTClaimsSet().getIssueTime().toInstant()).isEqualTo(TestTokens.NOW);
+        assertThat(info.accessTokenExpiresIn()).isEqualTo(1795);
     }
 
     @Test
@@ -153,7 +171,7 @@ class AuthTokenProcessorTest {
     void loginTokensRequireCustomer(MemberRole role) {
         Member operator = Member.restore(TestTokens.MEMBER_ID, "operator@example.com", "$2a$10$hash", "운영", null, role, 0L);
 
-        assertThatThrownBy(() -> processor.issueForLogin(operator)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> processor.issueForLogin(operator, TestTokens.NOW)).isInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(store, revocation);
     }
 
@@ -267,7 +285,7 @@ class AuthTokenProcessorTest {
             session.memberId(), "withdrawn@example.invalid", "invalid", "탈퇴 회원", null, MemberRole.CUSTOMER, 1L, null, TestTokens.NOW
         );
 
-        assertThatThrownBy(() -> processor.issueForLogin(withdrawn)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> processor.issueForLogin(withdrawn, TestTokens.NOW)).isInstanceOf(IllegalArgumentException.class);
         verifyNoInteractions(store, revocation);
         assertInvalidOwner(session, withdrawn);
     }

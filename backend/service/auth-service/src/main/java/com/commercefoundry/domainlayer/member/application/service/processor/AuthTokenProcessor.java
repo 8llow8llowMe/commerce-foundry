@@ -43,15 +43,9 @@ public class AuthTokenProcessor {
     private final Clock clock;
 
     /**
-     * 소셜 로그인 — 지금을 로그인 시각으로 발급한다. 비밀번호를 쓰지 않아 {@link #issueForLogin(Member, Instant)} 처럼 비밀번호 확인 전 시각을 넘길 이유가 없다.
-     */
-    public AuthTokenInfo issueForLogin(Member member) {
-        return issueForLogin(member, clock.instant());
-    }
-
-    /**
      * 로그인 — 새 family 로 refresh 토큰을 저장하고 access 토큰을 발급한다. family 에는 {@code loginStartedAt} 을 로그인 시각으로 남긴다(절대 수명 · 회원 전체 폐기의 기준).
-     * 비밀번호 로그인은 회원을 읽기 전 시각을 넘긴다 — 옛 비밀번호로 확인한 로그인이 재설정(#1879) 뒤에 저장돼도 폐기 시각보다 앞서 끊기게.
+     * 비밀번호 로그인도 소셜 로그인도 회원을 읽기 전 시각을 넘긴다 — 재설정(#1879) 전에 읽은 회원의 로그인이 재설정 뒤에 저장돼도 폐기 시각보다 앞서 끊기게.
+     * access 의 {@code iat} · 만료도 그 시각에 묶는다 — 서명이 늦어도 재설정 뒤에 받은 토큰으로 보이지 않는다({@link MemberSessionRevocationProcessor}).
      * refresh 수명은 정책 TTL 그대로다 — 절대 수명 ≥ TTL 이라 로그인 시점에는 줄어들 일이 없다.
      *
      * @throws IllegalArgumentException 고객 계정이 아니다 — 운영자 계정에는 refresh family 를 붙이지 않는다({@link #issueAdminAccessToken} 참고).
@@ -63,7 +57,7 @@ public class AuthTokenProcessor {
         refreshTokenStorePort.saveNewFamily(
             opaqueTokenGenerator.fingerprint(refreshToken), member.id(), UUID.randomUUID().toString(), loginStartedAt, rotationPolicy.ttl()
         );
-        return issue(member, refreshToken, rotationPolicy.ttl());
+        return issue(member, loginStartedAt, refreshToken, rotationPolicy.ttl());
     }
 
     /**
@@ -133,13 +127,15 @@ public class AuthTokenProcessor {
         }
 
         String refreshToken = opaqueTokenGenerator.generate();
-        RefreshTokenRotationResult result = refreshTokenStorePort.rotate(session, opaqueTokenGenerator.fingerprint(refreshToken), clock.instant(), rotationPolicy);
+        // access 의 발급 시각도 회전 전에 잰 이 시각이다 — 회전 직후 끝난 비밀번호 재설정(#1879)보다 늦어 보이지 않게
+        Instant now = clock.instant();
+        RefreshTokenRotationResult result = refreshTokenStorePort.rotate(session, opaqueTokenGenerator.fingerprint(refreshToken), now, rotationPolicy);
         return switch (result.rotation()) {
-            case ROTATED -> issue(customer, refreshToken, result.refreshTokenTtl());
+            case ROTATED -> issue(customer, now, refreshToken, result.refreshTokenTtl());
             case REISSUED_IN_GRACE -> {
                 log.info("refresh token reused in grace, sibling issued: memberId={}, familyId={}, fingerprint={}",
                     session.memberId(), session.familyId(), session.fingerprintForLog());
-                yield issue(customer, refreshToken, result.refreshTokenTtl());
+                yield issue(customer, now, refreshToken, result.refreshTokenTtl());
             }
             case INVALID -> throw new MemberException(MemberErrorCode.REFRESH_TOKEN_INVALID);
             // 정상 만료라 재사용(AUTH_012 · warn)과 나눈다. 클라이언트에는 만료 · 폐기와 같은 AUTH_011 — BFF 는 4xx 로 쿠키를 지우고 로그인 화면으로 보낸다
@@ -192,11 +188,12 @@ public class AuthTokenProcessor {
     }
 
     /**
+     * @param issuedAt        회원 확인 · 회전 전에 잰 시각. access 의 {@code iat} 이고 만료도 여기서부터다
      * @param refreshTokenTtl 저장소가 새 refresh 토큰에 실제로 건 TTL — 응답 {@code refreshTokenExpiresIn}(초, 버림)이 BFF 쿠키 만료가 된다.
      *                        버림이라 쿠키가 서버 키보다 먼저(1초 안) 사라진다 — 반대면 이미 지운 토큰으로 재발급을 부른다
      */
-    private AuthTokenInfo issue(Member member, String refreshToken, Duration refreshTokenTtl) {
-        IssuedAccessToken accessToken = jwtIssuer.issueAccessToken(member.id(), member.role());
+    private AuthTokenInfo issue(Member member, Instant issuedAt, String refreshToken, Duration refreshTokenTtl) {
+        IssuedAccessToken accessToken = jwtIssuer.issueAccessToken(member.id(), member.role(), issuedAt);
         long accessTokenExpiresIn = Math.max(0, Duration.between(clock.instant(), accessToken.expiresAt()).toSeconds());
         return new AuthTokenInfo(accessToken.tokenValue(), accessTokenExpiresIn, refreshToken, refreshTokenTtl.toSeconds());
     }

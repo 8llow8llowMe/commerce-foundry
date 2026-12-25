@@ -10,6 +10,8 @@ import com.commercefoundry.domainlayer.member.domain.model.Member;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -54,19 +56,61 @@ public class InMemoryCustomerPasswordResetStore implements CustomerPasswordReset
         grants.remove(fingerprint);
     }
 
+    /** Lua({@code CustomerPasswordResetRedisScripts#ADMIT})와 같다 — 모두 남았을 때만 모두 더하고, 막히면 찬 창 중 가장 긴 남은 시간이다. */
     @Override
-    public synchronized LoginAttemptOutcome record(CustomerPasswordResetAttempt attempt, String subject) {
+    public synchronized Optional<Duration> admitRequest(String email, String clientSubject) {
         failIfUnavailable();
+        Map<CustomerPasswordResetAttempt, String> subjects = new EnumMap<>(CustomerPasswordResetAttempt.class);
+        if (clientSubject != null) {
+            subjects.put(CustomerPasswordResetAttempt.REQUEST_CLIENT, clientSubject);
+        }
+        subjects.put(CustomerPasswordResetAttempt.REQUEST_EMAIL, Member.canonicalEmail(email));
+        subjects.put(CustomerPasswordResetAttempt.REQUEST_GLOBAL, "all");
         Instant now = clock.instant();
-        String keySubject = switch (attempt) {
-            case REQUEST_EMAIL -> Member.canonicalEmail(subject);
-            case REQUEST_GLOBAL -> "all";
-            case REQUEST_CLIENT, USE_CLIENT -> subject;
-        };
-        Window updated = windows.compute(attempt + ":" + keySubject, (key, current) -> current == null || now.isAfter(current.expiresAt())
+        Optional<Duration> wait = subjects.entrySet().stream()
+            .filter(entry -> countOf(entry.getKey(), entry.getValue()) >= entry.getKey().maxAttempts())
+            .map(entry -> Duration.between(now, windows.get(key(entry.getKey(), entry.getValue())).expiresAt()))
+            .max(Comparator.naturalOrder());
+        if (wait.isEmpty()) {
+            subjects.forEach(this::increment);
+        }
+        return wait;
+    }
+
+    @Override
+    public synchronized void releaseRequestEmail(String email) {
+        failIfUnavailable();
+        windows.computeIfPresent(key(CustomerPasswordResetAttempt.REQUEST_EMAIL, Member.canonicalEmail(email)),
+            (key, current) -> current.count() <= 1 ? null : new Window(current.count() - 1, current.expiresAt()));
+    }
+
+    @Override
+    public synchronized LoginAttemptOutcome recordUse(String clientSubject) {
+        failIfUnavailable();
+        Window updated = increment(CustomerPasswordResetAttempt.USE_CLIENT, clientSubject);
+        return new LoginAttemptOutcome(updated.count(), Duration.between(clock.instant(), updated.expiresAt()));
+    }
+
+    /** 살아 있는 창의 시도 수. 창이 없거나 끝났으면 0 이다. */
+    private long countOf(CustomerPasswordResetAttempt attempt, String subject) {
+        Window window = windows.get(key(attempt, subject));
+        return window == null || clock.instant().isAfter(window.expiresAt()) ? 0 : window.count();
+    }
+
+    private Window increment(CustomerPasswordResetAttempt attempt, String subject) {
+        Instant now = clock.instant();
+        return windows.compute(key(attempt, subject), (key, current) -> current == null || now.isAfter(current.expiresAt())
             ? new Window(1, now.plus(attempt.window()))
             : new Window(current.count() + 1, current.expiresAt()));
-        return new LoginAttemptOutcome(updated.count(), Duration.between(now, updated.expiresAt()));
+    }
+
+    private static String key(CustomerPasswordResetAttempt attempt, String subject) {
+        return attempt + ":" + subject;
+    }
+
+    /** 이메일 창의 시도 수 — 메일을 받지 못한 요청이 이메일 한도를 쓰지 않는지 본다. */
+    public synchronized long emailAttempts(String email) {
+        return countOf(CustomerPasswordResetAttempt.REQUEST_EMAIL, Member.canonicalEmail(email));
     }
 
     public synchronized int grantCount() {

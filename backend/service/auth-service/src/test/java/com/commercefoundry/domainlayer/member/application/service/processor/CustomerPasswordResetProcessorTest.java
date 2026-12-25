@@ -1,15 +1,16 @@
 package com.commercefoundry.domainlayer.member.application.service.processor;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willThrow;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -27,75 +28,54 @@ import com.commercefoundry.global.properties.CustomerPasswordResetProperties;
 import com.commercefoundry.global.properties.CustomerPasswordResetPropertiesTest;
 import com.commercefoundry.security.issuer.OpaqueTokenGenerator;
 import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.security.support.TestTokens;
+import com.commercefoundry.support.AdjustableClock;
 import java.time.Duration;
 import java.util.Optional;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 
 class CustomerPasswordResetProcessorTest {
 
     private static final String EMAIL = "customer@example.com";
     private static final String CLIENT = "A".repeat(22);
     private static final Member CUSTOMER = Member.restore(7L, EMAIL, "$2a$10$hash", "홍길동", null, MemberRole.CUSTOMER, 3L);
+    private static final CustomerPasswordResetGrant GRANT = CustomerPasswordResetGrant.of(CUSTOMER);
 
     private final CustomerPasswordResetStorePort store = mock(CustomerPasswordResetStorePort.class);
     private final CustomerPasswordResetMailPort mail = mock(CustomerPasswordResetMailPort.class);
     private final OpaqueTokenGenerator tokens = new OpaqueTokenGenerator();
+    private final AdjustableClock clock = new AdjustableClock();
     private final CustomerPasswordResetProcessor processor = processor(CustomerPasswordResetPropertiesTest.enabled());
 
     @BeforeEach
     void withinLimit() {
-        given(store.record(any(), any())).willReturn(new LoginAttemptOutcome(1, Duration.ofMinutes(1)));
+        given(store.admitRequest(any(), any())).willReturn(Optional.empty());
+        given(store.recordUse(any())).willReturn(new LoginAttemptOutcome(1, Duration.ofMinutes(1)));
     }
 
     @Test
-    @DisplayName("링크 요청은 클라이언트 → 이메일 → 전체 순서로 센다 — 좁은 한도에 걸린 요청은 전체 창을 쓰지 않는다")
-    void countsNarrowDimensionsFirst() {
-        processor.admitRequest(EMAIL, CLIENT);
+    @DisplayName("링크 요청의 세 한도는 저장소를 한 번 불러 함께 본다. 남았으면 통과, 찼으면 429 AUTH_067 + 저장소가 준 남은 시간이다")
+    void requestLimit() {
+        given(store.admitRequest(EMAIL, CLIENT)).willReturn(Optional.empty(), Optional.of(Duration.ofSeconds(40)));
 
-        InOrder order = inOrder(store);
-        order.verify(store).record(CustomerPasswordResetAttempt.REQUEST_CLIENT, CLIENT);
-        order.verify(store).record(CustomerPasswordResetAttempt.REQUEST_EMAIL, EMAIL);
-        order.verify(store).record(CustomerPasswordResetAttempt.REQUEST_GLOBAL, null);
+        processor.admitRequest(EMAIL, CLIENT);
+        verify(store).admitRequest(EMAIL, CLIENT);
         verifyNoMoreInteractions(store);
-    }
-
-    @ParameterizedTest
-    @EnumSource(value = CustomerPasswordResetAttempt.class, names = "USE_CLIENT", mode = EnumSource.Mode.EXCLUDE)
-    @DisplayName("어느 차원이든 한도와 같으면 통과, 하나 넘으면 429 AUTH_067 + 창의 남은 시간이다")
-    void limitBoundary(CustomerPasswordResetAttempt attempt) {
-        String subject = switch (attempt) {
-            case REQUEST_CLIENT -> CLIENT;
-            case REQUEST_EMAIL -> EMAIL;
-            default -> null;
-        };
-        given(store.record(attempt, subject)).willReturn(new LoginAttemptOutcome(attempt.maxAttempts(), Duration.ofSeconds(40)),
-            new LoginAttemptOutcome(attempt.maxAttempts() + 1L, Duration.ofSeconds(40)));
-
-        processor.admitRequest(EMAIL, CLIENT);
 
         assertThatThrownBy(() -> processor.admitRequest(EMAIL, CLIENT)).isInstanceOfSatisfying(LoginAttemptLimitedException.class, limited -> {
             assertThat(limited.getErrorCode()).isEqualTo(MemberErrorCode.CUSTOMER_PASSWORD_RESET_LIMITED);
             assertThat(limited.getRetryAfter()).isEqualTo(Duration.ofSeconds(40));
         });
-    }
-
-    @Test
-    @DisplayName("이메일 한도에 걸린 요청은 전체 창을 세지 않는다 — 한 이메일로 모두의 창을 채우지 못한다")
-    void emailLimitDoesNotSpendGlobalWindow() {
-        given(store.record(CustomerPasswordResetAttempt.REQUEST_EMAIL, EMAIL)).willReturn(new LoginAttemptOutcome(4, Duration.ofMinutes(5)));
-
-        assertThatThrownBy(() -> processor.admitRequest(EMAIL, null)).isInstanceOf(LoginAttemptLimitedException.class);
-
-        verify(store, never()).record(eq(CustomerPasswordResetAttempt.REQUEST_GLOBAL), any());
     }
 
     @ParameterizedTest
@@ -105,9 +85,40 @@ class CustomerPasswordResetProcessorTest {
     void skipsUntrustedClientSubject(String subject) {
         processor.admitRequest(EMAIL, subject);
 
-        verify(store, never()).record(eq(CustomerPasswordResetAttempt.REQUEST_CLIENT), any());
-        verify(store).record(CustomerPasswordResetAttempt.REQUEST_EMAIL, EMAIL);
-        verify(store).record(CustomerPasswordResetAttempt.REQUEST_GLOBAL, null);
+        verify(store).admitRequest(EMAIL, null);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("클라이언트 주체 누락 · 형식 오류 warn 은 두 API 를 합쳐 1분에 한 번이고 받은 값이 없다. 정상 주체는 남기지 않는다")
+    void warnsMissingClientSubjectOncePerInterval(CapturedOutput output) {
+        clock.freezeAt(TestTokens.NOW);
+        processor.admitRequest(EMAIL, CLIENT);
+        assertThat(missingSubjectWarnings(output)).isZero();
+
+        processor.admitRequest(EMAIL, null);
+        processor.admitRequest(EMAIL, "forged-subject-value");
+        assertError(() -> processor.consume("malformed", "forged-subject-value"), MemberErrorCode.CUSTOMER_PASSWORD_RESET_INVALID);
+        assertThat(missingSubjectWarnings(output)).isEqualTo(1);
+
+        clock.advance(CustomerPasswordResetProcessor.MISSING_SUBJECT_WARN_INTERVAL);
+        processor.admitRequest(EMAIL, "forged-subject-value");
+        assertThat(missingSubjectWarnings(output)).isEqualTo(2);
+        assertThat(output.getAll()).contains("is missing", "is malformed").doesNotContain("forged-subject-value", EMAIL);
+    }
+
+    private static long missingSubjectWarnings(CapturedOutput output) {
+        return output.getAll().lines().filter(line -> line.contains("customer password reset client limit is off")).count();
+    }
+
+    @Test
+    @DisplayName("이메일 1회 되돌리기는 저장소 장애여도 예외를 내지 않는다")
+    void releaseIsBestEffort() {
+        willThrow(new MemberException(MemberErrorCode.TOKEN_STORE_UNAVAILABLE)).given(store).releaseRequestEmail(EMAIL);
+
+        assertThatCode(() -> processor.releaseRequestEmail(EMAIL)).doesNotThrowAnyException();
+
+        verify(store).releaseRequestEmail(EMAIL);
     }
 
     @Test
@@ -125,7 +136,7 @@ class CustomerPasswordResetProcessorTest {
 
         ArgumentCaptor<String> fingerprint = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<String> link = ArgumentCaptor.forClass(String.class);
-        verify(store).save(fingerprint.capture(), eq(new CustomerPasswordResetGrant(7L, 3L)), eq(Duration.ofMinutes(30)));
+        verify(store).save(fingerprint.capture(), eq(GRANT), eq(Duration.ofMinutes(30)));
         verify(mail).send(eq(EMAIL), link.capture(), eq(Duration.ofMinutes(30)));
         assertThat(link.getValue()).matches("https://shop\\.example\\.com/password-reset#token=[A-Za-z0-9_-]{43}");
         String token = link.getValue().substring(link.getValue().indexOf("#token=") + 7);
@@ -149,10 +160,9 @@ class CustomerPasswordResetProcessorTest {
     @DisplayName("소비는 클라이언트 창을 센 뒤 지문으로 한 번 읽고, 없으면 AUTH_066 이다")
     void consume() {
         String token = tokens.generate();
-        CustomerPasswordResetGrant grant = new CustomerPasswordResetGrant(7L, 3L);
-        given(store.consume(tokens.fingerprint(token))).willReturn(Optional.of(grant), Optional.empty());
+        given(store.consume(tokens.fingerprint(token))).willReturn(Optional.of(GRANT), Optional.empty());
 
-        assertThat(processor.consume(token, CLIENT)).isEqualTo(grant);
+        assertThat(processor.consume(token, CLIENT)).isEqualTo(GRANT);
         assertError(() -> processor.consume(token, CLIENT), MemberErrorCode.CUSTOMER_PASSWORD_RESET_INVALID);
     }
 
@@ -168,12 +178,14 @@ class CustomerPasswordResetProcessorTest {
     @Test
     @DisplayName("사용 한도를 넘은 클라이언트는 링크를 소비하지 않고 429 AUTH_067 이다. 전체 창은 없다")
     void useLimitKeepsGrant() {
-        given(store.record(CustomerPasswordResetAttempt.USE_CLIENT, CLIENT))
-            .willReturn(new LoginAttemptOutcome(CustomerPasswordResetAttempt.USE_CLIENT.maxAttempts() + 1L, Duration.ofSeconds(9)));
+        int limit = CustomerPasswordResetAttempt.USE_CLIENT.maxAttempts();
+        given(store.recordUse(CLIENT)).willReturn(new LoginAttemptOutcome(limit, Duration.ofSeconds(9)), new LoginAttemptOutcome(limit + 1L, Duration.ofSeconds(9)));
 
+        assertError(() -> processor.consume(tokens.generate(), CLIENT), MemberErrorCode.CUSTOMER_PASSWORD_RESET_INVALID);
         assertError(() -> processor.consume(tokens.generate(), CLIENT), MemberErrorCode.CUSTOMER_PASSWORD_RESET_LIMITED);
 
-        verify(store).record(CustomerPasswordResetAttempt.USE_CLIENT, CLIENT);
+        verify(store, times(2)).recordUse(CLIENT);
+        verify(store, times(1)).consume(anyString());
         verifyNoMoreInteractions(store);
     }
 
@@ -189,7 +201,7 @@ class CustomerPasswordResetProcessorTest {
     }
 
     private CustomerPasswordResetProcessor processor(CustomerPasswordResetProperties properties) {
-        return new CustomerPasswordResetProcessor(store, mail, properties, tokens);
+        return new CustomerPasswordResetProcessor(store, mail, properties, tokens, clock);
     }
 
     private static void assertError(ThrowingCallable call, MemberErrorCode code) {

@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.member.domain.model.LoginAttemptOutcome;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.global.properties.CustomerPasswordResetProperties;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import javax.crypto.spec.SecretKeySpec;
@@ -14,8 +15,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 
 /**
- * 고객 비밀번호 재설정 저장소(Redis, #1879). 키는 {@link CustomerPasswordResetRedisKeys}, 시도 계수는 로그인 시도 제한과 같은 고정 창 스크립트
- * ({@link LoginAttemptRedisScripts#RECORD})다. Redis 오류는 {@link TokenStoreRedisSupport} 가 {@code AUTH_013} 으로 바꾼다.
+ * 고객 비밀번호 재설정 저장소(Redis, #1879). 키는 {@link CustomerPasswordResetRedisKeys}, 요청 한도는 {@link CustomerPasswordResetRedisScripts},
+ * 사용 한도는 로그인 시도 제한과 같은 고정 창 스크립트({@link LoginAttemptRedisScripts#RECORD})다. Redis 오류는 {@link TokenStoreRedisSupport} 가 {@code AUTH_013} 으로 바꾼다.
  *
  * <p>이메일은 정규화({@link Member#canonicalEmail})한 뒤 HMAC 으로만 키에 넣는다. 로그인 시도 제한과 같은 비밀을 쓰되 용도 접두어를 붙여 해시한다 —
  * 두 창의 키를 비교해 같은 이메일임을 알아낼 수 없게. 로그인 시도 제한이 꺼져 있어도 세므로 {@link LoginAttemptKeyHasher} 빈을 쓰지 않는다.
@@ -41,7 +42,7 @@ public class CustomerPasswordResetRedisAdapter implements CustomerPasswordResetS
     public void save(String fingerprint, CustomerPasswordResetGrant grant, Duration ttl) {
         String key = CustomerPasswordResetRedisKeys.grant(fingerprint).value();
         tokenStore.execute(() -> {
-            redisTemplate.opsForValue().set(key, grant.memberId() + ":" + grant.memberVersion(), ttl);
+            redisTemplate.opsForValue().set(key, grant.memberId() + ":" + grant.passwordFingerprint(), ttl);
             return null;
         });
     }
@@ -59,8 +60,8 @@ public class CustomerPasswordResetRedisAdapter implements CustomerPasswordResetS
             return Optional.empty();
         }
         try {
-            return Optional.of(new CustomerPasswordResetGrant(Long.parseLong(parts[0]), Long.parseLong(parts[1])));
-        } catch (NumberFormatException outOfRule) {
+            return Optional.of(new CustomerPasswordResetGrant(Long.parseLong(parts[0]), parts[1]));
+        } catch (IllegalArgumentException outOfRule) {
             return Optional.empty();
         }
     }
@@ -72,9 +73,37 @@ public class CustomerPasswordResetRedisAdapter implements CustomerPasswordResetS
     }
 
     @Override
-    public LoginAttemptOutcome record(CustomerPasswordResetAttempt attempt, String subject) {
-        String keySubject = attempt == CustomerPasswordResetAttempt.REQUEST_EMAIL ? emailHmac(subject) : subject;
-        List<String> keys = List.of(CustomerPasswordResetRedisKeys.attempt(attempt, keySubject).value());
+    public Optional<Duration> admitRequest(String email, String clientSubject) {
+        List<String> keys = new ArrayList<>();
+        List<String> limits = new ArrayList<>();
+        if (clientSubject != null) {
+            addLimit(keys, limits, CustomerPasswordResetAttempt.REQUEST_CLIENT, clientSubject);
+        }
+        addLimit(keys, limits, CustomerPasswordResetAttempt.REQUEST_EMAIL, emailHmac(email));
+        addLimit(keys, limits, CustomerPasswordResetAttempt.REQUEST_GLOBAL, null);
+        Long waitMillis = tokenStore.execute(() -> redisTemplate.execute(CustomerPasswordResetRedisScripts.ADMIT, keys, limits.toArray()));
+        if (waitMillis == null) {
+            throw new IllegalStateException("재설정 요청 한도 스크립트가 값을 돌려주지 않았다");
+        }
+        return waitMillis < 0 ? Optional.empty() : Optional.of(Duration.ofMillis(waitMillis));
+    }
+
+    private static void addLimit(List<String> keys, List<String> limits, CustomerPasswordResetAttempt attempt, String keySubject) {
+        keys.add(CustomerPasswordResetRedisKeys.attempt(attempt, keySubject).value());
+        limits.add(String.valueOf(attempt.maxAttempts()));
+        limits.add(String.valueOf(attempt.window().toMillis()));
+    }
+
+    @Override
+    public void releaseRequestEmail(String email) {
+        List<String> keys = List.of(CustomerPasswordResetRedisKeys.attempt(CustomerPasswordResetAttempt.REQUEST_EMAIL, emailHmac(email)).value());
+        tokenStore.execute(() -> redisTemplate.execute(CustomerPasswordResetRedisScripts.RELEASE, keys));
+    }
+
+    @Override
+    public LoginAttemptOutcome recordUse(String clientSubject) {
+        CustomerPasswordResetAttempt attempt = CustomerPasswordResetAttempt.USE_CLIENT;
+        List<String> keys = List.of(CustomerPasswordResetRedisKeys.attempt(attempt, clientSubject).value());
         List<Object> result = tokenStore.execute(
             () -> redisTemplate.execute(LoginAttemptRedisScripts.RECORD, keys, String.valueOf(attempt.window().toMillis())));
         return LoginAttemptRedisAdapter.toOutcome(result);
