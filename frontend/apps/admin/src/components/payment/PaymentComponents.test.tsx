@@ -54,6 +54,41 @@ it.each([undefined, null])(
   },
 );
 
+describe('결제사 대조 없음 표시(#879)', () => {
+  const krw = (amount: number) => ({ amount, currency: 'KRW' as const });
+  const render = (unreconciledOffPgAmount?: { amount: number; currency: 'KRW' } | null) =>
+    renderToStaticMarkup(
+      <PaymentTable
+        payments={[
+          payment({
+            externalRefund: {
+              pgAmount: krw(0),
+              offPgAmount: krw(7000),
+              ...(unreconciledOffPgAmount === undefined ? {} : { unreconciledOffPgAmount }),
+            },
+          }),
+        ]}
+      />,
+    );
+
+  it('0보다 크면 결제사 밖 금액에 더하지 않고 그중 몫으로 보인다', () => {
+    const html = render(krw(3000));
+    expect(html).toContain('그중 결제사 대조 없음 3,000원');
+    expect(html).toContain('7,000원');
+    expect(html).not.toContain('10,000원');
+  });
+
+  it.each([
+    ['0원', krw(0)],
+    ['null', null],
+    ['칸 없음', undefined],
+  ])('%s이면 표시하지 않는다', (_, amount) => {
+    const html = render(amount);
+    expect(html).toContain('7,000원');
+    expect(html).not.toContain('결제사 대조 없음');
+  });
+});
+
 describe('PaymentTable', () => {
   it('주문 상세 링크 · 서버 상태 name · 미확정 사유 · formatMoney 원금 · 회신 상태를 보인다', () => {
     const html = renderToStaticMarkup(<PaymentTable payments={[payment()]} />);

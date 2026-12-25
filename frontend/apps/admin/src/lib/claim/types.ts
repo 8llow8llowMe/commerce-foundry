@@ -243,7 +243,12 @@ export type ClaimOrderSettlementPreview = {
 /** `ClaimAdminResponse` — 항목은 주문 항목 아이디 오름차순. 운영자 동작도 현재 상세를 반환한다. */
 export type ClaimDetail = ClaimListItem & {
   /** 수동 환불 확정 POST 응답의 결제 기록. 상세 조회와 다른 동작은 null이다. */
-  refundConfirmation?: { outcome: CodeName; channel: CodeName | null } | null;
+  refundConfirmation?: {
+    outcome: CodeName;
+    channel: CodeName | null;
+    /** 결제사 잔액으로 대조했으면 true, 대조 없이 근거로 기록했으면 false, 모르면 null(#879). 기존 응답은 필드를 생략할 수 있다 */
+    pgReconciled?: boolean | null;
+  } | null;
   items: ClaimLine[];
   recovery: ClaimRecovery;
   /**

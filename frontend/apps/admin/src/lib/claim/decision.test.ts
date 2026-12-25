@@ -85,6 +85,22 @@ describe('수동 환불 확정 오류', () => {
   });
 });
 
+describe('결제사 밖 환불 근거 오류(#879)', () => {
+  it.each([
+    ['ORDER_180', 'refundedOn'],
+    ['ORDER_181', 'transferReference'],
+  ])('%s 는 칸 이름이 request 로 와도 코드로 %s 칸에 붙인다', (code, field) => {
+    const cause = new ApiError('validation', 400, code, '서버 문구', [
+      { code, field: 'request', message: '서버 문구' },
+    ]);
+    expect(decisionFailure(cause, 'refundConfirmation')).toEqual({
+      kind: 'evidence',
+      field,
+      message: '서버 문구',
+    });
+  });
+});
+
 describe('decisionPath', () => {
   it('같은 출처 /api/v1 의 확정 · 종결 경로다(BFF 범용 프록시가 넘긴다)', () => {
     expect(decisionPath('refundConfirmation', '7')).toBe(

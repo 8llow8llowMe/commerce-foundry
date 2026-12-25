@@ -1,5 +1,6 @@
 import { ApiError } from '@cf/api-client';
 import { accessDeniedOf } from '@/lib/api-errors';
+import { REFUND_EVIDENCE_CODES, type RefundEvidenceField } from './refund-evidence';
 import {
   adminClaimCancellationRejectionPath,
   adminClaimCompletionPath,
@@ -11,7 +12,7 @@ import {
  * 결제 후 취소 · 승인된 반품의 운영자 결정(#30 · BE #17 A3 · A4 · B2b · PR #696) — 수동 환불 확정 · 재고 복원 없이 종결 · 결제 후 취소 거절(#816).
  * 취소 거절이 409 `ORDER_078` 이면 '환불 없음' 수동 확정(#795, `no-refund.ts`)으로 잇는다.
  * 수동 확정은 결제 기록에서 외부 환불을 확인한 뒤 클레임과 주문을 정리한다. 서버가 필요에 따라 재고 복원을 이어 간다.
- * 수동 환불 확정 본문에는 `channel`도 필수다.
+ * 수동 환불 확정 본문에는 `channel`도 필수다. 결제사 밖 환불의 근거(`refund-evidence.ts`, #879)는 선택이다.
  * 중복 확정은 주문의 버전 검증과 기존 결제 기록 재사용으로 제어한다.
  * 할 수 있는지의 정본은 서버 플래그(`refundConfirmable` · `completable` · `cancellationRejectable`)와 권한(`SETTLEMENT_MANAGE`, 대표만)이다.
  */
@@ -76,7 +77,7 @@ export const DECISION_OWNER_ONLY =
 /** 400 `ORDER_170` 과 같은 뜻 — 브라우저 검사는 미리 알려 줄 뿐이고 정본은 서버다 */
 export const REFUND_CHANNEL_REQUIRED = '실제로 환불한 경로를 선택해 주세요.';
 export const REFUND_CONFIRMATION_CHECK_UNAVAILABLE =
-  '환불 완료를 확정하지 못했습니다. 결제 쪽에 이미 기록됐을 수 있으니 잠시 뒤 같은 경로와 사유로 확정을 다시 시도해 주세요.';
+  '환불 완료를 확정하지 못했습니다. 결제 쪽에 이미 기록됐을 수 있으니 잠시 뒤 같은 경로와 사유로 확정을 다시 시도해 주세요. 환불일과 이체 확인번호를 적었다면 그대로 두세요.';
 export const REFUND_CONFIRMATION_REVIEW =
   '먼저 기록된 환불 경로가 선택한 경로와 다릅니다. 중복 환불 여부를 결제사와 송금 내역에서 확인해 주세요.';
 
@@ -177,6 +178,8 @@ export type DecisionFailure =
   /** 사유 칸 오류 — 확인 단계와 입력을 그대로 두고 칸 아래에 보인다 */
   | { kind: 'reason'; message: string }
   | { kind: 'channel'; message: string }
+  /** 결제사 밖 환불의 근거 칸 오류(400 `ORDER_180` · `181`) — 확인 단계와 입력을 그대로 둔다 */
+  | { kind: 'evidence'; field: RefundEvidenceField; message: string }
   /** 쓰기 401 — 확인 단계와 입력을 그대로 두고 확인 단계 전체 오류로 보인다(사유가 틀린 것이 아니다) */
   | { kind: 'form'; message: string }
   /**
@@ -205,6 +208,8 @@ export function decisionFailure(cause: unknown, decision?: DecisionKind): Decisi
     };
   if (cause.code === 'ORDER_175' || cause.fieldErrors.some((error) => error.field === 'channel'))
     return { kind: 'channel', message: REFUND_CHANNEL_REQUIRED };
+  const evidenceField = cause.code ? REFUND_EVIDENCE_CODES[cause.code] : undefined;
+  if (evidenceField) return { kind: 'evidence', field: evidenceField, message: cause.message };
   if (cause.code === 'ORDER_062') return { kind: 'form', message: cause.message };
   if (cause.code === 'ORDER_063')
     return { kind: 'form', message: REFUND_CONFIRMATION_CHECK_UNAVAILABLE };

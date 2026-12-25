@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { REFUND_NOT_RECONCILED } from '@/lib/claim/refund-evidence';
 import type { ClaimDetail } from '@/lib/claim/types';
 import { orderHref } from '@/lib/order/query';
 import { formatClaimTime, refundLabel } from './ClaimTable';
@@ -36,6 +37,12 @@ export function ClaimDetailView({ claim }: { claim: ClaimDetail }) {
             <>
               <dt className="text-muted-fg">확정된 환불 경로</dt>
               <dd>{confirmation.channel.name}</dd>
+            </>
+          )}
+          {confirmation?.pgReconciled === false && (
+            <>
+              <dt className="text-muted-fg">결제사 대조</dt>
+              <dd>{REFUND_NOT_RECONCILED}</dd>
             </>
           )}
           {confirmation?.outcome.code === 'ALREADY_REFUNDED' && (
