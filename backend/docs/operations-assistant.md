@@ -331,7 +331,7 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 종류마다 따�
 
 ## 탐지 결과 조회 (P3-1)
 
-운영자가 위 탐지(미출고 · 미처리 반품 · 결제 결과 미확정 · 반복 취소 회원)의 결과를 콘솔 목록으로 본다. 알림은 건수만 알리고, 어떤 주문 · 클레임 · 회원인지는 이 목록과 원천 화면에서 본다.
+운영자가 위 탐지(미출고 · 미처리 반품 · 결제 결과 미확정 · 반복 취소 회원 · 고액 주문)의 결과를 콘솔 목록으로 본다. 알림은 건수만 알리고, 어떤 주문 · 클레임 · 회원인지는 이 목록과 원천 화면에서 본다.
 결제 결과 미확정은 알림 없이 이 목록에서만 본다(아래 "결제 UNKNOWN 장기 체류").
 계약 표는 [api-design-guide.md](api-design-guide.md) §7-6, 권한은 [security-guide.md](security-guide.md) §3-1.
 
@@ -345,7 +345,7 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
 ```
 
 - **보이는 종류** — 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ` — 그 종류의 알림 수신자 권한과 같다,
-  `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ` — 알림이 없어 수신자 권한으로 쓰지 않는다, `REPEATED_CANCELLATION` → `ORDER_READ` — 수신자 권한과 같다)이고,
+  `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ` — 알림이 없어 수신자 권한으로 쓰지 않는다, `REPEATED_CANCELLATION` · `HIGH_VALUE_ORDER` → `ORDER_READ` — 수신자 권한과 같다)이고,
   `status=OPEN` 이면 그중 켜진 종류(공통 `scan.enabled` 와 그 종류의 `enabled` 가 모두 켜짐)만 남긴다. **OPEN 에서 꺼진 종류는 숨긴다** — 플래그를 끄면 스캔이
   그 종류를 건드리지 않아 OPEN 행이 닫히지 않고 남으므로, 보여 주면 이미 처리된 건이 할 일로 보인다. 다시 켜면 다음 완전 스캔이 해소 · 만료를 판정한 뒤의 상태가 보인다.
   `RESOLVED` · `EXPIRED` 는 닫힌 이력이라 꺼져도 권한만 맞으면 보인다.
@@ -356,7 +356,7 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
   `idx_assistant_finding_status_type_id (status, type, id)` 의 앞 두 칸으로 거른다(DDL 없음). 조건 밖 종류의 행(다른 버전이 남긴 모르는 종류 포함)은 읽지 않는다.
 - **정렬** — 탐지 결과 행 생성순(최근 생성 먼저)이다. 행은 `(type, source_id)` 마다 하나라 닫혔다가 다시 열린 결과는 원래 자리에 남는다 — 화면은 `firstDetectedAt`
   (이번 회차 첫 탐지 시각)을 함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다. 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
-- **응답 칸** — `findingId`, `type` · `status` · `severity`(`{code, name, description}`), `sourceId`(미출고 주문 아이디 · 미처리 반품 클레임 아이디 · 결제 결과 미확정 결제 아이디 ·
+- **응답 칸** — `findingId`, `type` · `status` · `severity`(`{code, name, description}`), `sourceId`(미출고 · 고액 주문의 주문 아이디 · 미처리 반품 클레임 아이디 · 결제 결과 미확정 결제 아이디 ·
   반복 취소 회원 아이디, 문자열), `linkPath`(원천 상세 콘솔 경로 `/admin/orders/{orderId}` · `/admin/claims/{claimId}` · 결제는 상세 화면이 없어 목록 결과 미확정 필터
   `/admin/payments?status=UNKNOWN` 고정 · 반복 취소 회원은 회원 필터 화면이 없어 취소 클레임 목록 `/admin/claims?type=CANCELLATION` 고정 — 알림 링크와 같이 `/admin` 아래로 적고
   콘솔이 앞 마디를 뗀다),
@@ -514,3 +514,34 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
   `AssistantFindingAdminControllerTest`(`ORDER_READ` · 알림 여부 · 링크, 역할별 보임), `RepeatedCancellationScanH2Test`(OPEN · 알림 행 · 재실행 무알림, 기준 아래 `RESOLVED` · 창 밖 `EXPIRED`,
   `MAX_PAGES` 무해소 뒤 완전 스캔 해소, order 실패 시 무변경 · 반품 정상, 플래그 OFF, NEVER, 로그에 회원 아이디 없음),
   `AssistantFindingPropertiesTest` · `OperationsServiceApplicationTests`(기본 OFF · 기본값 · 범위).
+
+## 고액 주문
+
+결제가 끝났고 아직 출고 전인데 **결제 금액이 기준 이상인** 주문을 탐지 결과 목록에 올리고 `ORDER_READ` 운영자에게 건수만 알린다. 종류는 `HIGH_VALUE_ORDER`, 원천 아이디는 주문 아이디다.
+이상 거래 판정이 아니라 "출고 전에 한 번 살펴볼 주문" 목록이다 — 주문을 막거나 취소하지 않고, 상태를 바꾸지 않으며, AI 를 부르지 않는다. DDL 도 없다.
+구조(락 → 수신자 → 원천 순회 → 저장 → 커밋 뒤 전달), keyset 순회, 재알림 규칙은 위 "반복 취소 회원"과 같다. 다른 점만 적는다.
+
+- **판정** — 원천([api-design-guide.md](api-design-guide.md) §1-5i)이 돌려준 주문은 모두 1 · `WARNING` 이다. 결제 금액(배송비 포함)을 그 주문 통화의 기준과 비교하는 일은 원천이 끝냈고,
+  응답에 금액이 없어 operations 는 다시 보지 않는다. 원화와 달러를 섞어 비교하지 않는다.
+- **조회 창** — 주문 생성 시각 `[관측 − lookback, 관측 − 1분)`(기본 31일). `occurred_at` 은 주문 생성 시각이다.
+- **닫힘** — 출고되거나 취소가 접수된 주문은 원천에서 빠져 다음 완전 스캔에서 `RESOLVED`, 생성된 지 `lookback` 이 지난 주문은 `EXPIRED` 다. 기준 금액을 올려도 기준에 못 미치는 결과가 `RESOLVED` 로 닫힌다.
+  취소 접수가 거절돼 출고 전 상태로 돌아오면 다시 열리고 다시 알린다.
+- **쪽 상한** — 50건 × 10쪽 고정(500건). 넘으면 `MAX_PAGES` 로 해소를 판정하지 않고 아이디가 큰(최근) 주문이 빠진다. `assistant_finding_scan_incomplete type=HIGH_VALUE_ORDER` 가 이어지면 기준 금액을 올린다.
+- **알림** — `ANOMALY` · `WARNING`, 출처 `ASSISTANT_HIGH_VALUE_ORDER`. 제목은 "결제 금액이 기준 이상인 출고 전 주문 N건을 새로 확인했습니다. 출고 전에 주문을 확인해 주세요.",
+  재알림은 "기준 금액 이상인 출고 전 주문 N건이 아직 남아 있습니다. …"이다. 주문 목록에 금액 필터가 없어 링크는 탐지 결과 목록 `/admin/assistant/findings?type=HIGH_VALUE_ORDER` 이고,
+  목록의 각 행이 주문 상세 `/admin/orders/{orderId}` 를 연다. 주문번호 · 금액 · 기준 금액 · 회원은 제목 · 로그 · 예외에 넣지 않는다.
+- **원천 호출** — Feign `highValueOrderSourceClient`(연결 2초 · 읽기 7초), 서킷 `order-high-value-orders`, 락 `operations-assistant-finding-scan-high-value-order`. 실패하면 스캔 행에 `SOURCE_UNAVAILABLE` 만 남기고
+  결과를 바꾸지 않으며, 다른 종류의 스캔을 막지 않는다. 사유 코드는 반복 취소 회원과 같다(400 `ORDER_084` 는 `REQUEST_REJECTED`, 503 `ORDER_085` 는 `UNAVAILABLE`).
+
+| 설정 (`operations.assistant.findings.high-value-order.*`) | 기본 | 범위 | 뜻 |
+|----------------------------------------------------------|------|------|----|
+| `enabled` | `false` (`OPERATIONS_ASSISTANT_HIGH_VALUE_ORDER_ENABLED`) | | 공통 `scan.enabled` 도 켜야 돈다. 꺼져 있으면 목록의 OPEN 에서 이 종류를 숨긴다 |
+| `lookback` | 31일 | 1일~31일, 분 단위 | 주문 생성 시각 조회 기간 |
+| `min-krw-amount` | 1000000 | 1 이상 | 원화 주문의 기준 금액(원) |
+| `min-usd-amount` | 100000 | 1 이상 | 달러 주문의 기준 금액(**센트** — 100000 은 1,000달러) |
+| `reminder-interval` | `0s` | 0 또는 1분~30일 | 남은 건 재알림 간격(0 이면 없음) |
+
+- **배포 순서** — order 먼저, operations 다음, 플래그는 운영자가 켠다([deploy-guide.md](deploy-guide.md) "운영 비서 고액 주문 탐지 활성화").
+- 시험: order `HighValueOrderReviewQueryTest` · `HighValueOrderReviewInternalControllerTest` · `HighValueOrderReviewH2Test` · `HighValueOrderReviewPostgresTest`(통화별 하한 경계 · 상태 · 창 · keyset),
+  operations `HighValueOrderFindingProcessorTest` · `HighValueOrderSourceProcessorTest` · `HighValueOrderSourceClientAdapterTest` · `HighValueOrderScanH2Test`(알림 · 해소 · 만료 · 쪽 상한 · 원천 실패 · 꺼짐)와
+  종류 공통 시험(`AssistantFindingScanSchedulerFacadeTest` · `AssistantFindingTypePolicyTest` · `AssistantFindingPropertiesTest`).

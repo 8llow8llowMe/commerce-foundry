@@ -1536,6 +1536,12 @@ operations-service 는 internal `GET /internal/v1/claims/unresolved-return-revie
 `claim.created_at` 인덱스가 없어 조회 비용은 전체 취소 클레임 수에 비례하고 keyset 쪽마다 반복된다 — 운영 규모 실행 계획 확인과 필요 시 인덱스 DDL 은 호출 연결 전 범위다(`api-design-guide.md` §1-5g 한계).
 operations-service 는 internal `GET /internal/v1/claims/repeated-cancellation-members`(`api-design-guide.md` §1-5g)로 읽는다. 입력 오류 400 `ORDER_082`, 조회 불가 503 `ORDER_083`.
 
+**고액 주문 원천 (#224)** — `HighValueOrderReviewUseCase`는 주문 생성 시각(`orders.created_at`)의 `[fromInclusive, cutoffExclusive)`에 속하고 결제가 끝났으나 아직 출고 전인
+주문(`PAID` · `MAKING` · `PREPARING`) 가운데 결제 금액(`total_amount`, 배송비 포함)이 그 주문 통화의 하한 이상인 것을 주문 아이디 keyset 으로 최대 50건 읽는다. 범위 규칙은 위 원천들과 같다.
+취소 요청(`CANCEL_REQUESTED`) · 취소 · 출고 뒤 상태는 들어가지 않는다. 읽기만 하며 주문을 막거나 상태를 바꾸지 않는다. 반환은 주문 아이디 · 주문 생성 시각뿐이고 판정 · 알림은 호출자가 한다.
+하한은 통화마다 하나(KRW · USD)라 통화를 늘리면 하한도 함께 늘린다(`HighValueOrderReviewQueryTest` 가 먼저 깨진다).
+operations-service 는 internal `GET /internal/v1/orders/high-value-review-candidates`(`api-design-guide.md` §1-5i)로 읽는다. 입력 오류 400 `ORDER_084`, 조회 불가 503 `ORDER_085`.
+
 ### 반품 환불 · 복원 엔진 (#17 B2a)
 
 승인된 반품(`APPROVED`)의 환불 → 기록 · 주문 정리 → 재고 복원을 **결제 후 취소와 같은 파이프라인**(`OrderCancellationPipelineProcessor` · `OrderCancellationProcessor` ·

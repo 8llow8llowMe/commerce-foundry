@@ -5,6 +5,7 @@ import com.commercefoundry.domainlayer.notification.application.service.processo
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationPushProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.HighValueOrderSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.RepeatedCancellationSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
@@ -13,6 +14,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
@@ -36,9 +39,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 운영 비서 업무 할 일 탐지 스캔 한 번 (#224 P1-3 · P2 · P3-1 PR-C · P3-2): 종류마다 락 → 수신자 → 원천 순회 → 저장(15초 트랜잭션) → 커밋 뒤 SSE 전달.
+ * 운영 비서 업무 할 일 탐지 스캔 한 번 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문): 종류마다 락 → 수신자 → 원천 순회 → 저장(15초 트랜잭션) → 커밋 뒤 SSE 전달.
  *
- * <p>종류(미출고 {@code FULFILLMENT_READ} · 미처리 반품 {@code ORDER_READ} · 결제 결과 미확정 — 알림 없는 목록 전용 · 반복 취소 회원 {@code ORDER_READ})는
+ * <p>종류(미출고 {@code FULFILLMENT_READ} · 미처리 반품 {@code ORDER_READ} · 결제 결과 미확정 — 알림 없는 목록 전용 · 반복 취소 회원 · 고액 주문 {@code ORDER_READ})는
  * 서로 독립이다 — 락 · 스캔 행 · 저장 트랜잭션이 종류별이고
  * 한 종류의 원천 · 저장 · 락 실패는 그 종류에서 끝나 다음 종류를 막지 않는다. 종류를 더할 때는 {@link #scan()} 에 한 줄과 그 종류의 순회 메서드를 더한다.
  * 켜짐(공통 스캔 플래그 ∧ 종류 플래그) · 수신자 권한은 어드민 목록과 같은 {@link AssistantFindingTypePolicy} 판정을 쓴다. 알림이 없는 종류
@@ -75,6 +78,8 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
     private final PaymentUnknownSourceProcessor paymentSource;
     private final RepeatedCancellationFindingProcessor repeatedCancellations;
     private final RepeatedCancellationSourceProcessor cancellationSource;
+    private final HighValueOrderFindingProcessor highValueOrders;
+    private final HighValueOrderSourceProcessor highValueOrderSource;
     private final OperatorNotificationRecipientProcessor recipients;
     private final OperatorSummaryNotificationProcessor summaries;
     private final OperatorSummaryNotificationPushProcessor push;
@@ -85,6 +90,7 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         AssistantFindingStateProcessor states, AssistantFindingTypePolicy policy, FulfillmentEvidenceComparisonProcessor fulfillmentEvidence,
         UnresolvedReturnSourceProcessor returnSource, PaymentUnknownStuckFindingProcessor paymentUnknowns, PaymentUnknownSourceProcessor paymentSource,
         RepeatedCancellationFindingProcessor repeatedCancellations, RepeatedCancellationSourceProcessor cancellationSource,
+        HighValueOrderFindingProcessor highValueOrders, HighValueOrderSourceProcessor highValueOrderSource,
         OperatorNotificationRecipientProcessor recipients, OperatorSummaryNotificationProcessor summaries, OperatorSummaryNotificationPushProcessor push,
         PlatformTransactionManager transactions
     ) {
@@ -99,6 +105,8 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         this.paymentSource = paymentSource;
         this.repeatedCancellations = repeatedCancellations;
         this.cancellationSource = cancellationSource;
+        this.highValueOrders = highValueOrders;
+        this.highValueOrderSource = highValueOrderSource;
         this.recipients = recipients;
         this.summaries = summaries;
         this.push = push;
@@ -117,6 +125,7 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         scanLocked(AssistantFindingType.UNRESOLVED_RETURN, this::scanUnresolvedReturn);
         scanLocked(AssistantFindingType.PAYMENT_UNKNOWN_STUCK, this::scanPaymentUnknownStuck);
         scanLocked(AssistantFindingType.REPEATED_CANCELLATION, this::scanRepeatedCancellation);
+        scanLocked(AssistantFindingType.HIGH_VALUE_ORDER, this::scanHighValueOrder);
     }
 
     /** 꺼진 종류({@link AssistantFindingTypePolicy#enabled})는 락도 잡지 않는다. 한 종류의 실패는 여기서 끝나 다음 종류로 넘어간다. */
@@ -229,6 +238,32 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
             return;
         }
         record(type, walk.observation(), orderOperators, repeatedCancellations::alert);
+    }
+
+    private void scanHighValueOrder() {
+        var type = AssistantFindingType.HIGH_VALUE_ORDER;
+        // 1) 수신자 — 종류 조회 권한(주문 화면 /orders 를 여는 ORDER_READ) 운영자. 실패하면 알림만 다음 주기로 미룬다.
+        var orderOperators = findRecipients(type);
+
+        // 2) 원천 순회 — order 원격 조회(주문 생성 시각 창 고정, 주문 아이디 keyset). 실패하면 결과를 그대로 두고 스캔 행에 사유만 남긴다.
+        //    주문 아이디 · 금액은 로그에 남기지 않는다 — 종류 · 쪽 수 · 고정 사유 코드만.
+        var walk = highValueOrders.startWalk();
+        long minKrwAmount = highValueOrders.minKrwAmount();
+        long minUsdAmount = highValueOrders.minUsdAmount();
+        try {
+            boolean more;
+            do {
+                var page = highValueOrderSource.readCandidates(walk.windowStart(), walk.windowEnd(), minKrwAmount, minUsdAmount,
+                    walk.afterSourceId(), walk.pageSize());
+                more = highValueOrders.accept(walk, page);
+            } while (more);
+        } catch (RuntimeException failure) {
+            var sourceReason = failure instanceof HighValueOrderSourceException source ? source.reason().name() : "UNEXPECTED";
+            log.warn("assistant_finding_scan_failed type={} reason=source source_reason={} pages={}", type, sourceReason, walk.pages());
+            recordSourceFailure(type, walk.observedAt(), HighValueOrderFindingProcessor.SOURCE_UNAVAILABLE);
+            return;
+        }
+        record(type, walk.observation(), orderOperators, highValueOrders::alert);
     }
 
     /**

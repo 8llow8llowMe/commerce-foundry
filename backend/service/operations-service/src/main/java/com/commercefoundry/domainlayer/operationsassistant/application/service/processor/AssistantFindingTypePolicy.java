@@ -22,7 +22,7 @@ public class AssistantFindingTypePolicy {
     private final AssistantFindingProperties properties;
 
     /**
-     * 종류별 조회 권한(출고 지연 {@code FULFILLMENT_READ} · 미처리 반품 · 반복 취소 회원 {@code ORDER_READ} · 결제 결과 미확정 {@code SETTLEMENT_READ}).
+     * 종류별 조회 권한(출고 지연 {@code FULFILLMENT_READ} · 미처리 반품 · 반복 취소 회원 · 고액 주문 {@code ORDER_READ} · 결제 결과 미확정 {@code SETTLEMENT_READ}).
      * 알림을 보내는 종류({@link #notifiesOperators})에서는 알림 수신자 권한이기도 하다. 결제 결과 미확정은 알림이 없어 이 권한으로 수신자를 묻지 않는다 —
      * auth 수신자 조회 허용 목록(#224 P1-1)에 {@code SETTLEMENT_READ} 가 없으므로 묻지 않아야 한다.
      */
@@ -32,6 +32,7 @@ public class AssistantFindingTypePolicy {
             case UNRESOLVED_RETURN -> AdminPermission.ORDER_READ;
             case PAYMENT_UNKNOWN_STUCK -> AdminPermission.SETTLEMENT_READ;
             case REPEATED_CANCELLATION -> AdminPermission.ORDER_READ;
+            case HIGH_VALUE_ORDER -> AdminPermission.ORDER_READ;
         };
     }
 
@@ -41,7 +42,7 @@ public class AssistantFindingTypePolicy {
      */
     public static boolean notifiesOperators(AssistantFindingType type) {
         return switch (type) {
-            case OVERDUE_FULFILLMENT, UNRESOLVED_RETURN, REPEATED_CANCELLATION -> true;
+            case OVERDUE_FULFILLMENT, UNRESOLVED_RETURN, REPEATED_CANCELLATION, HIGH_VALUE_ORDER -> true;
             case PAYMENT_UNKNOWN_STUCK -> false;
         };
     }
@@ -59,6 +60,7 @@ public class AssistantFindingTypePolicy {
             case UNRESOLVED_RETURN -> properties.unresolvedReturn().enabled();
             case PAYMENT_UNKNOWN_STUCK -> properties.paymentUnknownStuck().enabled();
             case REPEATED_CANCELLATION -> properties.repeatedCancellation().enabled();
+            case HIGH_VALUE_ORDER -> properties.highValueOrder().enabled();
         };
     }
 
@@ -66,6 +68,7 @@ public class AssistantFindingTypePolicy {
      * 원천 상세 콘솔 경로. 알림 링크와 같이 {@code /admin} 아래로 적는다 — 콘솔은 앞의 {@code /admin} 한 마디를 떼어 연다.
      * 결제 결과 미확정은 콘솔에 결제 상세 화면이 없어 결제 목록의 결과 미확정 필터 {@code /admin/payments?status=UNKNOWN} 으로 고정하고 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
      * 반복 취소 회원은 회원 필터 화면이 없어 취소 클레임 목록 {@code /admin/claims?type=CANCELLATION} 으로 고정하고 회원 아이디를 경로에 넣지 않는다.
+     * 고액 주문은 행마다 주문 상세를 연다 — 건수만 싣는 알림은 따로 탐지 결과 목록을 연다({@link HighValueOrderFindingProcessor#LINK_PATH}).
      */
     public static String linkPath(AssistantFindingType type, long sourceId) {
         return switch (type) {
@@ -73,6 +76,7 @@ public class AssistantFindingTypePolicy {
             case UNRESOLVED_RETURN -> "/admin/claims/" + sourceId;
             case PAYMENT_UNKNOWN_STUCK -> "/admin/payments?status=UNKNOWN";
             case REPEATED_CANCELLATION -> "/admin/claims?type=CANCELLATION";
+            case HIGH_VALUE_ORDER -> "/admin/orders/" + sourceId;
         };
     }
 }
