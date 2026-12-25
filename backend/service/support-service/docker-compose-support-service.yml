@@ -60,6 +60,7 @@ x-support-service-environment: &support_service_environment
   # ai.enabled 만 켜지면 계량 인터셉터가 없어 기동하지 않는다. 공급자도 따로 둔다(FAQ 응답은 openai 만 지원). API 키 · 모델은 operations 와 같은 값이다
   SUPPORT_AI_ENABLED: ${SUPPORT_AI_ENABLED:-false}
   SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED: ${SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED:-true}
+  SUPPORT_FAQ_ANSWER_STREAM_ENABLED: ${SUPPORT_FAQ_ANSWER_STREAM_ENABLED:-false}
   AI_ENABLED: ${SUPPORT_AI_ENABLED:-false}
   AI_PROVIDER: ${SUPPORT_AI_PROVIDER:-anthropic}
   AI_API_KEY: ${AI_API_KEY:-}

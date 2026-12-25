@@ -26,10 +26,6 @@ NOT_FORWARDED = {
         # 이관 이미지는 비공개 준비 · 승인 뒤 공개 방식이 구현된 뒤에 연결한다 (#678)
         "PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED",
     },
-    "support": {
-        # 답변을 먼저 보내는 기능은 아직 배포에서 켜지 않는다. 켤 때 Compose 에 전달하고 이 항목을 지운다 (#222)
-        "SUPPORT_FAQ_ANSWER_STREAM_ENABLED",
-    },
     "operations": {
         # 위와 같다 (#678)
         "CAFE24_DETAIL_IMAGE_ENABLED",
