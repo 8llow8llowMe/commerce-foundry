@@ -42,6 +42,12 @@ describe('safeReturnPath', () => {
     expect(safeReturnPath('/signups')).toBe('/signups');
   });
 
+  it('비밀번호 재설정 화면으로는 되돌아가지 않는다 (#1880)', () => {
+    expect(safeReturnPath('/password-reset')).toBe('/');
+    expect(safeReturnPath('/password-reset/request')).toBe('/');
+    expect(safeReturnPath('/password-resets')).toBe('/password-resets');
+  });
+
   it('. · .. · %2e%2e 마디를 풀어 둔 뒤 검사한다 (#347)', () => {
     for (const next of [
       '/shop/../login',

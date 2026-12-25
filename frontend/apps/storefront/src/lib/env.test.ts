@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isFlagOn, supportGuestEnabled } from './env';
+import { isFlagOn, migratedMemberNoticeEnabled, supportGuestEnabled } from './env';
 
 describe('isFlagOn', () => {
   it.each([
@@ -54,5 +54,20 @@ describe('supportGuestEnabled', () => {
     vi.stubEnv('STOREFRONT_SUPPORT_WIDGET_ENABLED', widget);
     vi.stubEnv('STOREFRONT_SUPPORT_GUEST_ENABLED', guest);
     expect(supportGuestEnabled()).toBe(expected);
+  });
+});
+
+describe('migratedMemberNoticeEnabled', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([
+    ['true', true],
+    ['TRUE', false],
+    ['1', false],
+    ['', false],
+    [undefined, false],
+  ])('MIGRATED_MEMBER_NOTICE_ENABLED=%j → %s (기본 꺼짐, 요청마다 읽는다)', (value, expected) => {
+    vi.stubEnv('MIGRATED_MEMBER_NOTICE_ENABLED', value);
+    expect(migratedMemberNoticeEnabled()).toBe(expected);
   });
 });

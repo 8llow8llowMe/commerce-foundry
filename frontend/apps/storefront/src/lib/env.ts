@@ -74,5 +74,13 @@ export function supportGuestEnabled(): boolean {
   );
 }
 
+/**
+ * 서버 런타임 플래그. 로그인 화면의 이관 회원 안내(#1880) — 이전 쇼핑몰 회원을 옮긴 뒤에만 켠다. 기본 꺼짐.
+ * 모든 방문자에게 같은 문구라 가입 여부를 드러내지 않는다. 요청마다 읽는다.
+ */
+export function migratedMemberNoticeEnabled(): boolean {
+  return isFlagOn(process.env.MIGRATED_MEMBER_NOTICE_ENABLED);
+}
+
 /** 지원 WebSocket 앞단이 준비된 환경에서만 켠다. */
 export const supportRealtimeEnabled = isFlagOn(process.env.STOREFRONT_SUPPORT_REALTIME_ENABLED);

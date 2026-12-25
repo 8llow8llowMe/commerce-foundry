@@ -17,6 +17,8 @@ export type VisitPage =
 export function visitPageFor(pathname: string): VisitPage | null {
   const path = pathname.replace(/^\/(?:ko|en)(?=\/|$)/, '').replace(/\/$/, '');
   if (/^\/(?:preview|login\/oauth)(?:\/|$)/.test(path)) return null;
+  // 새 비밀번호 화면은 주소로 일회용 토큰을 받는다(#1880) — 이벤트를 보내지 않는다. 이메일 요청 화면은 OTHER 다
+  if (path === '/password-reset') return null;
   if (path === '') return 'HOME';
   if (path === '/shop') return 'PRODUCT_LIST';
   const productId = /^\/products\/([^/]+)$/.exec(path)?.[1];

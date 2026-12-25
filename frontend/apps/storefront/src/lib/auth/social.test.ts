@@ -278,7 +278,7 @@ describe('completeSocialLogin', () => {
 describe('오류 → 문구', () => {
   const failure = (cause: unknown, dict = t) => socialFailure(cause, dict);
 
-  it.each(['AUTH_051', 'AUTH_052', 'AUTH_053', 'AUTH_054', 'AUTH_055', 'AUTH_057', 'AUTH_002'])(
+  it.each(['AUTH_051', 'AUTH_052', 'AUTH_053', 'AUTH_054', 'AUTH_055', 'AUTH_057'])(
     '%s 는 사전 문구(국문 · 영문)',
     (code) => {
       const cause = new ApiError('server', 400, code, '서버 문구');
@@ -289,6 +289,17 @@ describe('오류 → 문구', () => {
       });
     },
   );
+
+  it('AUTH_002(같은 이메일의 계정)는 비밀번호 로그인을 앞세우는 표시를 붙인다 (#1880)', () => {
+    const cause = new ApiError('conflict', 409, 'AUTH_002', '서버 문구');
+    for (const dict of [t, en.auth]) {
+      expect(failure(cause, dict)).toEqual({
+        kind: 'error',
+        message: dict.social.errors.AUTH_002,
+        passwordLogin: true,
+      });
+    }
+  });
 
   it('AUTH_055 는 이메일 제공 동의 안내다', () => {
     expect(t.social.errors.AUTH_055).toContain('이메일 제공');
