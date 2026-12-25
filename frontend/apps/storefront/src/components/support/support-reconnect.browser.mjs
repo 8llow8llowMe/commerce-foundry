@@ -112,7 +112,7 @@ function detailResponse(page, member) {
 async function verifyReconnect(
   locale,
   { support: labels, customerCare, header, auth },
-  { readRetry = false, onlineRecovery, ticketRetry = false } = {},
+  { readRetry = false, onlineRecovery, ticketRetry = false, answerStream = false } = {},
 ) {
   const a = {
     id: '401',
@@ -132,7 +132,7 @@ async function verifyReconnect(
   const tickets = new Map();
   const subscriptions = [];
   const statuses = new Map([
-    [a.id, 'WAITING_AGENT'],
+    [a.id, answerStream ? 'AI_ACTIVE' : 'WAITING_AGENT'],
     [followup.id, 'AI_ACTIVE'],
   ]);
   const detailReads = [];
@@ -517,6 +517,51 @@ async function verifyReconnect(
       assert.equal(ticketRequests, 2);
       assert.equal(socketAttempts, 1);
       assert.equal(subscriptions.length, 1);
+      return;
+    }
+
+    if (answerStream) {
+      const subscribed = waitFor('subscribe');
+      await entry.press('Enter');
+      const [socket] = await subscribed;
+      await assertHistory(a.history);
+      const send = (frame) => socket.send(JSON.stringify({ conversationId: a.id, ...frame }));
+      const sendDelta = (source, index, text) =>
+        send({ type: 'answer.delta', sourceCustomerMessageId: source.id, index, text });
+      const writing = rows.filter({ hasText: labels.aiWriting });
+
+      // 조각을 받은 그대로 이어 보이고, 완성 답변이 오면 그것 하나만 남긴다.
+      const question = a.history.at(-1);
+      sendDelta(question, 0, 'First synthetic sentence.');
+      sendDelta(question, 1, ' <b>Second</b> synthetic sentence.');
+      await writing
+        .getByText('First synthetic sentence. <b>Second</b> synthetic sentence.', { exact: true })
+        .waitFor();
+      assert.equal(await rows.count(), a.history.length + 1);
+      notify(
+        socket,
+        addMessage(a, 'First synthetic sentence. <b>Second</b> synthetic sentence.', 'AI'),
+      );
+      await writing.waitFor({ state: 'detached' });
+      await assertHistory(a.history);
+
+      // 상담원이 받으면 작성 중이던 답변을 지우고, 늦게 온 조각도 보이지 않는다.
+      const next = addMessage(a, 'Follow-up synthetic inquiry', 'CUSTOMER');
+      notify(socket, next);
+      await assertHistory(a.history);
+      sendDelta(next, 0, 'Unfinished synthetic sentence.');
+      await writing.waitFor();
+      statuses.set(a.id, 'HUMAN_ACTIVE');
+      send({
+        type: 'conversation.status.changed',
+        status: 'HUMAN_ACTIVE',
+        lastSeq: a.history.length,
+      });
+      await writing.waitFor({ state: 'detached' });
+      sendDelta(next, 1, ' Late synthetic sentence.');
+      notify(socket, addMessage(a, 'Agent reply after the handoff'));
+      await assertHistory(a.history);
+      assert.equal(await writing.count(), 0);
       return;
     }
 
@@ -1166,5 +1211,10 @@ for (const [locale, dictionary] of Object.entries({ ko, en })) {
     locale + ' 첫 스트림 티켓 요청이 503이면 재시도 성공 후 기존 커서로 한 번만 구독한다',
     { timeout: 60_000 },
     () => verifyReconnect(locale, dictionary, { ticketRetry: true }),
+  );
+  test(
+    locale + ' 작성 중인 자동 답변을 완성 답변 하나로 바꾸고 상담원이 받으면 지운다',
+    { timeout: 60_000 },
+    () => verifyReconnect(locale, dictionary, { answerStream: true }),
   );
 }
