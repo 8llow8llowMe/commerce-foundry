@@ -46,6 +46,17 @@ auth:
     secret-key: YXV0aC1hZG1pbi1vdHAtdGVzdC1vbmx5LWtleS0zMmI=
     # 위 키는 공개 저장소의 테스트 키라 기본은 거절한다(AdminOtpProperties). 테스트 설정에서만 켠다 — 운영 · 개발 yml · 환경변수에 넣지 않는다
     allow-test-only-key: true
+  customer-password-reset:
+    # 흐름 테스트가 컨텍스트를 같이 쓰게 여기서 켠다 (#1879) — 기본 꺼짐은 CustomerPasswordResetEnvironmentTest 가 application.yml 로 본다.
+    # 값은 모두 가상이고, 흐름 테스트는 메일 포트를 메모리 메일함으로 바꿔 외부에 접속하지 않는다
+    enabled: true
+    reset-url: https://shop.example.com/password-reset
+    smtp-host: smtp.example.com
+    smtp-username: fixture-user
+    smtp-password: test-only-not-a-credential
+    sender: no-reply@example.com
+    # 이메일 HMAC 키 — base64("customer-reset-test-only-hash-key", 33바이트). 테스트 전용이다. 비밀이 아니다
+    email-hash-key: Y3VzdG9tZXItcmVzZXQtdGVzdC1vbmx5LWhhc2gta2V5
   admin-audit:
     retention:
       # 보관 정리가 컨텍스트를 공유하는 다른 테스트의 행을 지우지 않게 첫 실행을 미룬다 — 빈 · 스케줄 등록은 그대로 검증된다

@@ -175,6 +175,45 @@ class RefreshTokenRedisAdapterTest {
     }
 
     @Test
+    @DisplayName("회원 전체 폐기 — 폐기 시각 이하에 로그인한 family 는 모두 MEMBER_REVOKED 로 지워지고, 그 뒤 로그인 · 다른 회원은 회전한다 (#1879)")
+    void memberCutoffRevokesEarlierFamilies() {
+        long memberId = System.nanoTime();
+        RefreshTokenSession earlier = loginAt(memberId, NOW.minusSeconds(60));
+        RefreshTokenSession same = loginAt(memberId, NOW);
+        RefreshTokenSession later = loginAt(memberId, NOW.plusMillis(1));
+        adapter.revokeMemberFamilies(memberId, NOW, MAX_LIFETIME);
+
+        for (RefreshTokenSession revoked : new RefreshTokenSession[] {earlier, same}) {
+            String next = fingerprint();
+            assertThat(adapter.rotate(revoked, next, NOW.plusSeconds(1), POLICY)).isEqualTo(RefreshTokenRotationResult.rejected(RefreshTokenRotation.MEMBER_REVOKED));
+            assertThat(redisTemplate.hasKey(familyKey(revoked.familyId()))).isFalse();
+            assertThat(redisTemplate.hasKey(tokenKey(next))).isFalse();
+        }
+        assertThat(rotation(later, fingerprint(), NOW.plusSeconds(1))).isEqualTo(RefreshTokenRotation.ROTATED);
+        assertThat(rotation(login(), fingerprint(), NOW)).isEqualTo(RefreshTokenRotation.ROTATED);
+        assertTtlAbout("auth:refresh-member-cutoff:" + memberId, MAX_LIFETIME);
+    }
+
+    @Test
+    @DisplayName("회원 전체 폐기 시각은 뒤로 돌아가지 않고, 손상되면 폐기로 본다 (#1879)")
+    void memberCutoffOnlyAdvancesAndFailsClosed() {
+        long memberId = System.nanoTime();
+        String key = "auth:refresh-member-cutoff:" + memberId;
+        adapter.revokeMemberFamilies(memberId, NOW, MAX_LIFETIME);
+        adapter.revokeMemberFamilies(memberId, NOW.minusSeconds(10), MAX_LIFETIME);
+        assertThat(redisTemplate.opsForValue().get(key)).isEqualTo(String.valueOf(NOW.toEpochMilli()));
+
+        redisTemplate.opsForValue().set(key, "nan", Duration.ofMinutes(1));
+        assertThat(rotation(loginAt(memberId, NOW.plusSeconds(5)), fingerprint(), NOW.plusSeconds(6))).isEqualTo(RefreshTokenRotation.MEMBER_REVOKED);
+    }
+
+    private RefreshTokenSession loginAt(long memberId, Instant loginAt) {
+        String fingerprint = fingerprint();
+        adapter.saveNewFamily(fingerprint, memberId, familyId(), loginAt, TTL);
+        return adapter.findSession(fingerprint).orElseThrow();
+    }
+
+    @Test
     @DisplayName("rotatedAt 이 숫자가 아니면(손상) 재사용으로 보고 family 를 지운다")
     void corruptRotatedAtIsReuse() {
         RefreshTokenSession session = login();

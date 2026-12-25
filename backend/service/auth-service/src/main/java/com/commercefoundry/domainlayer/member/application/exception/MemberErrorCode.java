@@ -110,6 +110,12 @@ public enum MemberErrorCode {
     ADMIN_PASSWORD_RESET_UNAVAILABLE("AUTH_063", "지금은 비밀번호 재설정을 처리할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     ADMIN_PASSWORD_RESET_BUSY("AUTH_064", "다른 계정 변경을 처리하고 있습니다. 새 재설정 링크를 요청해 다시 시도해 주세요.", HttpStatus.CONFLICT),
 
+    /** 고객 비밀번호 재설정 (#1879). 066 은 위조 · 만료 · 재사용 · 운영자 링크 · 회원 상태 변경을 나누지 않는다. 069 는 링크를 이미 소진해 새 링크가 필요하다. */
+    CUSTOMER_PASSWORD_RESET_INVALID("AUTH_066", "재설정 링크가 만료되었거나 올바르지 않습니다. 새 링크를 요청해 주세요.", HttpStatus.BAD_REQUEST),
+    CUSTOMER_PASSWORD_RESET_LIMITED("AUTH_067", "비밀번호 재설정 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.TOO_MANY_REQUESTS),
+    CUSTOMER_PASSWORD_RESET_UNAVAILABLE("AUTH_068", "지금은 비밀번호 재설정을 사용할 수 없습니다. 고객센터로 문의해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    CUSTOMER_PASSWORD_RESET_BUSY("AUTH_069", "다른 계정 변경을 처리하고 있습니다. 새 재설정 링크를 요청해 다시 시도해 주세요.", HttpStatus.CONFLICT),
+
     INVALID_REQUEST("AUTH_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     PARAMETER_TYPE_INVALID("AUTH_198", "요청 파라미터 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     PARAMETER_REQUIRED("AUTH_199", "필수 요청 파라미터가 없습니다.", HttpStatus.BAD_REQUEST);

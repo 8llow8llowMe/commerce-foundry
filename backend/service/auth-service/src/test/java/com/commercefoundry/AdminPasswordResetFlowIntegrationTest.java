@@ -16,6 +16,7 @@ import com.commercefoundry.domainlayer.member.application.port.out.MemberReposit
 import com.commercefoundry.domainlayer.member.application.service.processor.AdminAccessCutoffProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.AdminPasswordResetAccountProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.AdminPasswordResetProcessor;
+import com.commercefoundry.domainlayer.member.application.service.processor.CustomerPasswordResetProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.MemberLoginProcessor;
 import com.commercefoundry.domainlayer.member.domain.model.AdminAuditLog;
 import com.commercefoundry.domainlayer.member.domain.model.AdminPasswordResetGrant;
@@ -24,8 +25,10 @@ import com.commercefoundry.global.properties.AdminPasswordResetProperties;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.AdjustableClock;
+import com.commercefoundry.support.CustomerPasswordResetMailbox;
 import com.commercefoundry.support.InMemoryAdminAccessCutoffStore;
 import com.commercefoundry.support.InMemoryAuthStoresConfig;
+import com.commercefoundry.support.InMemoryCustomerPasswordResetStore;
 import com.jayway.jsonpath.JsonPath;
 import com.nimbusds.jwt.SignedJWT;
 import java.net.URI;
@@ -98,9 +101,38 @@ class AdminPasswordResetFlowIntegrationTest {
     @Autowired AdminPasswordResetAccountProcessor resetAccounts;
     @Autowired MemberLoginProcessor logins;
     @Autowired PlatformTransactionManager transactions;
+    @Autowired CustomerPasswordResetProcessor customerResets;
+    @Autowired CustomerPasswordResetMailbox customerMailbox;
+    @Autowired InMemoryCustomerPasswordResetStore customerStore;
+
+    /** 고객 재설정(#1879)도 켜진 구성이다. 저장소의 키 접두어 분리는 CustomerPasswordResetRedisAdapterArgumentsTest 가 본다. */
+    @Test
+    void adminAndCustomerLinksCannotBeUsedOnEachOthersApi() throws Exception {
+        Member owner = seed();
+        Member customer = members.save(Member.signUp(78905678, "cross-customer@example.com", passwords.encode(OLD), "고객", null));
+        assertThat(send(owner, owner.id())).hasStatusOk();
+        customerResets.send(customer);
+        String adminToken = mailbox.token();
+        String customerToken = customerMailbox.latest().token();
+
+        code(customerReset(adminToken), HttpStatus.BAD_REQUEST, "AUTH_066");
+        code(reset(customerToken), HttpStatus.BAD_REQUEST, "AUTH_061");
+
+        assertThat(members.findById(owner.id()).orElseThrow().passwordHash()).isEqualTo(owner.passwordHash());
+        assertThat(members.findById(customer.id()).orElseThrow().passwordHash()).isEqualTo(customer.passwordHash());
+        assertThat(reset(adminToken)).hasStatusOk();
+        assertThat(customerReset(customerToken)).hasStatusOk();
+    }
+
+    private MvcTestResult customerReset(String token) {
+        return mvc.post().uri("/api/v1/auth/password-reset").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"token\":\"" + token + "\",\"newPassword\":\"" + NEXT + "\"}").exchange();
+    }
 
     @AfterEach
     void clear() {
+        customerStore.clear();
+        customerMailbox.clear();
         store.clear();
         mailbox.link = null;
         mailbox.recipient = null;

@@ -116,6 +116,20 @@ public class MemberLoginProcessor {
         }
     }
 
+    /**
+     * BCrypt 이후 회원 행을 잠가 비교한 해시가 지금도 이 회원의 비밀번호인지 본다 — 비교하는 동안 재설정(#1879)이 끝난 로그인을 거절한다.
+     * 버전이 아니라 해시를 본다 — 주소록 · 프로필 변경과 겹친 로그인까지 거절하지 않게. 같은 이유로 NOWAIT 가 아니라 기다리는 잠금이다.
+     *
+     * @throws MemberException {@link MemberErrorCode#LOGIN_FAILED} — 회원 없음 · 활성 고객 아님 · 비밀번호가 바뀜
+     */
+    @Transactional(timeout = 5)
+    public Member revalidateCustomer(Member authenticated) {
+        return memberRepositoryPort.findByIdForUpdate(authenticated.id())
+            .filter(Member::isActiveCustomer)
+            .filter(current -> Objects.equals(current.passwordHash(), authenticated.passwordHash()))
+            .orElseThrow(() -> new MemberException(MemberErrorCode.LOGIN_FAILED));
+    }
+
     /** BCrypt 이후 동일 회원 행을 잠가 오래된 비밀번호·상태·역할의 인증 결과를 거절한다. */
     @Transactional(timeout = 5)
     public Member revalidateAdmin(Member authenticated) {

@@ -7,7 +7,6 @@ import com.commercefoundry.global.properties.AdminPasswordResetProperties;
 import org.springframework.mail.MailException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.stereotype.Component;
 
 /** 인증 SMTP(SES 호환). 이메일과 본문을 담을 수 있는 메일 예외 원문을 외부에 넘기지 않는다. */
@@ -18,22 +17,7 @@ public class AdminPasswordResetSmtpAdapter implements AdminPasswordResetMailPort
 
     public AdminPasswordResetSmtpAdapter(AdminPasswordResetProperties properties) {
         this.properties = properties;
-        JavaMailSenderImpl smtp = new JavaMailSenderImpl();
-        smtp.setHost(properties.smtpHost());
-        smtp.setPort(properties.smtpPort());
-        smtp.setUsername(properties.smtpUsername());
-        smtp.setPassword(properties.smtpPassword());
-        smtp.setDefaultEncoding("UTF-8");
-        var settings = smtp.getJavaMailProperties();
-        settings.setProperty("mail.smtp.auth", "true");
-        settings.setProperty("mail.smtp.starttls.enable", "true");
-        settings.setProperty("mail.smtp.starttls.required", "true");
-        settings.setProperty("mail.smtp.ssl.checkserveridentity", "true");
-        settings.setProperty("mail.smtp.connectiontimeout", "3000");
-        settings.setProperty("mail.smtp.timeout", "5000");
-        settings.setProperty("mail.smtp.writetimeout", "5000");
-        settings.setProperty("mail.debug", "false");
-        this.sender = smtp;
+        this.sender = PasswordResetMailSenders.create(properties.smtpHost(), properties.smtpPort(), properties.smtpUsername(), properties.smtpPassword());
     }
 
     @Override

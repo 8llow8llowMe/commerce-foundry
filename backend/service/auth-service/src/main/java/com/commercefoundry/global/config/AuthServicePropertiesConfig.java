@@ -7,6 +7,7 @@ import com.commercefoundry.global.properties.AdminSeedProperties;
 import com.commercefoundry.global.properties.AgreementProperties;
 import com.commercefoundry.global.properties.AuthLoginGuardProperties;
 import com.commercefoundry.global.properties.AuthTokenProperties;
+import com.commercefoundry.global.properties.CustomerPasswordResetProperties;
 import com.commercefoundry.global.properties.OperatorRoleProperties;
 import com.commercefoundry.global.properties.ShippingAddressProperties;
 import com.commercefoundry.global.properties.WithdrawalProperties;
@@ -36,6 +37,7 @@ import org.springframework.context.annotation.Import;
     AgreementProperties.class,
     AuthLoginGuardProperties.class,
     AuthTokenProperties.class,
+    CustomerPasswordResetProperties.class,
     com.commercefoundry.global.properties.MarketingConsentProperties.class,
     OperatorRoleProperties.class,
     com.commercefoundry.global.properties.SocialLoginProperties.class,

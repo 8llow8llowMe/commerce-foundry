@@ -31,9 +31,14 @@ public class LoginAttemptKeyHasher {
             this.key = null;
             return;
         }
-        this.key = new SecretKeySpec(properties.hashKeyBytes(), ALGORITHM);
-        // 기동 때 한 번 만들어 본다 — 알고리즘 · 키 문제를 첫 요청이 아니라 기동에서 드러낸다
-        newMac();
+        this.key = keyOf(properties.hashKeyBytes());
+    }
+
+    /** HMAC 키. 한 번 만들어 본다 — 알고리즘 · 키 문제를 첫 요청이 아니라 기동에서 드러낸다. */
+    static SecretKeySpec keyOf(byte[] keyBytes) {
+        SecretKeySpec key = new SecretKeySpec(keyBytes, ALGORITHM);
+        newMac(key);
+        return key;
     }
 
     /** @param normalizedEmail 정규화한 이메일. UTF-8 바이트로 해시한다 */
@@ -42,14 +47,19 @@ public class LoginAttemptKeyHasher {
             // 키 · 이메일은 메시지에 넣지 않는다
             throw new IllegalStateException("login attempt key hashing is disabled (auth.login-guard.enabled=false)");
         }
-        byte[] digest = newMac().doFinal(normalizedEmail.getBytes(StandardCharsets.UTF_8));
+        return hash(key, normalizedEmail);
+    }
+
+    /** 형식(앞 16바이트 base64url)이 같은 다른 시도 창도 쓴다 — {@link CustomerPasswordResetRedisAdapter}. */
+    static String hash(SecretKeySpec key, String value) {
+        byte[] digest = newMac(key).doFinal(value.getBytes(StandardCharsets.UTF_8));
         byte[] kept = new byte[KEPT_BYTES];
         System.arraycopy(digest, 0, kept, 0, KEPT_BYTES);
         return Base64.getUrlEncoder().withoutPadding().encodeToString(kept);
     }
 
     /** {@link Mac} 은 스레드 안전하지 않아 호출마다 만든다. */
-    private Mac newMac() {
+    private static Mac newMac(SecretKeySpec key) {
         try {
             Mac mac = Mac.getInstance(ALGORITHM);
             mac.init(key);

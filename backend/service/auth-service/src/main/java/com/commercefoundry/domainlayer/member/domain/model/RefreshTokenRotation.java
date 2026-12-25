@@ -28,7 +28,10 @@ public enum RefreshTokenRotation {
      * 회전하지 않고 family 를 지웠다. 정상 흐름에는 없다 — 저장소를 직접 고쳤거나 시계가 크게 앞선 인스턴스가 로그인을 받은 신호라 만료(info)와 나눠 남긴다.
      * 받아 주면 절대 수명 상한이 사실상 사라진다.
      */
-    FAMILY_CORRUPTED;
+    FAMILY_CORRUPTED,
+
+    /** 비밀번호 재설정(#1879)이 회원의 로그인을 모두 폐기했다 — 그 시각 이전에 로그인한 family 라 회전하지 않고 지웠다. 탈취 신호가 아니다(재로그인). */
+    MEMBER_REVOKED;
 
     /** 새 토큰을 저장한 결과(회전 · 유예 안 형제 발급)인가. */
     public boolean issued() {
