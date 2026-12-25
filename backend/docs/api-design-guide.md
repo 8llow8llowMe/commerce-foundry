@@ -429,6 +429,24 @@ operations 쪽 Feign · 기준 · 알림 연결은 후속이다.
 DB 조회·트랜잭션 실패와 사유 없는 UNKNOWN 행(DB 제약 위반)은 503 `PAYMENT_OBSERVATION_001`이며 정상 빈 결과는 200의 `candidates: []`다.
 정본은 [결제 관측 계약](payment-observation-guide.md#결과-미확정-결제-후보-224-p3-1)이다.
 
+### 1-5i. 고액 주문 검토 후보 조회 (order-service, #224)
+
+`GET /internal/v1/orders/high-value-review-candidates?fromInclusive=&cutoffExclusive=&minKrwAmount=&minUsdAmount=&afterOrderId=&limit=`은 읽기 전용이며
+`SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`). `afterOrderId`(기본 0)를 뺀 다섯 인자는 필수다.
+범위는 **주문 생성 시각**(`orders.created_at`)이며 §1-5d와 같은 규칙을 따른다 — ISO-8601, 1970-01-01T00:00:00Z 이후의 마이크로초 정밀도,
+시작 포함·컷오프 제외, 최대 31일, 컷오프는 서버 현재 시각 이하. 금액 하한은 최소 화폐 단위의 long(KRW 원, USD **센트**)으로 1 이상, `afterOrderId`는 0 이상, `limit`는 1~50이다.
+
+성공은 공통 봉투의 `{candidates: [{orderId(문자열), orderedAt}], truncated}`다.
+
+- 대상은 결제가 끝났고 아직 출고 전인 주문(`PAID` · `MAKING` · `PREPARING`)이다. 결제 금액(`orders.total_amount`, 배송비 포함)을 **그 주문 통화의 하한**과 비교한다 — 통화가 다른 금액끼리 비교하지 않는다.
+- 결제 금액은 주문 시점 값이다. 부분 취소로 환불된 금액을 빼지 않는다.
+- 주문 아이디 오름차순 keyset 이다. 호출자는 `truncated=false`까지 직전 쪽 마지막 `orderId`를 `afterOrderId`로 넘겨 이어 읽는다. 쪽 사이 스냅숏은 묶지 않는다.
+- 금액 · 통화 · 회원 · 고객 정보는 싣지 않는다. 얼마부터 "고액"인지, 누구에게 알릴지는 호출자가 정한다.
+
+바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_084`를 구분한다.
+DB 조회·트랜잭션 실패는 503 `ORDER_085`이며(읽기 트랜잭션 5초) 정상 빈 결과는 200의 `candidates: []`다. 오류 응답에는 입력값 · 원인 메시지를 싣지 않는다.
+상태 · 생성 시각 범위는 기존 인덱스 `idx_orders_status_created_at_id`로 좁혀 새 DDL 이 없다. 원천은 `HighValueOrderReviewUseCase`다(`order-flow-guide.md` "고액 주문 원천").
+
 ## 2. 응답 구조
 
 - 공통 래퍼 `Response<T>` 를 쓰고, Controller 반환은 `ResponseEntity<Response<T>>` 로 통일한다.
@@ -3047,11 +3065,11 @@ commit;
 - `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 은 종류 코드 문자열이고 생략할 수 있다 — `type=`(빈 값) · 공백뿐인 값은 생략과 같이 필터 없음이다.
   모르는 종류 · 권한 밖 종류 · (OPEN 에서) 꺼진 종류를 고르면 403 이 아니라 빈 페이지다(작업 목록 §7-1 과 같다).
 - 보이는 종류 = 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ`, `REPEATED_CANCELLATION` → `ORDER_READ`,
-  `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ`(ADMIN · OWNER 만)). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
+  `HIGH_VALUE_ORDER` → `ORDER_READ`, `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ`(ADMIN · OWNER 만)). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
   종류 플래그 모두 켜짐)만 남긴다 — 꺼진 종류의 OPEN 은 닫히지 않고 남기 때문이다. `RESOLVED` · `EXPIRED` 이력은 꺼져도 권한만 맞으면 보인다. 보이는 종류가 없으면 DB 를 읽지 않는다.
 - 정렬은 탐지 결과 행 생성순(최근 생성 먼저)이지 최신 탐지순이 아니다 — 닫혔다가 다시 열린 결과는 원래 자리에 남으므로 화면은 `firstDetectedAt`(이번 회차 첫 탐지 시각)을
   함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다(`resolvedAt` 을 함께 보여 준다). 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
-- `type` · `status` · `severity` 는 `{code, name, description}` 다. `findingId` · `sourceId` 는 문자열이고 `sourceId` 는 미출고면 주문 아이디, 미처리 반품이면 클레임 아이디,
+- `type` · `status` · `severity` 는 `{code, name, description}` 다. `findingId` · `sourceId` 는 문자열이고 `sourceId` 는 미출고 · 고액 주문이면 주문 아이디, 미처리 반품이면 클레임 아이디,
   결제 결과 미확정이면 결제 아이디, 반복 취소 회원이면 회원 아이디다 — **결제 아이디는 PG 주문번호와 같은 값이라 FE 는 화면 표시 · 검색에만 쓰고 로그 · 분석 이벤트 · 외부 전송에 싣지 않는다.**
   회원 아이디도 같다(개인 식별자 — 화면 표시에만 쓴다).
   `linkPath` 는 원천 상세 콘솔 경로(`/admin/orders/{orderId}` · `/admin/claims/{claimId}`, 알림 `linkPath` 와 같은 `/admin` 아래 형태)다. 결제 결과 미확정은 결제 상세 화면이 없어
@@ -3060,6 +3078,8 @@ commit;
   `REPEATED_CANCELLATION`(반복 취소 회원, #224 P3-2)은 최근 기간(기본 30일)에 서로 다른 주문 여러 건(기본 3건 이상)에서 결제 후 취소를 **접수한**(거절된 접수 포함) 회원이다.
   `severity` 는 늘 `WARNING`, `occurredAt` 은 마지막 취소 접수 시각(관측마다 갱신), `linkPath` 는 회원 필터 화면이 없어 취소 클레임 목록 `/admin/claims?type=CANCELLATION` 고정이다
   (회원 아이디를 경로에 넣지 않는다). 기준 아래로 내려가면 `RESOLVED` 다 — 회원이 무엇을 고쳤다는 뜻이 아니다.
+  `HIGH_VALUE_ORDER`(고액 주문, #224)는 결제가 끝났고 아직 출고 전인데 결제 금액이 그 통화의 기준 이상인 주문이다. `severity` 는 늘 `WARNING`, `occurredAt` 은 주문 생성 시각,
+  `linkPath` 는 주문 상세 `/admin/orders/{orderId}` 다. 출고 · 취소되면 `RESOLVED` 다. 금액은 내리지 않는다 — 주문 상세에서 본다.
 - 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다. 조회는 감사 로그를 남기지 않는다.
 
 ## 8. Swagger

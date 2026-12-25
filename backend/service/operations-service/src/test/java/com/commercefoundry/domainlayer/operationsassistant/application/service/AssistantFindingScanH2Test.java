@@ -25,16 +25,20 @@ import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persisten
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingRepository;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingScanRepository;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.HighValueOrderSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.RepeatedCancellationSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.HighValueOrderSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.PaymentUnknownSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.RepeatedCancellationSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.UnresolvedReturnSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
@@ -45,6 +49,8 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.Assistan
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.HighValueOrderCandidate;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.HighValueOrderCandidatePage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Cursor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
@@ -125,6 +131,7 @@ class AssistantFindingScanH2Test {
     @Autowired UnresolvedReturnSourceProcessor returnSource;
     @Autowired PaymentUnknownSourceProcessor paymentSource;
     @Autowired RepeatedCancellationSourceProcessor cancellationSource;
+    @Autowired HighValueOrderSourceProcessor highValueOrderSource;
     @Autowired OperatorNotificationRecipientProcessor recipientProcessor;
     @Autowired OperatorSummaryNotificationProcessor summaries;
     @Autowired OperatorSummaryNotificationPushProcessor pushProcessor;
@@ -412,10 +419,11 @@ class AssistantFindingScanH2Test {
 
     /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. 미처리 반품 탐지는 꺼 둔다. */
     private AssistantFindingScanSchedulerUseCase facade(AssistantFindingProperties.OverdueFulfillment settings) {
-        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), settings, null, null, null);
+        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), settings, null, null, null, null);
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
             new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
+            new HighValueOrderFindingProcessor(properties, clock), highValueOrderSource,
             recipientProcessor, summaries, pushProcessor, transactionManager);
     }
 
@@ -451,6 +459,7 @@ class AssistantFindingScanH2Test {
         FulfillmentEvidenceComparisonProcessor.class, UnresolvedReturnSourceProcessor.class,
         PaymentUnknownStuckFindingProcessor.class, PaymentUnknownSourceProcessor.class,
         RepeatedCancellationFindingProcessor.class, RepeatedCancellationSourceProcessor.class,
+        HighValueOrderFindingProcessor.class, HighValueOrderSourceProcessor.class,
         OperatorNotificationRecipientProcessor.class, OperatorSummaryNotificationProcessor.class, OperatorSummaryNotificationPushProcessor.class,
         NotificationBatchInsertAdapter.class, NotificationRepositoryAdapter.class})
     static class Config {
@@ -484,7 +493,7 @@ class AssistantFindingScanH2Test {
         @Bean
         AssistantFindingProperties assistantFindingProperties() {
             return new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
-                new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null, null, null);
+                new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null, null, null, null);
         }
 
         @Bean
@@ -510,6 +519,11 @@ class AssistantFindingScanH2Test {
         @Bean
         FakeCancellations fakeCancellations() {
             return new FakeCancellations();
+        }
+
+        @Bean
+        FakeHighValueOrders fakeHighValueOrders() {
+            return new FakeHighValueOrders();
         }
 
         @Bean
@@ -705,6 +719,48 @@ class AssistantFindingScanH2Test {
             });
             var page = matching.subList(0, Math.min(limit, matching.size()));
             return new RepeatedCancellationMemberPage(List.copyOf(page), matching.size() > page.size());
+        }
+    }
+
+    /**
+     * order {@code high-value-review-candidates} 계약 흉내: 통화별 하한 이상인 출고 전 주문(아이디 → 생성 시각)을 두고, 생성 시각 {@code [from, cutoff)} 안의 주문을
+     * {@code afterOrderId} 뒤부터 주문 아이디 오름차순으로 limit 건, 더 있으면 잘림. 상태 · 금액 판정은 order 쪽 시험이 본다.
+     */
+    static final class FakeHighValueOrders implements HighValueOrderSourcePort {
+
+        private final Map<Long, Instant> orders = new TreeMap<>();
+        final List<Object[]> calls = new CopyOnWriteArrayList<>();
+        volatile boolean failing;
+
+        void reset() {
+            orders.clear();
+            calls.clear();
+            failing = false;
+        }
+
+        void put(long orderId, Instant orderedAt) {
+            orders.put(orderId, orderedAt);
+        }
+
+        /** 출고 · 취소돼 원천에서 빠졌다. */
+        void leave(long orderId) {
+            orders.remove(orderId);
+        }
+
+        @Override
+        public HighValueOrderCandidatePage readCandidates(
+            Instant fromInclusive, Instant cutoffExclusive, long minKrwAmount, long minUsdAmount, long afterOrderId, int limit
+        ) {
+            calls.add(new Object[] {fromInclusive, cutoffExclusive, minKrwAmount, minUsdAmount, afterOrderId, limit});
+            if (failing) {
+                throw new HighValueOrderSourceException(HighValueOrderSourceException.Reason.UNAVAILABLE);
+            }
+            var matching = orders.entrySet().stream()
+                .filter(order -> order.getKey() > afterOrderId && !order.getValue().isBefore(fromInclusive) && order.getValue().isBefore(cutoffExclusive))
+                .map(order -> new HighValueOrderCandidate(order.getKey(), order.getValue()))
+                .toList();
+            var page = matching.subList(0, Math.min(limit, matching.size()));
+            return new HighValueOrderCandidatePage(page, matching.size() > page.size());
         }
     }
 

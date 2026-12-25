@@ -72,7 +72,8 @@ class AssistantFindingAdminControllerTest {
     private static final long MEMBER_ID = 9007199254740999L;
     /** SETTLEMENT_READ 가 없는 역할이 보는 종류. */
     private static final EnumSet<AssistantFindingType> WITHOUT_PAYMENTS =
-        EnumSet.of(AssistantFindingType.OVERDUE_FULFILLMENT, AssistantFindingType.UNRESOLVED_RETURN, AssistantFindingType.REPEATED_CANCELLATION);
+        EnumSet.of(AssistantFindingType.OVERDUE_FULFILLMENT, AssistantFindingType.UNRESOLVED_RETURN, AssistantFindingType.REPEATED_CANCELLATION,
+            AssistantFindingType.HIGH_VALUE_ORDER);
 
     @Autowired
     private MockMvcTester mvc;
@@ -90,7 +91,8 @@ class AssistantFindingAdminControllerTest {
                 new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null),
                 new AssistantFindingProperties.UnresolvedReturn(true, null, null, null, null, null, null),
                 new AssistantFindingProperties.PaymentUnknownStuck(true, null, null),
-                new AssistantFindingProperties.RepeatedCancellation(true, null, null, null));
+                new AssistantFindingProperties.RepeatedCancellation(true, null, null, null),
+                new AssistantFindingProperties.HighValueOrder(true, null, null, null, null));
         }
     }
 
@@ -148,6 +150,25 @@ class AssistantFindingAdminControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/payments?status=UNKNOWN");
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].severity.code").isEqualTo("CRITICAL");
         verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.of(AssistantFindingType.PAYMENT_UNKNOWN_STUCK), 0, 20);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER", "STAFF"})
+    @DisplayName("고액 주문 행은 ORDER_READ 운영자 모두 보고, linkPath 는 그 주문의 상세다 — 금액 칸은 없다")
+    void highValueOrderLinksToTheOrderDetail(MemberRole role) throws Exception {
+        long orderId = 9_007_199_254_740_995L;
+        var item = new AssistantFindingObservation.Item(orderId, NOW.minusSeconds(3 * 3600), 1, AssistantFinding.Severity.WARNING);
+        givenFindings(AssistantFinding.open(FINDING_ID, AssistantFindingType.HIGH_VALUE_ORDER, item, NOW));
+
+        MvcTestResult result = get(PATH + "?type=HIGH_VALUE_ORDER", role);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].type.code").isEqualTo("HIGH_VALUE_ORDER");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].type.name").isEqualTo("고액 주문");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].sourceId").isEqualTo(Long.toString(orderId));
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/orders/" + orderId);
+        assertThat(result.getResponse().getContentAsString()).doesNotContainIgnoringCase("amount");
+        verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.of(AssistantFindingType.HIGH_VALUE_ORDER), 0, 20);
     }
 
     @ParameterizedTest(name = "{0}")

@@ -4,7 +4,7 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2, {@code operations-assistant.md} "업무 할 일 탐지 실행"). <b>기본 OFF</b> — 스캔 플래그와 그 종류의 플래그가
+ * 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문, {@code operations-assistant.md} "업무 할 일 탐지 실행"). <b>기본 OFF</b> — 스캔 플래그와 그 종류의 플래그가
  * 모두 켜져야 그 종류의 탐지가 돈다. 값이 빠지면 아래 기본값을 쓰고, 범위를 벗어나면 기동하지 않는다.
  *
  * @param scan 정기 스캔(스케줄러 · ShedLock)
@@ -12,11 +12,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param unresolvedReturn 접수 · 승인 뒤 기준 시간이 지나도록 끝나지 않았거나 환불 · 재고 복원에 실패한 반품 탐지 (#224 P2)
  * @param paymentUnknownStuck 승인 요청 뒤 기준 시간이 지나도록 결과가 확정되지 않은 결제 · 수동 검토 결제 탐지 (#224 P3-1 PR-C, 알림 없는 목록 전용)
  * @param repeatedCancellation 최근 기간에 여러 주문에서 결제 후 취소를 접수한 회원 탐지 (#224 P3-2)
+ * @param highValueOrder 결제 금액이 통화별 기준 이상인 출고 전 주문 탐지 (#224)
  */
 @ConfigurationProperties("operations.assistant.findings")
 public record AssistantFindingProperties(
     Scan scan, OverdueFulfillment overdueFulfillment, UnresolvedReturn unresolvedReturn, PaymentUnknownStuck paymentUnknownStuck,
-    RepeatedCancellation repeatedCancellation
+    RepeatedCancellation repeatedCancellation, HighValueOrder highValueOrder
 ) {
 
     /**
@@ -24,7 +25,10 @@ public record AssistantFindingProperties(
      * 한 건씩 보내도(JDBC 배치 없음) 시간 안에 들게 묶는다 — 근거는 {@code operations-assistant.md} "저장 트랜잭션 시간 상한".
      */
     public static final int MAX_ITEMS_PER_SCAN = 1_000;
-    /** 원천(order overdue-fulfillment-candidates · unresolved-return-review-candidates · repeated-cancellation-members · payment unknown-candidates) 한 쪽 상한. */
+    /**
+     * 원천(order overdue-fulfillment-candidates · unresolved-return-review-candidates · repeated-cancellation-members · high-value-review-candidates,
+     * payment unknown-candidates) 한 쪽 상한.
+     */
     public static final int MAX_PAGE_SIZE = 50;
 
     public AssistantFindingProperties {
@@ -33,6 +37,7 @@ public record AssistantFindingProperties(
         unresolvedReturn = unresolvedReturn == null ? new UnresolvedReturn(false, null, null, null, null, null, null) : unresolvedReturn;
         paymentUnknownStuck = paymentUnknownStuck == null ? new PaymentUnknownStuck(false, null, null) : paymentUnknownStuck;
         repeatedCancellation = repeatedCancellation == null ? new RepeatedCancellation(false, null, null, null) : repeatedCancellation;
+        highValueOrder = highValueOrder == null ? new HighValueOrder(false, null, null, null, null) : highValueOrder;
     }
 
     /**
@@ -171,6 +176,38 @@ public record AssistantFindingProperties(
             reminderInterval = reminderInterval == null ? Duration.ZERO : reminderInterval;
             if (!reminderInterval.isZero()) {
                 bounded(reminderInterval, null, Duration.ofMinutes(1), Duration.ofDays(30), "repeated-cancellation.reminder-interval");
+            }
+        }
+
+        /** 재알림을 켰는가(간격 0 이면 꺼짐). */
+        public boolean remindersEnabled() {
+            return !reminderInterval.isZero();
+        }
+    }
+
+    /**
+     * 고액 주문 탐지 (#224). 원천(order {@code high-value-review-candidates})은 주문 생성 시각 창 {@code [관측 − lookback, 관측 − 1분)} 에서 결제가 끝났고 아직 출고 전이며
+     * 결제 금액(배송비 포함)이 그 주문 통화의 하한 이상인 주문을 주문 아이디 keyset 으로 준다. 통화를 섞어 비교하지 않는다. 쪽 크기 50 × 10쪽 고정이다.
+     *
+     * @param enabled 고액 주문 탐지 여부
+     * @param lookback 주문 생성 시각 조회 기간(1일~31일, 분 단위, 기본 31일 — 원천 계약의 창 상한). 이보다 먼저 만든 주문의 결과는 EXPIRED 로 닫힌다
+     * @param minKrwAmount KRW 주문의 결제 금액 하한(원, 1 이상, 기본 1,000,000)
+     * @param minUsdAmount USD 주문의 결제 금액 하한(<b>센트</b>, 1 이상, 기본 100,000 = 1,000달러)
+     * @param reminderInterval 남은 고액 주문 재알림 간격(0 이면 재알림 없음 — 기본, 아니면 1분~30일). 다른 종류와 같은 규칙이다
+     */
+    public record HighValueOrder(boolean enabled, Duration lookback, Long minKrwAmount, Long minUsdAmount, Duration reminderInterval) {
+
+        public HighValueOrder {
+            lookback = minutes(bounded(lookback, Duration.ofDays(31), Duration.ofDays(1), Duration.ofDays(31), "high-value-order.lookback"),
+                "high-value-order.lookback");
+            minKrwAmount = minKrwAmount == null ? 1_000_000L : minKrwAmount;
+            minUsdAmount = minUsdAmount == null ? 100_000L : minUsdAmount;
+            if (minKrwAmount < 1 || minUsdAmount < 1) {
+                throw new IllegalArgumentException("운영 비서 고액 주문 탐지 min-krw-amount · min-usd-amount 는 최소 화폐 단위로 1 이상이어야 합니다.");
+            }
+            reminderInterval = reminderInterval == null ? Duration.ZERO : reminderInterval;
+            if (!reminderInterval.isZero()) {
+                bounded(reminderInterval, null, Duration.ofMinutes(1), Duration.ofDays(30), "high-value-order.reminder-interval");
             }
         }
 

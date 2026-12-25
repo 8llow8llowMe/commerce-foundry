@@ -349,7 +349,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `GET /api/v1/admin/jobs` · `GET /api/v1/admin/jobs/{jobId}` · `POST .../{jobId}/result-download` | `REPORT_READ` | 200 | 200 | 403 |
 | `POST /api/v1/admin/assistant/questions` (질문 접수, #224) | `REPORT_READ` | 202 | 202 | 403 |
 | `GET /api/v1/admin/assistant/questions/{questionId}` (#224) | `REPORT_READ` 및 본인 질문 | 200 | 200 | 403 |
-| `GET /api/v1/admin/assistant/findings` (탐지 결과 목록, #224 P3-1) | `OPERATOR` + (`FULFILLMENT_READ` 또는 `ORDER_READ` 또는 `SETTLEMENT_READ`), 종류별 조회 권한으로 다시 거름(Processor) — 결제 결과 미확정(`SETTLEMENT_READ`)은 ADMIN · OWNER 만 보인다. 반복 취소 회원(#224 P3-2)은 `ORDER_READ` | 200 | 200 | 200 |
+| `GET /api/v1/admin/assistant/findings` (탐지 결과 목록, #224 P3-1) | `OPERATOR` + (`FULFILLMENT_READ` 또는 `ORDER_READ` 또는 `SETTLEMENT_READ`), 종류별 조회 권한으로 다시 거름(Processor) — 결제 결과 미확정(`SETTLEMENT_READ`)은 ADMIN · OWNER 만 보인다. 반복 취소 회원(#224 P3-2) · 고액 주문(#224)은 `ORDER_READ` | 200 | 200 | 200 |
 | `GET /api/v1/admin/analytics/products/top` · `GET /api/v1/admin/analytics/products/{productId}/daily` | `REPORT_READ` + ADMIN·OWNER | 200 | 403 | 403 |
 | `GET /api/v1/admin/analytics/summary` · `GET /api/v1/admin/analytics/referrers` · `GET /api/v1/admin/analytics/utm` | `REPORT_READ` + ADMIN·OWNER | 200 | 403 | 403 |
 | `POST /api/v1/admin/jobs/{jobId}/cancel` | `REPORT_MANAGE` | 200 | 403 | 403 |
@@ -386,7 +386,8 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 - **운영 비서 탐지 결과 목록(#224 P3-1)은 `OPERATOR and (FULFILLMENT_READ or ORDER_READ or SETTLEMENT_READ)`** 다 — 탐지 종류마다 조회 권한이 달라(출고 지연 `FULFILLMENT_READ` ·
   미처리 반품 `ORDER_READ`, 그 종류의 알림 수신자 권한과 같다. 결제 결과 미확정 `SETTLEMENT_READ` — 콘솔 `/payments` 와 같은 권한이고, 알림이 없어 auth 수신자 조회에 쓰지 않는다.
   반복 취소 회원 `ORDER_READ`(#224 P3-2) — 콘솔 취소 클레임 목록 권한 · 알림 수신자 권한과 같고 식에 이미 있어 식은 그대로다. `sourceId` 가 회원 아이디라
-  `ORDER_READ` 운영자에게만 보이고, 로그 · 알림 제목 · 본문 · 외부 AI 입력에는 싣지 않는다)
+  `ORDER_READ` 운영자에게만 보이고, 로그 · 알림 제목 · 본문 · 외부 AI 입력에는 싣지 않는다.
+  고액 주문 `ORDER_READ`(#224) — 콘솔 주문 상세 권한 · 알림 수신자 권한과 같고 식은 그대로다. 금액은 목록 · 알림 · 로그 어디에도 싣지 않는다)
   URL 단계는 종류별 조회 권한 중 하나를 요구하고(괄호 안 `or` 라 정적 식 규칙의 머리 `OPERATOR` 가 필요조건),
   `AssistantFindingQueryProcessor` 가 토큰 역할의 `AdminPermission.grantedTo(role)` 로 보이는 종류를 다시 거른다(작업 목록이 종류별 READ 권한을 거르는 모양과 같다).
   권한 밖 · 모르는 · (OPEN 에서) 꺼진 종류는 숨기고, 거른 뒤 볼 종류가 없으면 403 이 아니라 빈 목록이다. 종류별 조회 권한은 `AssistantFindingTypePolicy` 의 switch 가
@@ -1067,6 +1068,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `POST /internal/v1/orders/contribution-cohort-observations/query` | `SERVICE_operations-service` | 읽기, 단일 주문 관측으로 PAID 주문·라인·기록 환불과 결제별 최초 판정 제공. 각각 최대 100건, 고객 정보·결제키 제외, `no-store` (#362) |
   | `GET /internal/v1/claims/unresolved-return-review-candidates` | `SERVICE_operations-service` | 읽기, 최대 31일 접수 범위의 미처리 반품 클레임 · 주문 아이디(문자열) · 상태 · 접수 · 승인 시각 · 시도 횟수 · 다음 시각 최대 50건과 잘림 여부. 고객 정보 · 금액 · 실패 원문 없음, `no-store` (#224) |
   | `GET /internal/v1/claims/repeated-cancellation-members` | `SERVICE_operations-service` | 읽기, 최대 31일 접수 범위에서 서로 다른 주문을 하한 이상 결제 후 취소 접수한 회원 아이디(문자열) · 취소 주문 수 · 마지막 접수 시각 최대 50명과 잘림 여부. 고객 정보 · 주문 아이디 · 금액 · 사유 원문 없음, `no-store` (#224) |
+  | `GET /internal/v1/orders/high-value-review-candidates` | `SERVICE_operations-service` | 읽기, 최대 31일 주문 생성 범위에서 결제 금액이 통화별 하한 이상인 출고 전 주문 아이디(문자열) · 주문 생성 시각 최대 50건과 잘림 여부. 금액 · 통화 · 회원 · 고객 정보 없음, `no-store` (#224) |
   | `GET /internal/v1/members/{memberId}/order-observation` | `SERVICE_auth-service` | 읽기, 한 회원의 주문 상태별 · 클레임 유형 · 상태 · 환불 실패 분류별 건수와 관측시각만 반환. 아이디 · 금액 · 고객 정보 · 실패 코드 원문 없음, 판정 없음, `no-store` (#884 BE-2) — 호출 연결은 §9-9c (BE-3a) |
   | `GET /internal/v1/orders/picking-snapshots?orderIds=` | `SERVICE_delivery-service` | 읽기, 피킹용 주문 스냅숏(상태 · 국가 코드 · 항목 SKU · 수량 · 제작 여부) 최대 20건. 받는 분 · 연락처 · 주소는 SELECT 하지 않는다 (#363) |
 

@@ -19,6 +19,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.A
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
@@ -87,6 +89,7 @@ class RepeatedCancellationScanH2Test {
     @Autowired UnresolvedReturnSourceProcessor returnSource;
     @Autowired PaymentUnknownSourceProcessor paymentSource;
     @Autowired RepeatedCancellationSourceProcessor cancellationSource;
+    @Autowired HighValueOrderSourceProcessor highValueOrderSource;
     @Autowired OperatorNotificationRecipientProcessor recipientProcessor;
     @Autowired OperatorSummaryNotificationProcessor summaries;
     @Autowired OperatorSummaryNotificationPushProcessor pushProcessor;
@@ -283,10 +286,11 @@ class RepeatedCancellationScanH2Test {
     /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. */
     private AssistantFindingScanSchedulerUseCase facade(UnresolvedReturn returnSettings, RepeatedCancellation cancellationSettings) {
         var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), null, returnSettings, null,
-            cancellationSettings);
+            cancellationSettings, null);
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
             new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
+            new HighValueOrderFindingProcessor(properties, clock), highValueOrderSource,
             recipientProcessor, summaries, pushProcessor, transactionManager);
     }
 

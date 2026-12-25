@@ -74,6 +74,10 @@ spring:
           repeatedCancellationSourceClient:
             connect-timeout: 2000
             read-timeout: 7000
+          # 고액 주문 원천 (order GET /internal/v1/orders/high-value-review-candidates, #224). 서버 읽기 트랜잭션 5초 상한이 먼저 걸리게(503 ORDER_085) 넉넉히 둔다
+          highValueOrderSourceClient:
+            connect-timeout: 2000
+            read-timeout: 7000
   # Kafka 접속 (deploy-guide.md §4-4). 주소는 Vault 값이다 — 저장소에 쓰지 않는다. 앱은 토픽을 만들지 않는다
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:}
@@ -167,6 +171,10 @@ resilience4j:
       # 타임아웃은 위 Feign repeatedCancellationSourceClient(연결 2초 · 읽기 7초). 열려 있으면 그 스캔은 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다.
       # 미출고 · 미처리 반품 원천과 서킷을 나눈다 — 원천은 쪽마다 창 안 취소 클레임 전체를 다시 집계하므로 느려져도 다른 종류의 스캔을 막지 않게
       order-repeated-cancellations:
+        base-config: default
+      # 고액 주문 검토 후보 (GET /internal/v1/orders/high-value-review-candidates) — 운영 비서 고액 주문 탐지(#224)가 10분마다 주문 아이디 keyset 으로 최대 10쪽 부른다.
+      # 타임아웃은 위 Feign highValueOrderSourceClient(연결 2초 · 읽기 7초). 열려 있으면 그 스캔은 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다.
+      order-high-value-orders:
         base-config: default
 
 eureka:
@@ -335,6 +343,15 @@ operations:
         enabled: ${OPERATIONS_ASSISTANT_REPEATED_CANCELLATION_ENABLED:false}
         window: 30d
         min-orders: 3
+        reminder-interval: 0s
+      # 고액 주문 (order GET /internal/v1/orders/high-value-review-candidates, #224). 결제가 끝났고 출고 전이며 결제 금액(배송비 포함)이 그 통화의 하한 이상인 주문이다.
+      # 하한은 최소 화폐 단위 — min-krw-amount 는 원, min-usd-amount 는 센트(100000 = 1,000달러). 창은 주문 생성 시각 [now - lookback, now - 1m)(lookback 1d~31d, 분 단위).
+      # 수신자는 ORDER_READ 운영자, 알림 링크 /admin/assistant/findings?type=HIGH_VALUE_ORDER. 켜기 전: order 의 high-value-review-candidates 선배포 — deploy-guide.md
+      high-value-order:
+        enabled: ${OPERATIONS_ASSISTANT_HIGH_VALUE_ORDER_ENABLED:false}
+        lookback: 31d
+        min-krw-amount: 1000000
+        min-usd-amount: 100000
         reminder-interval: 0s
   jobs:
     result-file:

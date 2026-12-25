@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service;
 
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.HIGH_VALUE_ORDER;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.REPEATED_CANCELLATION;
@@ -34,10 +35,13 @@ import com.commercefoundry.domainlayer.notification.domain.model.NotificationSev
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.HighValueOrderSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.RepeatedCancellationSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
@@ -50,6 +54,8 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.Assistan
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingScan;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.HighValueOrderCandidate;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.HighValueOrderCandidatePage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMember;
@@ -98,6 +104,7 @@ class AssistantFindingScanSchedulerFacadeTest {
     private final UnresolvedReturnSourceProcessor returnSource = mock(UnresolvedReturnSourceProcessor.class);
     private final PaymentUnknownSourceProcessor paymentSource = mock(PaymentUnknownSourceProcessor.class);
     private final RepeatedCancellationSourceProcessor cancellationSource = mock(RepeatedCancellationSourceProcessor.class);
+    private final HighValueOrderSourceProcessor highValueOrderSource = mock(HighValueOrderSourceProcessor.class);
     private final OperatorNotificationRecipientProcessor recipients = mock(OperatorNotificationRecipientProcessor.class);
     private final OperatorSummaryNotificationProcessor summaries = mock(OperatorSummaryNotificationProcessor.class);
     private final OperatorSummaryNotificationPushProcessor push = mock(OperatorSummaryNotificationPushProcessor.class);
@@ -134,14 +141,23 @@ class AssistantFindingScanSchedulerFacadeTest {
     private AssistantFindingScanSchedulerFacade facade(
         boolean overdueEnabled, boolean returnsEnabled, boolean paymentsEnabled, boolean cancellationsEnabled, Clock clock, AssistantFindingScanProcessor scans
     ) {
+        return facade(overdueEnabled, returnsEnabled, paymentsEnabled, cancellationsEnabled, false, clock, scans);
+    }
+
+    private AssistantFindingScanSchedulerFacade facade(
+        boolean overdueEnabled, boolean returnsEnabled, boolean paymentsEnabled, boolean cancellationsEnabled, boolean highValuesEnabled,
+        Clock clock, AssistantFindingScanProcessor scans
+    ) {
         var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
             new AssistantFindingProperties.OverdueFulfillment(overdueEnabled, null, null, null, null, null),
             new AssistantFindingProperties.UnresolvedReturn(returnsEnabled, null, null, null, null, null, null),
             new AssistantFindingProperties.PaymentUnknownStuck(paymentsEnabled, null, null),
-            new AssistantFindingProperties.RepeatedCancellation(cancellationsEnabled, null, null, null));
+            new AssistantFindingProperties.RepeatedCancellation(cancellationsEnabled, null, null, null),
+            new AssistantFindingProperties.HighValueOrder(highValuesEnabled, null, null, null, null));
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
             new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
+            new HighValueOrderFindingProcessor(properties, clock), highValueOrderSource,
             recipients, summaries, push, transactions);
     }
 
@@ -219,7 +235,7 @@ class AssistantFindingScanSchedulerFacadeTest {
     void aDisabledDetectorDoesNothing() {
         facade(false).scan();
 
-        verifyNoInteractions(recipients, evidence, returnSource, paymentSource, cancellationSource, states, summaries, push, transactions);
+        verifyNoInteractions(recipients, evidence, returnSource, paymentSource, cancellationSource, highValueOrderSource, states, summaries, push, transactions);
     }
 
     @Test
@@ -415,6 +431,105 @@ class AssistantFindingScanSchedulerFacadeTest {
         verify(states).recordSourceFailure(REPEATED_CANCELLATION, NOW, "SOURCE_UNAVAILABLE");
         assertThat(output.getAll()).contains("assistant_finding_scan_failed type=REPEATED_CANCELLATION reason=source source_reason=UNEXPECTED")
             .doesNotContain("synthetic member").doesNotContain(Long.toString(MEMBER));
+    }
+
+    private AssistantFindingScanSchedulerFacade highValuesOnly() {
+        return facade(false, false, false, false, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor((type, action) -> action.run()));
+    }
+
+    private void highValueSourceReturnsOneOrder() {
+        when(highValueOrderSource.readCandidates(any(), any(), anyLong(), anyLong(), anyLong(), anyInt()))
+            .thenReturn(new HighValueOrderCandidatePage(List.of(new HighValueOrderCandidate(ORDER, NOW.minus(Duration.ofHours(3)))), false));
+    }
+
+    @Test
+    void highValueOrdersAlertOrderReadersWithTheCountOnly(CapturedOutput output) {
+        when(recipients.findRecipients(AdminPermission.ORDER_READ)).thenReturn(OPERATORS);
+        highValueSourceReturnsOneOrder();
+        var item = new AssistantFindingObservation.Item(ORDER, NOW.minus(Duration.ofHours(3)), 1, AssistantFinding.Severity.WARNING);
+        var result = new AssistantFindingRecordResult(null, new AssistantFindingScan(HIGH_VALUE_ORDER, NOW, NOW, null, null, 0L), 1, 0, 0, 0, 0, 1,
+            List.of(AssistantFinding.open(50L, HIGH_VALUE_ORDER, item, NOW)));
+        when(states.record(any())).thenReturn(result);
+        // 실제 알림 요청 검증(길이 · 경로 형식)을 지나는 링크다.
+        var notification = Notification.create(151L, new NotificationRequest(NotificationKind.ANOMALY, NotificationSeverity.WARNING, "요약",
+            HighValueOrderFindingProcessor.LINK_PATH, 41L, HighValueOrderFindingProcessor.SOURCE_TYPE, 151L));
+        var title = ArgumentCaptor.forClass(String.class);
+        when(summaries.fanOut(eq(OPERATORS), eq(NotificationKind.ANOMALY), eq(NotificationSeverity.WARNING), title.capture(),
+            eq("/admin/assistant/findings?type=HIGH_VALUE_ORDER"), eq("ASSISTANT_HIGH_VALUE_ORDER"))).thenReturn(List.of(notification));
+
+        highValuesOnly().scan();
+
+        // 창은 주문 생성 시각 [관측 − 31일, 관측 − 1분), 하한 1,000,000원 · 100,000센트, 첫 쪽 커서 0, 50건씩.
+        verify(highValueOrderSource).readCandidates(NOW.minus(Duration.ofDays(31)), NOW.minus(Duration.ofMinutes(1)), 1_000_000L, 100_000L, 0L, 50);
+        var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
+        verify(states).record(observation.capture());
+        assertThat(observation.getValue().complete()).isTrue();
+        assertThat(observation.getValue().items()).containsExactly(item);
+        verify(states).markAlerted(HIGH_VALUE_ORDER, result.pendingAlerts());
+        verify(push).push(List.of(notification));
+        assertThat(title.getValue()).isEqualTo("결제 금액이 기준 이상인 출고 전 주문 1건을 새로 확인했습니다. 출고 전에 주문을 확인해 주세요.");
+        verifyNoInteractions(evidence, returnSource, paymentSource, cancellationSource);
+        assertThat(output.getAll()).contains("assistant_finding_scan_recorded type=HIGH_VALUE_ORDER complete=true seen=1 alerts=1")
+            .doesNotContain(Long.toString(ORDER));
+    }
+
+    @Test
+    void highValueOrderPagesFollowTheOrderKeyset() {
+        var full = LongStream.range(0, 50).mapToObj(offset -> new HighValueOrderCandidate(ORDER + offset, NOW.minus(Duration.ofHours(3)))).toList();
+        when(highValueOrderSource.readCandidates(any(), any(), anyLong(), anyLong(), eq(0L), anyInt())).thenReturn(new HighValueOrderCandidatePage(full, true));
+        when(highValueOrderSource.readCandidates(any(), any(), anyLong(), anyLong(), eq(ORDER + 49), anyInt()))
+            .thenReturn(new HighValueOrderCandidatePage(List.of(new HighValueOrderCandidate(ORDER + 60, NOW.minus(Duration.ofHours(3)))), false));
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
+
+        highValuesOnly().scan();
+
+        var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
+        verify(states).record(observation.capture());
+        assertThat(observation.getValue().complete()).isTrue();
+        assertThat(observation.getValue().items()).hasSize(51);
+    }
+
+    @Test
+    void aHighValueOrderSourceFailureOnlyRecordsTheScanReasonWithAFixedCode(CapturedOutput output) {
+        when(highValueOrderSource.readCandidates(any(), any(), anyLong(), anyLong(), anyLong(), anyInt()))
+            .thenThrow(new HighValueOrderSourceException(HighValueOrderSourceException.Reason.INVALID_RESPONSE));
+
+        highValuesOnly().scan();
+
+        verify(states).recordSourceFailure(HIGH_VALUE_ORDER, NOW, "SOURCE_UNAVAILABLE");
+        verify(states, never()).record(any());
+        verifyNoInteractions(summaries, push);
+        assertSafeLog(output, "assistant_finding_scan_failed type=HIGH_VALUE_ORDER reason=source source_reason=INVALID_RESPONSE pages=0", "고액 주문 원천");
+    }
+
+    @Test
+    void theHighValueOrderScanRunsLastAndIndependentlyOfTheOtherTypes(CapturedOutput output) {
+        var locked = new ArrayList<AssistantFindingType>();
+        AssistantFindingScanLockPort lock = (type, action) -> {
+            locked.add(type);
+            if (type == OVERDUE_FULFILLMENT) {
+                throw new IllegalStateException("synthetic lock");
+            }
+            action.run();
+        };
+        when(returnSource.readCandidates(any(), any(), anyInt())).thenThrow(new IllegalStateException("synthetic source"));
+        when(paymentSource.readCandidates(any(), any(), anyInt(), any())).thenThrow(new IllegalStateException("synthetic source"));
+        when(cancellationSource.readMembers(any(), any(), anyInt(), anyLong(), anyInt())).thenThrow(new IllegalStateException("synthetic source"));
+        highValueSourceReturnsOneOrder();
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
+
+        facade(true, true, true, true, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock)).scan();
+
+        assertThat(locked).containsExactly(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN, PAYMENT_UNKNOWN_STUCK, REPEATED_CANCELLATION, HIGH_VALUE_ORDER);
+        verify(states).record(any());
+        verify(states, never()).recordSourceFailure(eq(HIGH_VALUE_ORDER), any(), any());
+
+        // 거꾸로 고액 주문 원천이 예상 밖으로 실패해도 스캔 밖으로 새지 않고, 예외 원문 없이 고정 사유만 남긴다.
+        when(highValueOrderSource.readCandidates(any(), any(), anyLong(), anyLong(), anyLong(), anyInt()))
+            .thenThrow(new IllegalStateException("synthetic order " + ORDER));
+        assertThatCode(() -> highValuesOnly().scan()).doesNotThrowAnyException();
+        verify(states).recordSourceFailure(HIGH_VALUE_ORDER, NOW, "SOURCE_UNAVAILABLE");
+        assertSafeLog(output, "assistant_finding_scan_failed type=HIGH_VALUE_ORDER reason=source source_reason=UNEXPECTED", "synthetic order");
     }
 
     @Test
