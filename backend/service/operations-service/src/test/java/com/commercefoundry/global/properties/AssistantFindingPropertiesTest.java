@@ -13,7 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
-/** 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문) — 닫힌 기본값 · yml 표기 바인딩 · 범위 밖 거절. */
+/** 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문 · 같은 배송지 여러 계정) — 닫힌 기본값 · yml 표기 바인딩 · 범위 밖 거절. */
 class AssistantFindingPropertiesTest {
 
     private static final String PREFIX = "operations.assistant.findings";
@@ -40,6 +40,22 @@ class AssistantFindingPropertiesTest {
         assertThat(properties.highValueOrder()).isEqualTo(
             new AssistantFindingProperties.HighValueOrder(false, Duration.ofDays(31), 1_000_000L, 100_000L, Duration.ZERO));
         assertThat(properties.highValueOrder().remindersEnabled()).isFalse();
+        assertThat(properties.sharedShippingAddress()).isEqualTo(new AssistantFindingProperties.SharedShippingAddress(false, Duration.ofDays(30), 3, Duration.ZERO));
+        assertThat(properties.sharedShippingAddress().remindersEnabled()).isFalse();
+    }
+
+    @Test
+    @DisplayName("같은 배송지 여러 계정 키(enabled · window · min-members · reminder-interval)를 그대로 읽고, 다른 종류와 섞이지 않는다")
+    void bindsTheSharedShippingAddressKeys() {
+        var properties = bind(Map.of(
+            PREFIX + ".shared-shipping-address.enabled", "true", PREFIX + ".shared-shipping-address.window", "31d",
+            PREFIX + ".shared-shipping-address.min-members", "2", PREFIX + ".shared-shipping-address.reminder-interval", "12h"));
+
+        assertThat(properties.sharedShippingAddress()).isEqualTo(
+            new AssistantFindingProperties.SharedShippingAddress(true, Duration.ofDays(31), 2, Duration.ofHours(12)));
+        assertThat(properties.sharedShippingAddress().remindersEnabled()).isTrue();
+        assertThat(properties.repeatedCancellation().enabled()).isFalse();
+        assertThat(properties.highValueOrder().enabled()).isFalse();
     }
 
     @Test
@@ -138,7 +154,10 @@ class AssistantFindingPropertiesTest {
         "repeated-cancellation.reminder-interval, 30s", "repeated-cancellation.reminder-interval, 31d",
         "high-value-order.lookback, 23h", "high-value-order.lookback, 32d", "high-value-order.lookback, 86401s",
         "high-value-order.min-krw-amount, 0", "high-value-order.min-krw-amount, -1", "high-value-order.min-usd-amount, 0", "high-value-order.min-usd-amount, -1",
-        "high-value-order.reminder-interval, 30s", "high-value-order.reminder-interval, 31d"
+        "high-value-order.reminder-interval, 30s", "high-value-order.reminder-interval, 31d",
+        "shared-shipping-address.window, 23h", "shared-shipping-address.window, 32d", "shared-shipping-address.window, 86401s",
+        "shared-shipping-address.min-members, 1", "shared-shipping-address.min-members, 101",
+        "shared-shipping-address.reminder-interval, 30s", "shared-shipping-address.reminder-interval, 31d"
     })
     @DisplayName("범위 밖이면 기동하지 않는다 — 한 스캔 원천은 1,000건(쪽 크기 × 쪽 수) 이하다")
     void outOfRangeValuesStopTheStartup(String key, String value) {

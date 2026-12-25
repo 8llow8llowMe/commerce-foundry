@@ -28,6 +28,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.SharedShippingAddressFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.SharedShippingAddressSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
@@ -86,6 +88,7 @@ class UnresolvedReturnScanH2Test {
     @Autowired PaymentUnknownSourceProcessor paymentSource;
     @Autowired RepeatedCancellationSourceProcessor cancellationSource;
     @Autowired HighValueOrderSourceProcessor highValueOrderSource;
+    @Autowired SharedShippingAddressSourceProcessor sharedAddressSource;
     @Autowired OperatorNotificationRecipientProcessor recipientProcessor;
     @Autowired OperatorSummaryNotificationProcessor summaries;
     @Autowired OperatorSummaryNotificationPushProcessor pushProcessor;
@@ -285,11 +288,12 @@ class UnresolvedReturnScanH2Test {
 
     /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. */
     private AssistantFindingScanSchedulerUseCase facade(OverdueFulfillment overdueSettings, UnresolvedReturn returnSettings) {
-        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), overdueSettings, returnSettings, null, null, null);
+        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), overdueSettings, returnSettings, null, null, null, null);
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
             new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
             new HighValueOrderFindingProcessor(properties, clock), highValueOrderSource,
+            new SharedShippingAddressFindingProcessor(properties, clock), sharedAddressSource,
             recipientProcessor, summaries, pushProcessor, transactionManager);
     }
 

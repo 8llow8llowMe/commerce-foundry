@@ -36,7 +36,7 @@ class RepeatedCancellationFindingProcessorTest {
 
     private static RepeatedCancellationFindingProcessor processor(Duration window, Integer minOrders, Duration reminder) {
         var properties = new AssistantFindingProperties(null, null, null, null,
-            new AssistantFindingProperties.RepeatedCancellation(true, window, minOrders, reminder), null);
+            new AssistantFindingProperties.RepeatedCancellation(true, window, minOrders, reminder), null, null);
         return new RepeatedCancellationFindingProcessor(properties, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
