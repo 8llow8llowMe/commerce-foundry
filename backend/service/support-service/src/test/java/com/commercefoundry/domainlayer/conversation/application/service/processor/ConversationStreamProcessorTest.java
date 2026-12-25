@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessagePageInfo;
+import com.commercefoundry.domainlayer.conversation.application.model.MessageAudience;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventPublishPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationStreamTicketPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationChannel;
@@ -88,8 +89,8 @@ class ConversationStreamProcessorTest {
     void snapshotWalksPagesFromCursorAndRechecksMemberOwnership() {
         ConversationInfo upperBound = detail(104);
         when(conversations.getForMember(CONVERSATION, MEMBER)).thenReturn(upperBound);
-        when(messages.readOwnedPage(upperBound, 2, 100, true)).thenReturn(page(3, 102, true, 102));
-        when(messages.readOwnedPage(upperBound, 102, 100, true)).thenReturn(page(103, 104, false, 104));
+        when(messages.readOwnedPage(upperBound, 2, 100, MessageAudience.MEMBER)).thenReturn(page(3, 102, true, 102));
+        when(messages.readOwnedPage(upperBound, 102, 100, MessageAudience.MEMBER)).thenReturn(page(103, 104, false, 104));
 
         var snapshot = processor.snapshot(ConversationStreamGrant.member(CONVERSATION, MEMBER), 2);
 
@@ -104,15 +105,15 @@ class ConversationStreamProcessorTest {
         ConversationStreamProcessor capped = processor(new SupportStreamProperties(null, null, null, null, null, 150, null));
         ConversationInfo upperBound = detail(210);
         when(conversations.getForMember(CONVERSATION, MEMBER)).thenReturn(upperBound);
-        when(messages.readOwnedPage(upperBound, 0, 100, true)).thenReturn(page(1, 100, true, 100));
-        when(messages.readOwnedPage(upperBound, 100, 100, true)).thenReturn(page(101, 200, true, 200));
+        when(messages.readOwnedPage(upperBound, 0, 100, MessageAudience.MEMBER)).thenReturn(page(1, 100, true, 100));
+        when(messages.readOwnedPage(upperBound, 100, 100, MessageAudience.MEMBER)).thenReturn(page(101, 200, true, 200));
 
         var snapshot = capped.snapshot(ConversationStreamGrant.member(CONVERSATION, MEMBER), -5);
 
         assertThat(snapshot.messages()).hasSize(150);
         assertThat(snapshot.messages().getLast().seq()).isEqualTo(150);
         assertThat(snapshot.truncated()).isTrue();
-        verify(messages, never()).readOwnedPage(upperBound, 200, 100, true);
+        verify(messages, never()).readOwnedPage(upperBound, 200, 100, MessageAudience.MEMBER);
     }
 
     @Test
@@ -120,7 +121,7 @@ class ConversationStreamProcessorTest {
         Instant expires = Instant.parse("2026-11-30T00:00:00Z");
         GuestSessionIdentity guest = new GuestSessionIdentity(55L, expires);
         when(conversations.getForGuest(CONVERSATION, guest)).thenReturn(OPEN);
-        when(messages.readOwnedPage(OPEN, 0, 100, false)).thenReturn(page(1, 3, false, 3));
+        when(messages.readOwnedPage(OPEN, 0, 100, MessageAudience.GUEST)).thenReturn(page(1, 3, false, 3));
 
         var snapshot = processor.snapshot(ConversationStreamGrant.guest(CONVERSATION, 55L, expires), 0);
 

@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.persistence;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doAnswer;
+import com.commercefoundry.domainlayer.conversation.application.model.MessageAudience;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
 import com.commercefoundry.domainlayer.guestsession.application.exception.GuestSessionException;
@@ -100,7 +101,7 @@ class MessageReadPostgresPersistenceTest extends MessageReadPersistenceContract 
             reading.countDown();
             await(release);
             return invocation.callRealMethod();
-        }).when(messageAdapter).findByConversationIdAndSequenceRange(parent.id(), 0, 1, false, 101);
+        }).when(messageAdapter).findByConversationIdAndSequenceRange(parent.id(), 0, 1, MessageAudience.GUEST, 101);
 
         try (var executor = Executors.newFixedThreadPool(2)) {
             var replay = executor.submit(() -> stream.snapshot(grant, 0));

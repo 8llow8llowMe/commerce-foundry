@@ -14,6 +14,7 @@ import com.commercefoundry.domainlayer.conversation.application.exception.Conver
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.mapper.ConversationMapperImpl;
 import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMapperImpl;
+import com.commercefoundry.domainlayer.conversation.application.model.MessageAudience;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationMessageInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationStreamUseCase;
@@ -176,7 +177,7 @@ abstract class MessageReadPersistenceContract {
         assertThat(first.lastSeq()).isEqualTo(103);
         assertThat(statistics.getPrepareStatementCount()).isEqualTo(2);
         assertThat(statistics.getEntityLoadCount()).isEqualTo(101);
-        verify(messageAdapter).findByConversationIdAndSequenceRange(parent.id(), 0, 103, true, 101);
+        verify(messageAdapter).findByConversationIdAndSequenceRange(parent.id(), 0, 103, MessageAudience.MEMBER, 101);
         List<Long> sequences = new ArrayList<>(first.messages().stream().map(MessageInfo::seq).toList());
         var second = messages.getForMember(parent.id(), 11, first.nextCursor(), 1);
         while (true) {
@@ -224,7 +225,7 @@ abstract class MessageReadPersistenceContract {
         doAnswer(invocation -> {
             independent.executeWithoutResult(status -> messages.appendForMember(parent.id(), 11, NEXT_KEY, "second"));
             return invocation.callRealMethod();
-        }).when(messageAdapter).findByConversationIdAndSequenceRange(parent.id(), 0, 1, true, 101);
+        }).when(messageAdapter).findByConversationIdAndSequenceRange(parent.id(), 0, 1, MessageAudience.MEMBER, 101);
         var first = messages.getForMember(parent.id(), 11, 0, 100);
         assertThat(first.lastSeq()).isEqualTo(1);
         assertThat(first.messages()).extracting(MessageInfo::seq).containsExactly(1L);
@@ -246,7 +247,7 @@ abstract class MessageReadPersistenceContract {
         doAnswer(invocation -> {
             writer.executeWithoutResult(status -> messages.appendForMember(parent.id(), owner, NEXT_KEY, "later message"));
             return invocation.callRealMethod();
-        }).when(messageAdapter).findByConversationIdAndSequenceRange(parent.id(), 1, 102, true, 101);
+        }).when(messageAdapter).findByConversationIdAndSequenceRange(parent.id(), 1, 102, MessageAudience.MEMBER, 101);
 
         var replay = stream.snapshot(grant, 1);
 

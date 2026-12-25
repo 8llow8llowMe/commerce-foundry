@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.application.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -204,6 +205,32 @@ class ConversationFaqTurnFacadeTest {
 
         assertThat(facade(true).answer(CONVERSATION, MEMBER, null, WRITE)).isEqualTo(new FaqTurnResult(null, KO_NOTICE));
         verify(handoffs, never()).requestForAutomationFailure(any());
+    }
+
+    /** 저장한 답변은 다른 탭 · 응답을 잃은 탭에도 실시간으로 간다(#222). */
+    @Test
+    void storedAnswerIsPublishedOnceAfterCommit() {
+        stubPreparedMemberTurn(member(ConversationStatus.AI_ACTIVE, 2, VERSION));
+        when(decisions.permitsAnswer(CONVERSATION, SOURCE, TITLE)).thenReturn(true);
+        when(messages.storeGroundedAi(any(), eq(SOURCE), eq(BODY), eq(CANDIDATE.documentId()), eq(CANDIDATE.revisionNumber())))
+            .thenReturn(new Message(9L, CONVERSATION, 3, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, BODY, SOURCE,
+                CANDIDATE.documentId(), CANDIDATE.revisionNumber()));
+
+        assertThat(facade(true).answer(CONVERSATION, MEMBER, null, WRITE).answer().id()).isEqualTo(9L);
+        verify(streams).publishAfterCommit(ConversationStreamEvent.faqAnswerCreated(CONVERSATION, 9L, 3, MessageStatus.COMPLETED, BODY));
+    }
+
+    /** 판정하는 동안 상담원이 받으면 답변을 저장하지도 내보내지도 않는다. */
+    @Test
+    void permittedAnswerIsNeitherStoredNorPublishedAfterAnAgentTookTheConversation() {
+        Conversation current = member(ConversationStatus.AI_ACTIVE, 2, VERSION);
+        stubPreparedMemberTurn(current);
+        when(messages.lockForMember(CONVERSATION, MEMBER)).thenReturn(current, member(ConversationStatus.HUMAN_ACTIVE, 2, VERSION + 2));
+        when(decisions.permitsAnswer(CONVERSATION, SOURCE, TITLE)).thenReturn(true);
+
+        assertThat(facade(true).answer(CONVERSATION, MEMBER, null, WRITE)).isEqualTo(FaqTurnResult.NONE);
+        verify(messages, never()).storeGroundedAi(any(), anyLong(), any(), anyLong(), anyInt());
+        verify(streams, never()).publishAfterCommit(any());
     }
 
     @Test
