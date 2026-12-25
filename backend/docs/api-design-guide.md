@@ -445,7 +445,9 @@ DB 조회·트랜잭션 실패와 사유 없는 UNKNOWN 행(DB 제약 위반)은
 
 바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_084`를 구분한다.
 DB 조회·트랜잭션 실패는 503 `ORDER_085`이며(읽기 트랜잭션 5초) 정상 빈 결과는 200의 `candidates: []`다. 오류 응답에는 입력값 · 원인 메시지를 싣지 않는다.
-상태 · 생성 시각 범위는 기존 인덱스 `idx_orders_status_created_at_id`로 좁혀 새 DDL 이 없다. 원천은 `HighValueOrderReviewUseCase`다(`order-flow-guide.md` "고액 주문 원천").
+새 DDL 은 없다. 상태 · 생성 시각 범위는 기존 인덱스 `idx_orders_status_created_at_id`로 좁힐 수 있다 — PostgreSQL 17 · 합성 주문 100만 건에서
+기본 기준 금액이면 이 인덱스를 탔고(약 4~7ms), 하한을 10만원 · 100달러로 낮추고 미출고 주문이 많으면 PK 순 스캔으로 바뀌었다(약 256ms).
+하한을 크게 낮추거나 주문이 수백만 건이 되면 실행 계획을 다시 확인한다. 원천은 `HighValueOrderReviewUseCase`다(`order-flow-guide.md` "고액 주문 원천").
 
 ## 2. 응답 구조
 
