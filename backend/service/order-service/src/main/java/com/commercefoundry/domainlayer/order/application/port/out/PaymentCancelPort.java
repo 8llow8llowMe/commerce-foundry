@@ -6,6 +6,7 @@ import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentE
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentManualNoRefundQueryResult;
 import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
+import com.commercefoundry.domainlayer.order.domain.model.UnreconciledRefundEvidence;
 import com.commercefoundry.shared.commerce.Money;
 
 /**
@@ -54,7 +55,8 @@ public interface PaymentCancelPort {
      *
      * <p><b>시간 초과는 "기록 안 됨"이 아니다</b> — 이 호출도 {@code paymentCancelClient} 의 read timeout 10초를 쓰는데, payment 의 최악 처리 시간은 약 18초다
      * (tx1 잠금 5초 + PG 잔액 조회 연결 2초 · 읽기 6초 + tx2 잠금 5초). 그래서 시간 초과로 {@code UNAVAILABLE} 이어도 payment 에는 이미 기록됐을 수 있다.
-     * 같은 클레임 · 같은 금액 · 같은 주문으로 다시 부르면 PG 재조회 없이 {@code RECORDED} · {@code CLAIM_ALREADY_RECORDED} 로 수렴한다.
+     * 같은 클레임 · 같은 금액 · 같은 주문으로 다시 부르면 PG 재조회 없이 {@code RECORDED} · {@code CLAIM_ALREADY_RECORDED} 로 수렴한다. 근거로 기록한 건(#879)은
+     * 같은 근거로 부르거나 근거를 비우고 부르면 수렴하고, 환불일 · 이체 확인번호가 기록과 다르면 {@code UNCONFIRMED}({@code EVIDENCE_CONFLICT})다.
      *
      * <p>원격 실패(4xx · 5xx · 타임아웃 · 서킷 · 계약 위반)는 예외 없이 {@link PaymentExternalRefundQueryResult} 로 분류한다. 인자 위반은 {@link IllegalArgumentException}
      * · {@link NullPointerException} 이다. Feign 이 아닌 {@link RuntimeException}(서비스 토큰 발급 실패 등)은 그대로 전파된다 — 호출자는 확정하지 않는다.
@@ -64,8 +66,10 @@ public interface PaymentCancelPort {
      * @param claimId 클레임 아이디 (양수)
      * @param amount 접수 때 클레임에 저장한 환불액 (0보다 큼) — 다시 계산하지 않는다
      * @param channel 운영자가 신고한 환불 경로
+     * @param evidence 대조 불가 결제의 결제사 밖 환불 근거 (#879) — 싣지 않으면 null 이고 본문이 근거 칸이 생기기 전과 같다. 로그 · 예외 메시지에 싣지 않는다
      */
-    PaymentExternalRefundQueryResult recordExternalRefund(long paymentId, long orderId, long claimId, Money amount, ManualRefundChannel channel);
+    PaymentExternalRefundQueryResult recordExternalRefund(
+        long paymentId, long orderId, long claimId, Money amount, ManualRefundChannel channel, UnreconciledRefundEvidence evidence);
 
     /**
      * 대조 불가 결제의 '환불 없음' 수동 확정 — 운영자 근거로 무환불을 봉인한다 ({@code POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/manual-no-refund},

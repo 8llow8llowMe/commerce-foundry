@@ -45,9 +45,11 @@ import com.commercefoundry.domainlayer.order.domain.model.Claim;
 import com.commercefoundry.domainlayer.order.domain.model.ClaimOrderSettlementPolicy.Action;
 import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
+import com.commercefoundry.domainlayer.order.domain.model.UnreconciledRefundEvidence;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
@@ -163,13 +165,14 @@ class ClaimAdminFacadeTest {
         when(presenter.toResponse(detail)).thenReturn(response);
     }
 
-    private static final ClaimRefundConfirmationCommand CONFIRMATION = new ClaimRefundConfirmationCommand(2, 4, REASON, ManualRefundChannel.OFF_PG);
+    private static final ClaimRefundConfirmationCommand CONFIRMATION = new ClaimRefundConfirmationCommand(2, 4, REASON, ManualRefundChannel.OFF_PG, null,
+        null);
     private final Claim confirmable = mock(Claim.class);
 
     /** tx1 통과 → payment 가 {@code recorded} 로 답한다 → tx2 는 {@code held} 를 돌려준다. */
     private void confirmationReady(ClaimRefundConfirmationInfo recorded) {
         when(recovery.prepareRefundConfirmation(2, 4, REASON, ADMIN)).thenReturn(confirmable);
-        when(refundConfirmationPayment.recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG)).thenReturn(recorded);
+        when(refundConfirmationPayment.recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG, null)).thenReturn(recorded);
         when(recovery.confirmRefund(2, 4, REASON, ADMIN)).thenReturn(held);
         when(processor.getDetail(2)).thenReturn(detail);
         when(presenter.toResponse(detail, recorded)).thenReturn(response);
@@ -184,21 +187,39 @@ class ClaimAdminFacadeTest {
     @Test
     @DisplayName("수동 환불 확정 — 자격 확인(tx1) → payment 기록(트랜잭션 밖) → 확정(tx2) → 재고 복원 → 성공 감사 → 다시 읽은 상세 + 이번 결제 기록 결과 순이다 (#693)")
     void confirmRefundRecordsPaymentBeforeConfirming() {
-        ClaimRefundConfirmationInfo recorded = ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.OFF_PG);
+        ClaimRefundConfirmationInfo recorded = ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.OFF_PG, true);
         confirmationReady(recorded);
 
         assertThat(facade.confirmRefund(CONFIRMATION, ADMIN)).isSameAs(response);
 
         InOrder order = inOrder(recovery, refundConfirmationPayment, pipeline, audit, processor, presenter);
         order.verify(recovery).prepareRefundConfirmation(2, 4, REASON, ADMIN);
-        order.verify(refundConfirmationPayment).recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG);
+        order.verify(refundConfirmationPayment).recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG, null);
         order.verify(recovery).confirmRefund(2, 4, REASON, ADMIN);
         order.verify(pipeline).progress(held);
         order.verify(audit).refundConfirmed(ADMIN, 2, true);
         order.verify(processor).getDetail(2);
         order.verify(presenter).toResponse(detail, recorded);
         verify(audit, never()).refundConfirmed(ADMIN, 2, false);
-        verify(refundConfirmationPayment, times(1)).recordExternalRefund(any(), any());
+        verify(refundConfirmationPayment, times(1)).recordExternalRefund(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("수동 환불 확정 — 받은 근거(환불일 · 이체 확인번호)는 사유 · JWT 관리자 아이디와 함께 결제 기록 단계에만 넘기고, 클레임 결정 · 감사 호출은 지금과 같다 (#879)")
+    void confirmRefundPassesEvidenceWithAuthenticatedAdmin() {
+        ClaimRefundConfirmationInfo recorded = ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.OFF_PG, false);
+        confirmationReady(ClaimRefundConfirmationInfo.alreadyRefunded());
+        UnreconciledRefundEvidence evidence = new UnreconciledRefundEvidence(ADMIN, REASON, LocalDate.of(2026, 1, 15), "SYNTH-TRANSFER-01");
+        when(refundConfirmationPayment.recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG, evidence)).thenReturn(recorded);
+        when(presenter.toResponse(detail, recorded)).thenReturn(response);
+
+        assertThat(facade.confirmRefund(new ClaimRefundConfirmationCommand(2, 4, REASON, ManualRefundChannel.OFF_PG, LocalDate.of(2026, 1, 15), "SYNTH-TRANSFER-01"),
+            ADMIN)).isSameAs(response);
+
+        verify(refundConfirmationPayment, times(1)).recordExternalRefund(any(), any(), any());
+        verify(refundConfirmationPayment).recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG, evidence);
+        verify(recovery).confirmRefund(2, 4, REASON, ADMIN);
+        verify(audit).refundConfirmed(ADMIN, 2, true);
     }
 
     @Test
@@ -238,7 +259,7 @@ class ClaimAdminFacadeTest {
         when(recovery.prepareRefundConfirmation(2, 4, REASON, ADMIN)).thenReturn(confirmable);
         for (OrderErrorCode code : List.of(OrderErrorCode.REFUND_CONFIRMATION_UNVERIFIED, OrderErrorCode.REFUND_CONFIRMATION_CHECK_UNAVAILABLE)) {
             OrderException refused = new OrderException(code, "안내");
-            doThrow(refused).when(refundConfirmationPayment).recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG);
+            doThrow(refused).when(refundConfirmationPayment).recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG, null);
 
             assertThatThrownBy(() -> facade.confirmRefund(CONFIRMATION, ADMIN)).isSameAs(refused);
         }
@@ -253,14 +274,14 @@ class ClaimAdminFacadeTest {
     @DisplayName("수동 환불 확정 — payment 기록 뒤 확정(tx2)이 지면(잠금 · 낙관락 037 · 재판정 041) 예외를 바꾸지 않고 실패 감사 뒤 그대로 던진다 — 같은 화면으로 다시 확정하면 끝난다")
     void recordedButUnconfirmedOrderIsRethrown() {
         when(recovery.prepareRefundConfirmation(2, 4, REASON, ADMIN)).thenReturn(confirmable);
-        when(refundConfirmationPayment.recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG))
-            .thenReturn(ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.OFF_PG));
+        when(refundConfirmationPayment.recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG, null))
+            .thenReturn(ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.OFF_PG, true));
         OrderException lost = new OrderException(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
         when(recovery.confirmRefund(2, 4, REASON, ADMIN)).thenThrow(lost);
 
         assertThatThrownBy(() -> facade.confirmRefund(CONFIRMATION, ADMIN)).isSameAs(lost);
 
-        verify(refundConfirmationPayment).recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG);
+        verify(refundConfirmationPayment).recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG, null);
         verify(pipeline, never()).progress(any());
         verify(audit).refundConfirmed(ADMIN, 2, false);
         verify(audit, never()).refundConfirmed(ADMIN, 2, true);
@@ -289,8 +310,8 @@ class ClaimAdminFacadeTest {
         when(confirmable.id()).thenReturn(2L);
         when(confirmable.paymentId()).thenReturn(77L);
         when(recovery.prepareRefundConfirmation(2, 4, REASON, ADMIN)).thenReturn(confirmable);
-        when(refundConfirmationPayment.recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG))
-            .thenReturn(ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.OFF_PG));
+        when(refundConfirmationPayment.recordExternalRefund(confirmable, ManualRefundChannel.OFF_PG, null))
+            .thenReturn(ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.OFF_PG, true));
         OrderException lost = new OrderException(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED);
         when(recovery.confirmRefund(2, 4, REASON, ADMIN)).thenThrow(lost);
         return lost;
@@ -366,7 +387,7 @@ class ClaimAdminFacadeTest {
     @Test
     @DisplayName("수동 환불 확정 — 확정은 커밋됐고 복원만 끊기면 미확정 한 번으로 세고 200(성공 감사)이다 — 스케줄러가 복원을 잇는다")
     void confirmRefundInterruptedRestorationIsCounted() {
-        confirmationReady(ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.OFF_PG));
+        confirmationReady(ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.OFF_PG, true));
         when(pipeline.progress(held)).thenThrow(new CannotCreateTransactionException("db down"));
 
         assertThat(facade.confirmRefund(CONFIRMATION, ADMIN)).isSameAs(response);

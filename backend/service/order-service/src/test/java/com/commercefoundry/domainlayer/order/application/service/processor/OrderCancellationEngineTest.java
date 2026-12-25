@@ -37,6 +37,7 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderPayment;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.domainlayer.order.domain.model.StatusChangedBy;
+import com.commercefoundry.domainlayer.order.domain.model.UnreconciledRefundEvidence;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.shared.commerce.Money;
@@ -146,7 +147,7 @@ class OrderCancellationEngineTest {
 
             @Override
             public PaymentExternalRefundQueryResult recordExternalRefund(
-                long paymentId, long orderId, long claimId, Money amount, ManualRefundChannel channel
+                long paymentId, long orderId, long claimId, Money amount, ManualRefundChannel channel, UnreconciledRefundEvidence evidence
             ) {
                 // 취소 엔진은 외부 확인 환불 기록(#693 수동 환불 확정)을 부르지 않는다
                 throw new AssertionError("recordExternalRefund must not be called by the cancellation engine");

@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimNoRefundConfirmationRequest;
+import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.request.ClaimRefundConfirmationRequest;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.dto.response.ClaimOrderSettlementPreviewResponse;
 import com.commercefoundry.domainlayer.order.adapter.in.admin.presenter.ManualRefundReconciliationAdminPresenter;
 import com.commercefoundry.domainlayer.order.application.command.ClaimNoRefundConfirmationCommand;
@@ -43,13 +44,17 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -190,7 +195,7 @@ class ClaimAdminControllerTest {
         assertThat(decide("refund-confirmation", role, CONFIRMATION_BODY)).hasStatusOk();
         assertThat(decide("completion", role, DECISION_BODY)).hasStatusOk();
 
-        verify(claimAdminUseCase).confirmRefund(new ClaimRefundConfirmationCommand(1L, 3L, "결제 관리 화면에서 취소 완료 확인", ManualRefundChannel.PG),
+        verify(claimAdminUseCase).confirmRefund(new ClaimRefundConfirmationCommand(1L, 3L, "결제 관리 화면에서 취소 완료 확인", ManualRefundChannel.PG, null, null),
             TestTokens.MEMBER_ID);
         verify(claimAdminUseCase).complete(1L, 3L, "결제 관리 화면에서 취소 완료 확인", TestTokens.MEMBER_ID);
     }
@@ -217,7 +222,7 @@ class ClaimAdminControllerTest {
 
         assertThat(decide("refund-confirmation", MemberRole.OWNER, body)).hasStatusOk();
 
-        verify(claimAdminUseCase).confirmRefund(new ClaimRefundConfirmationCommand(1L, 3L, "계좌 송금 확인", channel), TestTokens.MEMBER_ID);
+        verify(claimAdminUseCase).confirmRefund(new ClaimRefundConfirmationCommand(1L, 3L, "계좌 송금 확인", channel, null, null), TestTokens.MEMBER_ID);
     }
 
     @ParameterizedTest(name = "[{0}]")
@@ -271,7 +276,128 @@ class ClaimAdminControllerTest {
 
         assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_148");
-        verify(claimAdminUseCase).confirmRefund(new ClaimRefundConfirmationCommand(1L, 3L, "가".repeat(200), ManualRefundChannel.OFF_PG), TestTokens.MEMBER_ID);
+        verify(claimAdminUseCase).confirmRefund(new ClaimRefundConfirmationCommand(1L, 3L, "가".repeat(200), ManualRefundChannel.OFF_PG, null, null),
+            TestTokens.MEMBER_ID);
+    }
+
+    // ---- 수동 환불 확정의 대조 불가 결제 근거 (#879) ----
+
+    private static final String REFUND_CONFIRMATION = "refund-confirmation";
+    private static final String EVIDENCE_REASON = "합성 사유: 결제사 밖으로 환불함";
+
+    /** {@code evidence} 는 앞에 쉼표를 붙인 JSON 칸 조각이다. */
+    private static String evidenceBody(String channel, String evidence) {
+        return "{\"expectedVersion\":3,\"reason\":\"" + EVIDENCE_REASON + "\",\"channel\":\"" + channel + "\"" + evidence + "}";
+    }
+
+    @ParameterizedTest(name = "{0} · {1}")
+    @org.junit.jupiter.params.provider.CsvSource({
+        "OFF_PG, 2024-02-29, SYNTH-TRANSFER-01",
+        "OFF_PG, 2026-01-15, a",
+        "OFF_PG, 2026-01-15, -0-",
+        "PG, 2026-01-15, 0123456789-0123456789-0123456789-0123456789-abcdef"
+    })
+    @DisplayName("환불일 · 이체 확인번호를 함께 보내면 그대로 명령에 싣고 관리자 아이디는 토큰에서 온다 — channel 이 PG 여도 거절하지 않는다(결제 기록에 싣지 않을 뿐이다) (#879)")
+    void refundConfirmationEvidenceReachesCommand(ManualRefundChannel channel, String refundedOn, String transferReference) {
+        String evidence = ",\"refundedOn\":\"" + refundedOn + "\",\"transferReference\":\"" + transferReference + "\",\"actorId\":7";
+
+        assertThat(decide(REFUND_CONFIRMATION, MemberRole.OWNER, evidenceBody(channel.name(), evidence))).hasStatusOk();
+
+        verify(claimAdminUseCase).confirmRefund(
+            new ClaimRefundConfirmationCommand(1L, 3L, EVIDENCE_REASON, channel, LocalDate.parse(refundedOn), transferReference), TestTokens.MEMBER_ID);
+        assertThat(ClaimRefundConfirmationRequest.class.getRecordComponents()).extracting(java.lang.reflect.RecordComponent::getName)
+            .containsExactly("expectedVersion", "reason", "channel", "refundedOn", "transferReference");
+    }
+
+    @Test
+    @DisplayName("근거 칸을 null 로 보내면 생략한 것과 같다 (#879)")
+    void nullEvidenceIsSameAsAbsent() {
+        assertThat(decide(REFUND_CONFIRMATION, MemberRole.OWNER, evidenceBody("OFF_PG", ",\"refundedOn\":null,\"transferReference\":null"))).hasStatusOk();
+
+        verify(claimAdminUseCase).confirmRefund(new ClaimRefundConfirmationCommand(1L, 3L, EVIDENCE_REASON, ManualRefundChannel.OFF_PG, null, null),
+            TestTokens.MEMBER_ID);
+    }
+
+    @ParameterizedTest(name = "{0} → {1}")
+    @org.junit.jupiter.params.provider.CsvSource(delimiter = '|', value = {
+        // 하나만 오면 빠진 칸의 코드다
+        ",\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":null,\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":\"2026-01-15\"|ORDER_181",
+        // 형식 위반 — 빈 문자열은 생략이 아니다
+        ",\"refundedOn\":\"\",\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":\"\",\"transferReference\":\"\"|ORDER_180",
+        ",\"refundedOn\":\"2026-02-30\",\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":\"2025-02-29\",\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":\"2026-1-5\",\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":\"20260115\",\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":\"2026/01/15\",\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":\" 2026-01-15\",\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":\"2026-01-15T00:00:00Z\",\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":\"+12026-01-15\",\"transferReference\":\"SYNTH-01\"|ORDER_180",
+        ",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"\"|ORDER_181",
+        ",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"-\"|ORDER_181",
+        ",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"---\"|ORDER_181",
+        ",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"-\\nA\"|ORDER_181",
+        ",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"SYNTH 01\"|ORDER_181",
+        ",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"SYNTH_01\"|ORDER_181",
+        ",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"확인번호\"|ORDER_181",
+        ",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"SYNTH-01\\n\"|ORDER_181",
+        ",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"a0123456789012345678901234567890123456789012345678901\"|ORDER_181"
+    })
+    @DisplayName("근거를 하나만 보내면 빠진 칸, 형식이 틀리면 그 칸의 코드로 400 이다(ORDER_180 환불일 · ORDER_181 이체 확인번호) — channel 과 무관하고 유스케이스를 부르지 않는다 (#879)")
+    void refundConfirmationEvidenceValidation(String evidence, String code) {
+        for (String channel : List.of("OFF_PG", "PG")) {
+            MvcTestResult result = decide(REFUND_CONFIRMATION, MemberRole.OWNER, evidenceBody(channel, evidence));
+
+            assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+            assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
+            assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].code").isEqualTo(code);
+        }
+        verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    @DisplayName("근거 두 칸이 모두 틀리면 둘 다 담고, 앞 칸(버전 · 사유 · 경로) 오류가 있으면 그쪽 코드가 먼저다 — 응답 · 로그에 사유 · 입력값을 되풀이하지 않는다 (#879)")
+    void refundConfirmationEvidenceErrorsAreOrderedAndNotEchoed(CapturedOutput output) throws Exception {
+        String wrong = ",\"refundedOn\":\"SECRET-DATE\",\"transferReference\":\"SECRET_REFERENCE\"";
+
+        MvcTestResult both = decide(REFUND_CONFIRMATION, MemberRole.OWNER, evidenceBody("OFF_PG", wrong));
+        MvcTestResult channelFirst = decide(REFUND_CONFIRMATION, MemberRole.OWNER, evidenceBody("BANK", wrong));
+
+        assertThat(both).bodyJson().extractingPath("$.dataHeader.fieldErrors[*].code").asArray().containsExactly("ORDER_180", "ORDER_181");
+        // 확인번호 형식과 함께 계좌번호 · 고객 정보를 넣지 말라고 알린다 — 형식만으로는 계좌번호를 막지 못한다
+        assertThat(both.getResponse().getContentAsString(StandardCharsets.UTF_8)).contains("하이픈만으로는 안 됩니다", "계좌번호 · 고객 정보는 입력하지 마세요");
+        assertThat(channelFirst).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_175");
+        assertThat(both.getResponse().getContentAsString(StandardCharsets.UTF_8)).doesNotContain("SECRET", EVIDENCE_REASON);
+        assertThat(output.getAll()).doesNotContain("SECRET", EVIDENCE_REASON);
+        verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @Test
+    @DisplayName("근거를 보내도 권한은 그대로다 — MANAGER · STAFF · 고객 403, 토큰 없으면 401 (#879)")
+    void evidenceDoesNotWidenAuthority() {
+        String body = evidenceBody("OFF_PG", ",\"refundedOn\":\"2026-01-15\",\"transferReference\":\"SYNTH-01\"");
+        for (MemberRole role : List.of(MemberRole.MANAGER, MemberRole.STAFF, MemberRole.CUSTOMER)) {
+            SecurityEnvelopeAssertions.assertEnvelope(decide(REFUND_CONFIRMATION, role, body).getResponse(), SecurityErrorCode.FORBIDDEN);
+        }
+        SecurityEnvelopeAssertions.assertEnvelope(mvc.post().uri(PATH + "/1/" + REFUND_CONFIRMATION).contentType(MediaType.APPLICATION_JSON).content(body)
+            .exchange().getResponse(), SecurityErrorCode.UNAUTHORIZED);
+        verifyNoInteractions(claimAdminUseCase);
+    }
+
+    @Test
+    @DisplayName("수동 환불 확정 요청 · 명령의 toString 에는 사유 · 환불일 · 이체 확인번호가 없다 — 근거가 있었는지만 남는다 (#879)")
+    void refundConfirmationToStringOmitsEvidence() {
+        ClaimRefundConfirmationRequest request = new ClaimRefundConfirmationRequest(3L, EVIDENCE_REASON, "OFF_PG", "2026-01-15", "SYNTH-01");
+        ClaimRefundConfirmationRequest absent = new ClaimRefundConfirmationRequest(3L, EVIDENCE_REASON, "OFF_PG", null, null);
+
+        assertThat(request.toString()).contains("expectedVersion=3", "channel=OFF_PG", "evidence=present").doesNotContain(EVIDENCE_REASON, "2026-01-15", "SYNTH-01");
+        assertThat(request.toCommand(1L).toString()).contains("claimId=1", "evidence=present").doesNotContain(EVIDENCE_REASON, "2026-01-15", "SYNTH-01");
+        assertThat(absent.toString()).contains("evidence=absent").doesNotContain(EVIDENCE_REASON);
+        assertThat(absent.toCommand(1L).toString()).contains("evidence=absent").doesNotContain(EVIDENCE_REASON);
+        assertThat(absent.toCommand(1L).evidenceBy(TestTokens.MEMBER_ID)).isNull();
     }
 
     // ---- 반품 승인 · 거절 (#17 B2c-2) ----

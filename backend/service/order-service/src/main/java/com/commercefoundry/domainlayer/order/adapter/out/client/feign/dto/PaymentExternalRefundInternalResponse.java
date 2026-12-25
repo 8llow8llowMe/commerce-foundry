@@ -10,7 +10,8 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
  * @param outcome 판정 — {@code RECORDED} · {@code ALREADY_REFUNDED} · {@code UNCONFIRMED}. 정확히 같은 문자열만 인정한다
  * @param reason 판정 이유 코드 — 로그 · {@code PG_UNAVAILABLE} 분류 · 미확정 안내 묶음에만 쓴다
  * @param channel 원장에 기록된 환불 경로 — {@code RECORDED} 에만 있다({@code PG} · {@code OFF_PG}). 이미 기록된 클레임이면 요청이 아니라 기록된 경로다. 그 밖은 null
+ * @param pgReconciled 결제사 잔액으로 대조한 기록인가 (#879) — {@code RECORDED} 에만 있다. 이 칸이 없는 이전 payment 의 응답은 null 이다
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
-public record PaymentExternalRefundInternalResponse(String paymentId, String claimId, String outcome, String reason, String channel) {
+public record PaymentExternalRefundInternalResponse(String paymentId, String claimId, String outcome, String reason, String channel, Boolean pgReconciled) {
 }

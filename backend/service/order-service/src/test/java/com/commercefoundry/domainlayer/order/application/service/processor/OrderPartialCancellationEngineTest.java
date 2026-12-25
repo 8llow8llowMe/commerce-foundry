@@ -53,6 +53,7 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusTransitionException;
 import com.commercefoundry.domainlayer.order.domain.model.StatusChangedBy;
+import com.commercefoundry.domainlayer.order.domain.model.UnreconciledRefundEvidence;
 import com.commercefoundry.global.properties.OrderCancellationProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.shared.commerce.CurrencyCode;
@@ -181,7 +182,7 @@ class OrderPartialCancellationEngineTest {
 
             @Override
             public PaymentExternalRefundQueryResult recordExternalRefund(
-                long paymentId, long orderId, long claimId, Money amount, ManualRefundChannel channel
+                long paymentId, long orderId, long claimId, Money amount, ManualRefundChannel channel, UnreconciledRefundEvidence evidence
             ) {
                 throw new AssertionError("부분 취소 접수 · 엔진은 외부 확인 환불 기록을 부르지 않는다");
             }

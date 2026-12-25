@@ -16,8 +16,8 @@ class PaymentExternalRefundQueryResultTest {
     @Test
     @DisplayName("수동 환불 확정을 허락하는 값은 RECORDED · ALREADY_REFUNDED 둘뿐이다")
     void onlyRecordedAndAlreadyRefundedConfirm() {
-        assertThat(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.PG, "PG_VERIFIED").isRefundConfirmed()).isTrue();
-        assertThat(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.OFF_PG, "CLAIM_ALREADY_RECORDED").isRefundConfirmed()).isTrue();
+        assertThat(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.PG, true, "PG_VERIFIED").isRefundConfirmed()).isTrue();
+        assertThat(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.OFF_PG, null, "CLAIM_ALREADY_RECORDED").isRefundConfirmed()).isTrue();
         assertThat(PaymentExternalRefundQueryResult.alreadyRefunded("CLAIM_REFUND_SUCCEEDED").isRefundConfirmed()).isTrue();
         for (UnconfirmedReason reason : UnconfirmedReason.values()) {
             assertThat(PaymentExternalRefundQueryResult.unconfirmed(reason, "OTHER_CANCEL_PENDING").isRefundConfirmed()).isFalse();
@@ -28,17 +28,30 @@ class PaymentExternalRefundQueryResultTest {
     @Test
     @DisplayName("경로는 RECORDED 에만, 안내 묶음은 UNCONFIRMED 에만 싣는다 — 어긋나면 만들지 않는다")
     void channelAndUnconfirmedReasonBelongToTheirOutcome() {
-        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.RECORDED, null, null, "PG_VERIFIED")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.ALREADY_REFUNDED, ManualRefundChannel.PG, null, "CLAIM_REFUND_SUCCEEDED"))
+        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.RECORDED, null, null, null, "PG_VERIFIED")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.ALREADY_REFUNDED, ManualRefundChannel.PG, null, null, "CLAIM_REFUND_SUCCEEDED"))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.UNCONFIRMED, null, null, "OTHER_CANCEL_PENDING"))
+        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.UNCONFIRMED, null, null, null, "OTHER_CANCEL_PENDING"))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.UNAVAILABLE, null, UnconfirmedReason.WAITING, "CIRCUIT_OPEN"))
+        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.UNAVAILABLE, null, null, UnconfirmedReason.WAITING, "CIRCUIT_OPEN"))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.RECORDED, ManualRefundChannel.PG, UnconfirmedReason.WAITING, "PG_VERIFIED"))
+        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.RECORDED, ManualRefundChannel.PG, null, UnconfirmedReason.WAITING, "PG_VERIFIED"))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> PaymentExternalRefundQueryResult.recorded(null, "PG_VERIFIED")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> PaymentExternalRefundQueryResult.recorded(null, null, "PG_VERIFIED")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> PaymentExternalRefundQueryResult.unconfirmed(null, "OTHER_CANCEL_PENDING")).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("대조 여부(pgReconciled)는 RECORDED 에만 싣고, 대조 없는 기록(false)은 결제사 밖 환불뿐이다 — 모름(null)은 그대로 둔다 (#879)")
+    void pgReconciledBelongsToRecorded() {
+        assertThat(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.OFF_PG, false, "UNRECONCILED_EVIDENCE").pgReconciled()).isFalse();
+        assertThat(PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.PG, null, "PG_VERIFIED").pgReconciled()).isNull();
+        assertThatThrownBy(() -> PaymentExternalRefundQueryResult.recorded(ManualRefundChannel.PG, false, "CLAIM_ALREADY_RECORDED"))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.ALREADY_REFUNDED, null, true, null, "CLAIM_REFUND_SUCCEEDED"))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(Outcome.UNCONFIRMED, null, false, UnconfirmedReason.UNVERIFIABLE, "PG_CHECK_UNSUPPORTED"))
+            .isInstanceOf(IllegalArgumentException.class);
     }
 
     @ParameterizedTest
@@ -52,7 +65,7 @@ class PaymentExternalRefundQueryResultTest {
     @Test
     @DisplayName("결과 · 사유 코드가 없으면 만들지 않는다")
     void outcomeAndReasonCodeAreRequired() {
-        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(null, null, null, "CIRCUIT_OPEN")).isInstanceOf(NullPointerException.class);
+        assertThatThrownBy(() -> new PaymentExternalRefundQueryResult(null, null, null, null, "CIRCUIT_OPEN")).isInstanceOf(NullPointerException.class);
         assertThatThrownBy(() -> PaymentExternalRefundQueryResult.unavailable(null)).isInstanceOf(NullPointerException.class);
         assertThat(PaymentExternalRefundQueryResult.isReasonCode(null)).isFalse();
     }

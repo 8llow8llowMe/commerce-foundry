@@ -30,6 +30,7 @@ import com.commercefoundry.domainlayer.order.application.service.processor.Order
 import com.commercefoundry.domainlayer.order.domain.model.*;
 import com.commercefoundry.domainlayer.order.domain.model.Order;
 import com.commercefoundry.domainlayer.order.support.OrderReturnTestConfig;
+import com.commercefoundry.global.properties.ClaimUnreconciledRefundProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.sun.net.httpserver.HttpServer;
@@ -43,6 +44,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -91,6 +93,11 @@ class CancellationRefundRecoveryPostgresTest {
     private static final Map<String, String> SUCCEEDED = new ConcurrentHashMap<>();
     /** fake payment 의 외부 확인 환불 원장 — claimId → 첫 요청 지문 (#693). */
     private static final Map<String, String> EXTERNAL_RECORDED = new ConcurrentHashMap<>();
+    /** fake payment 의 대조 불가 결제 여부와 근거 기록 — claimId → 환불일|이체 확인번호 (#879). 근거 있는 요청만 기록한다. */
+    private static final AtomicBoolean UNRECONCILABLE = new AtomicBoolean();
+    private static final Map<String, String> EVIDENCE_RECORDED = new ConcurrentHashMap<>();
+    /** 기록한 뒤 응답을 붙잡는다 — order 는 read timeout 으로 결과를 받지 못한다 (#879). */
+    private static volatile CountDownLatch releaseExternalResponse = new CountDownLatch(0);
     private static final Map<String, String> RESTORED = new ConcurrentHashMap<>();
     private static final AtomicBoolean DROP_RESTORATION_RESPONSE = new AtomicBoolean();
     private static final AtomicInteger RESTORES = new AtomicInteger();
@@ -124,6 +131,7 @@ class CancellationRefundRecoveryPostgresTest {
         OrderCancellationProcessor processorSpy = org.springframework.test.util.AopTestUtils.getUltimateTargetObject(processor);
         REQUESTS.clear(); SUCCEEDED.clear(); EXTERNAL_RECORDED.clear(); RESTORES.set(0); DROP.set(false);
         RESTORED.clear(); DROP_RESTORATION_RESPONSE.set(false);
+        UNRECONCILABLE.set(false); EVIDENCE_RECORDED.clear(); releaseExternalResponse = new CountDownLatch(0);
         releaseRefundReplay = new CountDownLatch(0);
         entered = new CountDownLatch(0); release = new CountDownLatch(0);
         doAnswer(call -> {
@@ -592,9 +600,9 @@ class CancellationRefundRecoveryPostgresTest {
     void adminRefundConfirmationRecordedInPaymentThenLosesOrderLockIs409AndSameVersionRetryConverges() throws Exception {
         Claim source = seed();
         Claim failed = tx().execute(status -> claims.update(source.failRefund("PAYMENT_019")));
-        ClaimRefundConfirmationPaymentProcessor paymentRecord = new ClaimRefundConfirmationPaymentProcessor(paymentCancelPort);
+        ClaimRefundConfirmationPaymentProcessor paymentRecord = paymentRecord(paymentCancelPort, false);
         String reason = "결제 관리 화면에서 취소 완료 확인";
-        ClaimRefundConfirmationInfo recordedPg = ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.PG);
+        ClaimRefundConfirmationInfo recordedPg = ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.PG, null);
         CountDownLatch locked = new CountDownLatch(1), unlock = new CountDownLatch(1);
         Future<?> locker = THREADS.submit(() -> tx().executeWithoutResult(status -> {
             orders.findByIdAndMemberIdForUpdate(source.orderId(), 7).orElseThrow();
@@ -604,7 +612,7 @@ class CancellationRefundRecoveryPostgresTest {
             await(locked);
             // tx1 은 잠그지 않고 읽기만 해 다른 TX 의 주문 잠금과 겹쳐도 지나간다
             Claim eligible = recovery.prepareRefundConfirmation(failed.id(), failed.version(), reason, 9);
-            assertThat(paymentRecord.recordExternalRefund(eligible, ManualRefundChannel.PG)).isEqualTo(recordedPg);
+            assertThat(paymentRecord.recordExternalRefund(eligible, ManualRefundChannel.PG, null)).isEqualTo(recordedPg);
             assertThatThrownBy(() -> recovery.confirmRefund(failed.id(), failed.version(), reason, 9))
                 .isInstanceOfSatisfying(OrderException.class, error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED));
         } finally { unlock.countDown(); locker.get(10, TimeUnit.SECONDS); }
@@ -616,7 +624,7 @@ class CancellationRefundRecoveryPostgresTest {
         assertThat(EXTERNAL_RECORDED).hasSize(1);
         // 잠금이 풀린 뒤 같은 화면 버전으로 다시 확정한다 — payment 는 같은 기록으로 답하고 order 는 취소 완료다
         Claim again = recovery.prepareRefundConfirmation(failed.id(), failed.version(), reason, 9);
-        assertThat(paymentRecord.recordExternalRefund(again, ManualRefundChannel.PG)).isEqualTo(recordedPg);
+        assertThat(paymentRecord.recordExternalRefund(again, ManualRefundChannel.PG, null)).isEqualTo(recordedPg);
         assertThat(recovery.confirmRefund(failed.id(), failed.version(), reason, 9).status()).isEqualTo(Claim.Status.REFUNDED);
         assertThat(orders.findById(source.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.CANCELED);
         List<String> externalCalls = REQUESTS.stream().filter(request -> request.startsWith("external|")).toList();
@@ -629,6 +637,136 @@ class CancellationRefundRecoveryPostgresTest {
         assertThat(body.path("currency").asText()).isEqualTo("KRW");
         assertThat(body.path("channel").asText()).isEqualTo("PG");
         assertThat(REQUESTS).allSatisfy(request -> assertThat(request).startsWith("external|"));
+    }
+
+    // ---- #879 — 대조 불가 결제를 근거로 기록한 뒤 order 가 확정하지 못했을 때의 수렴 ----
+
+    /** 다시 확정할 때 보내는 근거 — 같은 값 · 비움 · 같은 값이지만 그 사이 플래그가 꺼짐. */
+    enum RetryEvidence { SAME, EMPTY, FLAG_TURNED_OFF }
+
+    private static final String UNRECONCILED_REASON = "합성 사유: 결제사 밖으로 환불함";
+    private static final long ADMIN = 9;
+    private static final UnreconciledRefundEvidence EVIDENCE =
+        new UnreconciledRefundEvidence(ADMIN, UNRECONCILED_REASON, LocalDate.of(2000, 1, 2), "SYNTH-TRANSFER-01");
+
+    private static ClaimRefundConfirmationPaymentProcessor paymentRecord(PaymentCancelPort port, boolean unreconciledRefundEnabled) {
+        return new ClaimRefundConfirmationPaymentProcessor(port, new ClaimUnreconciledRefundProperties(unreconciledRefundEnabled));
+    }
+
+    /** Facade 와 같은 순서 — tx1(자격) → payment 기록(트랜잭션 밖) → tx2(확정). */
+    private Claim confirm(Claim failed, ClaimRefundConfirmationPaymentProcessor paymentRecord, UnreconciledRefundEvidence evidence) {
+        Claim eligible = recovery.prepareRefundConfirmation(failed.id(), failed.version(), UNRECONCILED_REASON, ADMIN);
+        assertThat(paymentRecord.recordExternalRefund(eligible, ManualRefundChannel.OFF_PG, evidence))
+            .isEqualTo(ClaimRefundConfirmationInfo.recorded(ManualRefundChannel.OFF_PG, false));
+        return recovery.confirmRefund(failed.id(), failed.version(), UNRECONCILED_REASON, ADMIN);
+    }
+
+    private void assertStillRefundFailed(Claim failed) {
+        Claim unchanged = read(failed);
+        assertThat(unchanged.status()).isEqualTo(Claim.Status.REFUND_FAILED);
+        assertThat(unchanged.version()).isEqualTo(failed.version());
+        assertThat(unchanged.decision()).isNull();
+        assertThat(orders.findById(failed.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.CANCEL_REQUESTED);
+    }
+
+    private void retryConverges(Claim failed, RetryEvidence retry) {
+        Claim refunded = confirm(failed, paymentRecord(paymentCancelPort, retry != RetryEvidence.FLAG_TURNED_OFF), retry == RetryEvidence.EMPTY ? null : EVIDENCE);
+
+        assertThat(refunded.status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(orders.findById(failed.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(EVIDENCE_RECORDED).as("payment 의 근거 기록은 하나다").containsOnlyKeys(Long.toString(failed.id()))
+            .containsValue("2000-01-02|SYNTH-TRANSFER-01");
+        List<String> calls = REQUESTS.stream().filter(request -> request.startsWith("external|")).toList();
+        assertThat(calls).hasSize(2).hasSameSizeAs(REQUESTS);
+        assertThat(calls.getFirst()).contains("\"refundedOn\":\"2000-01-02\"", "\"transferReference\":\"SYNTH-TRANSFER-01\"", "\"actorId\":9", UNRECONCILED_REASON);
+        if (retry == RetryEvidence.SAME) {
+            assertThat(calls.getLast()).isEqualTo(calls.getFirst());
+        } else {
+            assertThat(calls.getLast()).doesNotContain("refundedOn", "transferReference", "actorId", "reason");
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(RetryEvidence.class)
+    void unreconciledRefundRecordedThenLosesOrderLockIs409AndRetryConverges(RetryEvidence retry) throws Exception {
+        UNRECONCILABLE.set(true);
+        Claim source = seed();
+        Claim failed = tx().execute(status -> claims.update(source.failRefund("PAYMENT_019")));
+        CountDownLatch locked = new CountDownLatch(1), unlock = new CountDownLatch(1);
+        Future<?> locker = THREADS.submit(() -> tx().executeWithoutResult(status -> {
+            orders.findByIdAndMemberIdForUpdate(source.orderId(), 7).orElseThrow();
+            locked.countDown(); await(unlock);
+        }));
+        try {
+            await(locked);
+            assertThatThrownBy(() -> confirm(failed, paymentRecord(paymentCancelPort, true), EVIDENCE))
+                .isInstanceOfSatisfying(OrderException.class, error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.CLAIM_CONCURRENTLY_CHANGED));
+        } finally { unlock.countDown(); locker.get(10, TimeUnit.SECONDS); }
+        assertStillRefundFailed(failed);
+        assertThat(EVIDENCE_RECORDED).hasSize(1);
+
+        retryConverges(failed, retry);
+    }
+
+    /** read timeout(503 063)은 "기록 안 됨"이 아니다 — payment 는 응답 전에 커밋했고, 다시 확정하면 같은 기록으로 끝난다. */
+    @ParameterizedTest
+    @EnumSource(RetryEvidence.class)
+    void unreconciledRefundTimeoutIs503AndRetryConverges(RetryEvidence retry) {
+        UNRECONCILABLE.set(true);
+        Claim source = seed();
+        Claim failed = tx().execute(status -> claims.update(source.failRefund("PAYMENT_019")));
+        releaseExternalResponse = new CountDownLatch(1);
+        try {
+            assertThatThrownBy(() -> confirm(failed, paymentRecord(HttpClients.payment(500), true), EVIDENCE)).isInstanceOfSatisfying(OrderException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.REFUND_CONFIRMATION_CHECK_UNAVAILABLE));
+        } finally { releaseExternalResponse.countDown(); }
+        assertStillRefundFailed(failed);
+        assertThat(EVIDENCE_RECORDED).as("order 가 시간 초과로 끝났어도 payment 에는 기록돼 있다").hasSize(1);
+
+        retryConverges(failed, retry);
+    }
+
+    @Test
+    void unreconciledRefundRetryWithDifferentEvidenceIsRefusedUntilOriginalOrEmptyValues() {
+        UNRECONCILABLE.set(true);
+        Claim source = seed();
+        Claim failed = tx().execute(status -> claims.update(source.failRefund("PAYMENT_019")));
+        ClaimRefundConfirmationPaymentProcessor paymentRecord = paymentRecord(paymentCancelPort, true);
+        // 근거가 없으면 대조 불가 결제는 기록되지 않는다 — 409 062 가 무엇을 입력할지 안내한다
+        assertThatThrownBy(() -> confirm(failed, paymentRecord, null)).isInstanceOfSatisfying(OrderException.class, error -> {
+            assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.REFUND_CONFIRMATION_UNVERIFIED);
+            assertThat(error.getMessage()).contains("환불일과 이체 확인번호를 함께 입력");
+        });
+        assertThat(EVIDENCE_RECORDED).isEmpty();
+        // payment 에는 기록됐지만 order 는 확정하지 못한 채 끝난 상태를 만든다
+        paymentRecord.recordExternalRefund(failed, ManualRefundChannel.OFF_PG, EVIDENCE);
+
+        UnreconciledRefundEvidence different = new UnreconciledRefundEvidence(ADMIN, UNRECONCILED_REASON, LocalDate.of(2000, 1, 3), "SYNTH-TRANSFER-02");
+        assertThatThrownBy(() -> confirm(failed, paymentRecord, different)).isInstanceOfSatisfying(OrderException.class, error -> {
+            assertThat(error.getErrorCode()).isEqualTo(OrderErrorCode.REFUND_CONFIRMATION_UNVERIFIED);
+            assertThat(error.getMessage()).contains("이중 환불인지 먼저 확인", "처음 입력한 값으로", "모두 비우고").doesNotContain("SYNTH-TRANSFER");
+        });
+        assertStillRefundFailed(failed);
+        assertThat(EVIDENCE_RECORDED).containsValue("2000-01-02|SYNTH-TRANSFER-01");
+
+        assertThat(confirm(failed, paymentRecord, null).status()).isEqualTo(Claim.Status.REFUNDED);
+        assertThat(orders.findById(failed.orderId()).orElseThrow().status()).isEqualTo(OrderStatus.CANCELED);
+    }
+
+    /** #879 계약의 대조 불가 결제 — 근거 없는 첫 요청은 기록하지 않고, 기록 뒤에는 환불일 · 이체 확인번호가 다를 때만 거절한다. */
+    private static String unreconcilableExternalRefund(String paymentId, String claimId, tools.jackson.databind.JsonNode body) {
+        String evidence = body.has("refundedOn") ? body.path("refundedOn").asText() + "|" + body.path("transferReference").asText() : null;
+        String stored = evidence == null ? EVIDENCE_RECORDED.get(claimId) : EVIDENCE_RECORDED.putIfAbsent(claimId, evidence);
+        String result;
+        if (stored == null) {
+            result = evidence == null ? "\"UNCONFIRMED\",\"reason\":\"PG_CHECK_UNSUPPORTED\",\"channel\":null,\"pgReconciled\":null"
+                : "\"RECORDED\",\"reason\":\"UNRECONCILED_EVIDENCE\",\"channel\":\"OFF_PG\",\"pgReconciled\":false";
+        } else if (evidence != null && !evidence.equals(stored)) {
+            result = "\"UNCONFIRMED\",\"reason\":\"EVIDENCE_CONFLICT\",\"channel\":null,\"pgReconciled\":null";
+        } else {
+            result = "\"RECORDED\",\"reason\":\"CLAIM_ALREADY_RECORDED\",\"channel\":\"OFF_PG\",\"pgReconciled\":false";
+        }
+        return "{\"paymentId\":\"" + paymentId + "\",\"claimId\":\"" + claimId + "\",\"outcome\":" + result + "}";
     }
 
     private static OrderException assertUnavailable(org.assertj.core.api.ThrowableAssert.ThrowingCallable action) {
@@ -653,7 +791,12 @@ class CancellationRefundRecoveryPostgresTest {
                 String response;
                 boolean dropResponse = false;
                 String path = exchange.getRequestURI().getPath();
-                if (path.endsWith("/external-refund")) {
+                if (path.endsWith("/external-refund") && UNRECONCILABLE.get()) {
+                    String[] segments = path.split("/");
+                    REQUESTS.add("external|" + path + "|" + body);
+                    response = unreconcilableExternalRefund(segments[4], segments[6], body);
+                    await(releaseExternalResponse);
+                } else if (path.endsWith("/external-refund")) {
                     // #693 fake payment 원장 — 같은 claimId 의 첫 기록만 남기고(PG_VERIFIED), 다시 오면 같은 본문인지 보고 기록된 경로로 답한다(CLAIM_ALREADY_RECORDED)
                     String[] segments = path.split("/");
                     String paymentId = segments[4], claimId = segments[6];
@@ -711,14 +854,20 @@ class CancellationRefundRecoveryPostgresTest {
     @TestConfiguration
     static class HttpClients {
         private static <T> T client(Class<T> type) {
+            return client(type, 10_000);
+        }
+        private static <T> T client(Class<T> type, long readTimeoutMillis) {
             return Feign.builder().contract(new SpringMvcContract()).retryer(Retryer.NEVER_RETRY)
-                .options(new Request.Options(1, TimeUnit.SECONDS, 10, TimeUnit.SECONDS, true))
+                .options(new Request.Options(1, TimeUnit.SECONDS, readTimeoutMillis, TimeUnit.MILLISECONDS, true))
                 .encoder((body, bodyType, template) -> template.body(JSON.writeValueAsBytes(body), StandardCharsets.UTF_8))
                 .decoder((response, bodyType) -> JSON.readValue(response.body().asInputStream(), JSON.constructType(bodyType)))
                 .target(type, "http://127.0.0.1:" + server().getAddress().getPort());
         }
         @Bean @Primary PaymentCancelPort httpPayment() {
-            return new PaymentCancelClientAdapter(client(PaymentCancelClient.class), new PaymentCancelInternalResponseSupport(
+            return payment(10_000);
+        }
+        static PaymentCancelPort payment(long readTimeoutMillis) {
+            return new PaymentCancelClientAdapter(client(PaymentCancelClient.class, readTimeoutMillis), new PaymentCancelInternalResponseSupport(
                 CircuitBreakerRegistry.ofDefaults(), JSON), new PaymentCancelVoidInternalResponseSupport(CircuitBreakerRegistry.ofDefaults(), JSON),
                 new PaymentExternalRefundInternalResponseSupport(CircuitBreakerRegistry.ofDefaults(), JSON));
         }

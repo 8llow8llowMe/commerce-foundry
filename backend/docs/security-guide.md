@@ -317,6 +317,12 @@ order-service · payment-service 어드민 엔드포인트 → 권한 (#587):
   사유 · 주문 이력에 남아 `ORDER_READ`(스태프 포함)에 보이므로 고객 개인정보 · 계좌번호 · 결제키를 적지 않는다(입력 안내). 메모 원문은 로그 · 감사 · 요청 DTO
   `toString` 에 남기지 않는다. 기능 플래그 `order.claim.manual-no-refund.enabled`(기본 꺼짐)가 꺼져 있으면 503 `ORDER_081` 이고 payment 를 부르지 않는다. 기존
   order → payment internal 클라이언트의 경로 하나를 더 부를 뿐 새 서비스 간 권한은 없다. 감사는 `CLAIM_NO_REFUND_CONFIRM`(성공 · 실패, 메모 · payment 판정 결과 제외)이다.
+  **대조 불가 결제의 환불 근거(#879)도 수동 환불 확정과 같은 `SETTLEMENT_MANAGE`(대표만)** 다 — 같은 API 에 선택 칸(환불일 · 이체 확인번호)만 더했고 권한 · 감사
+  (`CLAIM_REFUND_CONFIRM`)는 그대로다. 실행자(`actorId`)는 JWT 관리자만 쓰고 본문에 칸이 없다. 환불일 · 이체 확인번호는 payment 근거 행에만 저장하고 order 는 저장하지 않으며,
+  어느 응답 · 로그 · 감사에도 싣지 않는다. 사유는 payment 근거 · 클레임 결정 이력(주문 상태가 바뀌면 주문 이력도)에 남고, 두 이력은 어드민 상세 조회로
+  `ORDER_READ`(스태프 포함)에 보이므로 고객 개인정보 · 계좌번호를 적지 않는다(입력 안내). 사유 원문은 로그 · 감사 · 요청 DTO `toString` 에 남기지 않는다. 기능 플래그
+  `order.claim.unreconciled-refund.enabled`(기본 꺼짐)는 order 가 근거를 싣는 것만 막는다 — payment 내부 API 는 플래그와 무관하게 받고, 그 경계는 order-service 만 부를 수 있는
+  서비스 간 인증(§9-4)이다.
   **반품 승인 · 거절(#17 B2c-2)은 `ORDER_MANAGE`** 다 — 검수 결과(귀책 · 재고 되돌림 · 차감액)를 정하는 주문 처리 업무이고, 환불액은 서버가 주문 스냅숏 ·
   결제 기록으로 다시 계산해 화면 금액과 대조하며(다르면 409 `ORDER_046`) 실제 환불은 저장된 결제 · 금액으로 자동 처리 경로가 보낸다. 승인 뒤 막힌 환불의
   수동 확정 · 종결은 여전히 대표만이다. 감사는 `CLAIM_RETURN_APPROVE` · `CLAIM_RETURN_REJECT` 이고 귀책 · 차감액 · 금액 · 사유 원문은 감사 줄에 넣지 않는다

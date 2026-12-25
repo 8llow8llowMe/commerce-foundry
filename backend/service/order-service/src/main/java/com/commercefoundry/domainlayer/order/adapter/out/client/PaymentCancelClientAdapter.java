@@ -15,6 +15,7 @@ import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentE
 import com.commercefoundry.domainlayer.order.application.port.out.query.PaymentManualNoRefundQueryResult;
 import com.commercefoundry.domainlayer.order.domain.model.ManualNoRefundSource;
 import com.commercefoundry.domainlayer.order.domain.model.ManualRefundChannel;
+import com.commercefoundry.domainlayer.order.domain.model.UnreconciledRefundEvidence;
 import com.commercefoundry.shared.commerce.Money;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
@@ -53,15 +54,23 @@ public class PaymentCancelClientAdapter implements PaymentCancelPort {
             () -> paymentCancelClient.voidCancellation(paymentId, claimId, request));
     }
 
-    /** 멱등 키 헤더를 싣지 않는다 — 경로의 클레임 아이디가 키다. 서킷은 환불 실행 · 무환불 판정과 나뉜 {@code payment-cancellation-external-refund} 다. */
+    /**
+     * 멱등 키 헤더를 싣지 않는다 — 경로의 클레임 아이디가 키다. 서킷은 환불 실행 · 무환불 판정과 나뉜 {@code payment-cancellation-external-refund} 다.
+     * 근거가 없으면 근거 칸을 본문에 쓰지 않는다 (#879).
+     */
     @Override
-    public PaymentExternalRefundQueryResult recordExternalRefund(long paymentId, long orderId, long claimId, Money amount, ManualRefundChannel channel) {
+    public PaymentExternalRefundQueryResult recordExternalRefund(
+        long paymentId, long orderId, long claimId, Money amount, ManualRefundChannel channel, UnreconciledRefundEvidence evidence
+    ) {
         Objects.requireNonNull(amount, "amount");
         Objects.requireNonNull(channel, "channel");
         if (paymentId <= 0 || orderId <= 0 || claimId <= 0 || amount.isZero()) {
             throw new IllegalArgumentException("positive paymentId, orderId, claimId and amount required");
         }
-        PaymentExternalRefundInternalRequest request = new PaymentExternalRefundInternalRequest(orderId, amount.amount(), amount.currency(), wireChannel(channel));
+        PaymentExternalRefundInternalRequest request = evidence == null
+            ? new PaymentExternalRefundInternalRequest(orderId, amount.amount(), amount.currency(), wireChannel(channel), null, null, null, null)
+            : new PaymentExternalRefundInternalRequest(orderId, amount.amount(), amount.currency(), wireChannel(channel),
+                evidence.actorId(), evidence.reason(), evidence.refundedOn().toString(), evidence.transferReference());
         return paymentExternalRefundInternalResponseSupport.recordExternalRefund(paymentId, claimId,
             () -> paymentCancelClient.recordExternalRefund(paymentId, claimId, request));
     }

@@ -97,7 +97,7 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
      * 수동 환불 확정 (#17 A3 · #693) — 자격 확인(tx1, 읽기 전용) → payment 외부 확인 환불 기록 1회(트랜잭션 밖) → 확정(tx2: 클레임 REFUNDED + 주문 정리 + ADMIN 이력) →
      * 재고 복원(원격) → 결과 반영(tx) → 현재 상세 + 이번 결제 기록 결과. <b>payment 에 먼저 기록하고 order 는 그 뒤에 커밋한다</b>(outbox 없음) — payment 가 확정을 허락한
      * {@code RECORDED} · {@code ALREADY_REFUNDED} 일 때만 tx2 를 부른다(아니면 409 {@code ORDER_062} · 503 {@code ORDER_063}). 자격을 통과한 뒤에만 payment 를 부른다 —
-     * payment 는 원장에 행이 없는 클레임도 PG 검증 뒤 기록하므로 후보가 아닌 클레임으로 부르면 안 된다. PG 잔액 조회를 기다리는 원격이라 트랜잭션을 단계별 Processor 로 나눈다.
+     * payment 는 원장에 행이 없는 클레임도 PG 검증(또는 대조 불가 결제의 운영자 근거, #879) 뒤 기록하므로 후보가 아닌 클레임으로 부르면 안 된다. PG 잔액 조회를 기다리는 원격이라 트랜잭션을 단계별 Processor 로 나눈다.
      * 확정이 커밋되면 성공이다 — 복원이 끊기면 다시 시도와 같이 미확정 한 번으로 세고(클레임은 REFUNDED + lease) 스케줄러가 잇는다.
      * 버전 대조 · 잠금 · 저장 경합은 {@link ClaimAdminRecoveryProcessor} 가 409 로 바꾼다 — 동시에 두 요청이 오면 payment 는 둘 다 같은 기록으로 답하고 tx2 에서 한쪽만 이긴다.
      */
@@ -107,7 +107,7 @@ public class ClaimAdminFacade implements ClaimAdminUseCase {
         ClaimRefundConfirmationInfo recorded;
         try {
             Claim eligible = recoveryProcessor.prepareRefundConfirmation(claimId, command.expectedVersion(), command.reason(), adminId);
-            recorded = refundConfirmationPaymentProcessor.recordExternalRefund(eligible, command.channel());
+            recorded = refundConfirmationPaymentProcessor.recordExternalRefund(eligible, command.channel(), command.evidenceBy(adminId));
             Claim refunded = confirmAfterPaymentRecord(eligible, command, adminId);
             progress(refunded);
         } catch (RuntimeException exception) {

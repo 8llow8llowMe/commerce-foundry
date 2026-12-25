@@ -17,11 +17,15 @@ import java.util.regex.Pattern;
  * </ul>
  *
  * @param channel 원장에 기록된 환불 경로 — {@link Outcome#RECORDED} 에만 있고 그 밖은 null 이다. 신고한 경로와 다를 수 있다(이미 기록된 클레임이면 기록된 경로)
+ * @param pgReconciled 결제사 잔액으로 대조한 기록인가 (#879) — false 는 운영자 근거만으로 남긴 결제사 밖 환불이다. {@link Outcome#RECORDED} 에만 있고, 이 값을 주지 않는
+ *     이전 payment 면 null(모름)이다
  * @param unconfirmedReason 운영자 안내 묶음 — {@link Outcome#UNCONFIRMED} 에만 있고 그 밖은 null 이다
  * @param reasonCode 로그용 사유 코드 — payment 판정 이유({@code PG_VERIFIED} 등) · 오류 봉투의 resultCode · 어댑터의 분류 코드({@code CIRCUIT_OPEN} 등).
  *     영문 대문자로 시작하는 대문자 · 숫자 · 밑줄 40자 이하만 받는다 — 원격 임의 문자열을 그대로 싣지 않는다
  */
-public record PaymentExternalRefundQueryResult(Outcome outcome, ManualRefundChannel channel, UnconfirmedReason unconfirmedReason, String reasonCode) {
+public record PaymentExternalRefundQueryResult(
+    Outcome outcome, ManualRefundChannel channel, Boolean pgReconciled, UnconfirmedReason unconfirmedReason, String reasonCode
+) {
 
     private static final Pattern REASON_CODE = Pattern.compile("[A-Z][A-Z0-9_]{0,39}");
 
@@ -34,25 +38,31 @@ public record PaymentExternalRefundQueryResult(Outcome outcome, ManualRefundChan
         if ((outcome == Outcome.RECORDED) != (channel != null)) {
             throw new IllegalArgumentException("channel is present only for RECORDED: " + outcome);
         }
+        if (pgReconciled != null && outcome != Outcome.RECORDED) {
+            throw new IllegalArgumentException("pgReconciled is present only for RECORDED: " + outcome);
+        }
+        if (Boolean.FALSE.equals(pgReconciled) && channel != ManualRefundChannel.OFF_PG) {
+            throw new IllegalArgumentException("unreconciled record must be OFF_PG: " + channel);
+        }
         if ((outcome == Outcome.UNCONFIRMED) != (unconfirmedReason != null)) {
             throw new IllegalArgumentException("unconfirmedReason is present only for UNCONFIRMED: " + outcome);
         }
     }
 
-    public static PaymentExternalRefundQueryResult recorded(ManualRefundChannel channel, String reasonCode) {
-        return new PaymentExternalRefundQueryResult(Outcome.RECORDED, channel, null, reasonCode);
+    public static PaymentExternalRefundQueryResult recorded(ManualRefundChannel channel, Boolean pgReconciled, String reasonCode) {
+        return new PaymentExternalRefundQueryResult(Outcome.RECORDED, channel, pgReconciled, null, reasonCode);
     }
 
     public static PaymentExternalRefundQueryResult alreadyRefunded(String reasonCode) {
-        return new PaymentExternalRefundQueryResult(Outcome.ALREADY_REFUNDED, null, null, reasonCode);
+        return new PaymentExternalRefundQueryResult(Outcome.ALREADY_REFUNDED, null, null, null, reasonCode);
     }
 
     public static PaymentExternalRefundQueryResult unconfirmed(UnconfirmedReason unconfirmedReason, String reasonCode) {
-        return new PaymentExternalRefundQueryResult(Outcome.UNCONFIRMED, null, unconfirmedReason, reasonCode);
+        return new PaymentExternalRefundQueryResult(Outcome.UNCONFIRMED, null, null, unconfirmedReason, reasonCode);
     }
 
     public static PaymentExternalRefundQueryResult unavailable(String reasonCode) {
-        return new PaymentExternalRefundQueryResult(Outcome.UNAVAILABLE, null, null, reasonCode);
+        return new PaymentExternalRefundQueryResult(Outcome.UNAVAILABLE, null, null, null, reasonCode);
     }
 
     /** 사유 코드 모양인가 — 원격 판정 이유를 이 값에 실을지 어댑터가 먼저 본다. */
@@ -91,7 +101,11 @@ public record PaymentExternalRefundQueryResult(Outcome outcome, ManualRefundChan
         SEALED,
         /** 결제 기록 이상 — 결제 상태 · 남은 금액 · 클레임 기록이 기록 조건에 맞지 않거나 payment 가 요청을 거절했다({@code PAYMENT_012} 밖의 {@code PAYMENT_*} 4xx · 모르는 사유). */
         PAYMENT_RECORD_ANOMALY,
-        /** 대조 불가 — PG 잔액으로 검증할 수 없는 결제다(가상계좌 · KRW 외 · 결제키 없음). */
-        UNVERIFIABLE
+        /** 대조 불가 — PG 잔액으로 검증할 수 없는 결제다(가상계좌 · KRW 외 · 결제키 없음). 결제사 밖 환불이면 근거(환불일 · 이체 확인번호)로 확정한다 (#879). */
+        UNVERIFIABLE,
+        /** 근거 불일치 — 이 클레임은 이미 다른 환불일 · 이체 확인번호로 기록돼 있다 (#879). 처음 값으로, 또는 근거를 비우고 다시 확정한다. */
+        EVIDENCE_CONFLICT,
+        /** 환불일 범위 밖 — 환불일이 결제 승인일보다 이르거나 미래다 (#879). 날짜를 고쳐 다시 확정한다. */
+        EVIDENCE_DATE_INVALID
     }
 }

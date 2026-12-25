@@ -12,22 +12,26 @@ import lombok.RequiredArgsConstructor;
  *
  * @param outcome payment 기록 결과
  * @param channel 결제 원장에 기록된 환불 경로 — {@link Outcome#RECORDED} 에만 있고 정본이다(신고한 경로와 다를 수 있다). {@link Outcome#ALREADY_REFUNDED} 는 null
+ * @param pgReconciled 결제사 잔액으로 대조한 기록인가 (#879) — false 는 운영자 근거만으로 남긴 결제사 밖 환불, null 은 모름이다({@link Outcome#ALREADY_REFUNDED} 는 늘 null)
  */
-public record ClaimRefundConfirmationInfo(Outcome outcome, ManualRefundChannel channel) {
+public record ClaimRefundConfirmationInfo(Outcome outcome, ManualRefundChannel channel, Boolean pgReconciled) {
 
     public ClaimRefundConfirmationInfo {
         Objects.requireNonNull(outcome, "outcome");
         if ((outcome == Outcome.RECORDED) != (channel != null)) {
             throw new IllegalArgumentException("channel is present only for RECORDED: " + outcome);
         }
+        if (pgReconciled != null && outcome != Outcome.RECORDED) {
+            throw new IllegalArgumentException("pgReconciled is present only for RECORDED: " + outcome);
+        }
     }
 
-    public static ClaimRefundConfirmationInfo recorded(ManualRefundChannel channel) {
-        return new ClaimRefundConfirmationInfo(Outcome.RECORDED, Objects.requireNonNull(channel, "channel"));
+    public static ClaimRefundConfirmationInfo recorded(ManualRefundChannel channel, Boolean pgReconciled) {
+        return new ClaimRefundConfirmationInfo(Outcome.RECORDED, Objects.requireNonNull(channel, "channel"), pgReconciled);
     }
 
     public static ClaimRefundConfirmationInfo alreadyRefunded() {
-        return new ClaimRefundConfirmationInfo(Outcome.ALREADY_REFUNDED, null);
+        return new ClaimRefundConfirmationInfo(Outcome.ALREADY_REFUNDED, null, null);
     }
 
     @Getter

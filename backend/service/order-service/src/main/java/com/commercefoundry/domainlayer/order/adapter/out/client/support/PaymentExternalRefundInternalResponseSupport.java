@@ -27,6 +27,7 @@ import tools.jackson.databind.json.JsonMapper;
  * <p><b>확정은 좁게, 나머지는 닫힌 쪽이다</b> — 확정이 아닌 답을 확정으로 읽으면 payment 원장에 없는 환불을 order 가 환불 완료로 확정해 두 장부가 갈라진다. 그래서
  * 확정을 허락하는 {@code RECORDED} · {@code ALREADY_REFUNDED} 는 성공 봉투 · 같은 결제 · 같은 클레임 · {@code outcome} 문자열 정확 일치에 더해, payment 의 Info 팩터리가
  * 만드는 조합 그대로일 때만이다 — {@code RECORDED} 는 이유 {@code PG_VERIFIED} · {@code CLAIM_ALREADY_RECORDED} + 경로 {@code PG} · {@code OFF_PG} 정확 일치,
+ * 또는 이유 {@code UNRECONCILED_EVIDENCE} + 경로 {@code OFF_PG} + {@code pgReconciled} false(#879, 대조 없이 근거로 기록),
  * {@code ALREADY_REFUNDED} 는 이유 {@code CLAIM_REFUND_SUCCEEDED} + 경로 null. 그 밖은 모두 확정을 막는 값({@code UNCONFIRMED} · {@code UNAVAILABLE})이다.
  *
  * <ul>
@@ -61,15 +62,19 @@ public class PaymentExternalRefundInternalResponseSupport {
     static final String UNRECOGNIZED_REASON = "UNRECOGNIZED";
     /** payment 의 요청 겹침(결제 행 낙관 락 · 같은 claimId 의 다른 결제 행) — 다시 부르면 새로 판정하므로 다른 환불 진행 중으로 묶고 warn 으로 남긴다. */
     static final String PAYMENT_REQUEST_CONFLICT = "PAYMENT_012";
-    /** {@code RECORDED} 가 받는 판정 이유 — payment {@code PaymentCancelExternalRefundInfo.recorded} 가 허락하는 두 값이다. */
-    static final Set<String> RECORDED_REASONS = Set.of("PG_VERIFIED", "CLAIM_ALREADY_RECORDED");
+    /** PG 잔액으로 대조한 첫 기록의 판정 이유. */
+    static final String PG_VERIFIED = "PG_VERIFIED";
+    /** 대조 불가 결제를 운영자 근거로 남긴 첫 기록의 판정 이유 (#879). 재요청은 {@code CLAIM_ALREADY_RECORDED} 다. */
+    static final String UNRECONCILED_EVIDENCE = "UNRECONCILED_EVIDENCE";
+    /** {@code RECORDED} 가 받는 판정 이유 — payment {@code PaymentCancelExternalRefundInfo} 의 기록 팩터리가 허락하는 값이다. */
+    static final Set<String> RECORDED_REASONS = Set.of(PG_VERIFIED, "CLAIM_ALREADY_RECORDED", UNRECONCILED_EVIDENCE);
     /** {@code ALREADY_REFUNDED} 가 받는 판정 이유 — payment {@code PaymentCancelExternalRefundInfo.alreadyRefunded} 가 쓰는 한 값이다. */
     static final String ALREADY_REFUNDED_REASON = "CLAIM_REFUND_SUCCEEDED";
     private static final String PAYMENT_CODE_PREFIX = "PAYMENT_";
 
     /**
      * payment 미확정 판정 이유({@code PaymentCancelExternalRefundInfo.Reason}) → 운영자 안내 묶음. {@code PG_UNAVAILABLE} 은 여기 없다 — 판정 장애({@code UNAVAILABLE})다.
-     * 확정 이유({@code PG_VERIFIED} · {@code CLAIM_ALREADY_RECORDED} · {@code CLAIM_REFUND_SUCCEEDED})가 {@code UNCONFIRMED} 로 오거나 모르는 이유면
+     * 확정 이유({@link #RECORDED_REASONS} · {@code CLAIM_REFUND_SUCCEEDED})가 {@code UNCONFIRMED} 로 오거나 모르는 이유면
      * {@link UnconfirmedReason#PAYMENT_RECORD_ANOMALY} 다. payment 에 이유가 늘면 이 표와 시험을 함께 고친다.
      */
     static final Map<String, UnconfirmedReason> UNCONFIRMED_REASONS = Map.ofEntries(
@@ -82,7 +87,10 @@ public class PaymentExternalRefundInternalResponseSupport {
         Map.entry("PAYMENT_STATE_UNSUPPORTED", UnconfirmedReason.PAYMENT_RECORD_ANOMALY),
         Map.entry("CLAIM_STATE_UNSUPPORTED", UnconfirmedReason.PAYMENT_RECORD_ANOMALY),
         Map.entry("RETAINED_SHORT", UnconfirmedReason.PAYMENT_RECORD_ANOMALY),
-        Map.entry("PG_CHECK_UNSUPPORTED", UnconfirmedReason.UNVERIFIABLE));
+        Map.entry("LOCAL_LEDGER_MISMATCH", UnconfirmedReason.PAYMENT_RECORD_ANOMALY),
+        Map.entry("PG_CHECK_UNSUPPORTED", UnconfirmedReason.UNVERIFIABLE),
+        Map.entry("EVIDENCE_CONFLICT", UnconfirmedReason.EVIDENCE_CONFLICT),
+        Map.entry("EVIDENCE_DATE_INVALID", UnconfirmedReason.EVIDENCE_DATE_INVALID));
 
     private final CircuitBreaker circuitBreaker;
     private final JsonMapper jsonMapper;
@@ -130,14 +138,26 @@ public class PaymentExternalRefundInternalResponseSupport {
         };
     }
 
-    /** 이유가 {@link #RECORDED_REASONS} 중 하나이고 경로가 {@code PG} · {@code OFF_PG} 정확 일치일 때만 확정이다. */
+    /**
+     * 이유가 {@link #RECORDED_REASONS} 중 하나이고 경로가 {@code PG} · {@code OFF_PG} 정확 일치이며 대조 여부가 그 조합과 맞을 때만 확정이다.
+     * 대조 여부를 주지 않는 이전 payment 의 응답(null)은 그대로 받는다.
+     */
     private static PaymentExternalRefundQueryResult recorded(PaymentExternalRefundInternalResponse body, String reason, long paymentId, long claimId) {
         ManualRefundChannel channel = channelOf(body.channel());
-        if (channel == null || body.reason() == null || !RECORDED_REASONS.contains(body.reason())) {
+        if (channel == null || body.reason() == null || !RECORDED_REASONS.contains(body.reason()) || !isReconciliationConsistent(body, channel)) {
             return contractViolation(paymentId, claimId);
         }
-        log.info("payment-service recorded external refund. channel={}, reason={}, paymentId={}, claimId={}", channel, reason, paymentId, claimId);
-        return PaymentExternalRefundQueryResult.recorded(channel, reason);
+        log.info("payment-service recorded external refund. channel={}, reason={}, pgReconciled={}, paymentId={}, claimId={}", channel, reason,
+            body.pgReconciled(), paymentId, claimId);
+        return PaymentExternalRefundQueryResult.recorded(channel, body.pgReconciled(), reason);
+    }
+
+    /** 대조 없는 기록(false)은 결제사 밖 환불에만 있고 {@value #PG_VERIFIED} 일 수 없다. {@value #UNRECONCILED_EVIDENCE} 는 반드시 false 다 (#879). */
+    private static boolean isReconciliationConsistent(PaymentExternalRefundInternalResponse body, ManualRefundChannel channel) {
+        if (Boolean.FALSE.equals(body.pgReconciled())) {
+            return channel == ManualRefundChannel.OFF_PG && !PG_VERIFIED.equals(body.reason());
+        }
+        return !UNRECONCILED_EVIDENCE.equals(body.reason());
     }
 
     /** 이유가 {@value #ALREADY_REFUNDED_REASON} 이고 경로가 null 일 때만 확정이다. */
