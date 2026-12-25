@@ -113,3 +113,33 @@ payment domain `PaymentUnknownCandidates`만 돌려준다. 첫 쪽과 다음 쪽
 Processor · 어댑터 단위(한 건 더 읽기 · 방어 검사 · 사유 누락 실패), Facade 단위(범위 경계 · 고정 코드 매핑 · 실패 번역 · 로그 sentinel),
 웹(`PaymentUnknownCandidateWebTest` — 실제 JWT 체인 · 호출자 제한 · 검사 순서 · 필드 한정 · 문자열 아이디 · no-store · 오류 코드 · 원문 비노출).
 operations 소비(PAYMENT_UNKNOWN_STUCK 탐지)는 #224 P3-1 PR-C다.
+
+## 결제 승인 결과 집계 (#224)
+
+`GET /internal/v1/payment-observations/approval-outcomes?fromInclusive=&cutoffExclusive=`는 기간 안 결제 승인 결과를 통화별 주문 수로 세는 읽기 전용 API다.
+`SERVICE_operations-service`만 허용하고(`@Hidden`), 공통 봉투의 200과 `Cache-Control: no-store`를 쓴다. "결제 실패 급증" 판정 · 기준 · 알림은 호출자가 한다.
+
+두 인자는 필수다. 범위는 마지막 승인 요청 시작 시각(`approval_started_at`) [from, cutoff)이며 ISO-8601 Instant, 마이크로초 정밀도,
+1970-01-01Z ≤ from < cutoff ≤ 서버 현재 시각, 기간 최대 **24시간**이다. 소비자는 시계 차로 400이 나지 않게 cutoff를 자기 현재 시각보다 앞당겨 보낸다.
+
+응답 `dataBody`는 `{currencies: [{currency, failedOrderCount, approvedOrderCount, lastFailedAttemptAt}]}`다. 통화 코드 오름차순이고 범위 안에 실패나 승인이 하나라도 있는 통화만 싣는다.
+
+| 필드 | 뜻 |
+|------|----|
+| `failedOrderCount` | `FAILED` 시도가 있는 서로 다른 주문 수. 같은 주문에서 여러 번 실패해도 1이다 |
+| `approvedOrderCount` | 정상 승인된 시도가 있는 서로 다른 주문 수. `DONE` · `PARTIAL_CANCELED` · `CANCELED`이고 `failure_code`와 `abort_reason`이 모두 null인 시도다 |
+| `lastFailedAttemptAt` | 실패 시도의 승인 요청 시작 시각 최댓값. 실패가 확정된 시각이 아니다. 실패가 0이면 null |
+
+- 실패한 뒤 다시 결제해 성공한 주문은 양쪽에 센다. 두 값의 합은 주문 수가 아니며, 실패율의 분모로 그대로 쓰지 않는다.
+- `UNKNOWN` · `IN_PROGRESS` · `READY` · `ABORTED` · `LATE_APPROVED`와 늦은 승인을 취소한 `CANCELED`(`failure_code` 또는 `abort_reason`이 남음)는 어느 쪽에도 세지 않는다.
+- 이력이 아니라 **조회 시점의 상태**를 센다. 같은 범위라도 `UNKNOWN`이 확정되면 늘고, `FAILED`가 `LATE_APPROVED`로 바뀌면 실패 쪽이 준다.
+- 결제키 · 주문/회원/결제 아이디 · 금액 · 실패 코드 · PG 메시지는 싣지 않는다.
+
+오류는 바인딩 400 `PAYMENT_198`(형식) · `PAYMENT_199`(누락), 범위 400 `PAYMENT_OBSERVATION_102`(DB를 읽지 않는다), 조회 · 트랜잭션 실패 503 `PAYMENT_OBSERVATION_001`이다.
+로그 · 응답에 입력값과 원인 메시지를 싣지 않는다. 정상 빈 결과는 200의 `currencies: []`이며, 실패(503)는 0건을 뜻하지 않는다.
+
+계층 · 검사 순서는 위 `unknown-candidates`와 같다. payment `PaymentApprovalOutcomeProcessor`(readOnly 트랜잭션 2초)가 QueryDSL 한 문장(질의 timeout 2000ms)으로
+통화가 몇 개든 함께 집계한다. status 목록과 시각 범위 조건은 기존 인덱스 `idx_payment_status_approval_started_at_id`에 맞췄지만 실행 계획은 운영 규모 데이터로 확인하지 않았다.
+상태 전이 · PG 호출 · outbox · 쓰기 · DDL · Vault 키는 없고 FE 계약 영향도 없다.
+
+시험: H2 · PostgreSQL 공통 질의 계약(`PaymentApprovalOutcomeQueryContract`), Processor · Facade 단위, 웹(`PaymentApprovalOutcomeWebTest` — 실제 JWT 체인 · 필드 한정 · 읽기 전용 트랜잭션 · 오류 코드 · 원문 비노출).
