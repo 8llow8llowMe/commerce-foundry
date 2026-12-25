@@ -4,6 +4,7 @@ import com.commercefoundry.domainlayer.member.application.exception.*;
 import com.commercefoundry.domainlayer.member.application.port.out.*;
 import com.commercefoundry.domainlayer.member.domain.model.*;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
+import java.time.Instant;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -15,6 +16,7 @@ public class SocialAccountProcessor {
     private final MemberRepositoryPort members;
     private final SocialIdentityRepositoryPort identities;
     private final SnowflakeIdGenerator ids;
+    private final MemberSessionRevocationProcessor revocation;
 
     @Transactional(readOnly = true)
     public List<SocialProvider> list(long memberId) {
@@ -22,10 +24,16 @@ public class SocialAccountProcessor {
         return identities.findProviders(memberId);
     }
 
-    // Member lock serializes same-member retries; unique keys arbitrate different-member races.
+    /**
+     * Member lock serializes same-member retries; unique keys arbitrate different-member races.
+     *
+     * <p>비밀번호 재설정(#1879)은 같은 회원 행을 잠근 채 폐기 시각을 쓴다. 잠근 뒤에 읽으므로 먼저 끝난 재설정은 반드시 보이고, 재설정 전 access 토큰의 연결은 남지 않는다.
+     * 그래서 이 Redis 읽기는 트랜잭션 안에 둔다(명시적 보안 예외, {@code security-guide.md} §13-1). 읽지 못하면 연결하지 않는다.
+     */
     @Transactional(timeout = 5)
-    public List<SocialProvider> link(long memberId, SocialProfile profile) {
+    public List<SocialProvider> link(long memberId, Instant accessIssuedAt, SocialProfile profile) {
         requireCustomer(members.findByIdForUpdate(memberId));
+        revocation.requireIssuedAfterRevocation(memberId, accessIssuedAt);
         var owner = identities.findMemberId(profile.provider(), profile.subject());
         if (owner.isPresent()) {
             if (owner.get() != memberId) {

@@ -47,7 +47,7 @@ class CustomerPasswordResetFacadeTest {
     private static final String TOKEN = "facade-test-only-token";
     private static final String PASSWORD = "facade-test-password-1";
     private static final Member CUSTOMER = Member.restore(7L, EMAIL, "$2a$10$hash", "홍길동", null, MemberRole.CUSTOMER, 3L);
-    private static final CustomerPasswordResetGrant GRANT = new CustomerPasswordResetGrant(7L, 3L);
+    private static final CustomerPasswordResetGrant GRANT = CustomerPasswordResetGrant.of(CUSTOMER);
 
     private final CustomerPasswordResetProcessor resets = mock(CustomerPasswordResetProcessor.class);
     private final CustomerPasswordResetAccountProcessor accounts = mock(CustomerPasswordResetAccountProcessor.class);
@@ -65,6 +65,7 @@ class CustomerPasswordResetFacadeTest {
 
         verify(resets).admitRequest(EMAIL, "client");
         verify(resets, never()).send(any());
+        verify(resets, never()).releaseRequestEmail(any());
         verifyNoInteractions(accounts);
         assertThat(queued).hasSize(1);
 
@@ -95,7 +96,7 @@ class CustomerPasswordResetFacadeTest {
     }
 
     @Test
-    @DisplayName("큐가 차도 같은 성공이다 — 회원을 조회하기 전이라 계정과 무관하고, 로그에 이메일이 없다")
+    @DisplayName("큐가 차도 같은 성공이다 — 회원을 조회하기 전이라 계정과 무관하고, 센 이메일 1회를 되돌리며, 로그에 이메일이 없다")
     void fullQueueIsSameSuccess(CapturedOutput output) {
         CustomerPasswordResetFacade full = facade(task -> {
             throw new TaskRejectedException("full");
@@ -103,8 +104,9 @@ class CustomerPasswordResetFacadeTest {
 
         assertThatCode(() -> full.requestLink(EMAIL, null)).doesNotThrowAnyException();
 
+        verify(resets).releaseRequestEmail(EMAIL);
         verifyNoInteractions(accounts);
-        assertThat(output.getAll()).contains("delivery queue is full").doesNotContain(EMAIL);
+        assertThat(output.getAll()).contains("delivery executor rejected it").doesNotContain(EMAIL);
     }
 
     static Stream<RuntimeException> deliveryFailures() {

@@ -1,7 +1,9 @@
 package com.commercefoundry.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.member.application.exception.MemberException;
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenRotation;
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenRotationPolicy;
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenRotationResult;
@@ -201,6 +203,8 @@ class InMemoryRefreshTokenStoreTest {
     void memberCutoffBoundary() {
         store.revokeMemberFamilies(1L, NOW, MAX_LIFETIME);
         store.revokeMemberFamilies(1L, NOW.minusSeconds(10), MAX_LIFETIME);
+        assertThat(store.findMemberRevokedAt(1L)).contains(NOW);
+        assertThat(store.findMemberRevokedAt(2L)).isEmpty();
         RefreshTokenSession same = login("mc1");
         assertThat(store.rotate(same, "mc1-next", NOW.plusSeconds(1), POLICY)).isEqualTo(RefreshTokenRotationResult.rejected(RefreshTokenRotation.MEMBER_REVOKED));
         assertThat(store.familyAlive(same.familyId())).isFalse();
@@ -210,6 +214,7 @@ class InMemoryRefreshTokenStoreTest {
         assertThat(store.rotate(later, "mc2-next", NOW.plusSeconds(1), POLICY).rotation()).isEqualTo(RefreshTokenRotation.ROTATED);
 
         store.corruptMemberCutoff(1L, "nan");
+        assertThatThrownBy(() -> store.findMemberRevokedAt(1L)).isInstanceOf(MemberException.class);
         assertThat(store.rotate(store.findSession("mc2-next").orElseThrow(), "mc2-last", NOW.plusSeconds(2), POLICY).rotation())
             .isEqualTo(RefreshTokenRotation.MEMBER_REVOKED);
     }

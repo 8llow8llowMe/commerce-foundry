@@ -1,5 +1,7 @@
 package com.commercefoundry.domainlayer.member.adapter.out.redis;
 
+import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
+import com.commercefoundry.domainlayer.member.application.exception.MemberException;
 import com.commercefoundry.domainlayer.member.application.port.out.RefreshTokenStorePort;
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenRotation;
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenRotationPolicy;
@@ -76,6 +78,20 @@ public class RefreshTokenRedisAdapter implements RefreshTokenStorePort {
     public void revokeMemberFamilies(long memberId, Instant revokedAt, Duration ttl) {
         List<String> keys = List.of(RefreshTokenRedisKeys.memberCutoff(memberId).value());
         tokenStore.execute(() -> redisTemplate.execute(AdminAccessCutoffRedisScripts.ADVANCE, keys, String.valueOf(revokedAt.toEpochMilli()), millis(ttl)));
+    }
+
+    /** 값 · 키는 예외에 싣지 않는다. 손상 판정은 회전 스크립트와 같은 규칙(정수 문자열)이다. */
+    @Override
+    public Optional<Instant> findMemberRevokedAt(long memberId) {
+        String key = RefreshTokenRedisKeys.memberCutoff(memberId).value();
+        String value = tokenStore.execute(() -> redisTemplate.opsForValue().get(key));
+        if (value == null) {
+            return Optional.empty();
+        }
+        if (!value.matches("[0-9]{1,18}")) {
+            throw new MemberException(MemberErrorCode.TOKEN_STORE_UNAVAILABLE);
+        }
+        return Optional.of(Instant.ofEpochMilli(Long.parseLong(value)));
     }
 
     /** 스크립트 반환 {@code {이름, TTL(ms)}} — 이름은 문자열, TTL 은 정수 응답(Long)이다. 모양이 다르면 스크립트와 코드가 어긋난 것이라 그대로 실패한다. */

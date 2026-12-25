@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.member.adapter.out.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 
 import com.commercefoundry.domainlayer.member.adapter.out.persistence.entity.MemberAgreementEntity;
 import com.commercefoundry.domainlayer.member.adapter.out.persistence.entity.MemberEntity;
@@ -12,7 +13,11 @@ import com.commercefoundry.domainlayer.member.application.mapper.MemberAgreement
 import com.commercefoundry.domainlayer.member.application.mapper.MemberMapperImpl;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberAgreementRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
+import com.commercefoundry.domainlayer.member.application.service.processor.CustomerPasswordResetAccountProcessor;
+import com.commercefoundry.domainlayer.member.application.service.processor.MemberLoginProcessor;
+import com.commercefoundry.domainlayer.member.application.service.processor.MemberSessionRevocationProcessor;
 import com.commercefoundry.domainlayer.member.domain.model.AgreementType;
+import com.commercefoundry.domainlayer.member.domain.model.CustomerPasswordResetGrant;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.MemberAgreement;
 import com.commercefoundry.global.config.AuthServiceFeaturesConfig;
@@ -22,7 +27,9 @@ import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
@@ -35,6 +42,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Import;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
@@ -69,6 +77,7 @@ class MemberPersistenceAdapterTest {
     static final PostgreSQLContainer POSTGRES = MemberRepositoryPostgres.instance();
 
     private static final String HASH = "$2a$10$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz012345";
+    private static final String NEXT_HASH = "$2a$10$abcdefghijklmnopqrstuuabcdefghijklmnopqrstuvwxyz543210";
     private static final long LOCK_MEMBER_ID = 9_000_001L;
     private static final String LOCK_MEMBER_EMAIL = "member-persistence-lock@example.com";
 
@@ -114,6 +123,67 @@ class MemberPersistenceAdapterTest {
                 .hasValueSatisfying(member -> assertThat(member.version()).isZero()));
         } finally {
             transaction.executeWithoutResult(status -> jdbc.update("delete from auth.member where id = ? and email = ?", memberId, LOCK_MEMBER_EMAIL));
+        }
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("재설정이 해시를 바꾸고 커밋하기 전의 로그인 재확인은 기다렸다가, 커밋된 새 해시를 보고 거절한다 (#1879)")
+    void loginRevalidationWaitsForUncommittedPasswordReset() {
+        var transaction = new TransactionTemplate(transactions);
+        Member authenticated = committedLockCustomer(transaction);
+        var logins = new MemberLoginProcessor(memberRepositoryPort, new BCryptPasswordEncoder(4));
+        var resets = new CustomerPasswordResetAccountProcessor(memberRepositoryPort, mock(MemberSessionRevocationProcessor.class));
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            AtomicReference<Future<Member>> login = new AtomicReference<>();
+            transaction.executeWithoutResult(status -> {
+                resets.reset(CustomerPasswordResetGrant.of(authenticated), NEXT_HASH);
+                repository.flush();
+                login.set(executor.submit(() -> transaction.execute(other -> logins.revalidateCustomer(authenticated))));
+                awaitLockWaiter();
+                assertThat(login.get().isDone()).isFalse();
+            });
+
+            assertThatThrownBy(() -> login.get().get(5, TimeUnit.SECONDS)).cause().isInstanceOfSatisfying(MemberException.class,
+                failure -> assertThat(failure.getErrorCode()).isEqualTo(MemberErrorCode.LOGIN_FAILED));
+        } finally {
+            transaction.executeWithoutResult(status -> jdbc.update("delete from auth.member where id = ? and email = ?", LOCK_MEMBER_ID, LOCK_MEMBER_EMAIL));
+        }
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("로그인 재확인이 행을 잡고 있으면 재설정은 거절하지 않고 기다렸다가 성공한다 (#1879)")
+    void passwordResetWaitsForLoginRevalidation() throws Exception {
+        var transaction = new TransactionTemplate(transactions);
+        Member authenticated = committedLockCustomer(transaction);
+        var logins = new MemberLoginProcessor(memberRepositoryPort, new BCryptPasswordEncoder(4));
+        var resets = new CustomerPasswordResetAccountProcessor(memberRepositoryPort, mock(MemberSessionRevocationProcessor.class));
+        try (var executor = Executors.newSingleThreadExecutor()) {
+            AtomicReference<Future<Member>> reset = new AtomicReference<>();
+            transaction.executeWithoutResult(status -> {
+                logins.revalidateCustomer(authenticated);
+                reset.set(executor.submit(() -> transaction.execute(other -> resets.reset(CustomerPasswordResetGrant.of(authenticated), NEXT_HASH))));
+                awaitLockWaiter();
+                assertThat(reset.get().isDone()).isFalse();
+            });
+
+            assertThat(reset.get().get(5, TimeUnit.SECONDS).passwordHash()).isEqualTo(NEXT_HASH);
+        } finally {
+            transaction.executeWithoutResult(status -> jdbc.update("delete from auth.member where id = ? and email = ?", LOCK_MEMBER_ID, LOCK_MEMBER_EMAIL));
+        }
+    }
+
+    private Member committedLockCustomer(TransactionTemplate transaction) {
+        return transaction.execute(status -> memberRepositoryPort.save(Member.signUp(LOCK_MEMBER_ID, LOCK_MEMBER_EMAIL, HASH, "customer", null)));
+    }
+
+    /** 다른 트랜잭션이 실제로 잠금을 기다릴 때까지 본다. pg_locks 는 트랜잭션 안에서도 지금 상태를 돌려준다. */
+    private void awaitLockWaiter() {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (jdbc.queryForObject("select count(*) from pg_locks where not granted", Long.class) == 0) {
+            assertThat(System.nanoTime()).as("3초 안에 잠금을 기다리는 트랜잭션이 없다").isLessThan(deadline);
+            Thread.onSpinWait();
         }
     }
 

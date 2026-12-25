@@ -12,13 +12,21 @@ import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenFormat;
 import com.commercefoundry.global.properties.CustomerPasswordResetProperties;
 import com.commercefoundry.security.issuer.OpaqueTokenGenerator;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicLong;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /** 고객 비밀번호 재설정 링크의 시도 제한 · 발급 · 소비 (#1879). DB 를 쓰지 않는다 — 회원 확인과 비밀번호 저장은 {@link CustomerPasswordResetAccountProcessor} 다. */
+@Slf4j
 @Component
 @RequiredArgsConstructor
 public class CustomerPasswordResetProcessor {
+
+    /** 클라이언트 주체 누락 warn 사이의 최소 간격. */
+    static final Duration MISSING_SUBJECT_WARN_INTERVAL = Duration.ofMinutes(1);
 
     private static final String CLIENT_SUBJECT = "[A-Za-z0-9_-]{22}";
 
@@ -26,19 +34,29 @@ public class CustomerPasswordResetProcessor {
     private final CustomerPasswordResetMailPort mailPort;
     private final CustomerPasswordResetProperties properties;
     private final OpaqueTokenGenerator opaqueTokenGenerator;
+    private final Clock clock;
+
+    private final AtomicLong nextMissingSubjectWarnAtMillis = new AtomicLong(Long.MIN_VALUE);
 
     /**
-     * 링크 요청을 센다. 회원을 조회하기 전이라 429 는 가입 여부와 무관하다. 좁은 차원부터 센다 — 클라이언트 · 이메일 한도에 걸린 요청은 전체 창을 쓰지 않는다.
+     * 링크 요청을 센다. 회원을 조회하기 전이라 429 는 가입 여부와 무관하다. 세 한도가 모두 남았을 때만 함께 센다 — 하나라도 차면 나머지는 줄지 않는다.
      *
-     * @param clientSubject 게이트웨이가 넣은 값. 없거나 형식이 다르면 클라이언트 차원만 건너뛴다({@code security-guide.md} §7-3)
+     * @param clientSubject 게이트웨이가 넣은 값. 없거나 형식이 다르면 클라이언트 차원만 건너뛰고 warn 을 남긴다({@code security-guide.md} §7-3)
      */
     public void admitRequest(String email, String clientSubject) {
         requireEnabled();
-        if (isClientSubject(clientSubject)) {
-            admit(CustomerPasswordResetAttempt.REQUEST_CLIENT, clientSubject);
+        storePort.admitRequest(email, usableSubject(clientSubject)).ifPresent(retryAfter -> {
+            throw new LoginAttemptLimitedException(MemberErrorCode.CUSTOMER_PASSWORD_RESET_LIMITED, retryAfter);
+        });
+    }
+
+    /** 센 뒤에 접수하지 못한 요청의 이메일 1회를 되돌린다. best-effort — 저장소 장애여도 응답을 바꾸지 않는다. 남은 1회는 창과 함께 끝난다. */
+    public void releaseRequestEmail(String email) {
+        try {
+            storePort.releaseRequestEmail(email);
+        } catch (MemberException failure) {
+            log.warn("customer password reset email attempt not released: code={}", failure.getErrorCode().getCode());
         }
-        admit(CustomerPasswordResetAttempt.REQUEST_EMAIL, email);
-        admit(CustomerPasswordResetAttempt.REQUEST_GLOBAL, null);
     }
 
     /**
@@ -48,7 +66,7 @@ public class CustomerPasswordResetProcessor {
     public void send(Member customer) {
         String token = opaqueTokenGenerator.generate();
         String fingerprint = opaqueTokenGenerator.fingerprint(token);
-        storePort.save(fingerprint, new CustomerPasswordResetGrant(customer.id(), customer.version()), properties.tokenTtl());
+        storePort.save(fingerprint, CustomerPasswordResetGrant.of(customer), properties.tokenTtl());
         try {
             mailPort.send(customer.email(), properties.resetUrl() + "#token=" + token, properties.tokenTtl());
         } catch (RuntimeException failure) {
@@ -64,8 +82,9 @@ public class CustomerPasswordResetProcessor {
      */
     public CustomerPasswordResetGrant consume(String token, String clientSubject) {
         requireEnabled();
-        if (isClientSubject(clientSubject)) {
-            admit(CustomerPasswordResetAttempt.USE_CLIENT, clientSubject);
+        String subject = usableSubject(clientSubject);
+        if (subject != null) {
+            admitUse(subject);
         }
         // refresh 토큰과 같은 생성기(OpaqueTokenGenerator)라 모양 규칙도 같다
         if (!RefreshTokenFormat.isWellFormed(token)) {
@@ -75,9 +94,9 @@ public class CustomerPasswordResetProcessor {
             .orElseThrow(() -> new MemberException(MemberErrorCode.CUSTOMER_PASSWORD_RESET_INVALID));
     }
 
-    private void admit(CustomerPasswordResetAttempt attempt, String subject) {
-        LoginAttemptOutcome outcome = storePort.record(attempt, subject);
-        if (outcome.exceeds(attempt.maxAttempts())) {
+    private void admitUse(String subject) {
+        LoginAttemptOutcome outcome = storePort.recordUse(subject);
+        if (outcome.exceeds(CustomerPasswordResetAttempt.USE_CLIENT.maxAttempts())) {
             throw new LoginAttemptLimitedException(MemberErrorCode.CUSTOMER_PASSWORD_RESET_LIMITED, outcome.retryAfter());
         }
     }
@@ -88,7 +107,19 @@ public class CustomerPasswordResetProcessor {
         }
     }
 
-    private static boolean isClientSubject(String value) {
-        return value != null && value.matches(CLIENT_SUBJECT);
+    /**
+     * 쓸 수 있는 클라이언트 주체 또는 null. 없으면 클라이언트 한도가 걸리지 않는 상태라 운영자가 알아야 한다 — 게이트웨이 설정이 빠졌거나 게이트웨이를 거치지 않은 요청이다.
+     * 받은 값은 남기지 않는다. 익명 요청이 로그를 채우지 못하게 간격당 한 번만 남긴다.
+     */
+    private String usableSubject(String value) {
+        if (value != null && value.matches(CLIENT_SUBJECT)) {
+            return value;
+        }
+        long now = clock.millis();
+        long next = nextMissingSubjectWarnAtMillis.get();
+        if (now >= next && nextMissingSubjectWarnAtMillis.compareAndSet(next, now + MISSING_SUBJECT_WARN_INTERVAL.toMillis())) {
+            log.warn("customer password reset client limit is off: X-Client-Subject is {} (logged at most once per minute)", value == null ? "missing" : "malformed");
+        }
+        return null;
     }
 }

@@ -14,8 +14,10 @@ import com.commercefoundry.domainlayer.member.adapter.out.persistence.repository
 import com.commercefoundry.domainlayer.member.adapter.out.persistence.repository.MemberAgreementRepository;
 import com.commercefoundry.domainlayer.member.domain.model.*;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +29,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 @SpringBootTest
 @ActiveProfiles("test")
 class SocialAccountIntegrationTest {
+    private static final Instant ISSUED_AT = Instant.parse("2026-01-01T00:00:00Z");
+
     @Autowired SocialAccountProcessor accounts;
     @Autowired SocialAccountWebFacade facade;
     @Autowired SocialAuthWebFacade socialLogin;
@@ -52,15 +56,16 @@ class SocialAccountIntegrationTest {
         when(attempts.record(eq(AttemptKind.LOGIN), eq(member.email()), any())).thenReturn(new LoginAttemptOutcome(1, Duration.ofMinutes(15)));
         when(states.saveLink(anyString(), eq(member.id()), eq(SocialProvider.KAKAO), anyString(), any())).thenReturn(true);
         when(provider.authorizeUrl(eq(SocialProvider.KAKAO), anyString())).thenReturn("https://example.com");
-        assertThat(facade.authorize(member.id(), "kakao", "password123").state()).hasSize(43);
+        assertThat(facade.authorize(member.id(), ISSUED_AT, "kakao", "password123").state()).hasSize(43);
         when(states.consumeLink(anyString(), eq(member.id()), eq(SocialProvider.KAKAO), anyString())).thenReturn(true, true, false);
         when(provider.authenticate(SocialProvider.KAKAO, "code", state)).thenReturn(profile);
         when(provider.authenticate(SocialProvider.KAKAO, "fresh-code", freshState)).thenReturn(profile);
-        assertThat(facade.link(member.id(), "kakao", "fresh-code", freshState, verifier).providers()).containsExactly("kakao");
-        assertThat(facade.link(member.id(), "kakao", "code", state, verifier).providers()).containsExactly("kakao");
-        assertThatThrownBy(() -> facade.link(member.id(), "kakao", "code", state, verifier)).isInstanceOf(MemberException.class)
+        assertThat(facade.link(member.id(), ISSUED_AT, "kakao", "fresh-code", freshState, verifier).providers()).containsExactly("kakao");
+        assertThat(facade.link(member.id(), ISSUED_AT, "kakao", "code", state, verifier).providers()).containsExactly("kakao");
+        assertThatThrownBy(() -> facade.link(member.id(), ISSUED_AT, "kakao", "code", state, verifier)).isInstanceOf(MemberException.class)
             .extracting("errorCode").isEqualTo(MemberErrorCode.SOCIAL_STATE_INVALID);
-        verifyNoInteractions(refresh);
+        verify(refresh, atLeastOnce()).findMemberRevokedAt(member.id());
+        verifyNoMoreInteractions(refresh);
         when(states.consume(anyString(), eq(SocialProvider.KAKAO), anyString())).thenReturn(true);
         socialLogin.login("kakao", new SocialLoginCommand("code", state, verifier, null));
         verify(refresh).saveNewFamily(anyString(), eq(member.id()), anyString(), any(), any());
@@ -71,13 +76,26 @@ class SocialAccountIntegrationTest {
         assertThat(identities.findProviders(member.id())).containsExactly(SocialProvider.KAKAO);
     }
 
+    /** 완료 도중에 끝난 비밀번호 재설정(#1879) — state 를 소비하기 전에는 통과했어도 회원 행을 잠근 뒤의 확인이 거절하고 연결을 남기지 않는다. */
+    @Test
+    void resetFinishedDuringLinkIsCaughtAfterRowLock() {
+        Member member = customer();
+        when(states.consumeLink(anyString(), eq(member.id()), eq(SocialProvider.KAKAO), anyString())).thenReturn(true);
+        when(provider.authenticate(SocialProvider.KAKAO, "code", "s".repeat(43))).thenReturn(profile(unique()));
+        when(refresh.findMemberRevokedAt(member.id())).thenReturn(Optional.empty(), Optional.of(ISSUED_AT.plusMillis(1)));
+        assertThatThrownBy(() -> facade.link(member.id(), ISSUED_AT, "kakao", "code", "s".repeat(43), "v".repeat(43))).isInstanceOf(MemberException.class)
+            .extracting("errorCode").isEqualTo(MemberErrorCode.REFRESH_TOKEN_INVALID);
+        verify(provider).authenticate(SocialProvider.KAKAO, "code", "s".repeat(43));
+        assertThat(identities.findProviders(member.id())).isEmpty();
+    }
+
     @Test
     void wrongPasswordAndOtherMemberProofNeverReachProvider() {
         Member member = customer();
         when(attempts.record(eq(AttemptKind.LOGIN), eq(member.email()), any())).thenReturn(new LoginAttemptOutcome(1, Duration.ofMinutes(15)));
-        assertThatThrownBy(() -> facade.authorize(member.id(), "kakao", "wrong")).isInstanceOf(MemberException.class)
+        assertThatThrownBy(() -> facade.authorize(member.id(), ISSUED_AT, "kakao", "wrong")).isInstanceOf(MemberException.class)
             .extracting("errorCode").isEqualTo(MemberErrorCode.SOCIAL_REAUTH_FAILED);
-        assertThatThrownBy(() -> facade.link(member.id(), "kakao", "code", "s".repeat(43), "v".repeat(43))).isInstanceOf(MemberException.class)
+        assertThatThrownBy(() -> facade.link(member.id(), ISSUED_AT, "kakao", "code", "s".repeat(43), "v".repeat(43))).isInstanceOf(MemberException.class)
             .extracting("errorCode").isEqualTo(MemberErrorCode.SOCIAL_STATE_INVALID);
         verify(provider, never()).authenticate(any(), any(), any());
         assertThat(identities.findProviders(member.id())).isEmpty();
@@ -89,7 +107,7 @@ class SocialAccountIntegrationTest {
         SocialProfile profile = profile(unique());
         assertThat(race(member.id(), profile, member.id(), profile)).containsExactlyInAnyOrder(true, true);
         assertThat(identities.findProviders(member.id())).containsExactly(SocialProvider.KAKAO);
-        assertThatThrownBy(() -> accounts.link(member.id(), profile(unique()))).satisfies(this::assertConflict);
+        assertThatThrownBy(() -> accounts.link(member.id(), ISSUED_AT, profile(unique()))).satisfies(this::assertConflict);
     }
 
     @Test
@@ -115,7 +133,7 @@ class SocialAccountIntegrationTest {
 
     private boolean after(CountDownLatch start, long id, SocialProfile profile) throws Exception {
         start.await();
-        try { accounts.link(id, profile); return true; }
+        try { accounts.link(id, ISSUED_AT, profile); return true; }
         catch (RuntimeException conflict) { assertConflict(conflict); return false; }
     }
 

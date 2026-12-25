@@ -202,6 +202,7 @@ class RefreshTokenRedisAdapterTest {
         adapter.revokeMemberFamilies(memberId, NOW, MAX_LIFETIME);
         adapter.revokeMemberFamilies(memberId, NOW.minusSeconds(10), MAX_LIFETIME);
         assertThat(redisTemplate.opsForValue().get(key)).isEqualTo(String.valueOf(NOW.toEpochMilli()));
+        assertThat(adapter.findMemberRevokedAt(memberId)).contains(NOW.truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
 
         redisTemplate.opsForValue().set(key, "nan", Duration.ofMinutes(1));
         assertThat(rotation(loginAt(memberId, NOW.plusSeconds(5)), fingerprint(), NOW.plusSeconds(6))).isEqualTo(RefreshTokenRotation.MEMBER_REVOKED);

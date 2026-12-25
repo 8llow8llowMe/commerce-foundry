@@ -44,4 +44,10 @@ public interface RefreshTokenStorePort {
      * @param ttl 기준 시각을 남길 기간 — 폐기한 family 가 모두 사라질 때까지여야 한다
      */
     void revokeMemberFamilies(long memberId, Instant revokedAt, Duration ttl);
+
+    /**
+     * {@link #revokeMemberFamilies} 가 남긴 시각. 폐기한 적이 없거나 보관 기간이 지났으면 빈 값이다. 저장된 값이 손상됐으면 빈 값이 아니라 저장소 장애
+     * ({@code TOKEN_STORE_UNAVAILABLE})로 던진다 — 언제 폐기했는지 모르는 회원을 통과시키지 않게.
+     */
+    Optional<Instant> findMemberRevokedAt(long memberId);
 }
