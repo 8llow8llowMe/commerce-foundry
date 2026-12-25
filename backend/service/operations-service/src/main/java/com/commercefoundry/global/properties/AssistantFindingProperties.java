@@ -258,7 +258,7 @@ public record AssistantFindingProperties(
      * 통화마다 실패 주문이 {@code minFailedOrders} 건 이상이고 실패율(실패 ÷ (실패 + 승인))이 {@code minFailureRatePercent} % 이상이면 탐지한다.
      *
      * @param enabled 결제 실패 급증 탐지 여부
-     * @param window 승인 요청 시작 시각 집계 기간(10분~24시간 — 원천 계약의 창 상한, 분 단위, 기본 1시간). 알림 제목에 쓴다
+     * @param window 승인 요청 시작 시각 집계 기간(15분~24시간 — 상한은 원천 계약의 창 상한, 분 단위, 기본 1시간). 알림 제목에 쓴다
      * @param minFailedOrders 실패 주문 수 하한(2~10,000, 기본 10). 거래가 적을 때 한두 건의 실패로 알리지 않게 한다
      * @param minFailureRatePercent 실패율 하한(1~100 %, 기본 50)
      * @param reminderInterval 이어지는 급증 재알림 간격(0 이면 재알림 없음 — 기본, 아니면 1분~30일). 다른 종류와 같은 규칙이다
@@ -267,8 +267,14 @@ public record AssistantFindingProperties(
         boolean enabled, Duration window, Integer minFailedOrders, Integer minFailureRatePercent, Duration reminderInterval
     ) {
 
+        /**
+         * 집계 기간 하한. 창 끝이 관측보다 1분 이르므로 기간이 기본 스캔 간격(10분)과 같으면 주기마다 1분이 어느 창에도 들지 않는다 — 간격 + 1분보다 길게, 실행 시간 여유를 두어 15분이다.
+         * 스캔 간격({@code scan.fixed-delay})을 늘리면 기간도 그 간격보다 1분 넘게 길게 잡아야 한다.
+         */
+        static final Duration MIN_WINDOW = Duration.ofMinutes(15);
+
         public PaymentFailureSpike {
-            window = minutes(bounded(window, Duration.ofHours(1), Duration.ofMinutes(10), Duration.ofHours(24), "payment-failure-spike.window"),
+            window = minutes(bounded(window, Duration.ofHours(1), MIN_WINDOW, Duration.ofHours(24), "payment-failure-spike.window"),
                 "payment-failure-spike.window");
             minFailedOrders = minFailedOrders == null ? 10 : minFailedOrders;
             if (minFailedOrders < 2 || minFailedOrders > 10_000) {

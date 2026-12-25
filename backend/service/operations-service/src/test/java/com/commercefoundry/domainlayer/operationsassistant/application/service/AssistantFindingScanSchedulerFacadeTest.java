@@ -83,6 +83,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -690,7 +691,7 @@ class AssistantFindingScanSchedulerFacadeTest {
         var notification = Notification.create(161L, new NotificationRequest(NotificationKind.ANOMALY, NotificationSeverity.WARNING, "요약",
             PaymentFailureSpikeFindingProcessor.LINK_PATH, 71L, PaymentFailureSpikeFindingProcessor.SOURCE_TYPE, 161L));
         when(summaries.fanOut(List.of(71L), NotificationKind.ANOMALY, NotificationSeverity.WARNING,
-            "최근 1시간 동안 원화 결제의 승인 실패가 기준(실패 주문 10건 · 실패율 50%)을 넘었습니다. 결제 목록을 확인해 주세요.",
+            "최근 1시간 동안 원화 결제의 승인 실패가 기준(실패 주문 10건 · 실패율 50%) 이상입니다. 결제 목록을 확인해 주세요.",
             "/admin/payments?status=FAILED", "ASSISTANT_PAYMENT_FAILURE_SPIKE")).thenReturn(List.of(notification));
 
         paymentFailuresOnly().scan();
@@ -706,6 +707,38 @@ class AssistantFindingScanSchedulerFacadeTest {
         // 운영자(매니저 · 스태프 포함) 조회와 다른 종류의 원천은 부르지 않는다.
         verifyNoInteractions(recipients, evidence, returnSource, paymentSource, cancellationSource, highValueOrderSource, sharedAddressSource);
         assertThat(output.getAll()).contains("assistant_finding_scan_recorded type=PAYMENT_FAILURE_SPIKE complete=true seen=1 alerts=1");
+    }
+
+    @Test
+    void openCurrenciesAreReadAfterTheSourceAndHeldBelowTheOpeningThreshold() {
+        when(adminRecipients.findRecipients(AdminPermission.SETTLEMENT_READ)).thenReturn(List.of(71L));
+        when(approvalOutcomeSource.readOutcomes(any(), any())).thenReturn(new PaymentApprovalOutcomes(List.of(
+            new PaymentApprovalOutcomes.CurrencyOutcome(CurrencyCode.KRW, 5, 0, NOW.minus(Duration.ofMinutes(5))),
+            new PaymentApprovalOutcomes.CurrencyOutcome(CurrencyCode.USD, 5, 0, NOW.minus(Duration.ofMinutes(5))))));
+        when(states.findOpenSourceIds(PAYMENT_FAILURE_SPIKE)).thenReturn(Set.of(1L));
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
+
+        paymentFailuresOnly().scan();
+
+        var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
+        var order = inOrder(approvalOutcomeSource, states);
+        order.verify(approvalOutcomeSource).readOutcomes(any(), any());
+        order.verify(states).findOpenSourceIds(PAYMENT_FAILURE_SPIKE);
+        order.verify(states).record(observation.capture());
+        assertThat(observation.getValue().items()).extracting(AssistantFindingObservation.Item::sourceId).containsExactly(1L);
+    }
+
+    @Test
+    void anUnreadableOpenListNeitherClosesNorAlerts(CapturedOutput output) {
+        approvalOutcomesSpikeInWon();
+        when(states.findOpenSourceIds(any())).thenThrow(new IllegalStateException("synthetic storage"));
+
+        assertThatCode(() -> paymentFailuresOnly().scan()).doesNotThrowAnyException();
+
+        verify(states, never()).record(any());
+        verify(states, never()).recordSourceFailure(any(), any(), any());
+        verifyNoInteractions(summaries, push);
+        assertSafeLog(output, "assistant_finding_scan_failed type=PAYMENT_FAILURE_SPIKE reason=storage", "synthetic storage");
     }
 
     @Test

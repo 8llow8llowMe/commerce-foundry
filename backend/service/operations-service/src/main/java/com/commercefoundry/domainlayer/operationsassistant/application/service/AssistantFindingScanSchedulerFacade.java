@@ -33,9 +33,11 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentApprovalOutcomes;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.PessimisticLockingFailureException;
@@ -318,16 +320,26 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
 
         // 2) 원천 집계 — payment 원격 조회 한 번(승인 요청 시작 시각 창, 쪽 없음). 실패하면 결과를 그대로 두고 스캔 행에 사유만 남긴다 — 실패를 0건으로 보지 않는다.
         var reading = paymentFailures.startReading();
-        AssistantFindingObservation observation;
+        PaymentApprovalOutcomes outcomes;
         try {
-            observation = paymentFailures.observation(reading, approvalOutcomeSource.readOutcomes(reading.fromInclusive(), reading.cutoffExclusive()));
+            outcomes = approvalOutcomeSource.readOutcomes(reading.fromInclusive(), reading.cutoffExclusive());
         } catch (RuntimeException failure) {
             var sourceReason = failure instanceof PaymentApprovalOutcomeSourceException source ? source.reason().name() : "UNEXPECTED";
             log.warn("assistant_finding_scan_failed type={} reason=source source_reason={}", type, sourceReason);
             recordSourceFailure(type, reading.observedAt(), PaymentFailureSpikeFindingProcessor.SOURCE_UNAVAILABLE);
             return;
         }
-        record(type, observation, admins, result -> paymentFailures.alert(result, observation));
+
+        // 2-1) 이미 열린 통화 — 원격 호출이 끝난 뒤 짧은 읽기 트랜잭션으로 읽는다. 열린 통화는 여는 기준의 절반까지 유지한다. 읽지 못하면 닫거나 알리지 않고 다음 주기를 기다린다.
+        Set<Long> openSourceIds;
+        try {
+            openSourceIds = states.findOpenSourceIds(type);
+        } catch (RuntimeException ignored) {
+            log.warn("assistant_finding_scan_failed type={} reason=storage", type);
+            return;
+        }
+        var observation = paymentFailures.observation(reading, outcomes, openSourceIds);
+        record(type, observation, admins, result -> paymentFailures.alert(result, observation, outcomes));
     }
 
     /**

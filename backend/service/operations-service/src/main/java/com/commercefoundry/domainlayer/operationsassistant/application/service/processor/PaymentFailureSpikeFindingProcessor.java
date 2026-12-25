@@ -16,6 +16,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.LongPredicate;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +28,7 @@ import org.springframework.stereotype.Component;
  *
  * <p>통화마다 따로 판정한다 — 원화(국내 카드)와 달러(해외 PayPal)는 다른 계약이라 합치면 한쪽 장애가 다른 쪽 거래량에 묻힌다. 원천 아이디는 통화마다 고정 값이라
  * 결과 행이 통화마다 하나이고, 급증이 끝나면 닫히고 다시 급증하면 같은 행이 새 회차로 열려 다시 알린다.
+ * 이미 열린 통화는 여는 기준의 절반까지 유지한다 — 기준 근처에서 오르내릴 때마다 닫혔다 열리며 되풀이해 알리지 않게.
  * 집계는 쪽이 없는 한 번의 조회라 언제나 완전 스캔이다. 알림에는 통화 · 창 길이 · 기준 · 고정 화면 경로만 둔다 — 결제 · 주문 · 회원 · 금액 · PG 메시지를 넣지 않고,
  * 이 클래스는 로그를 남기지 않는다.
  */
@@ -63,43 +65,68 @@ public class PaymentFailureSpikeFindingProcessor {
         return new Reading(observedAt, observedAt.minus(properties.paymentFailureSpike().window()), observedAt.minus(SOURCE_CUTOFF_MARGIN));
     }
 
-    /** 통화마다 실패 주문 수 하한과 실패율 하한을 함께 넘는지 보고 완전 스캔 결과로 만든다. */
-    public AssistantFindingObservation observation(Reading reading, PaymentApprovalOutcomes outcomes) {
+    /**
+     * 통화마다 판정해 완전 스캔 결과로 만든다. 여는 기준(실패 주문 수 하한 · 실패율 하한)에 이른 통화와, 이미 열려 있고 유지 기준(두 하한의 절반)에 이른 통화가 항목이다.
+     * 유지 중인 통화도 같은 단계의 일반 항목이라 저장 경계가 새 알림을 만들지 않는다.
+     *
+     * @param openSourceIds 이 종류에서 지금 OPEN 인 원천 아이디
+     */
+    public AssistantFindingObservation observation(Reading reading, PaymentApprovalOutcomes outcomes, Set<Long> openSourceIds) {
         Objects.requireNonNull(reading, "reading");
         Objects.requireNonNull(outcomes, "outcomes");
-        var items = outcomes.currencies().stream().filter(this::spiking)
+        Objects.requireNonNull(openSourceIds, "openSourceIds");
+        var items = outcomes.currencies().stream()
+            .filter(outcome -> spiking(outcome) || (openSourceIds.contains(sourceId(outcome.currency())) && holding(outcome)))
             .map(outcome -> new AssistantFindingObservation.Item(sourceId(outcome.currency()), outcome.lastFailedAttemptAt(), STAGE, SEVERITY))
             .toList();
         return AssistantFindingObservation.complete(TYPE, reading.observedAt(), reading.observedAt().minus(OBSERVATION_LOOKBACK), reading.cutoffExclusive(), items);
     }
 
     /**
-     * 반영 결과로 보낼 알림({@link AssistantFindingAlert#plan} — 종류 공통 규칙). 새 알림은 알림 대기 통화를, 재알림은 이번 관측에서 기준 이상인 통화를 적는다 —
-     * 완전 스캔이라 반영 뒤 남은 OPEN 은 이번 관측의 항목과 같다.
+     * 반영 결과로 보낼 알림({@link AssistantFindingAlert#plan} — 종류 공통 규칙). 새 알림은 알림 대기 통화를, 재알림은 이번 관측의 통화를 적는다 —
+     * 완전 스캔이라 반영 뒤 남은 OPEN 은 이번 관측의 항목과 같다. 재알림 통화는 유지 기준으로만 남아 있을 수 있어 "기준 이상" 이라고 쓰지 않는다.
+     * 열릴 때 수신자를 읽지 못해 미뤄진 새 알림도 그 사이 여는 기준 아래로 내려갔으면 재알림과 같은 문구다.
      */
-    public Optional<AssistantFindingAlert> alert(AssistantFindingRecordResult result, AssistantFindingObservation observation) {
+    public Optional<AssistantFindingAlert> alert(AssistantFindingRecordResult result, AssistantFindingObservation observation, PaymentApprovalOutcomes outcomes) {
         Objects.requireNonNull(result, "result");
         Objects.requireNonNull(observation, "observation");
+        Objects.requireNonNull(outcomes, "outcomes");
         var settings = properties.paymentFailureSpike();
         var window = RepeatedCancellationFindingProcessor.windowText(settings.window());
-        var threshold = "기준(실패 주문 %d건 · 실패율 %d%%)".formatted(settings.minFailedOrders(), settings.minFailureRatePercent());
+        var spiking = outcomes.currencies().stream().filter(this::spiking).map(outcome -> sourceId(outcome.currency())).collect(Collectors.toSet());
         return AssistantFindingAlert.plan(result, settings.reminderInterval(), clock.instant(), SEVERITY,
-            pending -> "최근 %s 동안 %s 결제의 승인 실패가 %s을 넘었습니다. 결제 목록을 확인해 주세요."
-                .formatted(window, currencyNames(id -> pending.stream().anyMatch(finding -> finding.sourceId() == id)), threshold),
-            open -> "최근 %s 동안 %s 결제의 승인 실패가 아직 %s 이상입니다. 결제 목록을 확인해 주세요."
-                .formatted(window, currencyNames(id -> observation.items().stream().anyMatch(item -> item.sourceId() == id)), threshold),
+            pending -> {
+                var names = currencyNames(id -> pending.stream().anyMatch(finding -> finding.sourceId() == id));
+                return pending.stream().allMatch(finding -> spiking.contains(finding.sourceId()))
+                    ? "최근 %s 동안 %s 결제의 승인 실패가 기준(실패 주문 %d건 · 실패율 %d%%) 이상입니다. 결제 목록을 확인해 주세요."
+                        .formatted(window, names, settings.minFailedOrders(), settings.minFailureRatePercent())
+                    : notSettledTitle(window, names);
+            },
+            open -> notSettledTitle(window, currencyNames(id -> observation.items().stream().anyMatch(item -> item.sourceId() == id))),
             LINK_PATH, SOURCE_TYPE);
     }
 
-    /** 정수로만 비교한다. 건수가 long 전체 범위라 곱셈이 넘칠 수 있어 {@link BigInteger} 를 쓴다. */
+    private static String notSettledTitle(String window, String currencyNames) {
+        return "최근 %s 동안 %s 결제의 승인 실패가 아직 가라앉지 않았습니다. 결제 목록을 확인해 주세요.".formatted(window, currencyNames);
+    }
+
+    /** 여는 기준 — 실패 주문 수와 실패율이 모두 하한 이상이다. */
     private boolean spiking(CurrencyOutcome outcome) {
         var settings = properties.paymentFailureSpike();
-        if (outcome.failedOrderCount() < settings.minFailedOrders()) {
-            return false;
-        }
+        return outcome.failedOrderCount() >= settings.minFailedOrders() && rateAtLeast(outcome, settings.minFailureRatePercent(), 100);
+    }
+
+    /** 유지 기준 — 두 하한의 절반(건수는 올림) 이상이다. 하나라도 절반 아래면 닫는다. 설정이 아니라 고정 규칙이다. */
+    private boolean holding(CurrencyOutcome outcome) {
+        var settings = properties.paymentFailureSpike();
+        return outcome.failedOrderCount() >= (settings.minFailedOrders() + 1) / 2 && rateAtLeast(outcome, settings.minFailureRatePercent(), 200);
+    }
+
+    /** 실패 ÷ (실패 + 승인) ≥ numerator ÷ denominator. 정수로만 비교한다 — 건수가 long 전체 범위라 곱셈이 넘칠 수 있어 {@link BigInteger} 를 쓴다. */
+    private static boolean rateAtLeast(CurrencyOutcome outcome, int numerator, int denominator) {
         var failed = BigInteger.valueOf(outcome.failedOrderCount());
         var total = failed.add(BigInteger.valueOf(outcome.approvedOrderCount()));
-        return failed.multiply(BigInteger.valueOf(100)).compareTo(total.multiply(BigInteger.valueOf(settings.minFailureRatePercent()))) >= 0;
+        return failed.multiply(BigInteger.valueOf(denominator)).compareTo(total.multiply(BigInteger.valueOf(numerator))) >= 0;
     }
 
     /** 통화의 고정 원천 아이디. 저장된 결과와 이어지므로 바꾸지 않는다. 통화가 늘면 여기서 새 값을 정해야 컴파일된다. */

@@ -595,9 +595,9 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
 
 ## 결제 실패 급증
 
-최근 기간에 **결제 승인 실패가 통화별 기준을 넘으면** 그 통화마다 탐지 결과 하나를 올리고 대표 관리자(ADMIN · OWNER)에게 알린다. 종류는 `PAYMENT_FAILURE_SPIKE` 다.
+최근 기간에 **결제 승인 실패가 통화별 기준 이상이면** 그 통화마다 탐지 결과 하나를 올리고 대표 관리자(ADMIN · OWNER)에게 알린다. 종류는 `PAYMENT_FAILURE_SPIKE` 다.
 읽기 전용이다 — 결제 · 주문 상태를 바꾸지 않고 PG 와 AI 를 부르지 않는다. DDL 도 없다. 기존 결제 이상 알림([anomaly-notifications.md](anomaly-notifications.md))은 결과 미확정 · 처리 정체처럼
-멈춘 결제를 세고 `FAILED` 는 세지 않아 같은 사건을 두 번 알리지 않는다.
+멈춘 결제를 세고 `FAILED` 는 세지 않는다. 그래서 한 결제를 동시에 세지는 않지만, `UNKNOWN` 이 재조회로 `FAILED` 로 확정되면 결제 이상 알림에 이어 급증 알림이 갈 수 있다.
 구조(락 → 수신자 → 원천 → 저장 → 커밋 뒤 전달)와 재알림 규칙은 위 종류들과 같다. 다른 점만 적는다.
 
 - **원천** — payment 결제 승인 결과 집계([api-design-guide.md](api-design-guide.md) §1-5k)를 한 번 읽는다. 통화별 건수라 쪽이 없고 순회도 하지 않는다. 읽기에 성공하면 언제나 완전 스캔이다.
@@ -606,11 +606,15 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
   통화를 합치지 않는 이유는 원화(국내 카드 · 간편결제)와 달러(해외 PayPal)가 다른 PG 계약이라 한쪽 장애가 다른 쪽 거래량에 묻히기 때문이다.
 - **원천 아이디** — 결제 · 주문 아이디가 아니라 통화의 **고정 값**이다: KRW `1`, USD `2`. 통화가 늘면 `PaymentFailureSpikeFindingProcessor.sourceId` 의 switch 가 컴파일되지 않는다. 이미 쓴 값은 바꾸지 않는다.
   `occurred_at` 은 창 안 마지막 실패 시도의 승인 요청 시작 시각이며 관측마다 갱신한다.
-- **닫힘** — 실패가 멎거나 비율이 기준 아래로 내려가면 다음 스캔에서 `RESOLVED` 다. 저장 경계는 `occurred_at` 이 관측 창보다 이르면 `EXPIRED` 로 닫으므로, 집계 창(1시간)을 그대로 관측 창으로 쓰면
+- **유지** — 이미 열린 통화는 여는 기준의 **절반**까지 열린 채로 둔다: `실패 주문 수 >= ceil(min-failed-orders ÷ 2)` 이고 `실패 × 200 >= min-failure-rate-percent × (실패 + 승인)`(기본 5건 · 25%).
+  둘 중 하나라도 절반 아래면 닫는다. 기준 근처에서 10건 → 9건 → 10건으로 오르내릴 때마다 닫혔다 열리며 되풀이해 알리지 않게 하려는 고정 규칙이고 설정이 아니다. 유지 중인 관측은 같은 회차의 일반 관측이라 새 알림이 없다.
+  열린 통화는 원천을 읽은 뒤 이 종류의 OPEN 만 짧은 읽기 전용 트랜잭션으로 읽는다(`AssistantFindingStateProcessor.findOpenSourceIds`). 읽지 못하면 닫지도 알리지도 않고 `reason=storage` 만 남긴 뒤 다음 주기를 기다린다.
+- **닫힘** — 실패가 멎거나 유지 기준 아래로 내려가면 다음 스캔에서 `RESOLVED` 다. 저장 경계는 `occurred_at` 이 관측 창보다 이르면 `EXPIRED` 로 닫으므로, 집계 창(1시간)을 그대로 관측 창으로 쓰면
   끝난 급증이 "창을 벗어나 모른다"로 닫힌다. 원천이 통화별 현재 값을 통째로 주어 보이지 않으면 끝난 것이 확실하므로 관측 창의 시작은 **관측 − 31일 고정**으로 둔다(설정 아님).
   스캔이 31일 넘게 멈춘 뒤의 첫 관측만 `EXPIRED` 가 될 수 있다. 다시 급증하면 같은 행이 새 회차로 열려 다시 알린다.
-- **알림** — `ANOMALY` · `WARNING`, 출처 `ASSISTANT_PAYMENT_FAILURE_SPIKE`. 제목은 통화 · 기간 · 기준만 담는다: "최근 1시간 동안 원화 결제의 승인 실패가 기준(실패 주문 10건 · 실패율 50%)을 넘었습니다. 결제 목록을 확인해 주세요."
-  두 통화가 함께 새로 걸리면 "원화 · 달러"다. 재알림은 "… 승인 실패가 아직 기준(…) 이상입니다. 결제 목록을 확인해 주세요."다. 실제 건수 · 비율 · 결제 아이디 · 결제키 · 주문 · 회원 · 금액 · PG 메시지는 제목 · 로그 · 예외에 없다.
+- **알림** — `ANOMALY` · `WARNING`, 출처 `ASSISTANT_PAYMENT_FAILURE_SPIKE`. 제목은 통화 · 기간 · 기준만 담는다: "최근 1시간 동안 원화 결제의 승인 실패가 기준(실패 주문 10건 · 실패율 50%) 이상입니다. 결제 목록을 확인해 주세요."
+  두 통화가 함께 새로 걸리면 "원화 · 달러"다. 재알림은 유지 기준으로 남아 있을 수 있어 기준을 말하지 않는다: "… 승인 실패가 아직 가라앉지 않았습니다. 결제 목록을 확인해 주세요."
+  열릴 때 수신자를 읽지 못해 미뤄진 알림도 그 사이 여는 기준 아래로 내려갔으면 이 문구로 나간다. 실제 건수 · 비율 · 결제 아이디 · 결제키 · 주문 · 회원 · 금액 · PG 메시지는 제목 · 로그 · 예외에 없다.
 - **권한 · 수신자 · 링크** — 조회 권한은 `SETTLEMENT_READ`(결제 화면 권한)이고, 알림은 운영자 권한별 조회가 아니라 **대표 관리자 조회**(`AdminNotificationRecipientProcessor`, auth `admin-notification-recipients`)로 보낸다.
   운영자 권한별 조회의 허용 목록에 `SETTLEMENT_READ` 를 넣지 않는 기존 결정을 지킨다. 행 링크와 알림 링크는 모두 `/admin/payments?status=FAILED` 다.
 - **원천 호출** — Feign `paymentApprovalOutcomeSourceClient`(연결 2초 · 읽기 3초), 서킷 `payment-approval-outcomes`, 락 `operations-assistant-finding-scan-payment-failure-spike`. 응답이 계약과 다르면
@@ -619,9 +623,9 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
 | 설정 (`operations.assistant.findings.payment-failure-spike.*`) | 기본 | 범위 | 뜻 |
 |----------------------------------------------------------------|------|------|----|
 | `enabled` | `false` (`OPERATIONS_ASSISTANT_PAYMENT_FAILURE_SPIKE_ENABLED`) | | 공통 `scan.enabled` 도 켜야 돈다. 꺼져 있으면 목록의 OPEN 에서 이 종류를 숨긴다 |
-| `window` | 1시간 | 10분~24시간, 분 단위 | 집계 창 길이. 알림 제목에 쓴다 |
-| `min-failed-orders` | 10 | 2~10000 | 통화별 실패 주문 수 하한 |
-| `min-failure-rate-percent` | 50 | 1~100 | 통화별 실패율 하한(%) |
+| `window` | 1시간 | 15분~24시간, 분 단위 | 집계 창 길이. 알림 제목에 쓴다. 창 끝이 관측보다 1분 이르므로 기본 스캔 간격(10분)과 같으면 주기마다 1분이 어느 창에도 들지 않아 하한이 15분이다. **`scan.fixed-delay` 를 늘리면 `window` 도 그보다 1분 넘게 길어야 한다**(기동 때 검사하지 않는다) |
+| `min-failed-orders` | 10 | 2~10000 | 통화별 실패 주문 수 하한(여는 기준). 유지는 절반(올림) |
+| `min-failure-rate-percent` | 50 | 1~100 | 통화별 실패율 하한(%, 여는 기준). 유지는 절반 |
 | `reminder-interval` | `0s` | 0 또는 1분~30일 | 이어지는 급증 재알림 간격(0 이면 없음) |
 
 한계:
@@ -629,9 +633,15 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
 - **조회 시점의 상태**를 센다. 미확정(`UNKNOWN`) 결제가 나중에 실패로 확정되거나 실패가 늦은 승인으로 바뀌면 같은 창의 수가 달라진다. 승인 응답이 오지 않는 장애는 `UNKNOWN` 이라 이 종류가 아니라 결제 이상 알림이 알린다.
 - 한도 초과 · 잔액 부족처럼 **고객 사유로 거절된 실패도 센다**. 실패 코드로 가르지 않으므로 PG 장애 판정이 아니다.
 - 실패한 뒤 다시 결제해 성공한 주문은 **실패와 승인 양쪽에 센다**. 그래서 분모(실패 + 승인)는 주문 수보다 클 수 있고 실패율은 주문 기준 비율보다 낮게 나온다.
+  기본 50% 는 "실패 주문 수 ≥ 승인 주문 수"와 같다 — 실패한 주문이 모두 재시도로 성공해도 그 사이 다른 주문이 없으면 울릴 수 있다.
+- **직전 정상 거래가 많으면 늦게 울린다.** 창 안의 승인이 빠져나가야 비율이 오른다. 기본값에서 거래가 고르게 들어오다 전부 실패로 바뀌면 약 31~41분(스캔 간격 포함), 직전에 승인이 몰렸으면 최대 약 1시간 걸린다.
+- **결제수단 하나만 장애면** 같은 통화 다른 수단의 승인에 묻혀 비율이 기준에 못 미칠 수 있다. 수단별로 나누지 않는다.
+- **승인 거절로 끝난 시도(`FAILED`)만 센다.** PG 연결 실패 · 서킷 열림 · 401(키 설정 오류)처럼 승인 요청이 처리되지 않아 `READY` 로 되돌아간 시도와 그 뒤 `ABORTED` 로 정리된 시도,
+  승인 요청 전 결제창 단계의 실패 · 이탈은 세지 않는다. PG 연결이나 키가 통째로 막힌 장애는 이 종류로 드러나지 않는다.
+- **달러는 아직 나오지 않는다.** 지금은 결제를 원화로만 만든다(`Payment.ready` 가 KRW 가 아니면 거절). USD 판정은 해외 결제가 열리면 그대로 동작한다.
 - 거래가 적으면 전부 실패해도 `min-failed-orders` 에 못 미쳐 탐지되지 않는다. 거래량에 맞춰 하한이나 기간을 조정한다.
 
 - **배포 순서** — payment 먼저, operations 다음, 플래그는 운영자가 켠다([deploy-guide.md](deploy-guide.md) "운영 비서 결제 실패 급증 탐지 활성화").
-- 시험: payment `PaymentApprovalOutcomeQueryContract`(H2 · PG), operations `PaymentFailureSpikeFindingProcessorTest`(건수 · 비율 경계 · 통화별 독립 · 제목) · `PaymentApprovalOutcomeSourceProcessorTest` ·
-  `PaymentApprovalOutcomeSourceClientAdapterTest`(계약 위반) · `PaymentFailureSpikeScanH2Test`(알림 · 해소 · 재발 · 원천 실패 · 꺼짐) · `AdminNotificationRecipientProcessorTest` 와
+- 시험: payment `PaymentApprovalOutcomeQueryContract`(H2 · PG), operations `PaymentFailureSpikeFindingProcessorTest`(건수 · 비율 경계 · 유지 경계 · 통화별 독립 · 제목) · `PaymentApprovalOutcomeSourceProcessorTest` ·
+  `PaymentApprovalOutcomeSourceClientAdapterTest`(계약 위반) · `PaymentFailureSpikeScanH2Test`(알림 · 유지 · 해소 · 재발 · 원천 실패 · 꺼짐) · `AdminNotificationRecipientProcessorTest` 와
   종류 공통 시험(`AssistantFindingScanSchedulerFacadeTest` · `AssistantFindingTypePolicyTest` · `AssistantFindingPropertiesTest`).

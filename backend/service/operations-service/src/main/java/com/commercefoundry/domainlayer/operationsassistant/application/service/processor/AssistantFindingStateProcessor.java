@@ -17,7 +17,9 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -27,7 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 운영 비서 탐지 결과의 저장 경계 (#224). 원천 · 수신자 원격 조회와 커밋 뒤 전달은 호출 쪽(스캔 Facade)의 책임이다.
  *
- * <p>모든 메서드는 호출자 트랜잭션에 합류한다(MANDATORY) — 스캔 Facade 가 시간 상한이 있는 트랜잭션 하나에서
+ * <p>쓰는 메서드는 모두 호출자 트랜잭션에 합류한다(MANDATORY) — 스캔 Facade 가 시간 상한이 있는 트랜잭션 하나에서
  * 상태 반영 · 수신자별 알림 저장(notification) · 알림 표시를 함께 커밋하거나 함께 롤백한다.
  * 먼저 그 종류의 스캔 행을 NOWAIT 로 잠근다 — 겹친 스캔은 잠금에서 바로 실패해 롤백되고, 잠금 뒤에는 관측 시작 시각이
  * 마지막 반영보다 엄격히 뒤일 때만 쓴다. 로그에는 종류 · 건수 · 고정 사유만 남긴다(원천 아이디를 넣지 않는다).
@@ -40,6 +42,16 @@ public class AssistantFindingStateProcessor {
     private final AssistantFindingRepositoryPort findings;
     private final SnowflakeIdGenerator ids;
     private final Clock clock;
+
+    /**
+     * 그 종류에서 지금 OPEN 인 원천 아이디. 저장 전 판정에만 쓰는 짧은 읽기라 잠그지 않고 자기 트랜잭션에서 끝난다 — 원격 호출과 같은 트랜잭션에 두지 않는다.
+     * 같은 종류의 스캔은 락으로 하나만 돌고, 그래도 겹치면 {@link #record} 의 잠금 · 관측 시각 비교가 거른다.
+     */
+    @Transactional(readOnly = true, timeout = 5)
+    public Set<Long> findOpenSourceIds(AssistantFindingType type) {
+        Objects.requireNonNull(type, "type");
+        return findings.findOpen(type).stream().map(AssistantFinding::sourceId).collect(Collectors.toUnmodifiableSet());
+    }
 
     /**
      * 한 종류의 스캔 결과를 반영한다. 본 원천은 OPEN 으로 upsert(닫혀 있던 것은 새 회차)하고, 원천 기준 시각이 조회 창보다 이른 OPEN 은
