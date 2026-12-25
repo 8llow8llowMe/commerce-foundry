@@ -230,7 +230,7 @@ class ConversationAdminPostgresPersistenceTest extends ConversationAdminPersiste
     void waitWindowPageAndCountUseTheSameSnapshotAcrossAnAssignment() {
         long oldest = waiting(11, NOW.minusSeconds(120));
         long next = waiting(12, NOW.minusSeconds(60));
-        var query = new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, false, 0, 1, new HandoffRequestedWindow(null, NOW));
+        var query = new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, false, 0, 1, new HandoffRequestedWindow(null, NOW), null, null);
 
         var page = interleaveBeforeStatement(sql -> sql.startsWith("select count(") && sql.contains(" from support.support_conversation "),
             () -> admin.assign(oldest, ADMIN), () -> admin.list(query, ADMIN));

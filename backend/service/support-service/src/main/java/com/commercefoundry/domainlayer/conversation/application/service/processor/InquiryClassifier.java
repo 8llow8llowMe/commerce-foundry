@@ -1,6 +1,8 @@
 package com.commercefoundry.domainlayer.conversation.application.service.processor;
 
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDetail;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import java.text.Normalizer;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -80,12 +82,22 @@ final class InquiryClassifier {
     static Classification classify(String content) {
         String text = normalize(content);
         boolean orderChange = ORDER_CHANGE.matcher(text).find();
-        Type type = typeOf(text, orderChange);
-        return new Classification(type, detailOf(text, type, orderChange));
+        InquiryCategory category = categoryOf(text, orderChange);
+        return new Classification(category, detailOf(text, category, orderChange));
+    }
+
+    /**
+     * 저장 본문 분류에 원문의 민감 정보 판정({@link #containsSensitiveData})을 더한 것. 이관 판정과 대화에 남기는 분류(#222)가 함께 쓴다.
+     * 원문에서만 드러난 민감 정보도 저장 본문의 {@code [SECRET]} 과 같은 순위다 — 사고만 앞선다.
+     */
+    static Classification classify(String content, boolean sensitive) {
+        Classification stored = classify(content);
+        return sensitive && stored.detail() != HandoffReasonDetail.INCIDENT
+            ? new Classification(stored.category(), HandoffReasonDetail.SENSITIVE_INFO) : stored;
     }
 
     /** 사람 검토가 필요한 까닭 하나. 여러 개에 해당하면 {@link HandoffReasonDetail} 선언 순서로 앞선 것이고, 자동 답변으로 충분하면 null 이다. */
-    private static HandoffReasonDetail detailOf(String text, Type type, boolean orderChange) {
+    private static HandoffReasonDetail detailOf(String text, InquiryCategory category, boolean orderChange) {
         if (INCIDENT.matcher(DAMAGE_PREVENTION.matcher(text).replaceAll("$1 ")).find()) {
             return HandoffReasonDetail.INCIDENT;
         }
@@ -102,7 +114,7 @@ final class InquiryClassifier {
             return HandoffReasonDetail.ORDER_CHANGE;
         }
         if (REFUND_DEMAND.matcher(text).find()
-            || type == Type.EXCHANGE_RETURN && (RETURN_REQUEST.matcher(text).find() || !RETURN_GUIDANCE.matcher(text).find())) {
+            || category == InquiryCategory.EXCHANGE_RETURN && (RETURN_REQUEST.matcher(text).find() || !RETURN_GUIDANCE.matcher(text).find())) {
             return HandoffReasonDetail.RETURN_EXCHANGE;
         }
         return COMPLAINT.matcher(text).find() ? HandoffReasonDetail.COMPLAINT : null;
@@ -112,37 +124,29 @@ final class InquiryClassifier {
         return NormalizedInquiryText.of(Normalizer.normalize(content, Normalizer.Form.NFKC)).text();
     }
 
-    private static Type typeOf(String text, boolean orderChange) {
+    private static InquiryCategory categoryOf(String text, boolean orderChange) {
         if (RETURN.matcher(text).find()) {
-            return Type.EXCHANGE_RETURN;
+            return InquiryCategory.EXCHANGE_RETURN;
         }
         if (orderChange) {
-            return Type.ORDER;
+            return InquiryCategory.ORDER;
         }
         if (DELIVERY.matcher(text).find()) {
-            return Type.DELIVERY;
+            return InquiryCategory.DELIVERY;
         }
         if (SIZE.matcher(text).find()) {
-            return Type.SIZE;
+            return InquiryCategory.SIZE;
         }
-        return ORDER.matcher(text).find() ? Type.ORDER : Type.OTHER;
-    }
-
-    enum Type {
-        ORDER, DELIVERY, EXCHANGE_RETURN, SIZE, OTHER
-    }
-
-    enum Urgency {
-        NORMAL, ELEVATED, URGENT
+        return ORDER.matcher(text).find() ? InquiryCategory.ORDER : InquiryCategory.OTHER;
     }
 
     /** {@code detail} 은 사람 검토가 필요한 까닭이고, 자동 답변으로 충분하면(NORMAL) null 이다. 긴급도는 여기서만 정한다. */
-    record Classification(Type type, HandoffReasonDetail detail) {
-        Urgency urgency() {
+    record Classification(InquiryCategory category, HandoffReasonDetail detail) {
+        InquiryUrgency urgency() {
             if (detail == null) {
-                return Urgency.NORMAL;
+                return InquiryUrgency.NORMAL;
             }
-            return detail == HandoffReasonDetail.INCIDENT ? Urgency.URGENT : Urgency.ELEVATED;
+            return detail == HandoffReasonDetail.INCIDENT ? InquiryUrgency.URGENT : InquiryUrgency.ELEVATED;
         }
 
         boolean requiresHuman() {

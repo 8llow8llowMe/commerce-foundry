@@ -3467,9 +3467,9 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 `{code:{code, name, description}, nextOpenAt?, closesAt?, expectedResponseMinutes?}` — `code` 는 `RECEIVED_WITHIN_HOURS`(영업시간 안, `closesAt`) ·
 `RECEIVED_OUTSIDE_HOURS`(영업시간 밖, `nextOpenAt`)이고 name · description 은 대화 언어(KO · EN)다. 시각은 UTC ISO-8601 이며 31일 안에 없으면 그 키를 뺀다.
 `expectedResponseMinutes` 는 영업시간 안 접수이고 설정했을 때만 있다(밖에서는 다음 영업 시작과 엇갈려 보여 뺀다). 조회 시점 계산값이라 같은 대화도 시각에 따라 바뀐다. 규칙 정본은 support-conversation-guide.md "상담 영업시간 (#471)".
-어드민 상담 큐(#471 A2)는 `GET /api/v1/admin/support/conversations?status=&assignee=ME&page=&size=`(CS_READ, PageResponse, 기본 상담원 대기 · 요청 오래된 순) ·
+어드민 상담 큐(#471 A2)는 `GET /api/v1/admin/support/conversations?status=&assignee=ME&category=&urgency=&page=&size=`(CS_READ, PageResponse, 기본 상담원 대기 · 요청 오래된 순, 문의 분류 · 긴급도 필터 #222) ·
 `GET .../{id}`(CS_READ, 요약 + 처리 이력, 메시지 본문 없음) · `POST .../{id}/assign`(CS_MANAGE, 본문을 생략하면 본인 수락, 본문을 보내면 지정 배정 · 재배정) ·
-`PATCH .../{id}/status {status: RESOLVED|CLOSED}`(CS_MANAGE, 같은 상태면 무변경 200, 표 밖 409 SUPPORT_020)다. 쓰기 응답은 다시 읽은 상세이고 상태 · 사유는 `{code, name, description}` 이다.
+`PATCH .../{id}/status {status: RESOLVED|CLOSED}`(CS_MANAGE, 같은 상태면 무변경 200, 표 밖 409 SUPPORT_020)다. 쓰기 응답은 다시 읽은 상세이고 상태 · 사유 · 문의 분류 `category` · 긴급도 `urgency` 는 `{code, name, description}` 이다(분류 기록이 없으면 둘 다 null).
 지정 배정(#790) 요청은 `{"assigneeMemberId":"9007199254740993"}` 형태다. 양의 Snowflake 문자열을 보내며, 대기 중 대화 또는 상담 중 대화를 배정할 수 있다.
 이미 요청된 담당자면 200 무변경이다. 유효하지 않은 아이디는 400 SUPPORT_121, JSON 타입 오류는 400 SUPPORT_100, 대상이 없거나 배정 자격이 없으면 400 SUPPORT_024 다.
 대화 부재는 404 SUPPORT_010, 상태 충돌이나 배정 경합의 패자는 409 SUPPORT_021, 계속되는 낙관 충돌은 409 SUPPORT_013, auth 조회 장애는 503 SUPPORT_503 이다.

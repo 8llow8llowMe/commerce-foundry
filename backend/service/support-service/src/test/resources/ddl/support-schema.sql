@@ -205,6 +205,8 @@
         guest_session_id bigint,
         handoff_reason varchar(20) check ((handoff_reason in ('CUSTOMER_REQUEST','AI_DECISION','AI_FAILURE'))),
         handoff_requested_at timestamp(6) with time zone,
+        inquiry_category varchar(20) check ((inquiry_category in ('ORDER','DELIVERY','EXCHANGE_RETURN','SIZE','OTHER'))),
+        inquiry_urgency varchar(20) check ((inquiry_urgency in ('NORMAL','ELEVATED','URGENT'))),
         last_seq bigint not null,
         locale varchar(2) not null check ((locale in ('KO','EN'))),
         member_id bigint,
@@ -217,6 +219,7 @@
         constraint uk_support_conversation_open_guest_session_id unique (open_guest_session_id),
         constraint ck_support_conversation_state check (id > 0 and last_seq >= 0 and ((member_id is not null and member_id > 0 and guest_session_id is null) or (member_id is null and guest_session_id is not null and guest_session_id > 0))),
         constraint ck_support_conversation_handoff check ((assignee_member_id is null or assignee_member_id > 0) and ((handoff_reason is null and handoff_requested_at is null) or (handoff_reason is not null and handoff_requested_at is not null))),
+        constraint ck_support_conversation_inquiry check ((inquiry_category is null and inquiry_urgency is null) or (inquiry_category is not null and inquiry_urgency is not null)),
         constraint ck_support_conversation_open check ((status in ('RESOLVED','CLOSED') and open_member_id is null and open_guest_session_id is null) or (status not in ('RESOLVED','CLOSED') and ((member_id is not null and open_member_id = member_id and open_guest_session_id is null) or (guest_session_id is not null and open_guest_session_id = guest_session_id and open_member_id is null))))
     );
 
@@ -246,6 +249,12 @@
 
     comment on column support.support_conversation.handoff_requested_at is
         '상담원 이관 요청 시각 (UTC), 이관 사유와 함께 채운다';
+
+    comment on column support.support_conversation.inquiry_category is
+        '고객 메시지의 문의 분류, 고객 메시지가 없거나 분류를 남기기 전 대화는 null';
+
+    comment on column support.support_conversation.inquiry_urgency is
+        '대화의 가장 높은 문의 긴급도, 문의 분류와 함께 채운다';
 
     comment on column support.support_conversation.last_seq is
         '마지막 메시지 순번, 신규 대화는 0';

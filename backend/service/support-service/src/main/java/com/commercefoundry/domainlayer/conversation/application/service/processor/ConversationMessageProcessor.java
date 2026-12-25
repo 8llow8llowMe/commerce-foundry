@@ -216,10 +216,16 @@ public class ConversationMessageProcessor {
         }
         // 민감 정보 판정은 새로 저장하는 고객 메시지의 마스킹 전 원문으로 한다(#471) — 결과(참 · 거짓)만 넘기고 원문은 저장 · 로그하지 않는다
         boolean sensitive = authorType == MessageAuthorType.CUSTOMER && InquiryClassifier.containsSensitiveData(raw);
-        Conversation advanced = advanceSequence(conversation);
+        // 문의 분류(#222)는 순번을 올리는 같은 UPDATE 에 싣는다 — 버전이 한 번만 올라야 자동 답변 턴의 버전 비교가 맞는다
+        Conversation advanced = advanceSequence(authorType == MessageAuthorType.CUSTOMER ? recordInquiry(conversation, content, sensitive) : conversation);
         Message message = new Message(ids.generateId(), conversation.id(), advanced.lastSeq(), authorType, authorMemberId, authorGuestSessionId,
             MessageStatus.COMPLETED, key, content);
         return new MessageAppendInfo(MessageInfo.from(messages.insertAndFlush(message)), true, advanced.version(), sensitive);
+    }
+
+    private static Conversation recordInquiry(Conversation conversation, String content, boolean sensitive) {
+        var inquiry = InquiryClassifier.classify(content, sensitive);
+        return conversation.recordInquiry(inquiry.category(), inquiry.urgency());
     }
 
     private Conversation advanceSequence(Conversation conversation) {
