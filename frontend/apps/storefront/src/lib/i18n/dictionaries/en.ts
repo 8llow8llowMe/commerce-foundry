@@ -43,6 +43,7 @@ export const en: Dictionary = {
     customer: 'You',
     agent: 'Support agent',
     ai: 'Automated reply',
+    aiWriting: 'Automated reply (still being written)',
     other: 'Other participant',
     waiting: 'Waiting for a support agent.',
     hours: {

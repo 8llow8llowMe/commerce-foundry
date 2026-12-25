@@ -44,12 +44,15 @@ export function SupportStatus({
 
 export function SupportMessages({
   messages,
+  writing,
   labels,
 }: {
   messages: readonly SupportMessage[];
+  /** 작성 중인 자동 답변. 질문이 아직 이력에 없으면 보내는 내용을 함께 받는다 */
+  writing: { text: string; question: string | undefined } | null;
   labels: Labels;
 }) {
-  if (messages.length === 0) {
+  if (messages.length === 0 && !writing) {
     return <p className="px-4 py-6 text-sm text-muted-fg">{labels.empty}</p>;
   }
 
@@ -65,21 +68,42 @@ export function SupportMessages({
               ? labels.ai
               : labels.other;
         return (
-          <li
+          <Bubble
             key={message.seq}
-            className={isCustomer ? 'max-w-[85%] self-end' : 'max-w-[85%] self-start'}
-          >
-            <p className="mb-1 text-xs text-muted-fg">{author}</p>
-            <p
-              className={`whitespace-pre-wrap wrap-anywhere px-3 py-2 text-sm ${
-                isCustomer ? 'bg-primary text-primary-fg' : 'border border-border bg-bg text-fg'
-              }`}
-            >
-              {message.content}
-            </p>
-          </li>
+            author={author}
+            content={message.content}
+            isCustomer={isCustomer}
+          />
         );
       })}
+      {writing?.question && (
+        <Bubble key="question" author={labels.customer} content={writing.question} isCustomer />
+      )}
+      {/* 알림 영역 밖에 두어 조각마다 읽지 않는다. 완성되면 위젯이 새 답변을 한 번 알린다. */}
+      {writing && <Bubble key="writing" author={labels.aiWriting} content={writing.text} />}
     </ol>
+  );
+}
+
+function Bubble({
+  author,
+  content,
+  isCustomer = false,
+}: {
+  author: string;
+  content: string;
+  isCustomer?: boolean;
+}) {
+  return (
+    <li className={isCustomer ? 'max-w-[85%] self-end' : 'max-w-[85%] self-start'}>
+      <p className="mb-1 text-xs text-muted-fg">{author}</p>
+      <p
+        className={`whitespace-pre-wrap wrap-anywhere px-3 py-2 text-sm ${
+          isCustomer ? 'bg-primary text-primary-fg' : 'border border-border bg-bg text-fg'
+        }`}
+      >
+        {content}
+      </p>
+    </li>
   );
 }
