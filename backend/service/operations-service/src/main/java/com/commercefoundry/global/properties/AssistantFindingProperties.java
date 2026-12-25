@@ -14,7 +14,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param repeatedCancellation 최근 기간에 여러 주문에서 결제 후 취소를 접수한 회원 탐지 (#224 P3-2)
  * @param highValueOrder 결제 금액이 통화별 기준 이상인 출고 전 주문 탐지 (#224)
  * @param sharedShippingAddress 최근 기간에 여러 회원이 함께 쓴 배송지 탐지 (#224)
- * @param paymentFailureSpike 최근 기간에 통화별 결제 승인 실패가 기준을 넘었는지 보는 탐지 (#224)
+ * @param paymentFailureSpike 최근 기간에 통화별 결제 승인 실패가 기준 이상인지 보는 탐지 (#224)
  */
 @ConfigurationProperties("operations.assistant.findings")
 public record AssistantFindingProperties(
