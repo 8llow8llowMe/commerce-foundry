@@ -18,13 +18,19 @@ import org.springframework.stereotype.Component;
 @Component
 public class ContributionMarginReportDetailPresenter {
 
+    private static final List<String> NOTICES = List.of(
+        "광고비·고정비·실제 택배비·판매자 부담 반품 배송비는 집계에서 제외됩니다.",
+        "공헌이익은 회계 순이익과 다른 지표입니다.",
+        "이 리포트는 발급한 뒤 바뀌지 않습니다. 승인·환불이 늦게 반영되거나, 수수료가 확정되거나 다시 잠정이 되거나, 빠진 원가를 등록하면 "
+            + "같은 기간으로 새 리포트를 만들어 주세요.");
+
     public ContributionMarginReportDetailResponse toResponse(ContributionMarginReportDetailInfo info) {
         return new ContributionMarginReportDetailResponse(Long.toString(info.reportId()), info.version(), info.generatedAt(), info.from(),
             info.to(), info.currency() == null ? null : info.currency().name(), info.currencies().stream().map(row -> {
                 String currency = row.currency().name();
                 return new CurrencyDetail(currency, evidence(row.totals(), currency), ranking(row.salesRanking(), currency),
                     ranking(row.marginRanking(), currency));
-            }).toList(), List.of("광고비·고정비·실제 택배비·판매자 부담 반품 배송비는 집계에서 제외됩니다.", "공헌이익은 회계 순이익과 다른 지표입니다."));
+            }).toList(), NOTICES);
     }
 
     private static List<RankedProduct> ranking(List<ProductRow> products, String currency) {

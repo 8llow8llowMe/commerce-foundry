@@ -10,7 +10,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -32,6 +31,7 @@ import com.commercefoundry.domainlayer.contributionmargin.application.model.Cont
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RecordedRefund;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RefundItem;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RestockState;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportAttempt;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportSnapshot;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
@@ -127,6 +127,7 @@ import tools.jackson.databind.node.ObjectNode;
     "operations.jobs.retry.base-delay=100ms",
     "operations.jobs.retry.jitter-ratio=0",
     "operations.jobs.planner.enabled=false",
+    "operations.contribution-margin.report.execution-enabled=true",
     "ai.enabled=false"
 })
 @ActiveProfiles("test")
@@ -241,7 +242,7 @@ class ContributionMarginReportRequestPostgresTest {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var all = new Query(Instant.parse(FROM), Instant.parse(TO), null);
-        when(verifiedCohorts.load(Long.parseLong(jobId), all)).thenAnswer(call -> {
+        when(verifiedCohorts.load(attemptOf(Long.parseLong(jobId)), eq(all))).thenAnswer(call -> {
             entered.countDown();
             assertThat(release.await(15, TimeUnit.SECONDS)).isTrue();
             return new Cohort(all, Set.of(), List.of());
@@ -274,11 +275,11 @@ class ContributionMarginReportRequestPostgresTest {
         // 기간·통화·건수가 같아도 기대 결제와 다른 결제로 바꿔 보고할 수 없다.
         var unexpected = orderFacts(91, CurrencyCode.USD, 500, 1, List.of());
         var expected = new Approval(unexpected.orderId(), 92, unexpected.approvedAt(), CurrencyCode.USD);
-        when(verifiedCohorts.load(Long.parseLong(failed), usd)).thenReturn(new Cohort(usd, Set.of(expected), List.of(unexpected)));
+        when(verifiedCohorts.load(attemptOf(Long.parseLong(failed)), eq(usd))).thenReturn(new Cohort(usd, Set.of(expected), List.of(unexpected)));
         deliver(signal(failed));
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(failed, OWNER, MemberRole.OWNER), "FAILED"));
         assertThat(getJob(failed, OWNER, MemberRole.OWNER)).bodyJson().extractingPath("$.dataBody.notice")
-            .isEqualTo("승인 주문과 환불 근거의 완결성을 확인할 수 없습니다.");
+            .isEqualTo("승인 주문과 환불 근거의 완결성을 확인할 수 없습니다. 한 번에 승인 100건까지 만들 수 있으니 넘으면 기간을 나눠 주세요.");
         assertThat(jobs.findById(Long.parseLong(failed))).hasValueSatisfying(job -> {
             assertThat(job.status()).isEqualTo(JobStatus.FAILED);
             assertThat(job.resultJson()).isNull();
@@ -309,8 +310,8 @@ class ContributionMarginReportRequestPostgresTest {
         // 테스트 안에서만 최초 관측을 고정하고, 이후 원천 읽기가 달라지는 경우를 재현한다.
         var latestCohort = new AtomicReference<>(cohort);
         var heldByJob = new ConcurrentHashMap<Long, Cohort>();
-        when(verifiedCohorts.load(anyLong(), eq(query))).thenAnswer(call ->
-            heldByJob.computeIfAbsent(call.getArgument(0), ignored -> latestCohort.get()));
+        when(verifiedCohorts.load(any(), eq(query))).thenAnswer(call ->
+            heldByJob.computeIfAbsent(call.<ContributionMarginReportAttempt>getArgument(0).jobId(), ignored -> latestCohort.get()));
         String key = UUID.randomUUID().toString();
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, key, FROM, TO, null));
         long id = Long.parseLong(jobId);
@@ -348,7 +349,7 @@ class ContributionMarginReportRequestPostgresTest {
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "SUCCEEDED"));
         assertThat(jobs.findById(id)).hasValueSatisfying(job -> assertThat(job.attempt()).isEqualTo(2));
         assertThat(worker.dispatch(id, first.attempt(), first.type())).isEqualTo(JobDispatchResult.SKIPPED);
-        verify(verifiedCohorts, times(2)).load(id, query);
+        verify(verifiedCohorts, times(2)).load(attemptOf(id), eq(query));
         verify(costsAndFees, times(2)).findCosts(eq(List.of(new CostKey(201, approvedAt), new CostKey(202, approvedAt), new CostKey(203, approvedAt))));
         verify(costsAndFees, times(2)).findPaymentFees(eq(List.of(1_001L, 1_002L, 1_003L)));
         assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED");
@@ -401,7 +402,7 @@ class ContributionMarginReportRequestPostgresTest {
         var checkpoint = new AtomicReference<>(new SyntheticCheckpoint(CheckpointRead.UNRESOLVED, null, null));
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, krw.name()));
         long id = Long.parseLong(jobId);
-        when(verifiedCohorts.load(id, query)).thenAnswer(call -> checkpoint.get().recoverAt(checkedAt, recapture));
+        when(verifiedCohorts.load(attemptOf(id), eq(query))).thenAnswer(call -> checkpoint.get().recoverAt(checkedAt, recapture));
         when(costsAndFees.findCosts(anyList())).thenReturn(Map.of());
         when(costsAndFees.findPaymentFees(anyList())).thenReturn(Map.of());
 
@@ -419,7 +420,7 @@ class ContributionMarginReportRequestPostgresTest {
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "SUCCEEDED"));
         assertThat(jobs.findById(id)).hasValueSatisfying(job -> assertThat(job.attempt()).isEqualTo(2));
         assertThat(rereads.get()).isEqualTo(committed ? 0 : 1);
-        verify(verifiedCohorts, times(2)).load(id, query);
+        verify(verifiedCohorts, times(2)).load(attemptOf(id), eq(query));
         verify(costsAndFees).findCosts(List.of(new CostKey(committed ? 201 : 202, query.from())));
         assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED");
         assertOneNotice(OWNER, jobId, "JOB_FAILED", 0);
@@ -438,7 +439,7 @@ class ContributionMarginReportRequestPostgresTest {
         var checkpoint = new AtomicReference<>(new SyntheticCheckpoint(CheckpointRead.PINNED, laterThanCheck, original));
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, krw.name()));
         long id = Long.parseLong(jobId);
-        when(verifiedCohorts.load(id, query)).thenAnswer(call -> checkpoint.get().recoverAt(checkedAt,
+        when(verifiedCohorts.load(attemptOf(id), eq(query))).thenAnswer(call -> checkpoint.get().recoverAt(checkedAt,
             () -> { throw new AssertionError("A pinned job must not recapture its observations"); }));
         when(costsAndFees.findCosts(anyList())).thenThrow(new ContributionMarginSourceFailure(Kind.UNAVAILABLE));
 
@@ -460,7 +461,7 @@ class ContributionMarginReportRequestPostgresTest {
         assertOneNotice(OWNER, jobId, "JOB_FAILED");
         assertOneNotice(OWNER, jobId, "JOB_SUCCEEDED", 0);
         assertThat(signals(jobId)).extracting(JobRunMessage::attempt).containsExactlyInAnyOrder(0, 1);
-        verify(verifiedCohorts, times(2)).load(id, query);
+        verify(verifiedCohorts, times(2)).load(attemptOf(id), eq(query));
         verify(costsAndFees).findCosts(List.of(new CostKey(201, query.from())));
         verifyNoMoreInteractions(costsAndFees);
     }
@@ -552,7 +553,7 @@ class ContributionMarginReportRequestPostgresTest {
         var order = orderFacts(2, krw, 400, 2, List.of(pendingRestock));
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, "KRW"));
         long id = Long.parseLong(jobId);
-        when(verifiedCohorts.load(id, query)).thenReturn(new Cohort(query, Set.of(Approval.of(order)), List.of(order)));
+        when(verifiedCohorts.load(attemptOf(id), eq(query))).thenReturn(new Cohort(query, Set.of(Approval.of(order)), List.of(order)));
 
         deliver(signal(jobId));
 
@@ -589,7 +590,7 @@ class ContributionMarginReportRequestPostgresTest {
             1_001L, fee(FeeStatus.CONFIRMED, -6, krw), 1_002L, fee(FeeStatus.PROVISIONAL, 6, usd)));
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, null));
         long id = Long.parseLong(jobId);
-        when(verifiedCohorts.load(id, query)).thenReturn(new Cohort(query, Set.of(Approval.of(wonOrder), Approval.of(centOrder)),
+        when(verifiedCohorts.load(attemptOf(id), eq(query))).thenReturn(new Cohort(query, Set.of(Approval.of(wonOrder), Approval.of(centOrder)),
             List.of(centOrder, wonOrder)));
 
         deliver(signal(jobId));
@@ -689,8 +690,8 @@ class ContributionMarginReportRequestPostgresTest {
         assertThat(originalAgain).hasStatusOk();
         assertThat(json.readTree(originalAgain.getResponse().getContentAsByteArray()).path("dataBody"))
             .isEqualTo(json.readTree(originalDetail.getResponse().getContentAsByteArray()).path("dataBody"));
-        verify(verifiedCohorts).load(originalJobId, query);
-        verify(verifiedCohorts).load(Long.parseLong(repeatedId), query);
+        verify(verifiedCohorts).load(attemptOf(originalJobId), eq(query));
+        verify(verifiedCohorts).load(attemptOf(Long.parseLong(repeatedId)), eq(query));
         verify(costsAndFees, times(2)).findCosts(List.of(key));
         verify(costsAndFees, times(2)).findPaymentFees(List.of(1_001L));
         verifyNoMoreInteractions(verifiedCohorts, costsAndFees);
@@ -795,7 +796,7 @@ class ContributionMarginReportRequestPostgresTest {
         when(costsAndFees.findPaymentFees(anyList())).thenAnswer(invocation -> adapter.findPaymentFees(invocation.getArgument(0)));
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, krw.name()));
         long id = Long.parseLong(jobId);
-        when(verifiedCohorts.load(id, query)).thenReturn(new Cohort(query,
+        when(verifiedCohorts.load(attemptOf(id), eq(query))).thenReturn(new Cohort(query,
             Set.of(Approval.of(approved), Approval.of(confirmedZero), Approval.of(missingCosts), Approval.of(missingFee)),
             List.of(approved, confirmedZero, missingCosts, missingFee)));
 
@@ -886,9 +887,9 @@ class ContributionMarginReportRequestPostgresTest {
         assertStoredCostEvidence(confirmedId, earlierKrw,
             new Totals(1_000, 0, 0, 0, 0, 0, 0, Set.of()), "COMPLETE", 1_000);
 
-        verify(verifiedCohorts).load(Long.parseLong(confirmedId), earlierKrw);
-        verify(verifiedCohorts).load(Long.parseLong(missingId), followingKrw);
-        verify(verifiedCohorts).load(Long.parseLong(provisionalId), followingUsd);
+        verify(verifiedCohorts).load(attemptOf(Long.parseLong(confirmedId)), eq(earlierKrw));
+        verify(verifiedCohorts).load(attemptOf(Long.parseLong(missingId)), eq(followingKrw));
+        verify(verifiedCohorts).load(attemptOf(Long.parseLong(provisionalId)), eq(followingUsd));
         verify(costsAndFees).findCosts(List.of(confirmedKey));
         verify(costsAndFees).findCosts(List.of(missingKey));
         verify(costsAndFees).findCosts(List.of(provisionalKey));
@@ -950,9 +951,9 @@ class ContributionMarginReportRequestPostgresTest {
         }
 
         // 상세 재조회는 저장 결과만 읽고 원천을 다시 부르지 않는다.
-        verify(verifiedCohorts).load(Long.parseLong(provisionalId), period);
-        verify(verifiedCohorts).load(Long.parseLong(neighborId), adjacent);
-        verify(verifiedCohorts).load(Long.parseLong(confirmedId), period);
+        verify(verifiedCohorts).load(attemptOf(Long.parseLong(provisionalId)), eq(period));
+        verify(verifiedCohorts).load(attemptOf(Long.parseLong(neighborId)), eq(adjacent));
+        verify(verifiedCohorts).load(attemptOf(Long.parseLong(confirmedId)), eq(period));
         verify(costsAndFees, times(2)).findCosts(List.of(canceledKey));
         verify(costsAndFees).findCosts(List.of(neighborKey));
         verify(costsAndFees, times(2)).findPaymentFees(List.of(1_001L));
@@ -1027,7 +1028,7 @@ class ContributionMarginReportRequestPostgresTest {
             discountedTotal, List.of(new ContributionMarginOrderFacts.Line(sale, discountedTotal)), List.of());
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, UUID.randomUUID().toString(), FROM, TO, krw.name()));
         long id = Long.parseLong(jobId);
-        when(verifiedCohorts.load(id, query)).thenReturn(new Cohort(query, Set.of(Approval.of(valid), Approval.of(discounted)),
+        when(verifiedCohorts.load(attemptOf(id), eq(query))).thenReturn(new Cohort(query, Set.of(Approval.of(valid), Approval.of(discounted)),
             List.of(valid, discounted)));
 
         deliver(signal(jobId));
@@ -1047,7 +1048,7 @@ class ContributionMarginReportRequestPostgresTest {
 
     private String calculateWithVerifiedOrder(String requestKey, Query query, ContributionMarginOrderFacts order) {
         String jobId = acceptedId(post(OWNER, MemberRole.OWNER, requestKey, query.from().toString(), query.to().toString(), query.currency().name()));
-        when(verifiedCohorts.load(Long.parseLong(jobId), query))
+        when(verifiedCohorts.load(attemptOf(Long.parseLong(jobId)), eq(query)))
             .thenReturn(new Cohort(query, Set.of(Approval.of(order)), List.of(order)));
         deliver(signal(jobId));
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(jobId, OWNER, MemberRole.OWNER), "SUCCEEDED"));
@@ -1070,6 +1071,10 @@ class ContributionMarginReportRequestPostgresTest {
         var line = new SaleLine(id + 100, id + 300, id + 200, unitPrice, quantity);
         return new ContributionMarginOrderFacts(id, id + 1_000, Instant.parse(FROM), currency, items, Money.zero(currency), items,
             List.of(new ContributionMarginOrderFacts.Line(line, items)), refunds);
+    }
+
+    private static ContributionMarginReportAttempt attemptOf(long jobId) {
+        return argThat(attempt -> attempt != null && attempt.jobId() == jobId);
     }
 
     private static Cost cost(long amount, CurrencyCode currency, Instant at) {
@@ -1189,7 +1194,9 @@ class ContributionMarginReportRequestPostgresTest {
         assertThat(result).bodyJson().extractingPath(dollar + ".marginRanking[0].totals.contributionMargin.currency").isEqualTo("USD");
         assertThat(result).bodyJson().doesNotHavePath("$.dataBody.resultJson");
         assertThat(result).bodyJson().extractingPath("$.dataBody.notices").asArray().containsExactly(
-            "광고비·고정비·실제 택배비·판매자 부담 반품 배송비는 집계에서 제외됩니다.", "공헌이익은 회계 순이익과 다른 지표입니다.");
+            "광고비·고정비·실제 택배비·판매자 부담 반품 배송비는 집계에서 제외됩니다.", "공헌이익은 회계 순이익과 다른 지표입니다.",
+            "이 리포트는 발급한 뒤 바뀌지 않습니다. 승인·환불이 늦게 반영되거나, 수수료가 확정되거나 다시 잠정이 되거나, 빠진 원가를 등록하면 "
+                + "같은 기간으로 새 리포트를 만들어 주세요.");
 
         assertThat(getReport(jobId, OWNER, MemberRole.OWNER)).hasStatusOk();
         assertError(getReport(jobId, 3623L, MemberRole.MANAGER), 403, "SECURITY_005");
@@ -1238,7 +1245,7 @@ class ContributionMarginReportRequestPostgresTest {
         var successfulEmpty = getReport(queued, OWNER, MemberRole.OWNER);
         assertThat(successfulEmpty).hasStatusOk().bodyJson().extractingPath("$.dataBody.currency").isEqualTo("KRW");
         assertThat(successfulEmpty).bodyJson().extractingPath("$.dataBody.currencies").asArray().isEmpty();
-        assertThat(successfulEmpty).bodyJson().extractingPath("$.dataBody.notices").asArray().hasSize(2);
+        assertThat(successfulEmpty).bodyJson().extractingPath("$.dataBody.notices").asArray().hasSize(3);
     }
 
     @Test
