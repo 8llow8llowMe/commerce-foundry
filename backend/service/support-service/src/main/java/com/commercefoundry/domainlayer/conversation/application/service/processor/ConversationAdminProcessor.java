@@ -12,6 +12,8 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Convers
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationTransitionException;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Instant;
 import java.util.Objects;
@@ -41,12 +43,13 @@ public class ConversationAdminProcessor {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page<ConversationAdminSummaryInfo> list(ConversationStatus status, Long assigneeMemberId, int page, int size,
-                                                  HandoffRequestedWindow handoffWindow) {
+                                                  HandoffRequestedWindow handoffWindow, InquiryCategory category, InquiryUrgency urgency) {
         Objects.requireNonNull(status);
         if (page < 0 || size < 1 || size > 100) {
             throw new ConversationException(ConversationErrorCode.INVALID_REQUEST);
         }
-        return conversations.findAdminPage(status, assigneeMemberId, page, size, handoffWindow).map(ConversationAdminSummaryInfo::from);
+        return conversations.findAdminPage(status, assigneeMemberId, page, size, handoffWindow, category, urgency)
+            .map(ConversationAdminSummaryInfo::from);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)

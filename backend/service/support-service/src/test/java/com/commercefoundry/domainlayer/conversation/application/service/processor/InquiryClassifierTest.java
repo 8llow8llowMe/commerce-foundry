@@ -3,6 +3,8 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDetail;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -51,11 +53,11 @@ class InquiryClassifierTest {
         "I'm unhappy with the service, OTHER, ELEVATED",
         "Hello, OTHER, NORMAL"
     })
-    void classifiesSyntheticInquiries(String content, InquiryClassifier.Type type, InquiryClassifier.Urgency urgency) {
+    void classifiesSyntheticInquiries(String content, InquiryCategory category, InquiryUrgency urgency) {
         var classification = InquiryClassifier.classify(content);
-        assertThat(classification.type()).isEqualTo(type);
+        assertThat(classification.category()).isEqualTo(category);
         assertThat(classification.urgency()).isEqualTo(urgency);
-        assertThat(classification.requiresHuman()).isEqualTo(urgency != InquiryClassifier.Urgency.NORMAL);
+        assertThat(classification.requiresHuman()).isEqualTo(urgency != InquiryUrgency.NORMAL);
     }
 
     /** 민감 정보(#471) — 모두 합성 값이다. 원문 판정({@code containsSensitiveData})과 규칙 분류(사람 검토) 둘 다 잡는다. */
@@ -128,7 +130,7 @@ class InquiryClassifierTest {
     })
     void normalizesFullWidthDigitsAndSeparators(String content) {
         assertThat(InquiryClassifier.containsSensitiveData(content)).isTrue();
-        assertThat(InquiryClassifier.classify(content).urgency()).isEqualTo(InquiryClassifier.Urgency.ELEVATED);
+        assertThat(InquiryClassifier.classify(content).urgency()).isEqualTo(InquiryUrgency.ELEVATED);
     }
 
     /** 주문번호 · 송장번호 · 전화번호 · 날짜 · 금액 · 치수 · Luhn 실패 · 날짜 아닌 앞자리 · 문맥 없는 연속 숫자는 이관하지 않는다. */
@@ -206,11 +208,11 @@ class InquiryClassifierTest {
         "주문번호 4111111111111111 카드번호는 나중에 알려드릴게요 | ORDER",
         "4111111111111112 카드번호 | OTHER"
     })
-    void keepsOrderTrackingPhoneDateAmountAndSizeNumbersWithTheAutomaticAnswer(String content, InquiryClassifier.Type type) {
+    void keepsOrderTrackingPhoneDateAmountAndSizeNumbersWithTheAutomaticAnswer(String content, InquiryCategory category) {
         assertThat(InquiryClassifier.containsSensitiveData(content)).isFalse();
         var classification = InquiryClassifier.classify(content);
-        assertThat(classification.type()).isEqualTo(type);
-        assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
+        assertThat(classification.category()).isEqualTo(category);
+        assertThat(classification.urgency()).isEqualTo(InquiryUrgency.NORMAL);
     }
 
     /** 저장 본문은 값이 가려져 있다. 비밀번호 · 계좌가 있던 글이라는 사실은 분류에 남는다(#1783). */
@@ -224,7 +226,7 @@ class InquiryClassifierTest {
     void keepsAccountDigitGroupsOnSeparateLines() {
         String content = "계좌번호 110 123\n456789";
         assertThat(InquiryClassifier.containsSensitiveData(content)).isFalse();
-        assertThat(InquiryClassifier.classify(content).urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
+        assertThat(InquiryClassifier.classify(content).urgency()).isEqualTo(InquiryUrgency.NORMAL);
     }
 
     /** 금전 약속 요구(#471)는 사람 검토다. '보상'은 기존 APPROVAL 이 이미 잡는다 — 단순 안내 질문이어도 ELEVATED 인 기존 동작을 바꾸지 않는다. */
@@ -264,7 +266,7 @@ class InquiryClassifierTest {
         "Can you give me store credit?"
     })
     void monetaryPromisesRequireHumanReview(String content) {
-        assertThat(InquiryClassifier.classify(content).urgency()).isEqualTo(InquiryClassifier.Urgency.ELEVATED);
+        assertThat(InquiryClassifier.classify(content).urgency()).isEqualTo(InquiryUrgency.ELEVATED);
         assertThat(InquiryClassifier.containsSensitiveData(content)).isFalse();
     }
 
@@ -288,17 +290,17 @@ class InquiryClassifierTest {
         "소비자 상담센터 운영시간이 어떻게 되나요? | OTHER",
         "Who pays for damages during shipping? | DELIVERY"
     })
-    void plainMoneyQuestionsStayNormal(String content, InquiryClassifier.Type type) {
+    void plainMoneyQuestionsStayNormal(String content, InquiryCategory category) {
         var classification = InquiryClassifier.classify(content);
-        assertThat(classification.type()).isEqualTo(type);
-        assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
+        assertThat(classification.category()).isEqualTo(category);
+        assertThat(classification.urgency()).isEqualTo(InquiryUrgency.NORMAL);
     }
 
     @Test
     void keepsOrderChangePhrasesOnSeparateLines() {
         var classification = InquiryClassifier.classify("Can you update me\nMy order has not shipped.");
-        assertThat(classification.type()).isEqualTo(InquiryClassifier.Type.ORDER);
-        assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
+        assertThat(classification.category()).isEqualTo(InquiryCategory.ORDER);
+        assertThat(classification.urgency()).isEqualTo(InquiryUrgency.NORMAL);
     }
 
     /** 세부 사유(#1783). 여러 개에 해당하면 {@link HandoffReasonDetail} 선언 순서로 앞선 하나만 남는다. */
@@ -333,7 +335,7 @@ class InquiryClassifierTest {
         var classification = InquiryClassifier.classify(content);
         assertThat(classification.detail()).isEqualTo(expected);
         assertThat(classification.urgency())
-            .isEqualTo(expected == HandoffReasonDetail.INCIDENT ? InquiryClassifier.Urgency.URGENT : InquiryClassifier.Urgency.ELEVATED);
+            .isEqualTo(expected == HandoffReasonDetail.INCIDENT ? InquiryUrgency.URGENT : InquiryUrgency.ELEVATED);
     }
 
     @ParameterizedTest
@@ -346,6 +348,21 @@ class InquiryClassifierTest {
     void normalInquiryHasNoDetail(String content) {
         var classification = InquiryClassifier.classify(content);
         assertThat(classification.detail()).isNull();
-        assertThat(classification.urgency()).isEqualTo(InquiryClassifier.Urgency.NORMAL);
+        assertThat(classification.urgency()).isEqualTo(InquiryUrgency.NORMAL);
+    }
+
+    /** 원문에서만 드러난 민감 정보는 분류를 바꾸지 않고 긴급도만 올린다. 사고(URGENT)보다 앞서지 않는다(#222). */
+    @ParameterizedTest
+    @CsvSource({
+        "배송 언제 와요, DELIVERY, SENSITIVE_INFO, ELEVATED",
+        "주문 취소해 주세요, ORDER, SENSITIVE_INFO, ELEVATED",
+        "오배송 됐어요, DELIVERY, INCIDENT, URGENT"
+    })
+    void rawSensitiveContentRaisesOnlyTheUrgency(String content, InquiryCategory category, HandoffReasonDetail detail, InquiryUrgency urgency) {
+        var classification = InquiryClassifier.classify(content, true);
+        assertThat(classification.category()).isEqualTo(category);
+        assertThat(classification.detail()).isEqualTo(detail);
+        assertThat(classification.urgency()).isEqualTo(urgency);
+        assertThat(InquiryClassifier.classify(content, false)).isEqualTo(InquiryClassifier.classify(content));
     }
 }

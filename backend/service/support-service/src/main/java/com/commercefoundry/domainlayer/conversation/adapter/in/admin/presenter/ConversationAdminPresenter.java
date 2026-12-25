@@ -36,7 +36,8 @@ public class ConversationAdminPresenter {
     private ConversationAdminResponses.Summary toSummary(ConversationAdminSummaryInfo info) {
         return new ConversationAdminResponses.Summary(Long.toString(info.id()), info.status().toMetadata(), info.locale().toMetadata(),
             (info.guest() ? ConversationActorType.GUEST : ConversationActorType.CUSTOMER).toMetadata(), id(info.memberId()),
-            id(info.assigneeMemberId()), metadata(info.handoffReason()), info.handoffRequestedAt(), info.lastSeq());
+            id(info.assigneeMemberId()), metadata(info.handoffReason()), info.handoffRequestedAt(), info.lastSeq(),
+            metadata(info.category()), metadata(info.urgency()));
     }
 
     private ConversationAdminResponses.Event toEvent(ConversationAdminDetailInfo.Event event) {

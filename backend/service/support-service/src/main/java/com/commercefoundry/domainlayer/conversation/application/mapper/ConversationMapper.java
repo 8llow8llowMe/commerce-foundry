@@ -14,6 +14,7 @@ public interface ConversationMapper {
         return ConversationEntity.builder().id(value.id()).memberId(value.memberId()).guestSessionId(value.guestSessionId()).locale(value.locale())
             .channel(value.channel()).status(value.status()).lastSeq(value.lastSeq()).version(value.version())
             .assigneeMemberId(value.assigneeMemberId()).handoffReason(value.handoffReason()).handoffRequestedAt(value.handoffRequestedAt())
+            .inquiryCategory(value.inquiryCategory()).inquiryUrgency(value.inquiryUrgency())
             // 열린 소유자 칸(#470 B2b-2) — 엔티티 저장 직전 콜백도 같은 값으로 맞춘다
             .openMemberId(value.status().isOpen() ? value.memberId() : null)
             .openGuestSessionId(value.status().isOpen() ? value.guestSessionId() : null).build();
@@ -21,7 +22,8 @@ public interface ConversationMapper {
 
     default Conversation toDomain(ConversationEntity value) {
         return new Conversation(value.getId(), value.getMemberId(), value.getGuestSessionId(), value.getLocale(), value.getChannel(), value.getStatus(),
-            value.getLastSeq(), value.getVersion(), value.getAssigneeMemberId(), value.getHandoffReason(), value.getHandoffRequestedAt());
+            value.getLastSeq(), value.getVersion(), value.getAssigneeMemberId(), value.getHandoffReason(), value.getHandoffRequestedAt(),
+            value.getInquiryCategory(), value.getInquiryUrgency());
     }
 
     default ConversationEventEntity toEventEntity(long id, ConversationEvent value) {

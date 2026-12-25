@@ -35,6 +35,8 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.security.audit.AdminAudited;
 import java.time.Clock;
@@ -56,9 +58,9 @@ class ConversationAdminFacadeTest {
     private static final long ID = 101L;
     private static final long ACTOR = 99L;
     private static final ConversationAdminSummaryInfo WAITING = new ConversationAdminSummaryInfo(ID, ConversationStatus.WAITING_AGENT,
-        ConversationLocale.KO, 7L, false, null, HandoffReason.CUSTOMER_REQUEST, NOW, 2);
+        ConversationLocale.KO, 7L, false, null, HandoffReason.CUSTOMER_REQUEST, NOW, 2, null, null);
     private static final ConversationAdminSummaryInfo TAKEN = new ConversationAdminSummaryInfo(ID, ConversationStatus.HUMAN_ACTIVE,
-        ConversationLocale.KO, 7L, false, ACTOR, HandoffReason.CUSTOMER_REQUEST, NOW, 2);
+        ConversationLocale.KO, 7L, false, ACTOR, HandoffReason.CUSTOMER_REQUEST, NOW, 2, null, null);
 
     private final ConversationAdminProcessor processor = mock(ConversationAdminProcessor.class);
     private final com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor streams =
@@ -84,8 +86,8 @@ class ConversationAdminFacadeTest {
 
     @Test
     void listDefaultsToWaitingQueueAndMineFiltersByActor() {
-        when(processor.list(any(), any(), eq(0), eq(20), any())).thenReturn(new PageImpl<>(List.of(WAITING), PageRequest.of(0, 20), 1));
-        var page = facade.list(new ConversationAdminQuery(null, false, 0, 20, null), ACTOR);
+        when(processor.list(any(), any(), eq(0), eq(20), any(), any(), any())).thenReturn(new PageImpl<>(List.of(WAITING), PageRequest.of(0, 20), 1));
+        var page = facade.list(new ConversationAdminQuery(null, false, 0, 20, null, null, null), ACTOR);
         assertThat(page.contents()).singleElement().satisfies(summary -> {
             assertThat(summary.id()).isEqualTo("101");
             assertThat(summary.status().code()).isEqualTo("WAITING_AGENT");
@@ -95,10 +97,33 @@ class ConversationAdminFacadeTest {
             assertThat(summary.assigneeMemberId()).isNull();
             assertThat(summary.handoffReason().code()).isEqualTo("CUSTOMER_REQUEST");
             assertThat(summary.messageCount()).isEqualTo(2);
+            assertThat(summary.category()).isNull();
+            assertThat(summary.urgency()).isNull();
         });
-        verify(processor).list(ConversationStatus.WAITING_AGENT, null, 0, 20, null);
-        facade.list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 0, 20, null), ACTOR);
-        verify(processor).list(ConversationStatus.HUMAN_ACTIVE, ACTOR, 0, 20, null);
+        verify(processor).list(ConversationStatus.WAITING_AGENT, null, 0, 20, null, null, null);
+        facade.list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 0, 20, null, null, null), ACTOR);
+        verify(processor).list(ConversationStatus.HUMAN_ACTIVE, ACTOR, 0, 20, null, null, null);
+    }
+
+    /** 목록 · 상세 · 직전 대화가 같은 요약 모양이다(#222). */
+    @Test
+    void inquiryFilterReachesTheProcessorAndEverySummaryCarriesBusinessNames() {
+        var classified = new ConversationAdminSummaryInfo(ID, ConversationStatus.WAITING_AGENT, ConversationLocale.KO, 7L, false, null,
+            HandoffReason.AI_DECISION, NOW, 2, InquiryCategory.EXCHANGE_RETURN, InquiryUrgency.ELEVATED);
+        when(processor.list(ConversationStatus.WAITING_AGENT, null, 0, 20, null, InquiryCategory.EXCHANGE_RETURN, InquiryUrgency.ELEVATED))
+            .thenReturn(new PageImpl<>(List.of(classified), PageRequest.of(0, 20), 1));
+        when(processor.get(ID)).thenReturn(new ConversationAdminDetailInfo(classified, List.of(), classified));
+
+        var listed = facade.list(new ConversationAdminQuery(null, false, 0, 20, null, InquiryCategory.EXCHANGE_RETURN, InquiryUrgency.ELEVATED), ACTOR)
+            .contents().getFirst();
+        assertThat(listed.category().code()).isEqualTo("EXCHANGE_RETURN");
+        assertThat(listed.category().name()).isEqualTo("교환 · 반품");
+        assertThat(listed.category().description()).isEqualTo("교환 · 반품 · 환불 문의입니다.");
+        assertThat(listed.urgency().code()).isEqualTo("ELEVATED");
+        assertThat(listed.urgency().name()).isEqualTo("확인 필요");
+        assertThat(listed.urgency().description()).isEqualTo("상담원이 직접 확인해야 하는 문의입니다.");
+        assertThat(facade.get(ID).conversation()).isEqualTo(listed);
+        assertThat(facade.get(ID).previousConversation()).isEqualTo(listed);
     }
 
     @Test
@@ -170,7 +195,7 @@ class ConversationAdminFacadeTest {
     @Test
     void statusRetryAfterAnotherTransactionResolvedDoesNotPublishAgain() {
         var target = ConversationStatus.RESOLVED;
-        var current = new ConversationAdminSummaryInfo(ID, target, ConversationLocale.KO, 7L, false, ACTOR, HandoffReason.CUSTOMER_REQUEST, NOW, 2);
+        var current = new ConversationAdminSummaryInfo(ID, target, ConversationLocale.KO, 7L, false, ACTOR, HandoffReason.CUSTOMER_REQUEST, NOW, 2, null, null);
         when(processor.get(ID)).thenReturn(new ConversationAdminDetailInfo(current, List.of(), null));
         when(processor.changeStatus(ID, target, ACTOR, NOW)).thenThrow(conflict()).thenReturn(Optional.empty());
 

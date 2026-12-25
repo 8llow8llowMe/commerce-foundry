@@ -70,7 +70,7 @@ public class ConversationHandoffProcessor {
         if (guest != null && !store.guestHandoff()) {
             return Optional.empty();
         }
-        HandoffReasonDetail detail = detailOf(write);
+        HandoffReasonDetail detail = InquiryClassifier.classify(source.content(), write.sensitiveContent()).detail();
         if (detail == null) {
             return Optional.empty();
         }
@@ -135,12 +135,6 @@ public class ConversationHandoffProcessor {
             handoffEvents.handoffRequested(eventId, result.event());
         }
         return ConversationInfo.from(saved);
-    }
-
-    /** 원문에서만 드러난 민감 정보도 저장 본문의 {@code [SECRET]} 과 같은 순위다 — 사고만 앞선다. 사람 검토가 아니면 null. */
-    private static HandoffReasonDetail detailOf(MessageAppendInfo write) {
-        HandoffReasonDetail stored = InquiryClassifier.classify(write.message().content()).detail();
-        return write.sensitiveContent() && stored != HandoffReasonDetail.INCIDENT ? HandoffReasonDetail.SENSITIVE_INFO : stored;
     }
 
     private Conversation lockForMember(long id, long memberId) {

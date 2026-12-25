@@ -5,6 +5,8 @@ import static com.commercefoundry.domainlayer.conversation.adapter.out.persisten
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.entity.ConversationEntity;
 import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import com.querydsl.core.BooleanBuilder;
 import com.querydsl.jpa.impl.JPAQueryFactory;
 import jakarta.persistence.EntityManager;
@@ -21,15 +23,24 @@ public class ConversationQueueCustomRepositoryImpl implements ConversationQueueC
     }
 
     @Override
-    public Page<ConversationEntity> findAdminPageInHandoffWindow(ConversationStatus status, Long assigneeMemberId, HandoffRequestedWindow window,
-                                                                Pageable pageable) {
+    public Page<ConversationEntity> findFilteredAdminPage(ConversationStatus status, Long assigneeMemberId, HandoffRequestedWindow window,
+                                                          InquiryCategory category, InquiryUrgency urgency, Pageable pageable) {
         var conversation = conversationEntity;
-        var filter = new BooleanBuilder(conversation.status.eq(status).and(conversation.handoffRequestedAt.loe(window.atOrBeforeInclusive())));
-        if (window.afterExclusive() != null) {
-            filter.and(conversation.handoffRequestedAt.gt(window.afterExclusive()));
+        var filter = new BooleanBuilder(conversation.status.eq(status));
+        if (window != null) {
+            filter.and(conversation.handoffRequestedAt.loe(window.atOrBeforeInclusive()));
+            if (window.afterExclusive() != null) {
+                filter.and(conversation.handoffRequestedAt.gt(window.afterExclusive()));
+            }
         }
         if (assigneeMemberId != null) {
             filter.and(conversation.assigneeMemberId.eq(assigneeMemberId));
+        }
+        if (category != null) {
+            filter.and(conversation.inquiryCategory.eq(category));
+        }
+        if (urgency != null) {
+            filter.and(conversation.inquiryUrgency.eq(urgency));
         }
 
         var rows = queryFactory.selectFrom(conversation).where(filter).orderBy(conversation.handoffRequestedAt.asc(), conversation.id.asc())

@@ -9,6 +9,8 @@ import com.commercefoundry.domainlayer.conversation.application.model.Conversati
 import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationAdminUseCase;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.resourceserver.ResourceServerSecurityConfigurer;
@@ -58,7 +60,7 @@ class ConversationAdminControllerTest {
     void csReadersMayReadTheQueue(MemberRole role) {
         assertThat(exchange(HttpMethod.GET, "", null, role)).hasStatusOk();
         assertThat(exchange(HttpMethod.GET, "/101", null, role)).hasStatusOk();
-        verify(useCase).list(new ConversationAdminQuery(null, false, 0, 20, null), TestTokens.MEMBER_ID);
+        verify(useCase).list(new ConversationAdminQuery(null, false, 0, 20, null, null, null), TestTokens.MEMBER_ID);
         verify(useCase).get(101);
     }
 
@@ -69,20 +71,40 @@ class ConversationAdminControllerTest {
         assertThat(exchange(HttpMethod.GET, query, null, role)).hasStatusOk();
         Instant asOf = Instant.parse(WAIT_AS_OF);
         var window = new HandoffRequestedWindow(asOf.minusSeconds(900), asOf.minusSeconds(300));
-        verify(useCase).list(new ConversationAdminQuery(null, true, 1, 10, window), TestTokens.MEMBER_ID);
+        verify(useCase).list(new ConversationAdminQuery(null, true, 1, 10, window, null, null), TestTokens.MEMBER_ID);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"MANAGER", "STAFF"})
+    void csReadersMayFilterByInquiryAloneOrWithTheOtherConditions(MemberRole role) {
+        assertThat(exchange(HttpMethod.GET, "?category=DELIVERY", null, role)).hasStatusOk();
+        verify(useCase).list(new ConversationAdminQuery(null, false, 0, 20, null, InquiryCategory.DELIVERY, null), TestTokens.MEMBER_ID);
+
+        String query = "?status=WAITING_AGENT&assignee=ME&waitMinMinutes=5&waitAsOf=" + WAIT_AS_OF + "&category=OTHER&urgency=URGENT&page=1&size=10";
+        assertThat(exchange(HttpMethod.GET, query, null, role)).hasStatusOk();
+        verify(useCase).list(new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, true, 1, 10,
+            new HandoffRequestedWindow(null, Instant.parse(WAIT_AS_OF).minusSeconds(300)), InquiryCategory.OTHER, InquiryUrgency.URGENT),
+            TestTokens.MEMBER_ID);
+    }
+
+    @Test
+    void inquiryFilterDoesNotChangeTheQueuePermissions() {
+        assertThat(exchange(HttpMethod.GET, "?category=ORDER&urgency=NORMAL", null, null)).hasStatus(401);
+        assertThat(exchange(HttpMethod.GET, "?category=ORDER&urgency=NORMAL", null, MemberRole.CUSTOMER)).hasStatus(403);
+        verifyNoInteractions(useCase);
     }
 
     @Test
     void waitingRangeUsesZeroAsTheDefaultMinimumAndAllowsAnOmittedMaximum() {
         Instant asOf = Instant.parse(WAIT_AS_OF);
         assertThat(exchange(HttpMethod.GET, "?waitMaxMinutes=5&waitAsOf=" + WAIT_AS_OF, null, MemberRole.STAFF)).hasStatusOk();
-        verify(useCase).list(new ConversationAdminQuery(null, false, 0, 20, new HandoffRequestedWindow(asOf.minusSeconds(300), asOf)),
+        verify(useCase).list(new ConversationAdminQuery(null, false, 0, 20, new HandoffRequestedWindow(asOf.minusSeconds(300), asOf), null, null),
             TestTokens.MEMBER_ID);
 
         String query = "?status=WAITING_AGENT&waitMinMinutes=15&waitAsOf=" + WAIT_AS_OF;
         assertThat(exchange(HttpMethod.GET, query, null, MemberRole.STAFF)).hasStatusOk();
         verify(useCase).list(new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, false, 0, 20,
-            new HandoffRequestedWindow(null, asOf.minusSeconds(900))), TestTokens.MEMBER_ID);
+            new HandoffRequestedWindow(null, asOf.minusSeconds(900)), null, null), TestTokens.MEMBER_ID);
     }
 
     @Test
@@ -164,7 +186,7 @@ class ConversationAdminControllerTest {
         verify(useCase).assign(101, TestTokens.MEMBER_ID);
         verify(useCase).changeStatus(101, new ConversationStatusChangeCommand(ConversationStatus.RESOLVED), TestTokens.MEMBER_ID);
         verify(useCase).changeStatus(101, new ConversationStatusChangeCommand(ConversationStatus.CLOSED), TestTokens.MEMBER_ID);
-        verify(useCase).list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 2, 50, null), TestTokens.MEMBER_ID);
+        verify(useCase).list(new ConversationAdminQuery(ConversationStatus.HUMAN_ACTIVE, true, 2, 50, null, null, null), TestTokens.MEMBER_ID);
     }
 
     @Test
@@ -182,6 +204,8 @@ class ConversationAdminControllerTest {
         assertCode(exchange(HttpMethod.GET, "?page=-1", null, MemberRole.MANAGER), "SUPPORT_117");
         assertCode(exchange(HttpMethod.GET, "?size=101", null, MemberRole.MANAGER), "SUPPORT_118");
         assertCode(exchange(HttpMethod.GET, "?status=UNKNOWN", null, MemberRole.MANAGER), "SUPPORT_100");
+        assertCode(exchange(HttpMethod.GET, "?category=UNKNOWN", null, MemberRole.MANAGER), "SUPPORT_100");
+        assertCode(exchange(HttpMethod.GET, "?urgency=HIGH", null, MemberRole.MANAGER), "SUPPORT_100");
         assertCode(exchange(HttpMethod.GET, "/0", null, MemberRole.MANAGER), "SUPPORT_116");
         assertCode(exchange(HttpMethod.PATCH, "/101/status", "{\"status\":\"AI_ACTIVE\"}", MemberRole.MANAGER), "SUPPORT_119");
         assertCode(exchange(HttpMethod.PATCH, "/101/status", "{}", MemberRole.MANAGER), "SUPPORT_119");

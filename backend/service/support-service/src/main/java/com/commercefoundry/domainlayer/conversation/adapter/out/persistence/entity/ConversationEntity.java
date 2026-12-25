@@ -4,6 +4,8 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationCha
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import com.commercefoundry.persistence.entity.BaseEntity;
 import jakarta.persistence.CheckConstraint;
 import jakarta.persistence.Column;
@@ -40,6 +42,9 @@ import lombok.NoArgsConstructor;
         // 이관 칸은 state check 와 따로 둔다 — #470 B2b-2 가 state check 를 바꿔도 부딪히지 않게
         @CheckConstraint(name = "ck_support_conversation_handoff", constraint = "(assignee_member_id is null or assignee_member_id > 0) and "
             + "((handoff_reason is null and handoff_requested_at is null) or (handoff_reason is not null and handoff_requested_at is not null))"),
+        // 문의 분류(#222) — 분류와 긴급도는 함께 있거나 함께 없다
+        @CheckConstraint(name = "ck_support_conversation_inquiry", constraint = "(inquiry_category is null and inquiry_urgency is null) or "
+            + "(inquiry_category is not null and inquiry_urgency is not null)"),
         // 열린 소유자 칸(#470 B2b-2) — 열린 대화면 소유자 칸을 그대로 옮기고, 해결 · 종료면 둘 다 비운다. 두 유니크가 "소유자당 열린 대화 1개" 를 막는다
         @CheckConstraint(name = "ck_support_conversation_open", constraint = "(status in ('RESOLVED','CLOSED') and open_member_id is null "
             + "and open_guest_session_id is null) or (status not in ('RESOLVED','CLOSED') and ((member_id is not null and open_member_id = member_id "
@@ -89,6 +94,14 @@ public class ConversationEntity extends BaseEntity {
 
     @Column(comment = "상담원 이관 요청 시각 (UTC), 이관 사유와 함께 채운다")
     private Instant handoffRequestedAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20, comment = "고객 메시지의 문의 분류, 고객 메시지가 없거나 분류를 남기기 전 대화는 null")
+    private InquiryCategory inquiryCategory;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 20, comment = "대화의 가장 높은 문의 긴급도, 문의 분류와 함께 채운다")
+    private InquiryUrgency inquiryUrgency;
 
     @Column(comment = "열린 대화의 회원 아이디 — 해결 · 종료면 null (회원당 열린 대화 1개 유니크)")
     private Long openMemberId;

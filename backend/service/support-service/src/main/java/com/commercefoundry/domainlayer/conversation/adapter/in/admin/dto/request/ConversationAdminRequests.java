@@ -11,6 +11,8 @@ import com.commercefoundry.domainlayer.conversation.application.command.Conversa
 import com.commercefoundry.domainlayer.conversation.application.model.ConversationAdminQuery;
 import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.DecimalMax;
@@ -51,6 +53,12 @@ public final class ConversationAdminRequests {
         @Schema(description = "담당자 조건 — ME(내가 맡은 대화)만 쓸 수 있다", allowableValues = {"ME"})
         @Pattern(regexp = "ME", message = ASSIGNEE)
         private String assignee;
+
+        @Schema(description = "문의 분류. 지정하면 분류 기록이 없는 대화는 빠진다")
+        private InquiryCategory category;
+
+        @Schema(description = "문의 긴급도. 지정하면 분류 기록이 없는 대화는 빠진다")
+        private InquiryUrgency urgency;
 
         @Schema(description = "0부터 시작하는 페이지", defaultValue = "0")
         @Min(value = 0, message = PAGE)
@@ -94,7 +102,7 @@ public final class ConversationAdminRequests {
             HandoffRequestedWindow window = asOf == null ? null : new HandoffRequestedWindow(
                 waitMaxMinutes == null ? null : asOf.minus(waitMaxMinutes, ChronoUnit.MINUTES),
                 asOf.minus(minimumWaitMinutes(), ChronoUnit.MINUTES));
-            return new ConversationAdminQuery(status, assignee != null, page, size, window);
+            return new ConversationAdminQuery(status, assignee != null, page, size, window, category, urgency);
         }
 
         private int minimumWaitMinutes() {

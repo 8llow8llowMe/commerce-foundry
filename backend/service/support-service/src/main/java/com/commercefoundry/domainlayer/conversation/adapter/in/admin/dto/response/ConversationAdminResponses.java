@@ -37,7 +37,15 @@ public final class ConversationAdminResponses {
         Instant handoffRequestedAt,
 
         @Schema(description = "지금까지 쌓인 메시지 수", example = "3")
-        long messageCount
+        long messageCount,
+
+        @Schema(description = "문의 분류(주문, 배송, 교환 · 반품, 사이즈, 기타), 고객 메시지가 없거나 분류를 남기기 전 대화면 null", nullable = true,
+            example = "{\"code\":\"DELIVERY\",\"name\":\"배송\",\"description\":\"배송 · 송장 문의입니다.\"}")
+        CodeNameDescriptionMetadata category,
+
+        @Schema(description = "대화에서 가장 높았던 문의 긴급도(보통, 확인 필요, 긴급), 문의 분류가 null 이면 null", nullable = true,
+            example = "{\"code\":\"NORMAL\",\"name\":\"보통\",\"description\":\"사람 확인이 필요한 표현이 없는 문의입니다.\"}")
+        CodeNameDescriptionMetadata urgency
     ) {
     }
 

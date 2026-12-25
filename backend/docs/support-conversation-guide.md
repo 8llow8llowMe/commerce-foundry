@@ -385,6 +385,17 @@ WAITING_AGENT 에 올린다(이관 기록 · outbox 도 같은 트랜잭션). �
 
   AI_DECISION 이관에만 있다(도메인 + `ck_support_conversation_event_reason_detail`). 새 AI_DECISION 이관은 반드시 채우고, 이 칸이 생기기 전 기록은 null 로 둔다(소급 판정하지 않는다).
   `reason` · 대기열 `handoffReason` · 이관 outbox v1 · WebSocket · 지표 · 고객 응답은 진입 경로 3종 그대로이고 세부 사유를 싣지 않는다.
+- **대화에 남기는 분류 (#222)**: 같은 판정의 분류(`InquiryCategory` — ORDER · DELIVERY · EXCHANGE_RETURN · SIZE · OTHER)와 긴급도(`InquiryUrgency` — 낮은 것부터
+  NORMAL · ELEVATED · URGENT)를 `support_conversation.inquiry_category` · `inquiry_urgency` 에 남긴다. 어드민 상담 큐의 필터와 요약에만 쓴다.
+  - **쓰는 때** — 새로 저장하는 고객 메시지에서만, 순번을 올리는 **같은 UPDATE** 에 싣는다. 따로 UPDATE 하면 대화 버전이 한 번 더 올라 자동 답변 턴의 버전 비교가 어긋난다.
+    같은 키 재생 · 상담원 메시지 · AI 메시지는 바꾸지 않는다. 비회원 이관이 꺼져 이관하지 않은 대화와 이관 뒤의 고객 메시지, 서비스 간 쓰기도 남긴다.
+  - **입력** — 이관과 같은 `InquiryClassifier.classify(저장 본문, 원문의 민감 정보 판정)` 이다. 원문에서만 민감 정보가 드러나도 최소 ELEVATED 다.
+  - **누적** — `Conversation.recordInquiry` 가 정한다. 긴급도는 대화에서 가장 높은 값이고 내려가지 않는다. 분류는 새 문의의 긴급도가 지금보다 낮지 않으면 새 분류로
+    바꾸되 구체적인 분류를 OTHER 로 덮지 않는다. 지금 분류가 OTHER 면 긴급도와 관계없이 구체적인 분류로 바꾼다.
+    "배송 언제 와요" 뒤 "상담원 연결해 주세요" 는 DELIVERY · ELEVATED 다. 두 칸은 서로 다른 메시지에서 올 수 있다.
+  - **null** — 두 칸은 함께 있거나 함께 없다(도메인 + `ck_support_conversation_inquiry`). 고객 메시지가 없거나 이 칸이 생기기 전 대화는 null 이고 소급 분류하지 않는다.
+    칸이 생기기 전 대화에 새 고객 메시지가 오면 그 메시지부터 쌓는다.
+  - 고객 응답 · WebSocket · 이관 outbox · 지표에는 싣지 않는다.
 - **저장하지 않는 것**: 민감 정보 판정은 `MessageAppendInfo` 의 참 · 거짓만 메모리에서 쓴다.
   판정기가 찾은 구간은 저장 전 마스킹에만 쓰고 로그에 남기지 않는다. 이관 기록 · outbox · 알림에는 민감 값 · 일치 구간을 싣지 않는다.
 - **저장 본문**: 비밀번호류 값과 남은 민감 번호는 저장 전에 `[SECRET]`으로 가린다(#1783, "고객 메시지 추가와 재생"). 저장 본문을 다시 분류할 때 `[SECRET]`이 있으면
@@ -394,7 +405,7 @@ WAITING_AGENT 에 올린다(이관 기록 · outbox 도 같은 트랜잭션). �
   과거 행의 정리는 데이터 이관이라 별도 승인이 필요하다.
 - **FE 영향 없음**: 고객 위젯은 기존 AI_DECISION 이관과 같은 모양을 받는다 — 메시지 응답에 `faqAnswer` · `faqNotice` 가 없고 상태는 WebSocket 상태 프레임으로
   WAITING_AGENT 가 온다. 새 필드 · 코드 · 오류는 없다. 어드민도 `handoffReason=AI_DECISION` 그대로이고,
-  상세의 처리 이력에만 `reasonDetail` 이 더해진다(#1783).
+  상세의 처리 이력에 `reasonDetail`(#1783), 대화 요약에 `category` · `urgency`(#222)가 더해진다.
 
 ### 전이 기록
 
@@ -455,7 +466,7 @@ RESOLVED 뒤에는 메시지가 붙지 않아 확인한 답변은 언제나 마�
 
 | API | 권한 | 동작 |
 |-----|------|------|
-| `GET ?status=&assignee=ME&page=&size=` | CS_READ | `PageResponse`. 기본 상태 WAITING_AGENT, 이관 요청 오래된 순 · 아이디 순(인덱스 `(status, handoff_requested_at, id)`). `assignee=ME` 면 내가 맡은 대화만 |
+| `GET ?status=&assignee=ME&category=&urgency=&page=&size=` | CS_READ | `PageResponse`. 기본 상태 WAITING_AGENT, 이관 요청 오래된 순 · 아이디 순(인덱스 `(status, handoff_requested_at, id)`). `assignee=ME` 면 내가 맡은 대화만. `category` · `urgency` 는 문의 분류 · 긴급도 필터다(아래 "문의 분류 필터") |
 | `GET /{id}` | CS_READ | 요약 + 처리 이력(전이 기록, 오래된 순). 이력의 `reasonDetail` 은 AI 판단 이관의 세부 사유이고 없으면 null 이다(#1783). `previousConversation` 은 같은 고객의 직전 대화 요약이고 없으면 null 이다(아래 "직전 대화"). 메시지 본문 · 비회원 세션 아이디는 내리지 않는다 |
 | `POST /{id}/assign` | CS_MANAGE · 감사 `CONVERSATION_ASSIGN` | 본문을 생략하면 본인 수락이다. `{"assigneeMemberId":"9007199254740993"}` 을 보내면 대기 중 대화를 지정 배정하거나 상담 중 담당자를 바꾼다. 이미 요청된 담당자면 200 무변경이다. |
 | `PATCH /{id}/status {status}` | CS_MANAGE · 감사 `CONVERSATION_STATUS_CHANGE` | RESOLVED · CLOSED 만(그 밖은 400 SUPPORT_119). 같은 상태면 200 무변경, 표 밖은 409 SUPPORT_020 |
@@ -470,6 +481,10 @@ STAFF 는 CS_READ 만 있어 큐를 볼 수 있다. 수락 · 지정 배정 · �
 - **한계** — 비회원은 같은 비회원 세션 안에서만 이어진다. 세션이 새로 발급되면 앞 대화를 찾지 않고, 로그인 전 비회원 대화와 로그인 뒤 회원 대화도 잇지 않는다.
   서버 간 시계가 어긋난 채 종료 직후 재문의하면 드물게 앞뒤가 바뀌어 보일 수 있다. 저장된 데이터에는 영향이 없다.
 - 목록 · 고객 응답 · 실시간 이벤트에는 싣지 않는다.
+
+문의 분류 필터(#222)는 목록에 `category`(ORDER · DELIVERY · EXCHANGE_RETURN · SIZE · OTHER)와 `urgency`(NORMAL · ELEVATED · URGENT)를 더한다. 둘 다 선택이고 상태 · 담당자 · 대기 시간 조건과 함께(AND) 적용한다.
+지정하면 분류 기록이 없는(null) 대화는 빠진다. 목록에 없는 값은 상태와 같이 400 SUPPORT_100 이다. 정렬 · 페이지 · 전체 건수 규칙은 그대로이고, 새 인덱스 없이 기존 `(status, handoff_requested_at, id)` 범위에서 거른다.
+목록 · 상세 · 직전 대화의 요약은 `category` · `urgency` 를 `{code, name, description}` 으로 싣고 분류 기록이 없으면 둘 다 null 이다. 값을 정하는 규칙은 "AI_DECISION 이관 진입" 의 "대화에 남기는 분류" 를 따른다.
 
 대기 시간 필터(#473)는 목록에 `waitMinMinutes`(포함), `waitMaxMinutes`(제외), `waitAsOf`(UTC 기준 시각)를 추가한다. 범위는 기본 상태를 포함해 `WAITING_AGENT`에 적용한다. 최소·최대 중 하나 이상과 기준 시각이 필요하며, 최소를 생략하면 0분이다. 분은 0 이상의 정수이고 최대가 있으면 최소보다 커야 한다. 잘못된 범위나 조합은 400으로 응답한다.
 

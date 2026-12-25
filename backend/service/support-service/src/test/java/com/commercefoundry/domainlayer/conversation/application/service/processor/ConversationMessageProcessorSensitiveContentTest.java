@@ -18,6 +18,8 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationCha
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
@@ -26,6 +28,7 @@ import java.time.Instant;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 /**
@@ -63,6 +66,13 @@ class ConversationMessageProcessorSensitiveContentTest {
             assertThat(write.inserted()).isTrue();
             assertThat(write.sensitiveContent()).isTrue();
             assertThat(write.message().content()).doesNotContain("4111");
+            // 저장 본문만으로는 NORMAL 인 문의도 원문의 민감 정보로 확인 필요가 된다. 저장은 순번과 함께 한 번이다(#222)
+            assertThat(InquiryClassifier.classify(write.message().content()).urgency()).isEqualTo(InquiryUrgency.NORMAL);
+            var saved = ArgumentCaptor.forClass(Conversation.class);
+            verify(conversations, times(1)).saveAndFlush(saved.capture());
+            assertThat(saved.getValue().lastSeq()).isEqualTo(1);
+            assertThat(saved.getValue().inquiryCategory()).isEqualTo(InquiryCategory.ORDER);
+            assertThat(saved.getValue().inquiryUrgency()).isEqualTo(InquiryUrgency.ELEVATED);
             classifier.verify(() -> InquiryClassifier.containsSensitiveData(anyString()), times(1));
         }
     }
@@ -81,6 +91,7 @@ class ConversationMessageProcessorSensitiveContentTest {
             assertThat(write.inserted()).isFalse();
             assertThat(write.sensitiveContent()).isFalse();
             classifier.verify(() -> InquiryClassifier.containsSensitiveData(anyString()), never());
+            verify(conversations, never()).saveAndFlush(any());
         }
     }
 
@@ -118,6 +129,10 @@ class ConversationMessageProcessorSensitiveContentTest {
             var message = processor.appendForAgent(CONVERSATION_ID, AGENT_ID, KEY, CARD);
 
             assertThat(message.authorType()).isEqualTo(MessageAuthorType.AGENT);
+            var saved = ArgumentCaptor.forClass(Conversation.class);
+            verify(conversations).saveAndFlush(saved.capture());
+            assertThat(saved.getValue().inquiryCategory()).isNull();
+            assertThat(saved.getValue().inquiryUrgency()).isNull();
             classifier.verify(() -> InquiryClassifier.containsSensitiveData(anyString()), never());
         }
     }
@@ -126,6 +141,6 @@ class ConversationMessageProcessorSensitiveContentTest {
         boolean handedOff = status != ConversationStatus.AI_ACTIVE;
         return new Conversation(CONVERSATION_ID, MEMBER_ID, null, ConversationLocale.KO, ConversationChannel.WEB, status, lastSeq, 0L,
             status == ConversationStatus.HUMAN_ACTIVE ? AGENT_ID : null, handedOff ? HandoffReason.AI_DECISION : null,
-            handedOff ? Instant.parse("2026-12-18T00:00:00Z") : null);
+            handedOff ? Instant.parse("2026-12-18T00:00:00Z") : null, null, null);
     }
 }

@@ -3,6 +3,8 @@ package com.commercefoundry.domainlayer.conversation.application.port.out;
 import com.commercefoundry.domainlayer.conversation.application.model.HandoffRequestedWindow;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 
@@ -34,6 +36,7 @@ public interface ConversationRepositoryPort {
     /** 어드민 전용(#1783) — 같은 비회원 세션의 대화 중 아이디가 {@code beforeId} 보다 작은 가장 최근 1건. 상태를 가리지 않는다. */
     Optional<Conversation> findPreviousByGuestSessionId(long guestSessionId, long beforeId);
 
-    /** 어드민 상담 큐 — 상태별, 이관 요청 오래된 순 · 아이디 순. 담당자와 요청 시각 범위가 null 이면 해당 조건을 적용하지 않는다. */
-    Page<Conversation> findAdminPage(ConversationStatus status, Long assigneeMemberId, int page, int size, HandoffRequestedWindow handoffWindow);
+    /** 어드민 상담 큐 — 상태별, 이관 요청 오래된 순 · 아이디 순. 담당자 · 요청 시각 범위 · 문의 분류 · 긴급도는 null 이면 해당 조건을 적용하지 않는다. */
+    Page<Conversation> findAdminPage(ConversationStatus status, Long assigneeMemberId, int page, int size, HandoffRequestedWindow handoffWindow,
+                                     InquiryCategory category, InquiryUrgency urgency);
 }

@@ -49,6 +49,8 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationSta
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReasonDetail;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.crypto.GuestSessionCryptoAdapter;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.repository.GuestSessionRepository;
@@ -478,7 +480,8 @@ abstract class ConversationHandoffPersistenceContract {
             assertThat(event.getToStatus()).isEqualTo(ConversationStatus.WAITING_AGENT);
         });
         assertThat(outboxRepository.findAll()).singleElement()
-            .satisfies(row -> assertThat(row.getPayload()).contains("\"requestedBy\":\"SYSTEM\"").doesNotContain("환불"));
+            .satisfies(row -> assertThat(row.getPayload()).contains("\"requestedBy\":\"SYSTEM\"")
+                .doesNotContain("환불", "EXCHANGE_RETURN", "ELEVATED", "inquiry"));
 
         web.cancelHandoff(conversation.id(), MEMBER, null);
         web.appendWithFaq(conversation.id(), MEMBER, null, refundKey, "환불 승인해 주세요", true);
@@ -566,11 +569,15 @@ abstract class ConversationHandoffPersistenceContract {
         assertThat(stored.content()).isEqualTo("Account number [CARD]");
         assertThat(admin.get(rawOnly).events()).singleElement()
             .satisfies(event -> assertThat(event.reasonDetail()).isEqualTo(HandoffReasonDetail.SENSITIVE_INFO));
+        // 대화에 남는 분류는 이관 판정과 같은 값이고 이관 전이에도 남는다(#222)
+        assertThat(admin.get(rawOnly).conversation().urgency()).isEqualTo(InquiryUrgency.ELEVATED);
 
         long incident = conversations.createForMember(12L, ConversationLocale.EN).id();
         web.append(incident, 12L, null, KEY, "The item arrived damaged. Account number 4321 7643 23456");
         assertThat(admin.get(incident).events()).singleElement()
             .satisfies(event -> assertThat(event.reasonDetail()).isEqualTo(HandoffReasonDetail.INCIDENT));
+        assertThat(admin.get(incident).conversation().urgency()).isEqualTo(InquiryUrgency.URGENT);
+        assertThat(admin.get(incident).conversation().category()).isEqualTo(InquiryCategory.DELIVERY);
 
         long requested = requestHandoffForMember(13L);
         assertThat(admin.get(requested).events()).singleElement().satisfies(event -> {
@@ -609,7 +616,7 @@ abstract class ConversationHandoffPersistenceContract {
     }
 
     private Page<ConversationAdminSummaryInfo> observeWaitingThrough(Instant cutoff) {
-        return admin.list(ConversationStatus.WAITING_AGENT, null, 0, 20, new HandoffRequestedWindow(null, cutoff));
+        return admin.list(ConversationStatus.WAITING_AGENT, null, 0, 20, new HandoffRequestedWindow(null, cutoff), null, null);
     }
 
     protected void setState(long id, ConversationStatus state) {
@@ -635,7 +642,8 @@ abstract class ConversationHandoffPersistenceContract {
                                                       Instant requestedAt) {
         return ConversationEntity.builder().id(current.getId()).memberId(current.getMemberId()).guestSessionId(current.getGuestSessionId())
             .locale(current.getLocale()).channel(current.getChannel()).status(state).lastSeq(current.getLastSeq()).version(current.getVersion())
-            .assigneeMemberId(assignee).handoffReason(reason).handoffRequestedAt(requestedAt).build();
+            .assigneeMemberId(assignee).handoffReason(reason).handoffRequestedAt(requestedAt)
+            .inquiryCategory(current.getInquiryCategory()).inquiryUrgency(current.getInquiryUrgency()).build();
     }
 
     private static ConversationEventEntity detailed(long id, long conversationId, ConversationEventKind kind, HandoffReason reason) {

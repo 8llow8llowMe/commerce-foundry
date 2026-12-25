@@ -47,6 +47,8 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLoc
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.HandoffReason;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryCategory;
+import com.commercefoundry.domainlayer.conversation.domain.model.InquiryUrgency;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.crypto.GuestSessionCryptoAdapter;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.GuestSessionStoreAdapter;
 import com.commercefoundry.domainlayer.guestsession.adapter.out.persistence.repository.GuestSessionRepository;
@@ -57,6 +59,7 @@ import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -168,23 +171,23 @@ abstract class ConversationAdminPersistenceContract {
         setHandoff(active, ConversationStatus.HUMAN_ACTIVE, ADMIN, latest);
 
         var window = new HandoffRequestedWindow(oldest, latest);
-        var firstPage = admin.list(new ConversationAdminQuery(null, false, 0, 2, window), ADMIN);
+        var firstPage = admin.list(new ConversationAdminQuery(null, false, 0, 2, window, null, null), ADMIN);
         assertThat(firstPage.contents()).extracting(ConversationAdminResponses.Summary::id)
             .containsExactly(Long.toString(first), Long.toString(tiedFirst));
         assertThat(firstPage.totalElements()).isEqualTo(5);
         assertThat(firstPage.totalPages()).isEqualTo(3);
 
         when(clock.instant()).thenReturn(NOW.plus(1, ChronoUnit.HOURS));
-        var secondPage = admin.list(new ConversationAdminQuery(null, false, 1, 2, window), ADMIN);
+        var secondPage = admin.list(new ConversationAdminQuery(null, false, 1, 2, window, null, null), ADMIN);
         assertThat(secondPage.contents()).extracting(ConversationAdminResponses.Summary::id)
             .containsExactly(Long.toString(tiedSecond), Long.toString(nearLatest));
         assertThat(secondPage.totalElements()).isEqualTo(5);
 
-        var lastPage = admin.list(new ConversationAdminQuery(null, false, 2, 2, window), ADMIN);
+        var lastPage = admin.list(new ConversationAdminQuery(null, false, 2, 2, window, null, null), ADMIN);
         assertThat(lastPage.contents()).extracting(ConversationAdminResponses.Summary::id).containsExactly(Long.toString(last));
         assertThat(lastPage.totalElements()).isEqualTo(5);
 
-        var outOfRange = admin.list(new ConversationAdminQuery(null, false, 3, 2, window), ADMIN);
+        var outOfRange = admin.list(new ConversationAdminQuery(null, false, 3, 2, window, null, null), ADMIN);
         assertThat(outOfRange.contents()).isEmpty();
         assertThat(outOfRange.totalElements()).isEqualTo(5);
         assertThat(outOfRange.totalPages()).isEqualTo(3);
@@ -198,14 +201,85 @@ abstract class ConversationAdminPersistenceContract {
         waiting(14, null);
         var noMaximum = new HandoffRequestedWindow(null, NOW);
 
-        var queue = admin.list(new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, false, 0, 20, noMaximum), ADMIN);
+        var queue = admin.list(new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, false, 0, 20, noMaximum, null, null), ADMIN);
         assertThat(queue.contents()).extracting(ConversationAdminResponses.Summary::id).containsExactly(Long.toString(older), Long.toString(atAsOf));
         assertThat(queue.totalElements()).isEqualTo(2);
         assertThat(list(ConversationStatus.WAITING_AGENT, false, ADMIN, 0, 20).totalElements()).isEqualTo(4);
 
-        var mine = admin.list(new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, true, 0, 20, noMaximum), ADMIN);
+        var mine = admin.list(new ConversationAdminQuery(ConversationStatus.WAITING_AGENT, true, 0, 20, noMaximum, null, null), ADMIN);
         assertThat(mine.contents()).isEmpty();
         assertThat(mine.totalElements()).isZero();
+    }
+
+    @Test
+    void inquiryFilterCombinesWithEveryQueueConditionAndLeavesOutUnclassifiedConversations() {
+        long delivery = inquiry(11, NOW.minus(40, ChronoUnit.MINUTES), "배송 언제 와요");
+        long deliveryIncident = inquiry(12, NOW.minus(30, ChronoUnit.MINUTES), "오배송 됐어요");
+        long orderChange = inquiry(13, NOW.minus(20, ChronoUnit.MINUTES), "주문 취소해 주세요");
+        long lateDelivery = inquiry(14, NOW.minus(10, ChronoUnit.MINUTES), "택배 조회하고 싶어요");
+        long unclassified = waiting(15, NOW.minus(50, ChronoUnit.MINUTES));
+
+        assertThat(ids(filtered(null, false, 0, 20, null, null, null))).containsExactly(unclassified, delivery, deliveryIncident, orderChange, lateDelivery);
+        assertFiltered(filtered(null, false, 0, 20, null, InquiryCategory.DELIVERY, null), 3, delivery, deliveryIncident, lateDelivery);
+        assertFiltered(filtered(null, false, 0, 20, null, null, InquiryUrgency.NORMAL), 2, delivery, lateDelivery);
+        assertFiltered(filtered(null, false, 0, 20, null, InquiryCategory.DELIVERY, InquiryUrgency.URGENT), 1, deliveryIncident);
+        assertFiltered(filtered(null, false, 0, 20, null, InquiryCategory.SIZE, null), 0);
+        // 페이지마다 같은 조건의 전체 건수
+        assertFiltered(filtered(null, false, 0, 2, null, InquiryCategory.DELIVERY, null), 3, delivery, deliveryIncident);
+        assertFiltered(filtered(null, false, 1, 2, null, InquiryCategory.DELIVERY, null), 3, lateDelivery);
+        assertFiltered(filtered(null, false, 2, 2, null, InquiryCategory.DELIVERY, null), 3);
+
+        var window = new HandoffRequestedWindow(NOW.minus(40, ChronoUnit.MINUTES), NOW.minus(15, ChronoUnit.MINUTES));
+        assertFiltered(filtered(null, false, 0, 20, window, InquiryCategory.DELIVERY, null), 1, deliveryIncident);
+        assertFiltered(filtered(null, false, 0, 20, window, null, InquiryUrgency.ELEVATED), 1, orderChange);
+
+        admin.assign(delivery, ADMIN);
+        admin.assign(deliveryIncident, OTHER_ADMIN);
+        admin.assign(orderChange, ADMIN);
+        assertFiltered(filtered(ConversationStatus.HUMAN_ACTIVE, true, 0, 20, null, InquiryCategory.DELIVERY, null), 1, delivery);
+        assertFiltered(filtered(ConversationStatus.HUMAN_ACTIVE, false, 0, 20, null, InquiryCategory.DELIVERY, null), 2, delivery, deliveryIncident);
+        assertFiltered(filtered(ConversationStatus.HUMAN_ACTIVE, true, 0, 20, window, InquiryCategory.ORDER, InquiryUrgency.ELEVATED), 1, orderChange);
+        assertFiltered(filtered(null, false, 0, 20, null, InquiryCategory.DELIVERY, null), 1, lateDelivery);
+
+        var summary = admin.get(deliveryIncident).conversation();
+        assertThat(summary.category().name()).isEqualTo("배송");
+        assertThat(summary.urgency().name()).isEqualTo("긴급");
+        assertThat(admin.get(unclassified).conversation().category()).isNull();
+        assertThat(admin.get(unclassified).conversation().urgency()).isNull();
+    }
+
+    /** 분류는 순번을 올리는 UPDATE 한 번에 실린다 — 버전이 메시지마다 1만 오른다. 재생 · 상담원 메시지는 분류를 바꾸지 않는다(#222). */
+    @Test
+    void customerMessagesAccumulateTheInquiryWithOneVersionStepAndReplaysChangeNothing() {
+        long id = conversations.createForMember(11, ConversationLocale.KO).id();
+        assertInquiry(id, 0, null, null);
+
+        customerMessages.appendForMember(id, 11, KEY, "배송 언제 와요");
+        assertInquiry(id, 1, InquiryCategory.DELIVERY, InquiryUrgency.NORMAL);
+        customerMessages.appendForMember(id, 11, NEXT_KEY, "감사합니다");
+        assertInquiry(id, 2, InquiryCategory.DELIVERY, InquiryUrgency.NORMAL);
+        // 원문에서만 드러난 민감 정보(공개 시험 카드번호)
+        customerMessages.appendForMember(id, 11, "12345678-1234-1234-1234-123456789abe", "주문 카드 번호 4111-1111-1111-1111 이에요");
+        assertInquiry(id, 3, InquiryCategory.ORDER, InquiryUrgency.ELEVATED);
+        customerMessages.appendForMember(id, 11, KEY, "배송 언제 와요");
+        assertInquiry(id, 3, InquiryCategory.ORDER, InquiryUrgency.ELEVATED);
+
+        setHandoff(id, ConversationStatus.WAITING_AGENT, null, NOW);
+        admin.assign(id, ADMIN);
+        long version = repository.findById(id).orElseThrow().getVersion();
+        admin.sendMessage(id, "12345678-1234-1234-1234-123456789abf", "오배송 건은 바로 교환해 드릴게요", ADMIN);
+        assertInquiry(id, version + 1, InquiryCategory.ORDER, InquiryUrgency.ELEVATED);
+    }
+
+    @Test
+    void databaseRejectsAHalfFilledInquiry() {
+        long id = conversations.createForMember(11, ConversationLocale.KO).id();
+        assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
+            var current = repository.findById(id).orElseThrow();
+            repository.saveAndFlush(ConversationEntity.builder().id(id).memberId(current.getMemberId()).locale(current.getLocale())
+                .channel(current.getChannel()).status(current.getStatus()).lastSeq(current.getLastSeq()).version(current.getVersion())
+                .inquiryCategory(InquiryCategory.ORDER).build());
+        })).isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
@@ -486,6 +560,34 @@ abstract class ConversationAdminPersistenceContract {
         assertThat(admin.get(strangerSecond).previousConversation().id()).isEqualTo(Long.toString(strangerFirst));
     }
 
+    private long inquiry(long memberId, Instant requestedAt, String content) {
+        long id = conversations.createForMember(memberId, ConversationLocale.KO).id();
+        customerMessages.appendForMember(id, memberId, KEY, content);
+        setHandoff(id, ConversationStatus.WAITING_AGENT, null, requestedAt);
+        return id;
+    }
+
+    private PageResponse<ConversationAdminResponses.Summary> filtered(ConversationStatus status, boolean mine, int page, int size,
+                                                                      HandoffRequestedWindow window, InquiryCategory category, InquiryUrgency urgency) {
+        return admin.list(new ConversationAdminQuery(status, mine, page, size, window, category, urgency), ADMIN);
+    }
+
+    private static List<Long> ids(PageResponse<ConversationAdminResponses.Summary> page) {
+        return page.contents().stream().map(summary -> Long.valueOf(summary.id())).toList();
+    }
+
+    private static void assertFiltered(PageResponse<ConversationAdminResponses.Summary> page, long total, Long... expected) {
+        assertThat(ids(page)).containsExactly(expected);
+        assertThat(page.totalElements()).isEqualTo(total);
+    }
+
+    private void assertInquiry(long id, long version, InquiryCategory category, InquiryUrgency urgency) {
+        var stored = repository.findById(id).orElseThrow();
+        assertThat(stored.getVersion()).isEqualTo(version);
+        assertThat(stored.getInquiryCategory()).isEqualTo(category);
+        assertThat(stored.getInquiryUrgency()).isEqualTo(urgency);
+    }
+
     private long ended(long id) {
         setHandoff(id, ConversationStatus.WAITING_AGENT, null, NOW);
         changeStatus(id, ConversationStatus.CLOSED, ADMIN);
@@ -493,7 +595,7 @@ abstract class ConversationAdminPersistenceContract {
     }
 
     private PageResponse<ConversationAdminResponses.Summary> list(ConversationStatus status, boolean mine, long actor, int page, int size) {
-        return admin.list(new ConversationAdminQuery(status, mine, page, size, null), actor);
+        return admin.list(new ConversationAdminQuery(status, mine, page, size, null, null, null), actor);
     }
 
     private ConversationAdminResponses.Detail changeStatus(long id, ConversationStatus target, long actor) {
@@ -513,7 +615,7 @@ abstract class ConversationAdminPersistenceContract {
             repository.saveAndFlush(ConversationEntity.builder().id(id).memberId(current.getMemberId()).guestSessionId(current.getGuestSessionId())
                 .locale(current.getLocale()).channel(current.getChannel()).status(state).lastSeq(current.getLastSeq()).version(current.getVersion())
                 .assigneeMemberId(assignee).handoffReason(requestedAt == null ? null : HandoffReason.CUSTOMER_REQUEST)
-                .handoffRequestedAt(requestedAt).build());
+                .handoffRequestedAt(requestedAt).inquiryCategory(current.getInquiryCategory()).inquiryUrgency(current.getInquiryUrgency()).build());
         });
     }
 

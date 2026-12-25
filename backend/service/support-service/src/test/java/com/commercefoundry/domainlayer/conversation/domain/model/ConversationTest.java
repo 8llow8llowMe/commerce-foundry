@@ -4,7 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class ConversationTest {
     @Test
@@ -270,8 +273,67 @@ class ConversationTest {
     @Test
     void handoffFieldsMustComeTogetherAndAssigneeMustBePositive() {
         assertThatThrownBy(() -> new Conversation(1, 1L, null, ConversationLocale.KO, ConversationChannel.WEB, ConversationStatus.WAITING_AGENT,
-            0, null, null, HandoffReason.CUSTOMER_REQUEST, null)).isInstanceOf(IllegalArgumentException.class);
+            0, null, null, HandoffReason.CUSTOMER_REQUEST, null, null, null)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new Conversation(1, 1L, null, ConversationLocale.KO, ConversationChannel.WEB, ConversationStatus.HUMAN_ACTIVE,
-            0, null, 0L, null, null)).isInstanceOf(IllegalArgumentException.class);
+            0, null, 0L, null, null, null, null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void inquiryFieldsMustComeTogether() {
+        assertThatThrownBy(() -> new Conversation(1, 1L, null, ConversationLocale.KO, ConversationChannel.WEB, ConversationStatus.AI_ACTIVE,
+            0, null, null, null, null, InquiryCategory.ORDER, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new Conversation(1, 1L, null, ConversationLocale.KO, ConversationChannel.WEB, ConversationStatus.AI_ACTIVE,
+            0, null, null, null, null, null, InquiryUrgency.NORMAL)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    /** 누적 규칙(#222) — 긴급도는 가장 높은 값, 구체적인 분류는 OTHER 로 덮지 않는다. */
+    @ParameterizedTest
+    @CsvSource({
+        "DELIVERY, NORMAL, OTHER, NORMAL, DELIVERY, NORMAL",
+        "DELIVERY, NORMAL, SIZE, NORMAL, SIZE, NORMAL",
+        "OTHER, NORMAL, ORDER, NORMAL, ORDER, NORMAL",
+        "DELIVERY, NORMAL, OTHER, ELEVATED, DELIVERY, ELEVATED",
+        "OTHER, ELEVATED, DELIVERY, NORMAL, DELIVERY, ELEVATED",
+        "OTHER, NORMAL, OTHER, URGENT, OTHER, URGENT",
+        "ORDER, ELEVATED, DELIVERY, URGENT, DELIVERY, URGENT",
+        "ORDER, ELEVATED, OTHER, ELEVATED, ORDER, ELEVATED",
+        "ORDER, ELEVATED, EXCHANGE_RETURN, ELEVATED, EXCHANGE_RETURN, ELEVATED",
+        "ORDER, ELEVATED, SIZE, NORMAL, ORDER, ELEVATED",
+        "DELIVERY, URGENT, ORDER, ELEVATED, DELIVERY, URGENT"
+    })
+    void inquiryUrgencyNeverFallsAndCategoryFollowsTheRule(InquiryCategory storedCategory, InquiryUrgency storedUrgency, InquiryCategory nextCategory,
+                                                           InquiryUrgency nextUrgency, InquiryCategory category, InquiryUrgency urgency) {
+        Conversation stored = inStatus(ConversationStatus.AI_ACTIVE, false).recordInquiry(storedCategory, storedUrgency);
+        assertThat(stored.inquiryCategory()).isEqualTo(storedCategory);
+        assertThat(stored.inquiryUrgency()).isEqualTo(storedUrgency);
+
+        Conversation next = stored.recordInquiry(nextCategory, nextUrgency);
+
+        assertThat(next.inquiryCategory()).isEqualTo(category);
+        assertThat(next.inquiryUrgency()).isEqualTo(urgency);
+        assertThat(next.lastSeq()).isEqualTo(stored.lastSeq());
+        assertThat(next.version()).isEqualTo(stored.version());
+    }
+
+    @Test
+    void firstInquiryIsRecordedEvenWhenItIsOther() {
+        Conversation empty = inStatus(ConversationStatus.AI_ACTIVE, false);
+        assertThat(empty.inquiryCategory()).isNull();
+        Conversation recorded = empty.recordInquiry(InquiryCategory.OTHER, InquiryUrgency.NORMAL);
+        assertThat(recorded.inquiryCategory()).isEqualTo(InquiryCategory.OTHER);
+        assertThat(recorded.inquiryUrgency()).isEqualTo(InquiryUrgency.NORMAL);
+    }
+
+    @Test
+    void inquirySurvivesSequenceAndEveryTransition() {
+        Conversation active = inStatus(ConversationStatus.AI_ACTIVE, false).recordInquiry(InquiryCategory.DELIVERY, InquiryUrgency.URGENT);
+        Conversation waiting = active.requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, null, NOW).conversation();
+        Conversation assigned = waiting.assign(9, NOW).conversation();
+        assertThat(List.of(active.advanceSequence(), waiting, waiting.cancelHandoff(ConversationActorType.CUSTOMER, NOW).conversation(),
+            active.confirmResolved(ConversationActorType.CUSTOMER, NOW).conversation(), assigned, assigned.resolve(9, NOW).conversation(),
+            waiting.close(9, NOW).conversation())).allSatisfy(next -> {
+                assertThat(next.inquiryCategory()).isEqualTo(InquiryCategory.DELIVERY);
+                assertThat(next.inquiryUrgency()).isEqualTo(InquiryUrgency.URGENT);
+            });
     }
 }

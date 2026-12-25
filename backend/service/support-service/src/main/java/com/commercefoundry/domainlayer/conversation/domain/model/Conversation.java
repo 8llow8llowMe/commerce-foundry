@@ -7,7 +7,7 @@ import java.util.Set;
 
 public record Conversation(long id, Long memberId, Long guestSessionId, ConversationLocale locale, ConversationChannel channel,
                            ConversationStatus status, long lastSeq, Long version, Long assigneeMemberId, HandoffReason handoffReason,
-                           Instant handoffRequestedAt) {
+                           Instant handoffRequestedAt, InquiryCategory inquiryCategory, InquiryUrgency inquiryUrgency) {
 
     /** 허용 전이 표: 현재 상태 → 다음 상태 → 허용 행위자. 표 밖은 {@link ConversationTransitionException}. */
     private static final Map<ConversationStatus, Map<ConversationStatus, Set<ConversationActorType>>> TRANSITIONS = Map.of(
@@ -26,7 +26,7 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
     public Conversation {
         if (id <= 0 || (memberId == null) == (guestSessionId == null) || memberId != null && memberId <= 0
             || guestSessionId != null && guestSessionId <= 0 || lastSeq < 0 || assigneeMemberId != null && assigneeMemberId <= 0
-            || (handoffReason == null) != (handoffRequestedAt == null)) {
+            || (handoffReason == null) != (handoffRequestedAt == null) || (inquiryCategory == null) != (inquiryUrgency == null)) {
             throw new IllegalArgumentException("Invalid conversation state");
         }
         Objects.requireNonNull(locale);
@@ -34,10 +34,10 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
         Objects.requireNonNull(status);
     }
 
-    /** 이관 칸이 없던 기존 생성 · 매핑 경로용. */
+    /** 이관 · 문의 분류 칸이 빈 대화용. */
     public Conversation(long id, Long memberId, Long guestSessionId, ConversationLocale locale, ConversationChannel channel,
                         ConversationStatus status, long lastSeq, Long version) {
-        this(id, memberId, guestSessionId, locale, channel, status, lastSeq, version, null, null, null);
+        this(id, memberId, guestSessionId, locale, channel, status, lastSeq, version, null, null, null, null, null);
     }
 
     public static Conversation create(long id, Long memberId, Long guestSessionId, ConversationLocale locale) {
@@ -50,7 +50,27 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
 
     public Conversation advanceSequence() {
         return new Conversation(id, memberId, guestSessionId, locale, channel, status, Math.addExact(lastSeq, 1), version, assigneeMemberId,
-            handoffReason, handoffRequestedAt);
+            handoffReason, handoffRequestedAt, inquiryCategory, inquiryUrgency);
+    }
+
+    /**
+     * 새 고객 메시지의 분류를 쌓는다(#222). 긴급도는 대화 안에서 가장 높은 값이고 내려가지 않는다. 분류는 새 문의의 긴급도가 지금보다 낮지
+     * 않으면 새 분류로 바꾸되, 구체적인 분류를 OTHER 로 덮지 않는다("배송 언제 와요" 뒤 "상담원 연결해 주세요" 는 DELIVERY 유지).
+     * 지금 분류가 OTHER 면 긴급도와 관계없이 구체적인 분류로 바꾼다.
+     */
+    public Conversation recordInquiry(InquiryCategory category, InquiryUrgency urgency) {
+        Objects.requireNonNull(category);
+        Objects.requireNonNull(urgency);
+        boolean first = inquiryUrgency == null;
+        boolean replaces = first || category != InquiryCategory.OTHER
+            && (inquiryCategory == InquiryCategory.OTHER || urgency.compareTo(inquiryUrgency) >= 0);
+        InquiryCategory nextCategory = replaces ? category : inquiryCategory;
+        InquiryUrgency nextUrgency = first || urgency.compareTo(inquiryUrgency) > 0 ? urgency : inquiryUrgency;
+        if (nextCategory == inquiryCategory && nextUrgency == inquiryUrgency) {
+            return this;
+        }
+        return new Conversation(id, memberId, guestSessionId, locale, channel, status, lastSeq, version, assigneeMemberId, handoffReason,
+            handoffRequestedAt, nextCategory, nextUrgency);
     }
 
     /**
@@ -74,7 +94,7 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
         ensureAllowed(ConversationStatus.WAITING_AGENT, actorType);
         Long actorMemberId = actorType == ConversationActorType.CUSTOMER ? memberId : null;
         Conversation next = new Conversation(id, memberId, guestSessionId, locale, channel, ConversationStatus.WAITING_AGENT, lastSeq, version,
-            null, reason, now);
+            null, reason, now, inquiryCategory, inquiryUrgency);
         return new Transition(next, new ConversationEvent(id, ConversationEventKind.HANDOFF_REQUESTED, status, next.status(), actorType,
             actorMemberId, null, reason, detail, now));
     }
@@ -92,7 +112,7 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
         ensureAllowed(ConversationStatus.AI_ACTIVE, actorType);
         Long actorMemberId = actorType == ConversationActorType.CUSTOMER ? memberId : null;
         Conversation next = new Conversation(id, memberId, guestSessionId, locale, channel, ConversationStatus.AI_ACTIVE, lastSeq, version,
-            null, null, null);
+            null, null, null, inquiryCategory, inquiryUrgency);
         return new Transition(next, new ConversationEvent(id, ConversationEventKind.HANDOFF_CANCELLED, status, next.status(), actorType,
             actorMemberId, null, null, null, now));
     }
@@ -164,7 +184,8 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
     }
 
     private Conversation withStatus(ConversationStatus to, Long assignee) {
-        return new Conversation(id, memberId, guestSessionId, locale, channel, to, lastSeq, version, assignee, handoffReason, handoffRequestedAt);
+        return new Conversation(id, memberId, guestSessionId, locale, channel, to, lastSeq, version, assignee, handoffReason, handoffRequestedAt,
+            inquiryCategory, inquiryUrgency);
     }
 
     /** 전이 결과: 저장할 새 대화와 같은 트랜잭션에 기록할 이벤트. */
