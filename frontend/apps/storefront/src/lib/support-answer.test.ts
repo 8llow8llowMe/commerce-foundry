@@ -16,10 +16,10 @@ const apply = (...frames: SupportAnswerFrame[]) =>
   frames.reduce<SupportAnswerDraft | null>(applySupportAnswerFrame, null);
 
 describe('applySupportAnswerFrame', () => {
-  it('문장 사이가 붙지 않게 순서대로 잇고 이미 있는 공백은 늘리지 않는다', () => {
+  it('받은 글자를 더하거나 빼지 않고 순서대로 잇는다', () => {
     expect(
-      apply(delta(0, 'One.'), delta(1, 'Two.'), delta(2, '\nThree. '), delta(3, 'Four.')),
-    ).toMatchObject({ text: 'One. Two.\nThree. Four.', ended: false });
+      apply(delta(0, 'One.'), delta(1, ' Two!'), delta(2, 'Three.'), delta(3, '\nFour.')),
+    ).toMatchObject({ text: 'One. Two!Three.\nFour.', ended: false });
   });
 
   it.each([

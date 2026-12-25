@@ -65,11 +65,10 @@ export function applySupportAnswerFrame(
     return frame.index === 0 ? { sourceId, text: frame.text, nextIndex: 1, ended: false } : draft;
   }
   if (frame.index !== current.nextIndex) return endSupportAnswer(current);
-  // 조각은 완성 문장이라 이어 붙일 때 문장 사이가 붙지 않게 한다.
-  const separator = /\s$/.test(current.text) || /^\s/.test(frame.text) ? '' : ' ';
   return {
     ...current,
-    text: current.text + separator + frame.text,
+    // 문장 사이 공백은 다음 조각 앞에 실려 온다. 그대로 이으면 완성 답변의 앞부분과 같다.
+    text: current.text + frame.text,
     nextIndex: current.nextIndex + 1,
   };
 }
