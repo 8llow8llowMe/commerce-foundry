@@ -662,6 +662,8 @@ function ConversationOverview({
   // [이름, 값, 한 줄 전체를 쓰는지]
   const fields: [string, ReactNode, boolean?][] = [
     ['상태', conversation.status.name],
+    ['분류', conversation.category?.name ?? '기록 없음'],
+    ['긴급도', conversation.urgency?.name ?? '기록 없음'],
     ['담당자', assignment],
     ['고객 구분', conversation.customerType.name],
     ['상담 언어', conversation.locale.name],
@@ -774,6 +776,8 @@ function ConversationOverview({
 function PreviousConversation({ previous, href }: { previous: ConversationSummary; href: string }) {
   const { handoffReason, handoffRequestedAt } = previous;
   const fields: [string, ReactNode][] = [['상태', previous.status.name]];
+  if (previous.category) fields.push(['분류', previous.category.name]);
+  if (previous.urgency) fields.push(['긴급도', previous.urgency.name]);
   if (handoffReason) fields.push(['이관 사유', handoffReason.name]);
   if (handoffRequestedAt) {
     fields.push([

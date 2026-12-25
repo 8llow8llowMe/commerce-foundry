@@ -106,6 +106,20 @@ describe('상담 인박스 목록', () => {
     });
   }
 
+  function filter(label: string) {
+    return Array.from(target.querySelectorAll('label'))
+      .find((candidate) => candidate.firstChild?.textContent === label)!
+      .querySelector('select')!;
+  }
+
+  async function selectFilter(label: string, value: string) {
+    const select = filter(label);
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
   async function refresh() {
     const button = Array.from(target.querySelectorAll('button')).find(
       (candidate) => candidate.textContent === '새로고침',
@@ -266,7 +280,10 @@ describe('상담 인박스 목록', () => {
       .mockResolvedValueOnce(page([], 2, 1));
 
     await navigate({ status: 'HUMAN_ACTIVE', assignee: 'ME', wait: '15-plus', waitAsOf: AS_OF });
-    expect(target.querySelector('select')).toBeNull();
+    // 대기 시간 선택은 대기 목록에만 있다
+    expect(
+      Array.from(target.querySelectorAll('label'), (label) => label.firstChild?.textContent),
+    ).toEqual(['분류', '긴급도']);
     expect(target.querySelector('time')?.dateTime).toBe(requestedAt);
     expect(target.textContent).not.toContain('분 대기');
     expect(
@@ -284,6 +301,101 @@ describe('상담 인박스 목록', () => {
         .find((link) => link.textContent === '첫 페이지로')
         ?.getAttribute('href'),
     ).toBe('/support/conversations?status=HUMAN_ACTIVE&assignee=ME&page=0');
+  });
+
+  it('분류와 긴급도 선택은 첫 페이지로 이동하며 대기 필터와 함께 링크 · 새로고침에 남는다', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(AS_OF));
+    fetchMock.mockImplementation(async () => page([summary('10', requestedAt)], 1, 3, 42));
+    const wait = `wait=15-plus&waitAsOf=${AS_OF_ENCODED}`;
+    const base = '/support/conversations?status=WAITING_AGENT';
+
+    await navigate({ wait: '15-plus', waitAsOf: AS_OF, page: '2' });
+    await selectFilter('분류', 'DELIVERY');
+    const categorized = `${base}&page=0&category=DELIVERY&${wait}`;
+    expect(push).toHaveBeenLastCalledWith(categorized);
+
+    await navigateHref(categorized);
+    await selectFilter('긴급도', 'URGENT');
+    const both = `${base}&page=0&category=DELIVERY&urgency=URGENT&${wait}`;
+    expect(push).toHaveBeenLastCalledWith(both);
+
+    await navigateHref(both.replace('page=0', 'page=1'));
+    expect(filter('분류').value).toBe('DELIVERY');
+    expect(filter('긴급도').value).toBe('URGENT');
+    expect(hrefFor('이전')).toBe(both);
+    expect(hrefFor('다음')).toBe(both.replace('page=0', 'page=2'));
+    expect(hrefFor('#10')).toBe(
+      `/support/conversations/10?${both.split('?')[1]!.replace('page=0', 'page=1')}`,
+    );
+    expect(hrefFor('상담 진행')).toBe(
+      '/support/conversations?status=HUMAN_ACTIVE&page=0&category=DELIVERY&urgency=URGENT',
+    );
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `${WAITING_PATH.replace('page=0&size=20', 'page=1&category=DELIVERY&urgency=URGENT&size=20')}&waitMinMinutes=15&waitAsOf=${AS_OF_ENCODED}`,
+      expect.anything(),
+    );
+
+    vi.setSystemTime(new Date(LATER));
+    await refresh();
+    expect(replace).toHaveBeenCalledWith(both.replace(AS_OF_ENCODED, encodeURIComponent(LATER)));
+
+    await selectFilter('분류', '');
+    expect(push).toHaveBeenLastCalledWith(`${base}&page=0&urgency=URGENT&${wait}`);
+  });
+
+  it('진행 목록의 분류 · 긴급도는 담당 필터와 함께 조회하고 새로고침에도 남는다', async () => {
+    fetchMock.mockImplementation(async () => page([]));
+    const path =
+      '/api/v1/admin/support/conversations?status=HUMAN_ACTIVE&assignee=ME&page=0&category=SIZE&urgency=ELEVATED&size=20';
+
+    await navigate({
+      status: 'HUMAN_ACTIVE',
+      assignee: 'ME',
+      category: 'SIZE',
+      urgency: 'ELEVATED',
+    });
+    await refresh();
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([path, path]);
+    expect(hrefFor('전체 담당')).toBe(
+      '/support/conversations?status=HUMAN_ACTIVE&page=0&category=SIZE&urgency=ELEVATED',
+    );
+    expect(hrefFor('수락 대기')).toBe(
+      '/support/conversations?status=WAITING_AGENT&page=0&category=SIZE&urgency=ELEVATED',
+    );
+    expect(target.textContent).toContain('조건에 맞는 상담이 없습니다.');
+  });
+
+  it('대기 시간과 분류를 함께 건 빈 목록은 대기 시간만 탓하지 않는다', async () => {
+    fetchMock.mockResolvedValueOnce(page([]));
+    await navigate({ wait: '15-plus', waitAsOf: AS_OF, category: 'OTHER' });
+    expect(target.textContent).toContain('조건에 맞는 상담이 없습니다.');
+    expect(target.textContent).not.toContain('선택한 대기 시간에');
+  });
+
+  it('행에 서버의 분류 · 긴급도 이름을 보이고, null 이거나 키가 없으면 — 로 표시한다', async () => {
+    fetchMock.mockResolvedValueOnce(
+      page([
+        {
+          ...summary('1', null),
+          category: metadata('EXCHANGE_RETURN', '교환·반품'),
+          urgency: metadata('URGENT', '긴급'),
+        },
+        { ...summary('2', null), category: null, urgency: null },
+        summary('3', null),
+      ]),
+    );
+    await navigate();
+    expect(
+      Array.from(target.querySelectorAll('tbody tr'), (row) =>
+        Array.from(row.querySelectorAll('td'), (cell) => cell.textContent).slice(1, 3),
+      ),
+    ).toEqual([
+      ['교환·반품', '긴급'],
+      ['—', '—'],
+      ['—', '—'],
+    ]);
   });
 
   it.each([
