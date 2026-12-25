@@ -30,7 +30,7 @@ class OverdueFulfillmentFindingProcessorTest {
 
     private static OverdueFulfillmentFindingProcessor processor(Duration threshold, Duration reminder) {
         var properties = new AssistantFindingProperties(null,
-            new AssistantFindingProperties.OverdueFulfillment(true, threshold, Duration.ofDays(31), 50, 10, reminder), null, null, null, null);
+            new AssistantFindingProperties.OverdueFulfillment(true, threshold, Duration.ofDays(31), 50, 10, reminder), null, null, null, null, null);
         return new OverdueFulfillmentFindingProcessor(properties, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 

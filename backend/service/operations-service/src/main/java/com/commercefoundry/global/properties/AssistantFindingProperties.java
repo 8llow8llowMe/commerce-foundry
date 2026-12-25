@@ -4,7 +4,7 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문, {@code operations-assistant.md} "업무 할 일 탐지 실행"). <b>기본 OFF</b> — 스캔 플래그와 그 종류의 플래그가
+ * 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문 · 같은 배송지 여러 계정, {@code operations-assistant.md} "업무 할 일 탐지 실행"). <b>기본 OFF</b> — 스캔 플래그와 그 종류의 플래그가
  * 모두 켜져야 그 종류의 탐지가 돈다. 값이 빠지면 아래 기본값을 쓰고, 범위를 벗어나면 기동하지 않는다.
  *
  * @param scan 정기 스캔(스케줄러 · ShedLock)
@@ -13,11 +13,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param paymentUnknownStuck 승인 요청 뒤 기준 시간이 지나도록 결과가 확정되지 않은 결제 · 수동 검토 결제 탐지 (#224 P3-1 PR-C, 알림 없는 목록 전용)
  * @param repeatedCancellation 최근 기간에 여러 주문에서 결제 후 취소를 접수한 회원 탐지 (#224 P3-2)
  * @param highValueOrder 결제 금액이 통화별 기준 이상인 출고 전 주문 탐지 (#224)
+ * @param sharedShippingAddress 최근 기간에 여러 회원이 함께 쓴 배송지 탐지 (#224)
  */
 @ConfigurationProperties("operations.assistant.findings")
 public record AssistantFindingProperties(
     Scan scan, OverdueFulfillment overdueFulfillment, UnresolvedReturn unresolvedReturn, PaymentUnknownStuck paymentUnknownStuck,
-    RepeatedCancellation repeatedCancellation, HighValueOrder highValueOrder
+    RepeatedCancellation repeatedCancellation, HighValueOrder highValueOrder, SharedShippingAddress sharedShippingAddress
 ) {
 
     /**
@@ -26,8 +27,8 @@ public record AssistantFindingProperties(
      */
     public static final int MAX_ITEMS_PER_SCAN = 1_000;
     /**
-     * 원천(order overdue-fulfillment-candidates · unresolved-return-review-candidates · repeated-cancellation-members · high-value-review-candidates,
-     * payment unknown-candidates) 한 쪽 상한.
+     * 원천(order overdue-fulfillment-candidates · unresolved-return-review-candidates · repeated-cancellation-members · high-value-review-candidates ·
+     * shared-shipping-address-groups, payment unknown-candidates) 한 쪽 상한.
      */
     public static final int MAX_PAGE_SIZE = 50;
 
@@ -38,6 +39,7 @@ public record AssistantFindingProperties(
         paymentUnknownStuck = paymentUnknownStuck == null ? new PaymentUnknownStuck(false, null, null) : paymentUnknownStuck;
         repeatedCancellation = repeatedCancellation == null ? new RepeatedCancellation(false, null, null, null) : repeatedCancellation;
         highValueOrder = highValueOrder == null ? new HighValueOrder(false, null, null, null, null) : highValueOrder;
+        sharedShippingAddress = sharedShippingAddress == null ? new SharedShippingAddress(false, null, null, null) : sharedShippingAddress;
     }
 
     /**
@@ -208,6 +210,36 @@ public record AssistantFindingProperties(
             reminderInterval = reminderInterval == null ? Duration.ZERO : reminderInterval;
             if (!reminderInterval.isZero()) {
                 bounded(reminderInterval, null, Duration.ofMinutes(1), Duration.ofDays(30), "high-value-order.reminder-interval");
+            }
+        }
+
+        /** 재알림을 켰는가(간격 0 이면 꺼짐). */
+        public boolean remindersEnabled() {
+            return !reminderInterval.isZero();
+        }
+    }
+
+    /**
+     * 같은 배송지 여러 계정 탐지 (#224). 원천(order {@code shared-shipping-address-groups})은 주문 생성 시각 창 {@code [관측 − window, 관측 − 1분)} 의 결제된 주문을
+     * 배송지로 묶어 서로 다른 회원이 {@code minMembers} 명 이상인 묶음을 대표 주문 아이디 keyset 으로 준다. 쪽 크기 50 × 10쪽 고정이다.
+     *
+     * @param enabled 같은 배송지 여러 계정 탐지 여부
+     * @param window 주문 생성 시각 조회 기간(1일~31일, 분 단위, 기본 30일). 알림 제목에 쓴다
+     * @param minMembers 한 배송지의 서로 다른 회원 수 하한(2~100, 기본 3)
+     * @param reminderInterval 남은 묶음 재알림 간격(0 이면 재알림 없음 — 기본, 아니면 1분~30일). 다른 종류와 같은 규칙이다
+     */
+    public record SharedShippingAddress(boolean enabled, Duration window, Integer minMembers, Duration reminderInterval) {
+
+        public SharedShippingAddress {
+            window = minutes(bounded(window, Duration.ofDays(30), Duration.ofDays(1), Duration.ofDays(31), "shared-shipping-address.window"),
+                "shared-shipping-address.window");
+            minMembers = minMembers == null ? 3 : minMembers;
+            if (minMembers < 2 || minMembers > 100) {
+                throw new IllegalArgumentException("운영 비서 같은 배송지 여러 계정 탐지 min-members 는 2~100이어야 합니다.");
+            }
+            reminderInterval = reminderInterval == null ? Duration.ZERO : reminderInterval;
+            if (!reminderInterval.isZero()) {
+                bounded(reminderInterval, null, Duration.ofMinutes(1), Duration.ofDays(30), "shared-shipping-address.reminder-interval");
             }
         }
 

@@ -28,11 +28,13 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.in.A
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.HighValueOrderSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.RepeatedCancellationSourceException;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.SharedShippingAddressSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.HighValueOrderSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.PaymentUnknownSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.RepeatedCancellationSourcePort;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.SharedShippingAddressSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.UnresolvedReturnSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
@@ -44,6 +46,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.SharedShippingAddressFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.SharedShippingAddressSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
@@ -56,6 +60,8 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentU
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMember;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMemberPage;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.SharedShippingAddressGroup;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.SharedShippingAddressGroupPage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidatePage;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
@@ -132,6 +138,7 @@ class AssistantFindingScanH2Test {
     @Autowired PaymentUnknownSourceProcessor paymentSource;
     @Autowired RepeatedCancellationSourceProcessor cancellationSource;
     @Autowired HighValueOrderSourceProcessor highValueOrderSource;
+    @Autowired SharedShippingAddressSourceProcessor sharedAddressSource;
     @Autowired OperatorNotificationRecipientProcessor recipientProcessor;
     @Autowired OperatorSummaryNotificationProcessor summaries;
     @Autowired OperatorSummaryNotificationPushProcessor pushProcessor;
@@ -419,11 +426,12 @@ class AssistantFindingScanH2Test {
 
     /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. 미처리 반품 탐지는 꺼 둔다. */
     private AssistantFindingScanSchedulerUseCase facade(AssistantFindingProperties.OverdueFulfillment settings) {
-        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), settings, null, null, null, null);
+        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), settings, null, null, null, null, null);
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
             new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
             new HighValueOrderFindingProcessor(properties, clock), highValueOrderSource,
+            new SharedShippingAddressFindingProcessor(properties, clock), sharedAddressSource,
             recipientProcessor, summaries, pushProcessor, transactionManager);
     }
 
@@ -460,6 +468,7 @@ class AssistantFindingScanH2Test {
         PaymentUnknownStuckFindingProcessor.class, PaymentUnknownSourceProcessor.class,
         RepeatedCancellationFindingProcessor.class, RepeatedCancellationSourceProcessor.class,
         HighValueOrderFindingProcessor.class, HighValueOrderSourceProcessor.class,
+        SharedShippingAddressFindingProcessor.class, SharedShippingAddressSourceProcessor.class,
         OperatorNotificationRecipientProcessor.class, OperatorSummaryNotificationProcessor.class, OperatorSummaryNotificationPushProcessor.class,
         NotificationBatchInsertAdapter.class, NotificationRepositoryAdapter.class})
     static class Config {
@@ -493,7 +502,7 @@ class AssistantFindingScanH2Test {
         @Bean
         AssistantFindingProperties assistantFindingProperties() {
             return new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
-                new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null, null, null, null);
+                new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null, null, null, null, null);
         }
 
         @Bean
@@ -524,6 +533,11 @@ class AssistantFindingScanH2Test {
         @Bean
         FakeHighValueOrders fakeHighValueOrders() {
             return new FakeHighValueOrders();
+        }
+
+        @Bean
+        FakeSharedAddresses fakeSharedAddresses() {
+            return new FakeSharedAddresses();
         }
 
         @Bean
@@ -761,6 +775,57 @@ class AssistantFindingScanH2Test {
                 .toList();
             var page = matching.subList(0, Math.min(limit, matching.size()));
             return new HighValueOrderCandidatePage(page, matching.size() > page.size());
+        }
+    }
+
+    /**
+     * order {@code shared-shipping-address-groups} 계약 흉내: 주문(아이디 → 배송지 표지 · 회원 · 생성 시각)을 두고, 생성 시각 {@code [from, cutoff)} 안의 주문을 배송지로 묶어
+     * 서로 다른 회원 수가 하한 이상인 묶음을 {@code afterOrderId} 뒤부터 대표(가장 작은) 주문 아이디 오름차순으로 limit 개, 더 있으면 잘림. 주소 비교 규칙 · 상태는 order 쪽 시험이 본다.
+     */
+    static final class FakeSharedAddresses implements SharedShippingAddressSourcePort {
+
+        private record PlacedOrder(String place, long memberId, Instant orderedAt) {
+        }
+
+        private final Map<Long, PlacedOrder> orders = new TreeMap<>();
+        final List<Object[]> calls = new CopyOnWriteArrayList<>();
+        volatile boolean failing;
+
+        void reset() {
+            orders.clear();
+            calls.clear();
+            failing = false;
+        }
+
+        void put(long orderId, String place, long memberId, Instant orderedAt) {
+            orders.put(orderId, new PlacedOrder(place, memberId, orderedAt));
+        }
+
+        /** 결제 취소가 끝나 원천에서 빠졌다. */
+        void leave(long orderId) {
+            orders.remove(orderId);
+        }
+
+        @Override
+        public SharedShippingAddressGroupPage readGroups(Instant fromInclusive, Instant cutoffExclusive, int minMembers, long afterOrderId, int limit) {
+            calls.add(new Object[] {fromInclusive, cutoffExclusive, minMembers, afterOrderId, limit});
+            if (failing) {
+                throw new SharedShippingAddressSourceException(SharedShippingAddressSourceException.Reason.UNAVAILABLE);
+            }
+            var places = new TreeMap<String, TreeMap<Long, PlacedOrder>>();
+            orders.forEach((orderId, order) -> {
+                if (!order.orderedAt().isBefore(fromInclusive) && order.orderedAt().isBefore(cutoffExclusive)) {
+                    places.computeIfAbsent(order.place(), ignored -> new TreeMap<>()).put(orderId, order);
+                }
+            });
+            var matching = places.values().stream()
+                .map(place -> new SharedShippingAddressGroup(place.firstKey(), place.values().stream().mapToLong(PlacedOrder::memberId).distinct().count(),
+                    place.values().stream().map(PlacedOrder::orderedAt).max(Comparator.naturalOrder()).orElseThrow()))
+                .filter(group -> group.memberCount() >= minMembers && group.representativeOrderId() > afterOrderId)
+                .sorted(Comparator.comparingLong(SharedShippingAddressGroup::representativeOrderId))
+                .toList();
+            var page = matching.subList(0, Math.min(limit, matching.size()));
+            return new SharedShippingAddressGroupPage(page, matching.size() > page.size());
         }
     }
 

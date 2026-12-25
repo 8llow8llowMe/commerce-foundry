@@ -73,7 +73,7 @@ class AssistantFindingAdminControllerTest {
     /** SETTLEMENT_READ 가 없는 역할이 보는 종류. */
     private static final EnumSet<AssistantFindingType> WITHOUT_PAYMENTS =
         EnumSet.of(AssistantFindingType.OVERDUE_FULFILLMENT, AssistantFindingType.UNRESOLVED_RETURN, AssistantFindingType.REPEATED_CANCELLATION,
-            AssistantFindingType.HIGH_VALUE_ORDER);
+            AssistantFindingType.HIGH_VALUE_ORDER, AssistantFindingType.SHARED_SHIPPING_ADDRESS);
 
     @Autowired
     private MockMvcTester mvc;
@@ -92,7 +92,8 @@ class AssistantFindingAdminControllerTest {
                 new AssistantFindingProperties.UnresolvedReturn(true, null, null, null, null, null, null),
                 new AssistantFindingProperties.PaymentUnknownStuck(true, null, null),
                 new AssistantFindingProperties.RepeatedCancellation(true, null, null, null),
-                new AssistantFindingProperties.HighValueOrder(true, null, null, null, null));
+                new AssistantFindingProperties.HighValueOrder(true, null, null, null, null),
+                new AssistantFindingProperties.SharedShippingAddress(true, null, null, null));
         }
     }
 
@@ -169,6 +170,25 @@ class AssistantFindingAdminControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/orders/" + orderId);
         assertThat(result.getResponse().getContentAsString()).doesNotContainIgnoringCase("amount");
         verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.of(AssistantFindingType.HIGH_VALUE_ORDER), 0, 20);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER", "STAFF"})
+    @DisplayName("같은 배송지 여러 계정 행은 ORDER_READ 운영자 모두 보고, linkPath 는 대표 주문의 상세다 — 배송지 · 회원 칸은 없다")
+    void sharedShippingAddressLinksToTheRepresentativeOrder(MemberRole role) throws Exception {
+        long orderId = 9_007_199_254_740_997L;
+        var item = new AssistantFindingObservation.Item(orderId, NOW.minusSeconds(3 * 3600), 1, AssistantFinding.Severity.WARNING);
+        givenFindings(AssistantFinding.open(FINDING_ID, AssistantFindingType.SHARED_SHIPPING_ADDRESS, item, NOW));
+
+        MvcTestResult result = get(PATH + "?type=SHARED_SHIPPING_ADDRESS", role);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].type.code").isEqualTo("SHARED_SHIPPING_ADDRESS");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].type.name").isEqualTo("같은 배송지 여러 계정");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].sourceId").isEqualTo(Long.toString(orderId));
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/orders/" + orderId);
+        assertThat(result.getResponse().getContentAsString()).doesNotContainIgnoringCase("memberId", "memberCount", "postal", "recipient", "phone");
+        verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.of(AssistantFindingType.SHARED_SHIPPING_ADDRESS), 0, 20);
     }
 
     @ParameterizedTest(name = "{0}")

@@ -4,6 +4,7 @@ import static com.commercefoundry.domainlayer.operationsassistant.domain.model.A
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.REPEATED_CANCELLATION;
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.SHARED_SHIPPING_ADDRESS;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.UNRESOLVED_RETURN;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
@@ -38,6 +39,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.HighValueOrderSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.RepeatedCancellationSourceException;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.SharedShippingAddressSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderFindingProcessor;
@@ -47,6 +49,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.SharedShippingAddressFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.SharedShippingAddressSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
@@ -60,6 +64,8 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentU
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMember;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMemberPage;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.SharedShippingAddressGroup;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.SharedShippingAddressGroupPage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidatePage;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
@@ -105,6 +111,7 @@ class AssistantFindingScanSchedulerFacadeTest {
     private final PaymentUnknownSourceProcessor paymentSource = mock(PaymentUnknownSourceProcessor.class);
     private final RepeatedCancellationSourceProcessor cancellationSource = mock(RepeatedCancellationSourceProcessor.class);
     private final HighValueOrderSourceProcessor highValueOrderSource = mock(HighValueOrderSourceProcessor.class);
+    private final SharedShippingAddressSourceProcessor sharedAddressSource = mock(SharedShippingAddressSourceProcessor.class);
     private final OperatorNotificationRecipientProcessor recipients = mock(OperatorNotificationRecipientProcessor.class);
     private final OperatorSummaryNotificationProcessor summaries = mock(OperatorSummaryNotificationProcessor.class);
     private final OperatorSummaryNotificationPushProcessor push = mock(OperatorSummaryNotificationPushProcessor.class);
@@ -148,16 +155,25 @@ class AssistantFindingScanSchedulerFacadeTest {
         boolean overdueEnabled, boolean returnsEnabled, boolean paymentsEnabled, boolean cancellationsEnabled, boolean highValuesEnabled,
         Clock clock, AssistantFindingScanProcessor scans
     ) {
+        return facade(overdueEnabled, returnsEnabled, paymentsEnabled, cancellationsEnabled, highValuesEnabled, false, clock, scans);
+    }
+
+    private AssistantFindingScanSchedulerFacade facade(
+        boolean overdueEnabled, boolean returnsEnabled, boolean paymentsEnabled, boolean cancellationsEnabled, boolean highValuesEnabled,
+        boolean sharedAddressesEnabled, Clock clock, AssistantFindingScanProcessor scans
+    ) {
         var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
             new AssistantFindingProperties.OverdueFulfillment(overdueEnabled, null, null, null, null, null),
             new AssistantFindingProperties.UnresolvedReturn(returnsEnabled, null, null, null, null, null, null),
             new AssistantFindingProperties.PaymentUnknownStuck(paymentsEnabled, null, null),
             new AssistantFindingProperties.RepeatedCancellation(cancellationsEnabled, null, null, null),
-            new AssistantFindingProperties.HighValueOrder(highValuesEnabled, null, null, null, null));
+            new AssistantFindingProperties.HighValueOrder(highValuesEnabled, null, null, null, null),
+            new AssistantFindingProperties.SharedShippingAddress(sharedAddressesEnabled, null, null, null));
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
             new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
             new HighValueOrderFindingProcessor(properties, clock), highValueOrderSource,
+            new SharedShippingAddressFindingProcessor(properties, clock), sharedAddressSource,
             recipients, summaries, push, transactions);
     }
 
@@ -235,7 +251,8 @@ class AssistantFindingScanSchedulerFacadeTest {
     void aDisabledDetectorDoesNothing() {
         facade(false).scan();
 
-        verifyNoInteractions(recipients, evidence, returnSource, paymentSource, cancellationSource, highValueOrderSource, states, summaries, push, transactions);
+        verifyNoInteractions(recipients, evidence, returnSource, paymentSource, cancellationSource, highValueOrderSource, sharedAddressSource, states, summaries, push,
+            transactions);
     }
 
     @Test
@@ -503,7 +520,7 @@ class AssistantFindingScanSchedulerFacadeTest {
     }
 
     @Test
-    void theHighValueOrderScanRunsLastAndIndependentlyOfTheOtherTypes(CapturedOutput output) {
+    void theHighValueOrderScanRunsAfterAndIndependentlyOfTheOtherTypes(CapturedOutput output) {
         var locked = new ArrayList<AssistantFindingType>();
         AssistantFindingScanLockPort lock = (type, action) -> {
             locked.add(type);
@@ -530,6 +547,101 @@ class AssistantFindingScanSchedulerFacadeTest {
         assertThatCode(() -> highValuesOnly().scan()).doesNotThrowAnyException();
         verify(states).recordSourceFailure(HIGH_VALUE_ORDER, NOW, "SOURCE_UNAVAILABLE");
         assertSafeLog(output, "assistant_finding_scan_failed type=HIGH_VALUE_ORDER reason=source source_reason=UNEXPECTED", "synthetic order");
+    }
+
+    private AssistantFindingScanSchedulerFacade sharedAddressesOnly() {
+        return facade(false, false, false, false, false, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor((type, action) -> action.run()));
+    }
+
+    private void sharedAddressSourceReturnsOneGroup() {
+        when(sharedAddressSource.readGroups(any(), any(), anyInt(), anyLong(), anyInt()))
+            .thenReturn(new SharedShippingAddressGroupPage(List.of(new SharedShippingAddressGroup(ORDER, 4, NOW.minus(Duration.ofHours(3)))), false));
+    }
+
+    @Test
+    void sharedShippingAddressesAlertOrderReadersWithTheWindowMinimumAndCountOnly(CapturedOutput output) {
+        when(recipients.findRecipients(AdminPermission.ORDER_READ)).thenReturn(OPERATORS);
+        sharedAddressSourceReturnsOneGroup();
+        var item = new AssistantFindingObservation.Item(ORDER, NOW.minus(Duration.ofHours(3)), 1, AssistantFinding.Severity.WARNING);
+        var result = new AssistantFindingRecordResult(null, new AssistantFindingScan(SHARED_SHIPPING_ADDRESS, NOW, NOW, null, null, 0L), 1, 0, 0, 0, 0, 1,
+            List.of(AssistantFinding.open(50L, SHARED_SHIPPING_ADDRESS, item, NOW)));
+        when(states.record(any())).thenReturn(result);
+        // 실제 알림 요청 검증(출처 종류 길이 · 경로 형식)을 지나는 값이다.
+        var notification = Notification.create(151L, new NotificationRequest(NotificationKind.ANOMALY, NotificationSeverity.WARNING, "요약",
+            SharedShippingAddressFindingProcessor.LINK_PATH, 41L, SharedShippingAddressFindingProcessor.SOURCE_TYPE, 151L));
+        var title = ArgumentCaptor.forClass(String.class);
+        when(summaries.fanOut(eq(OPERATORS), eq(NotificationKind.ANOMALY), eq(NotificationSeverity.WARNING), title.capture(),
+            eq("/admin/assistant/findings?type=SHARED_SHIPPING_ADDRESS"), eq("ASSISTANT_SHARED_ADDRESS"))).thenReturn(List.of(notification));
+
+        sharedAddressesOnly().scan();
+
+        // 창은 주문 생성 시각 [관측 − 30일, 관측 − 1분), 하한 3명, 첫 쪽 커서 0, 50묶음씩.
+        verify(sharedAddressSource).readGroups(NOW.minus(Duration.ofDays(30)), NOW.minus(Duration.ofMinutes(1)), 3, 0L, 50);
+        var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
+        verify(states).record(observation.capture());
+        assertThat(observation.getValue().complete()).isTrue();
+        assertThat(observation.getValue().items()).containsExactly(item);
+        verify(states).markAlerted(SHARED_SHIPPING_ADDRESS, result.pendingAlerts());
+        verify(push).push(List.of(notification));
+        assertThat(title.getValue()).isEqualTo("최근 30일 동안 계정 3개 이상이 함께 쓴 배송지 1곳을 새로 확인했습니다. 주문을 확인해 주세요.");
+        verifyNoInteractions(evidence, returnSource, paymentSource, cancellationSource, highValueOrderSource);
+        assertThat(output.getAll()).contains("assistant_finding_scan_recorded type=SHARED_SHIPPING_ADDRESS complete=true seen=1 alerts=1")
+            .doesNotContain(Long.toString(ORDER));
+    }
+
+    @Test
+    void sharedShippingAddressPagesFollowTheRepresentativeOrderKeyset() {
+        var full = LongStream.range(0, 50).mapToObj(offset -> new SharedShippingAddressGroup(ORDER + offset, 3, NOW.minus(Duration.ofHours(3)))).toList();
+        when(sharedAddressSource.readGroups(any(), any(), anyInt(), eq(0L), anyInt())).thenReturn(new SharedShippingAddressGroupPage(full, true));
+        when(sharedAddressSource.readGroups(any(), any(), anyInt(), eq(ORDER + 49), anyInt()))
+            .thenReturn(new SharedShippingAddressGroupPage(List.of(new SharedShippingAddressGroup(ORDER + 60, 3, NOW.minus(Duration.ofHours(3)))), false));
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
+
+        sharedAddressesOnly().scan();
+
+        var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
+        verify(states).record(observation.capture());
+        assertThat(observation.getValue().complete()).isTrue();
+        assertThat(observation.getValue().items()).hasSize(51);
+    }
+
+    @Test
+    void aSharedShippingAddressSourceFailureOnlyRecordsTheScanReasonWithAFixedCode(CapturedOutput output) {
+        // 계약 위반 · 예상 밖 실패 · 하한 미만 묶음(원천이 하한을 어김) 모두 스캔 밖으로 새지 않고 고정 사유만 남긴다.
+        when(sharedAddressSource.readGroups(any(), any(), anyInt(), anyLong(), anyInt()))
+            .thenThrow(new SharedShippingAddressSourceException(SharedShippingAddressSourceException.Reason.INVALID_RESPONSE))
+            .thenThrow(new IllegalStateException("synthetic order " + ORDER))
+            .thenReturn(new SharedShippingAddressGroupPage(List.of(new SharedShippingAddressGroup(ORDER, 2, NOW.minus(Duration.ofHours(3)))), false));
+
+        for (int attempt = 0; attempt < 3; attempt++) {
+            assertThatCode(() -> sharedAddressesOnly().scan()).doesNotThrowAnyException();
+        }
+
+        verify(states, times(3)).recordSourceFailure(SHARED_SHIPPING_ADDRESS, NOW, "SOURCE_UNAVAILABLE");
+        verify(states, never()).record(any());
+        verifyNoInteractions(summaries, push);
+        assertSafeLog(output, "assistant_finding_scan_failed type=SHARED_SHIPPING_ADDRESS reason=source source_reason=INVALID_RESPONSE pages=0", "같은 배송지 묶음 원천");
+        assertSafeLog(output, "assistant_finding_scan_failed type=SHARED_SHIPPING_ADDRESS reason=source source_reason=UNEXPECTED", "synthetic order");
+    }
+
+    @Test
+    void theSharedShippingAddressScanRunsLastAndIndependentlyOfTheOtherTypes() {
+        var locked = new ArrayList<AssistantFindingType>();
+        AssistantFindingScanLockPort lock = (type, action) -> {
+            locked.add(type);
+            if (type != SHARED_SHIPPING_ADDRESS) {
+                throw new IllegalStateException("synthetic lock");
+            }
+            action.run();
+        };
+        sharedAddressSourceReturnsOneGroup();
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
+
+        facade(true, true, true, true, true, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock)).scan();
+
+        assertThat(locked).containsExactly(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN, PAYMENT_UNKNOWN_STUCK, REPEATED_CANCELLATION, HIGH_VALUE_ORDER,
+            SHARED_SHIPPING_ADDRESS);
+        verify(states).record(any());
     }
 
     @Test

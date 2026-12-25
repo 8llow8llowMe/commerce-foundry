@@ -4,6 +4,7 @@ import static com.commercefoundry.domainlayer.operationsassistant.domain.model.A
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.REPEATED_CANCELLATION;
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.SHARED_SHIPPING_ADDRESS;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.UNRESOLVED_RETURN;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -34,12 +35,20 @@ class AssistantFindingTypePolicyTest {
     private static AssistantFindingTypePolicy policy(
         boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown, boolean repeatedCancellation, boolean highValueOrder
     ) {
+        return policy(scan, overdue, unresolvedReturn, paymentUnknown, repeatedCancellation, highValueOrder, false);
+    }
+
+    private static AssistantFindingTypePolicy policy(
+        boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown, boolean repeatedCancellation, boolean highValueOrder,
+        boolean sharedShippingAddress
+    ) {
         return new AssistantFindingTypePolicy(new AssistantFindingProperties(new AssistantFindingProperties.Scan(scan, null, null, null),
             new AssistantFindingProperties.OverdueFulfillment(overdue, null, null, null, null, null),
             new AssistantFindingProperties.UnresolvedReturn(unresolvedReturn, null, null, null, null, null, null),
             new AssistantFindingProperties.PaymentUnknownStuck(paymentUnknown, null, null),
             new AssistantFindingProperties.RepeatedCancellation(repeatedCancellation, null, null, null),
-            new AssistantFindingProperties.HighValueOrder(highValueOrder, null, null, null, null)));
+            new AssistantFindingProperties.HighValueOrder(highValueOrder, null, null, null, null),
+            new AssistantFindingProperties.SharedShippingAddress(sharedShippingAddress, null, null, null)));
     }
 
     @Test
@@ -57,23 +66,26 @@ class AssistantFindingTypePolicyTest {
         assertThat(policy(true, false, false, false, true).enabled(UNRESOLVED_RETURN)).isFalse();
         assertThat(policy(true, false, false, false, false, true).enabled(HIGH_VALUE_ORDER)).isTrue();
         assertThat(policy(true, true, true, true, true, false).enabled(HIGH_VALUE_ORDER)).isFalse();
+        assertThat(policy(true, false, false, false, false, false, true).enabled(SHARED_SHIPPING_ADDRESS)).isTrue();
+        assertThat(policy(true, true, true, true, true, true, false).enabled(SHARED_SHIPPING_ADDRESS)).isFalse();
         for (AssistantFindingType type : AssistantFindingType.values()) {
-            assertThat(policy(false, true, true, true, true, true).enabled(type)).as("%s", type).isFalse();
+            assertThat(policy(false, true, true, true, true, true, true).enabled(type)).as("%s", type).isFalse();
         }
-        var defaults = new AssistantFindingTypePolicy(new AssistantFindingProperties(null, null, null, null, null, null));
+        var defaults = new AssistantFindingTypePolicy(new AssistantFindingProperties(null, null, null, null, null, null, null));
         for (AssistantFindingType type : AssistantFindingType.values()) {
             assertThat(defaults.enabled(type)).as("기본 OFF %s", type).isFalse();
         }
     }
 
     @Test
-    @DisplayName("조회 권한 — 출고 지연 FULFILLMENT_READ · 미처리 반품 · 반복 취소 회원 · 고액 주문 ORDER_READ(알림 수신자 권한) · 결제 결과 미확정 SETTLEMENT_READ")
+    @DisplayName("조회 권한 — 출고 지연 FULFILLMENT_READ · 미처리 반품 · 반복 취소 회원 · 고액 주문 · 같은 배송지 여러 계정 ORDER_READ(알림 수신자 권한) · 결제 결과 미확정 SETTLEMENT_READ")
     void readPermissionIsTheRecipientPermission() {
         assertThat(AssistantFindingTypePolicy.readPermission(OVERDUE_FULFILLMENT)).isEqualTo(AdminPermission.FULFILLMENT_READ);
         assertThat(AssistantFindingTypePolicy.readPermission(UNRESOLVED_RETURN)).isEqualTo(AdminPermission.ORDER_READ);
         assertThat(AssistantFindingTypePolicy.readPermission(PAYMENT_UNKNOWN_STUCK)).isEqualTo(AdminPermission.SETTLEMENT_READ);
         assertThat(AssistantFindingTypePolicy.readPermission(REPEATED_CANCELLATION)).isEqualTo(AdminPermission.ORDER_READ);
         assertThat(AssistantFindingTypePolicy.readPermission(HIGH_VALUE_ORDER)).isEqualTo(AdminPermission.ORDER_READ);
+        assertThat(AssistantFindingTypePolicy.readPermission(SHARED_SHIPPING_ADDRESS)).isEqualTo(AdminPermission.ORDER_READ);
     }
 
     @Test
@@ -84,6 +96,7 @@ class AssistantFindingTypePolicyTest {
         assertThat(AssistantFindingTypePolicy.notifiesOperators(PAYMENT_UNKNOWN_STUCK)).isFalse();
         assertThat(AssistantFindingTypePolicy.notifiesOperators(REPEATED_CANCELLATION)).isTrue();
         assertThat(AssistantFindingTypePolicy.notifiesOperators(HIGH_VALUE_ORDER)).isTrue();
+        assertThat(AssistantFindingTypePolicy.notifiesOperators(SHARED_SHIPPING_ADDRESS)).isTrue();
         // auth 수신자 조회(#224 P1-1, auth OperatorNotificationRecipientQueryProcessor.ALLOWED_AUTHORITIES 사본, 손으로 맞춘다 — auth 목록을 바꾸면 여기도 고친다)가 받는 권한 — SETTLEMENT_READ 는 없다.
         // 알림을 보내는 종류만 이 목록 안의 권한으로 수신자를 묻는다.
         var recipientAllowList = EnumSet.of(AdminPermission.FULFILLMENT_READ, AdminPermission.ORDER_READ, AdminPermission.CS_READ,
@@ -107,6 +120,7 @@ class AssistantFindingTypePolicyTest {
         assertThat(AssistantFindingTypePolicy.linkPath(REPEATED_CANCELLATION, 9_007_199_254_740_993L)).isEqualTo("/admin/claims?type=CANCELLATION");
         // 목록 행은 그 주문의 상세를 연다 — 건수만 싣는 알림의 링크(탐지 결과 목록)와 다르다.
         assertThat(AssistantFindingTypePolicy.linkPath(HIGH_VALUE_ORDER, 7002L)).isEqualTo("/admin/orders/7002");
+        assertThat(AssistantFindingTypePolicy.linkPath(SHARED_SHIPPING_ADDRESS, 7003L)).isEqualTo("/admin/orders/7003");
         for (AssistantFindingType type : AssistantFindingType.values()) {
             assertThat(AssistantFindingTypePolicy.readPermission(type)).isNotNull();
             assertThat(AssistantFindingTypePolicy.linkPath(type, 1L)).startsWith("/admin/");

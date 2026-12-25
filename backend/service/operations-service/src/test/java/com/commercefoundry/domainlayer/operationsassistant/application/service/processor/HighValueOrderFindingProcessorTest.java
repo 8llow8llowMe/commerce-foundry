@@ -33,7 +33,7 @@ class HighValueOrderFindingProcessorTest {
 
     private static HighValueOrderFindingProcessor processor(Duration lookback, Long minKrwAmount, Long minUsdAmount, Duration reminder) {
         var properties = new AssistantFindingProperties(null, null, null, null, null,
-            new AssistantFindingProperties.HighValueOrder(true, lookback, minKrwAmount, minUsdAmount, reminder));
+            new AssistantFindingProperties.HighValueOrder(true, lookback, minKrwAmount, minUsdAmount, reminder), null);
         return new HighValueOrderFindingProcessor(properties, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 

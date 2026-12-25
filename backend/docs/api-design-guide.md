@@ -449,6 +449,37 @@ DB 조회·트랜잭션 실패는 503 `ORDER_085`이며(읽기 트랜잭션 5초
 기본 기준 금액이면 이 인덱스를 탔고(약 4~7ms), 하한을 10만원 · 100달러로 낮추고 미출고 주문이 많으면 PK 순 스캔으로 바뀌었다(약 256ms).
 하한을 크게 낮추거나 주문이 수백만 건이 되면 실행 계획을 다시 확인한다. 원천은 `HighValueOrderReviewUseCase`다(`order-flow-guide.md` "고액 주문 원천").
 
+### 1-5j. 같은 배송지 묶음 조회 (order-service, #224)
+
+`GET /internal/v1/orders/shared-shipping-address-groups?fromInclusive=&cutoffExclusive=&minMembers=&afterOrderId=&limit=`은 읽기 전용이며
+`SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`). `afterOrderId`(기본 0)를 뺀 네 인자는 필수다.
+범위는 **주문 생성 시각**(`orders.created_at`)이며 §1-5d와 같은 규칙을 따른다 — ISO-8601, 1970-01-01T00:00:00Z 이후의 마이크로초 정밀도,
+시작 포함·컷오프 제외, 최대 31일, 컷오프는 서버 현재 시각 이하. `minMembers`는 2~100, `afterOrderId`는 0 이상, `limit`는 1~50이다.
+
+성공은 공통 봉투의 `{groups: [{representativeOrderId(문자열), memberCount, lastOrderedAt}], truncated}`다.
+
+- **개인정보** — 배송지 비교는 order-service 의 DB 질의 안에서만 한다. 배송지 · 우편번호 · 받는 분 이름 · 연락처와 그 해시 · 파생값, 회원 아이디는 응답 · 로그 · 오류에 싣지 않고
+  애플리케이션 메모리로도 올리지 않는다(집계 결과 셋만 select).
+- 대상은 결제가 확인된 적 있는 주문(`PAID` · `MAKING` · `PREPARING` · `SHIPPING` · `DELIVERED` · `PURCHASE_CONFIRMED` · `CANCEL_REQUESTED` · `RETURN_REQUESTED` · `RETURNED`)이다.
+  결제 대기 · 만료 · 취소 완료는 넣지 않는다.
+- 국가 코드 · 우편번호 · 기본 주소 · 상세 주소 · 도시 · 주/도가 모두 같은 주문을 한 묶음으로 본다. 없는 값(null)은 빈 문자열로 보고 대소문자와 공백은 무시한다.
+  받는 분 이름 · 연락처 · 배송 메모는 비교하지 않는다.
+- `memberCount`는 묶음의 서로 다른 회원 수(같은 회원의 주문 여러 건은 한 명), `representativeOrderId`는 범위 안 그 묶음의 가장 작은 주문 아이디, `lastOrderedAt`은 가장 늦은 주문 생성 시각이다.
+- 대표 주문 아이디 오름차순 keyset 이다. 호출자는 `truncated=false`까지 직전 쪽 마지막 `representativeOrderId`를 `afterOrderId`로 넘겨 이어 읽는다. 커서는 묶은 뒤에(having) 걸어
+  묶음이 쪼개지지 않는다. 쪽 사이 스냅숏은 묶지 않는다.
+- 부정 거래 판정이 아니다. 몇 명부터 살펴볼지, 누구에게 알릴지는 호출자가 정한다.
+
+바인딩 오류 400 `ORDER_198`(형식)·`ORDER_199`(누락)과 입력 범위 오류 400 `ORDER_086`을 구분한다.
+DB 조회·트랜잭션 실패는 503 `ORDER_087`이며(읽기 트랜잭션 5초) 정상 빈 결과는 200의 `groups: []`다. 오류 응답에는 입력값 · 원인 메시지를 싣지 않는다.
+
+한계:
+
+- 표기가 다른 주소(도로명/지번, 약어, 상세 주소를 기본 주소 칸에 쓴 경우)는 같은 곳으로 보지 못한다. 무시하는 공백은 일반 공백 한 가지다.
+- 커서를 묶은 뒤에 걸므로 **쪽마다 창 안 주문 전체를 다시 묶는다** — 비용은 쪽 수 × 창 안 주문 수다. 주문은 기존 인덱스 `idx_orders_status_created_at_id`가 좁힐 수 있고 배송지는 기본 키로 붙는다.
+  새 DDL 은 없다. 운영 규모의 실행 계획은 켜기 전에 확인한다.
+
+원천은 `SharedShippingAddressGroupUseCase`다(`order-flow-guide.md` "같은 배송지 묶음 원천").
+
 ## 2. 응답 구조
 
 - 공통 래퍼 `Response<T>` 를 쓰고, Controller 반환은 `ResponseEntity<Response<T>>` 로 통일한다.
@@ -3082,11 +3113,11 @@ commit;
 - `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 은 종류 코드 문자열이고 생략할 수 있다 — `type=`(빈 값) · 공백뿐인 값은 생략과 같이 필터 없음이다.
   모르는 종류 · 권한 밖 종류 · (OPEN 에서) 꺼진 종류를 고르면 403 이 아니라 빈 페이지다(작업 목록 §7-1 과 같다).
 - 보이는 종류 = 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ`, `REPEATED_CANCELLATION` → `ORDER_READ`,
-  `HIGH_VALUE_ORDER` → `ORDER_READ`, `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ`(ADMIN · OWNER 만)). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
+  `HIGH_VALUE_ORDER` → `ORDER_READ`, `SHARED_SHIPPING_ADDRESS` → `ORDER_READ`, `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ`(ADMIN · OWNER 만)). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
   종류 플래그 모두 켜짐)만 남긴다 — 꺼진 종류의 OPEN 은 닫히지 않고 남기 때문이다. `RESOLVED` · `EXPIRED` 이력은 꺼져도 권한만 맞으면 보인다. 보이는 종류가 없으면 DB 를 읽지 않는다.
 - 정렬은 탐지 결과 행 생성순(최근 생성 먼저)이지 최신 탐지순이 아니다 — 닫혔다가 다시 열린 결과는 원래 자리에 남으므로 화면은 `firstDetectedAt`(이번 회차 첫 탐지 시각)을
   함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다(`resolvedAt` 을 함께 보여 준다). 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
-- `type` · `status` · `severity` 는 `{code, name, description}` 다. `findingId` · `sourceId` 는 문자열이고 `sourceId` 는 미출고 · 고액 주문이면 주문 아이디, 미처리 반품이면 클레임 아이디,
+- `type` · `status` · `severity` 는 `{code, name, description}` 다. `findingId` · `sourceId` 는 문자열이고 `sourceId` 는 미출고 · 고액 주문이면 주문 아이디, 같은 배송지 여러 계정이면 대표 주문 아이디, 미처리 반품이면 클레임 아이디,
   결제 결과 미확정이면 결제 아이디, 반복 취소 회원이면 회원 아이디다 — **결제 아이디는 PG 주문번호와 같은 값이라 FE 는 화면 표시 · 검색에만 쓰고 로그 · 분석 이벤트 · 외부 전송에 싣지 않는다.**
   회원 아이디도 같다(개인 식별자 — 화면 표시에만 쓴다).
   `linkPath` 는 원천 상세 콘솔 경로(`/admin/orders/{orderId}` · `/admin/claims/{claimId}`, 알림 `linkPath` 와 같은 `/admin` 아래 형태)다. 결제 결과 미확정은 결제 상세 화면이 없어
@@ -3097,6 +3128,9 @@ commit;
   (회원 아이디를 경로에 넣지 않는다). 기준 아래로 내려가면 `RESOLVED` 다 — 회원이 무엇을 고쳤다는 뜻이 아니다.
   `HIGH_VALUE_ORDER`(고액 주문, #224)는 결제가 끝났고 아직 출고 전인데 결제 금액이 그 통화의 기준 이상인 주문이다. `severity` 는 늘 `WARNING`, `occurredAt` 은 주문 생성 시각,
   `linkPath` 는 주문 상세 `/admin/orders/{orderId}` 다. 출고 · 취소되면 `RESOLVED` 다. 금액은 내리지 않는다 — 주문 상세에서 본다.
+  `SHARED_SHIPPING_ADDRESS`(같은 배송지 여러 계정, #224)는 최근 기간(기본 30일)에 서로 다른 계정 여러 개(기본 3개 이상)가 결제한 주문에 함께 쓴 배송지다. 가족 · 회사 · 기숙사도 걸리므로
+  부정 거래 판정이 아니다. `severity` 는 늘 `WARNING`, `occurredAt` 은 그 배송지의 마지막 주문 생성 시각(관측마다 갱신), `linkPath` 는 대표 주문 상세 `/admin/orders/{orderId}` 다.
+  배송지 · 계정 수 · 회원 아이디는 내리지 않는다 — 배송지는 주문 상세에서 본다.
 - 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다. 조회는 감사 로그를 남기지 않는다.
 
 ## 8. Swagger
