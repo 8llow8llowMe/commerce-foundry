@@ -43,17 +43,25 @@ public class AuthTokenProcessor {
     private final Clock clock;
 
     /**
-     * 로그인 — 새 family 로 refresh 토큰을 저장하고 access 토큰을 발급한다. family 에는 지금을 로그인 시각으로 남긴다(절대 수명의 기준).
+     * 소셜 로그인 — 지금을 로그인 시각으로 발급한다. 비밀번호를 쓰지 않아 {@link #issueForLogin(Member, Instant)} 처럼 비밀번호 확인 전 시각을 넘길 이유가 없다.
+     */
+    public AuthTokenInfo issueForLogin(Member member) {
+        return issueForLogin(member, clock.instant());
+    }
+
+    /**
+     * 로그인 — 새 family 로 refresh 토큰을 저장하고 access 토큰을 발급한다. family 에는 {@code loginStartedAt} 을 로그인 시각으로 남긴다(절대 수명 · 회원 전체 폐기의 기준).
+     * 비밀번호 로그인은 회원을 읽기 전 시각을 넘긴다 — 옛 비밀번호로 확인한 로그인이 재설정(#1879) 뒤에 저장돼도 폐기 시각보다 앞서 끊기게.
      * refresh 수명은 정책 TTL 그대로다 — 절대 수명 ≥ TTL 이라 로그인 시점에는 줄어들 일이 없다.
      *
      * @throws IllegalArgumentException 고객 계정이 아니다 — 운영자 계정에는 refresh family 를 붙이지 않는다({@link #issueAdminAccessToken} 참고).
      *                                  고객 인증({@code MemberLoginProcessor#authenticate} · 소셜 로그인)을 지난 회원만 온다
      */
-    public AuthTokenInfo issueForLogin(Member member) {
+    public AuthTokenInfo issueForLogin(Member member, Instant loginStartedAt) {
         requireCustomer(member);
         String refreshToken = opaqueTokenGenerator.generate();
         refreshTokenStorePort.saveNewFamily(
-            opaqueTokenGenerator.fingerprint(refreshToken), member.id(), UUID.randomUUID().toString(), clock.instant(), rotationPolicy.ttl()
+            opaqueTokenGenerator.fingerprint(refreshToken), member.id(), UUID.randomUUID().toString(), loginStartedAt, rotationPolicy.ttl()
         );
         return issue(member, refreshToken, rotationPolicy.ttl());
     }
@@ -112,8 +120,8 @@ public class AuthTokenProcessor {
      *
      * @param customer 세션 주인 — 지금도 고객 로그인을 쓸 수 있는 회원({@code MemberLoginProcessor#findCustomer}). 없거나 관리자거나 탈퇴했으면(#884) null 이고,
      *                 그때는 family 를 폐기하고 무효로 답한다(고객 로그인은 관리자를 막으므로 정상 흐름에서는 탈퇴 전에 받은 refresh 토큰만 여기에 온다)
-     * @throws MemberException {@link MemberErrorCode#REFRESH_TOKEN_INVALID} — 주인 불일치 · 없음 · 관리자 · 탈퇴 · 읽은 뒤 무효가 됐다 · family 절대 수명 초과 · family 값 손상
-     *                         (주인 판정 실패와 뒤의 둘은 family 를 폐기했다).
+     * @throws MemberException {@link MemberErrorCode#REFRESH_TOKEN_INVALID} — 주인 불일치 · 없음 · 관리자 · 탈퇴 · 읽은 뒤 무효가 됐다 · family 절대 수명 초과 · family 값 손상 ·
+     *                         회원 전체 폐기(비밀번호 재설정) (주인 판정 실패와 뒤의 셋은 family 를 폐기했다).
      *                         {@link MemberErrorCode#REFRESH_TOKEN_REUSED} — 유예 밖 재사용 · 형제 상한 초과, family 를 폐기했다
      */
     public AuthTokenInfo reissue(RefreshTokenSession session, Member customer) {
@@ -143,6 +151,10 @@ public class AuthTokenProcessor {
             // 사용자에게는 만료와 같은 일이라 응답은 AUTH_011 이다. 손상은 family 의 일이라 토큰 지문은 남기지 않는다
             case FAMILY_CORRUPTED -> {
                 log.warn("refresh token family value is corrupted, family revoked: memberId={}, familyId={}", session.memberId(), session.familyId());
+                throw new MemberException(MemberErrorCode.REFRESH_TOKEN_INVALID);
+            }
+            case MEMBER_REVOKED -> {
+                log.info("refresh token family predates member-wide revocation, family revoked: memberId={}, familyId={}", session.memberId(), session.familyId());
                 throw new MemberException(MemberErrorCode.REFRESH_TOKEN_INVALID);
             }
             case REUSE_DETECTED -> {

@@ -59,11 +59,12 @@ class RefreshTokenRedisAdapterArgumentsTest {
     }
 
     @Test
-    @DisplayName("회전 — KEYS [옛 토큰, family, 새 토큰], ARGV [memberId, familyId, 지금 ms, 유예 ms, TTL ms, 형제 상한, 절대 수명 ms], 결과 {이름, TTL ms} 를 읽는다")
+    @DisplayName("회전 — KEYS [옛 토큰, family, 새 토큰, 회원 전체 폐기 시각], ARGV [memberId, familyId, 지금 ms, 유예 ms, TTL ms, 형제 상한, 절대 수명 ms], 결과 {이름, TTL ms} 를 읽는다")
     void rotateArguments() {
         Instant now = Instant.parse("2026-10-18T00:00:00.123Z");
         RefreshTokenSession session = new RefreshTokenSession(FINGERPRINT, 42L, FAMILY_ID);
-        List<String> keys = List.of("auth:refresh-token:" + FINGERPRINT, "auth:refresh-family:" + FAMILY_ID, "auth:refresh-token:" + NEW_FINGERPRINT);
+        List<String> keys = List.of("auth:refresh-token:" + FINGERPRINT, "auth:refresh-family:" + FAMILY_ID, "auth:refresh-token:" + NEW_FINGERPRINT,
+            "auth:refresh-member-cutoff:42");
         given(redisTemplate.execute(
             RefreshTokenRedisScripts.ROTATE, keys, "42", FAMILY_ID, String.valueOf(now.toEpochMilli()), "30000", "1209600000", "3", "2592000000"
         )).willReturn(List.of("REISSUED_IN_GRACE", 86_400_000L));
@@ -140,6 +141,17 @@ class RefreshTokenRedisAdapterArgumentsTest {
         adapter.revokeFamily(FAMILY_ID);
 
         verify(redisTemplate).delete("auth:refresh-family:" + FAMILY_ID);
+    }
+
+    @Test
+    @DisplayName("회원 전체 폐기 — auth:refresh-member-cutoff:{memberId} 를 최댓값으로만 올리는 스크립트에 [폐기 시각 ms, TTL ms] 를 넘긴다")
+    void revokeMemberFamilies() {
+        Instant revokedAt = Instant.parse("2026-10-18T00:00:00.123Z");
+
+        adapter.revokeMemberFamilies(42L, revokedAt, Duration.ofDays(30));
+
+        verify(redisTemplate).execute(AdminAccessCutoffRedisScripts.ADVANCE, List.of("auth:refresh-member-cutoff:42"),
+            String.valueOf(revokedAt.toEpochMilli()), "2592000000");
     }
 
     @Test

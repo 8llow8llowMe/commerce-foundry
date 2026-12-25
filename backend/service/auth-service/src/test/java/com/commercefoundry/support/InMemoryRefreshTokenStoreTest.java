@@ -196,6 +196,24 @@ class InMemoryRefreshTokenStoreTest {
         assertThat(store.familyTtl(session.familyId())).isEqualTo(Duration.ofSeconds(6));
     }
 
+    @Test
+    @DisplayName("회원 전체 폐기 — 로그인 시각이 폐기 시각과 같으면 MEMBER_REVOKED 로 family 를 지우고, 1ms 뒤 로그인이면 회전한다. 기준은 뒤로 돌아가지 않고 손상되면 폐기로 본다")
+    void memberCutoffBoundary() {
+        store.revokeMemberFamilies(1L, NOW, MAX_LIFETIME);
+        store.revokeMemberFamilies(1L, NOW.minusSeconds(10), MAX_LIFETIME);
+        RefreshTokenSession same = login("mc1");
+        assertThat(store.rotate(same, "mc1-next", NOW.plusSeconds(1), POLICY)).isEqualTo(RefreshTokenRotationResult.rejected(RefreshTokenRotation.MEMBER_REVOKED));
+        assertThat(store.familyAlive(same.familyId())).isFalse();
+
+        store.saveNewFamily("mc2", 1L, "family-mc2", NOW.plusMillis(1), TTL);
+        RefreshTokenSession later = store.findSession("mc2").orElseThrow();
+        assertThat(store.rotate(later, "mc2-next", NOW.plusSeconds(1), POLICY).rotation()).isEqualTo(RefreshTokenRotation.ROTATED);
+
+        store.corruptMemberCutoff(1L, "nan");
+        assertThat(store.rotate(store.findSession("mc2-next").orElseThrow(), "mc2-last", NOW.plusSeconds(2), POLICY).rotation())
+            .isEqualTo(RefreshTokenRotation.MEMBER_REVOKED);
+    }
+
     /** NOW 에 로그인한 토큰의 세션. */
     private RefreshTokenSession login(String name) {
         store.saveNewFamily(name, 1L, "family-" + name, NOW, TTL);

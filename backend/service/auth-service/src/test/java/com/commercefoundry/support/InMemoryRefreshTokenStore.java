@@ -19,6 +19,7 @@ import java.util.regex.Pattern;
 /**
  * 컨텍스트 흐름 테스트용 토큰 저장소(refresh 토큰 + 로그아웃 차단 목록). Lua 스크립트({@code RefreshTokenRedisScripts#ROTATE})와 같은 판정을 메모리로 흉내 낸다 —
  * 저장된 시각은 정수 문자열 · 유한 · 지금 + 허용 시계 오차 이하만(아니면 family 값은 FAMILY_CORRUPTED, rotatedAt 은 재사용 감지) ·
+ * 회원 전체 폐기 시각 이하의 로그인은 거절(폐기 시각이 손상되면 폐기로 본다) ·
  * 절대 수명(남은 시간 1초 미만이면 만료, 경과 음수는 0) · 유예 경계(지금 − rotatedAt ≤ 유예, 음수는 0) · 형제 상한(넘으면 재사용 감지) ·
  * 새 TTL {@code min(TTL, 상한 − 경과)} 모두 같다({@code InMemoryRefreshTokenStoreTest} 가 고정한다).
  * TTL 은 기록만 하고 만료시키지 않는다. 실제 Lua · 키 · TTL 은 {@code RefreshTokenRedisAdapterTest}(Testcontainers)가 본다.
@@ -40,6 +41,7 @@ public class InMemoryRefreshTokenStore implements RefreshTokenStorePort, AccessT
 
     private final Map<String, StoredToken> tokens = new ConcurrentHashMap<>();
     private final Map<String, StoredFamily> families = new ConcurrentHashMap<>();
+    private final Map<Long, String> memberCutoffs = new ConcurrentHashMap<>();
     private final Set<String> revokedAccessTokens = ConcurrentHashMap.newKeySet();
 
     public volatile boolean unavailable;
@@ -74,6 +76,14 @@ public class InMemoryRefreshTokenStore implements RefreshTokenStorePort, AccessT
         if (loginAt == null) {
             families.remove(session.familyId());
             return RefreshTokenRotationResult.rejected(RefreshTokenRotation.FAMILY_CORRUPTED);
+        }
+        String cutoff = memberCutoffs.get(session.memberId());
+        if (cutoff != null) {
+            Long revokedAt = epochMillis(cutoff, Long.MAX_VALUE);
+            if (revokedAt == null || loginAt <= revokedAt) {
+                families.remove(session.familyId());
+                return RefreshTokenRotationResult.rejected(RefreshTokenRotation.MEMBER_REVOKED);
+            }
         }
         long age = Math.max(0, now.toEpochMilli() - loginAt);
         long remaining = policy.familyMaxLifetime().toMillis() - age;
@@ -113,6 +123,18 @@ public class InMemoryRefreshTokenStore implements RefreshTokenStorePort, AccessT
     public void revokeFamily(String familyId) {
         failIfUnavailable();
         families.remove(familyId);
+    }
+
+    @Override
+    public synchronized void revokeMemberFamilies(long memberId, Instant revokedAt, Duration ttl) {
+        failIfUnavailable();
+        memberCutoffs.merge(memberId, String.valueOf(revokedAt.toEpochMilli()),
+            (previous, next) -> Long.parseLong(previous) > Long.parseLong(next) ? previous : next);
+    }
+
+    /** 회원 전체 폐기 시각을 손상시킨다. */
+    public void corruptMemberCutoff(long memberId, String value) {
+        memberCutoffs.put(memberId, value);
     }
 
     @Override

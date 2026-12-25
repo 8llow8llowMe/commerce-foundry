@@ -107,7 +107,8 @@ public record AuthLoginGuardProperties(
         }
     }
 
-    private static byte[] decodedKey(String hashKey) {
+    /** 같은 키를 쓰는 고객 비밀번호 재설정({@link CustomerPasswordResetProperties})도 이 규칙으로 검사한다. */
+    static byte[] decodedKey(String hashKey) {
         if (hashKey == null || hashKey.isBlank() || hashKey.contains("${")) {
             throw new IllegalArgumentException("auth.login-guard.hash-key(AUTH_LOGIN_GUARD_HASH_KEY)가 비었거나 풀리지 않았습니다.");
         }

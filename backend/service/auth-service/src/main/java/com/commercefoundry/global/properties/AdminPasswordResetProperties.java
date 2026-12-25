@@ -1,6 +1,5 @@
 package com.commercefoundry.global.properties;
 
-import java.net.URI;
 import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
@@ -12,25 +11,12 @@ public record AdminPasswordResetProperties(boolean enabled, String resetUrl, Str
     public AdminPasswordResetProperties {
         tokenTtl = tokenTtl == null ? Duration.ofMinutes(15) : tokenTtl;
         if (tokenTtl.compareTo(Duration.ofMinutes(1)) < 0 || tokenTtl.compareTo(Duration.ofMinutes(30)) > 0) {
-            throw new IllegalArgumentException("비밀번호 재설정 설정을 확인해 주세요");
+            throw PasswordResetMailSettings.invalid();
         }
         if (enabled) {
-            if (blank(resetUrl) || blank(smtpHost) || smtpPort < 1 || smtpPort > 65535 || blank(smtpUsername)
-                || blank(smtpPassword) || blank(sender) || !sender.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) {
-                throw new IllegalArgumentException("비밀번호 재설정 설정을 확인해 주세요");
-            }
-            URI uri;
-            try { uri = URI.create(resetUrl); } catch (IllegalArgumentException invalid) {
-                throw new IllegalArgumentException("비밀번호 재설정 설정을 확인해 주세요");
-            }
-            if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                || uri.getRawQuery() != null || uri.getRawFragment() != null) {
-                throw new IllegalArgumentException("비밀번호 재설정 설정을 확인해 주세요");
-            }
+            PasswordResetMailSettings.require(resetUrl, smtpHost, smtpPort, smtpUsername, smtpPassword, sender);
         }
     }
-
-    private static boolean blank(String value) { return value == null || value.isBlank() || value.contains("${"); }
 
     @Override
     public String toString() { return "AdminPasswordResetProperties[enabled=" + enabled + "]"; }

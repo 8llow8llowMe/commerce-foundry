@@ -79,6 +79,26 @@ class AuthTokenProcessorTest {
     }
 
     @Test
+    @DisplayName("비밀번호 로그인은 넘겨받은 로그인 시작 시각을 family 에 남긴다 — 지금 시각이 아니다 (#1879)")
+    void issueForLoginKeepsStartedAt() {
+        Instant startedAt = TestTokens.NOW.minusSeconds(3);
+
+        processor.issueForLogin(CUSTOMER, startedAt);
+
+        verify(store).saveNewFamily(anyString(), eq(TestTokens.MEMBER_ID), anyString(), eq(startedAt), eq(REFRESH_TTL));
+    }
+
+    @Test
+    @DisplayName("회원 전체 폐기 전의 로그인이면 401 · AUTH_011 이다 — family 폐기는 저장소 스크립트가 이미 했다 (#1879)")
+    void memberRevoked() {
+        RefreshTokenSession session = session();
+        given(store.rotate(eq(session), anyString(), eq(TestTokens.NOW), eq(POLICY))).willReturn(RefreshTokenRotationResult.rejected(RefreshTokenRotation.MEMBER_REVOKED));
+
+        assertError(() -> processor.reissue(session, CUSTOMER), MemberErrorCode.REFRESH_TOKEN_INVALID);
+        verify(store, never()).revokeFamily(anyString());
+    }
+
+    @Test
     @DisplayName("관리자 로그인은 access 만 발급한다 — role=ADMIN · 30분(1800초)이고 refresh 저장소 · 차단 목록을 부르지 않는다 (#6)")
     void issueAdminAccessToken() throws Exception {
         Member admin = Member.restore(TestTokens.MEMBER_ID, "admin@example.com", "$2a$10$hash", "관리자", null, MemberRole.ADMIN, 0L);

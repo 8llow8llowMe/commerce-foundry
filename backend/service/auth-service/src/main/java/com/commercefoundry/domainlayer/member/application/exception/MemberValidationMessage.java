@@ -83,6 +83,9 @@ public final class MemberValidationMessage {
     public static final String MARKETING_RECONFIRM_AFTER_ID_MIN = "AUTH_164:afterMemberId 는 0 이상이어야 합니다.";
     public static final String MARKETING_RECONFIRM_SIZE_RANGE = "AUTH_165:size 는 1 이상 100 이하여야 합니다.";
 
+    /** 고객 비밀번호 재설정 (#1879). 이메일은 101~103, 새 비밀번호는 104~106 을 다시 쓴다. */
+    public static final String CUSTOMER_PASSWORD_RESET_TOKEN_REQUIRED = "AUTH_166:재설정 링크의 토큰은 필수입니다.";
+
     private MemberValidationMessage() {
     }
 }

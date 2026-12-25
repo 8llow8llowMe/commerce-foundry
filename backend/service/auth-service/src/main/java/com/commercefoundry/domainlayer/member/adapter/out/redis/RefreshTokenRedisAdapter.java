@@ -54,7 +54,8 @@ public class RefreshTokenRedisAdapter implements RefreshTokenStorePort {
         List<String> keys = List.of(
             RefreshTokenRedisKeys.token(session.fingerprint()).value(),
             RefreshTokenRedisKeys.family(session.familyId()).value(),
-            RefreshTokenRedisKeys.token(newFingerprint).value()
+            RefreshTokenRedisKeys.token(newFingerprint).value(),
+            RefreshTokenRedisKeys.memberCutoff(session.memberId()).value()
         );
         List<Object> result = tokenStore.execute(() -> redisTemplate.execute(
             RefreshTokenRedisScripts.ROTATE, keys,
@@ -68,6 +69,13 @@ public class RefreshTokenRedisAdapter implements RefreshTokenStorePort {
     public void revokeFamily(String familyId) {
         String familyKey = RefreshTokenRedisKeys.family(familyId).value();
         tokenStore.execute(() -> redisTemplate.delete(familyKey));
+    }
+
+    /** "최댓값으로만 올린다" 는 관리자 컷오프 스크립트와 같은 일이라 그 스크립트를 쓴다 — 키는 다르다. 이미 더 늦은 기준이 있으면(반환 0) 그것이 이 폐기도 덮는다. */
+    @Override
+    public void revokeMemberFamilies(long memberId, Instant revokedAt, Duration ttl) {
+        List<String> keys = List.of(RefreshTokenRedisKeys.memberCutoff(memberId).value());
+        tokenStore.execute(() -> redisTemplate.execute(AdminAccessCutoffRedisScripts.ADVANCE, keys, String.valueOf(revokedAt.toEpochMilli()), millis(ttl)));
     }
 
     /** 스크립트 반환 {@code {이름, TTL(ms)}} — 이름은 문자열, TTL 은 정수 응답(Long)이다. 모양이 다르면 스크립트와 코드가 어긋난 것이라 그대로 실패한다. */

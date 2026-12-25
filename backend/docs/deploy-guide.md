@@ -113,6 +113,8 @@ Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` �
 | `ADMIN_SEED_NAME` | - | `:-` 빈 값 | | | O | | | | | |
 | `AUTH_LOGIN_GUARD_HASH_KEY` | O | `:-` 빈 값 | | | O | | | | | |
 | `AUTH_LOGIN_GUARD_ENABLED` | - | `-false` (미설정만 기본값, 빈 값은 기동 거절) | | | O | | | | | |
+| `AUTH_CUSTOMER_PASSWORD_RESET_ENABLED` | - | `:-false` (켜면 URL · `AUTH_ADMIN_PASSWORD_RESET_SMTP_*` · `_SENDER` · `AUTH_LOGIN_GUARD_HASH_KEY` 필수) | | | O | | | | | |
+| `AUTH_CUSTOMER_PASSWORD_RESET_URL` | - | `:-` 빈 값 | | | O | | | | | |
 | `AUTH_OTP_SECRET_KEY` | O | `:?` 필수 | | | O | | | | | |
 | `TOSS_SECRET_KEY` | O | `:?` 필수 | | | | | | O | | |
 | `PAYMENT_SETTLEMENT_ENABLED` | - | `:-false` (정산 대사 #219 — 운영 DDL 적용 · 정산 응답 계약 확인 뒤에만 true) | | | | | | O | | |
@@ -996,6 +998,11 @@ Kakao는 콘솔에서 Client Secret 사용을 활성화해야 한다. 클라이�
 compose는 기본 false를 유지한다. 끄면 기존 로그인은 유지되지만 연결 시작은 503 `AUTH_060`으로 차단한다.
 켜면 동일 이메일의 LOGIN 카운터를 비밀번호 재인증 전 기록하며 저장소 장애 시 연결을 차단한다. 기존 일반 로그인·가입 제한 흐름 연결은 #66 범위다.
 기존 데이터의 회원·제공자 중복 사전 점검 후 `uk_social_identity_member_id_provider`도 추가한다 (`api-design-guide.md` #355 운영 DDL).
+
+### 고객 비밀번호 재설정 활성화 (#1879)
+
+기본은 꺼짐이고 운영 DDL · 새 Vault 비밀은 없다. auth **모든 인스턴스**를 새 버전으로 바꾼 뒤에 켠다 — 옛 인스턴스는 회원 전체 refresh 폐기를 확인하지 않는다.
+필요한 값과 켜는 순서 · 확인 항목은 [고객 재설정 문서](../service/auth-service/docs/customer-password-reset.md)의 `켜는 순서`를 따른다. 끄면 두 API 가 503 `AUTH_068` 이다.
 
 ### 결제 outbox 관측 알림 활성화 (#477 A3b)
 

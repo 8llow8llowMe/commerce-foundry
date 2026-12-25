@@ -26,15 +26,22 @@ import com.commercefoundry.domainlayer.member.domain.model.AttemptKind;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenSession;
 import com.commercefoundry.security.principal.MemberRole;
+import com.commercefoundry.security.support.TestTokens;
 import java.time.Duration;
 import java.util.Optional;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.transaction.TransactionTimedOutException;
 
 @ExtendWith(MockitoExtension.class)
 class AuthWebFacadeTest {
@@ -57,16 +64,17 @@ class AuthWebFacadeTest {
 
     @BeforeEach
     void setUp() {
-        facade = new AuthWebFacade(memberLoginProcessor, loginGuardProcessor, authTokenProcessor, new AuthWebPresenter());
+        facade = new AuthWebFacade(memberLoginProcessor, loginGuardProcessor, authTokenProcessor, new AuthWebPresenter(), TestTokens.FIXED_CLOCK);
     }
 
     @Test
-    @DisplayName("로그인은 정규화 → 시도 제한 → 조회 → 비밀번호 확인 → 창 지우기 → 토큰 발급 순서이고, 한 번 정규화한 같은 값을 넘긴다")
+    @DisplayName("로그인은 정규화 → 시도 제한 → 조회 → 비밀번호 확인 → 잠금 재확인 → 창 지우기 → 토큰 발급 순서이고, 한 번 정규화한 같은 값 · 조회 전 시각을 넘긴다")
     void login() {
+        given(memberLoginProcessor.revalidateCustomer(MEMBER)).willReturn(MEMBER);
         given(memberLoginProcessor.normalizeEmail("  A@Example.com ")).willReturn(Optional.of("a@example.com"));
         given(memberLoginProcessor.findByEmail("a@example.com")).willReturn(Optional.of(MEMBER));
         given(memberLoginProcessor.authenticate(Optional.of(MEMBER), "pw")).willReturn(MEMBER);
-        given(authTokenProcessor.issueForLogin(MEMBER)).willReturn(TOKENS);
+        given(authTokenProcessor.issueForLogin(MEMBER, TestTokens.NOW)).willReturn(TOKENS);
 
         AuthTokenResponse response = facade.login(COMMAND);
 
@@ -77,8 +85,30 @@ class AuthWebFacadeTest {
         order.verify(loginGuardProcessor).admit(AttemptKind.LOGIN, "a@example.com");
         order.verify(memberLoginProcessor).findByEmail("a@example.com");
         order.verify(memberLoginProcessor).authenticate(Optional.of(MEMBER), "pw");
+        order.verify(memberLoginProcessor).revalidateCustomer(MEMBER);
         order.verify(loginGuardProcessor).clear(AttemptKind.LOGIN, "a@example.com");
-        order.verify(authTokenProcessor).issueForLogin(MEMBER);
+        order.verify(authTokenProcessor).issueForLogin(MEMBER, TestTokens.NOW);
+    }
+
+    static Stream<RuntimeException> rejectedRevalidations() {
+        return Stream.of(new MemberException(MemberErrorCode.LOGIN_FAILED), new CannotAcquireLockException("lock"), new QueryTimeoutException("query"),
+            new TransactionTimedOutException("transaction"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("rejectedRevalidations")
+    @DisplayName("비교하는 동안 비밀번호가 바뀌었거나 잠금을 기다리다 끝나면 AUTH_001 이고 창을 지우지 않고 토큰을 발급하지 않는다 (#1879)")
+    void rejectedRevalidationIssuesNothing(RuntimeException rejection) {
+        given(memberLoginProcessor.normalizeEmail(any())).willReturn(Optional.of("a@example.com"));
+        given(memberLoginProcessor.findByEmail("a@example.com")).willReturn(Optional.of(MEMBER));
+        given(memberLoginProcessor.authenticate(Optional.of(MEMBER), "pw")).willReturn(MEMBER);
+        given(memberLoginProcessor.revalidateCustomer(MEMBER)).willThrow(rejection);
+
+        assertThatThrownBy(() -> facade.login(COMMAND)).isInstanceOf(MemberException.class)
+            .extracting(failure -> ((MemberException) failure).getErrorCode()).isEqualTo(MemberErrorCode.LOGIN_FAILED);
+
+        verify(loginGuardProcessor, never()).clear(any(), any());
+        verifyNoInteractions(authTokenProcessor);
     }
 
     @Test
@@ -92,7 +122,7 @@ class AuthWebFacadeTest {
 
         verify(loginGuardProcessor).admit(AttemptKind.LOGIN, "a@example.com");
         verify(loginGuardProcessor, never()).clear(any(), any());
-        verify(authTokenProcessor, never()).issueForLogin(any());
+        verifyNoInteractions(authTokenProcessor);
     }
 
     @Test

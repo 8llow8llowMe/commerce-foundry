@@ -150,6 +150,20 @@ class MemberLoginProcessorTest {
     }
 
     @Test
+    @DisplayName("고객 로그인 재확인 — 비밀번호 해시가 그대로면 버전이 달라도 지금 회원이고, 해시가 바뀜 · 탈퇴 · 없음이면 AUTH_001 이다 (#1879)")
+    void revalidateCustomer() {
+        Member renamed = Member.restore(1L, "a@example.com", "$2a$10$customer", "새이름", null, MemberRole.CUSTOMER, 5L);
+        Member changed = Member.restore(1L, "a@example.com", "$2a$10$reset", "홍길동", null, MemberRole.CUSTOMER, 1L);
+        Member withdrawn = Member.restore(1L, "a@example.com", "$2a$10$customer", "홍길동", null, MemberRole.CUSTOMER, 1L, null, Instant.EPOCH);
+        given(memberRepositoryPort.findByIdForUpdate(1L)).willReturn(Optional.of(renamed), Optional.of(changed), Optional.of(withdrawn), Optional.empty());
+
+        assertThat(processor.revalidateCustomer(CUSTOMER)).isEqualTo(renamed);
+        for (int rejected = 0; rejected < 3; rejected++) {
+            assertLoginFailed(() -> processor.revalidateCustomer(CUSTOMER));
+        }
+    }
+
+    @Test
     @DisplayName("관리자 로그인 — 관리자이고 비밀번호가 맞으면 그 회원이다 (#6)")
     void adminAuthenticated() {
         given(passwordEncoder.matches("admin-password-1", "$2a$10$admin")).willReturn(true);

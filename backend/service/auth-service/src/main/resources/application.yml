@@ -149,6 +149,22 @@ auth:
     smtp-password: ${AUTH_ADMIN_PASSWORD_RESET_SMTP_PASSWORD:}
     sender: ${AUTH_ADMIN_PASSWORD_RESET_SENDER:}
     token-ttl: 15m
+  customer-password-reset:
+    # 고객 비밀번호 재설정 (#1879, service/auth-service/docs/customer-password-reset.md). 기본 꺼짐 — 꺼져 있으면 두 API 가 503 AUTH_068 이다.
+    # SMTP 접속 정보 · 발신자는 운영자 재설정과 같은 환경변수를 읽는다. 켜짐은 따로라 AUTH_ADMIN_PASSWORD_RESET_ENABLED 가 false 여도 켤 수 있다.
+    # 켰는데 주소 · SMTP · 발신자 · 이메일 HMAC 키가 비었거나 규칙 밖이면 기동하지 않는다
+    enabled: ${AUTH_CUSTOMER_PASSWORD_RESET_ENABLED:false}
+    # 스토어프론트 재설정 화면의 고정 HTTPS 주소. 토큰은 #token= 프래그먼트로 붙는다
+    reset-url: ${AUTH_CUSTOMER_PASSWORD_RESET_URL:}
+    smtp-host: ${AUTH_ADMIN_PASSWORD_RESET_SMTP_HOST:}
+    smtp-port: ${AUTH_ADMIN_PASSWORD_RESET_SMTP_PORT:587}
+    smtp-username: ${AUTH_ADMIN_PASSWORD_RESET_SMTP_USERNAME:}
+    smtp-password: ${AUTH_ADMIN_PASSWORD_RESET_SMTP_PASSWORD:}
+    sender: ${AUTH_ADMIN_PASSWORD_RESET_SENDER:}
+    # 이메일 단위 시도 제한의 HMAC 키 — 로그인 시도 제한(auth.login-guard.hash-key)과 같은 값이다. 로그인 시도 제한이 꺼져 있어도 이 기능에는 필수다
+    email-hash-key: ${AUTH_LOGIN_GUARD_HASH_KEY:}
+    # 링크 유효 시간. 15분 이상 60분 이하가 아니면 기동하지 않는다
+    token-ttl: 30m
   social:
     enabled: ${AUTH_SOCIAL_ENABLED:false}
     state-ttl: 5m

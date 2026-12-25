@@ -3,11 +3,15 @@ package com.commercefoundry;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.commercefoundry.domainlayer.member.adapter.in.scheduler.AdminAuditLogRetentionScheduler;
+import com.commercefoundry.domainlayer.member.adapter.out.client.mail.CustomerPasswordResetSmtpAdapter;
 import com.commercefoundry.domainlayer.member.adapter.out.redis.AccessTokenRevocationRedisAdapter;
+import com.commercefoundry.domainlayer.member.adapter.out.redis.CustomerPasswordResetRedisAdapter;
 import com.commercefoundry.domainlayer.member.adapter.out.redis.LoginAttemptRedisAdapter;
 import com.commercefoundry.domainlayer.member.adapter.out.redis.RefreshTokenRedisAdapter;
 import com.commercefoundry.domainlayer.member.application.port.in.AdminAuditLogRetentionSchedulerUseCase;
 import com.commercefoundry.domainlayer.member.application.port.out.AccessTokenRevocationPort;
+import com.commercefoundry.domainlayer.member.application.port.out.CustomerPasswordResetMailPort;
+import com.commercefoundry.domainlayer.member.application.port.out.CustomerPasswordResetStorePort;
 import com.commercefoundry.domainlayer.member.application.port.out.LoginAttemptCounterPort;
 import com.commercefoundry.domainlayer.member.application.port.out.RefreshTokenStorePort;
 import com.commercefoundry.domainlayer.member.application.service.AdminAuditLogRetentionSchedulerFacade;
@@ -156,6 +160,15 @@ class AuthServiceApplicationTests {
         assertThat(applicationContext.getBean(LoginGuardPolicy.class)).isEqualTo(new LoginGuardPolicy(true,
             new LoginAttemptPolicy(5, Duration.ofMinutes(15)), new LoginAttemptPolicy(5, Duration.ofMinutes(10))));
         assertThat(applicationContext.getBean(LoginAttemptCounterPort.class)).isInstanceOf(LoginAttemptRedisAdapter.class);
+    }
+
+    @Test
+    @DisplayName("고객 비밀번호 재설정은 application.yml 이 기본으로 끄고(플레이스홀더 기본값 false), 저장소는 Redis · 메일은 SMTP 어댑터 하나씩이다 (#1879)")
+    void customerPasswordResetWiring() throws IOException {
+        assertThat(String.valueOf(loadYaml("application.yml").getFirst().getProperty("auth.customer-password-reset.enabled")))
+            .isEqualTo("${AUTH_CUSTOMER_PASSWORD_RESET_ENABLED:false}");
+        assertThat(applicationContext.getBean(CustomerPasswordResetStorePort.class)).isInstanceOf(CustomerPasswordResetRedisAdapter.class);
+        assertThat(applicationContext.getBean(CustomerPasswordResetMailPort.class)).isInstanceOf(CustomerPasswordResetSmtpAdapter.class);
     }
 
     /** 프로파일 yml 이 스위치를 리터럴로 덮으면 그 프로파일에서는 {@code AUTH_LOGIN_GUARD_ENABLED} 로 끄고 켜는 방법이 조용히 먹지 않는다 (security-guide.md §12-4). */
