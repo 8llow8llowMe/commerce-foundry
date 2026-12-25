@@ -24,9 +24,11 @@ class ContributionMarginReportDetailPresenterTest {
 
     private static final Instant FROM = Instant.parse("2026-11-01T00:00:00Z");
     private static final Instant TO = Instant.parse("2026-11-08T00:00:00Z");
-    private static final List<String> EXCLUSION_NOTICES = List.of(
+    private static final List<String> NOTICES = List.of(
         "광고비·고정비·실제 택배비·판매자 부담 반품 배송비는 집계에서 제외됩니다.",
-        "공헌이익은 회계 순이익과 다른 지표입니다.");
+        "공헌이익은 회계 순이익과 다른 지표입니다.",
+        "이 리포트는 발급한 뒤 바뀌지 않습니다. 승인·환불이 늦게 반영되거나, 수수료가 확정되거나 다시 잠정이 되거나, 빠진 원가를 등록하면 "
+            + "같은 기간으로 새 리포트를 만들어 주세요.");
 
     private final ContributionMarginReportDetailPresenter presenter = new ContributionMarginReportDetailPresenter();
 
@@ -35,7 +37,7 @@ class ContributionMarginReportDetailPresenterTest {
         var response = presenter.toResponse(new ContributionMarginReportDetailInfo(3620001L, 1, TO, FROM, TO, CurrencyCode.KRW, List.of()));
 
         assertThat(response.currencies()).isEmpty();
-        assertThat(response.notices()).containsExactlyElementsOf(EXCLUSION_NOTICES);
+        assertThat(response.notices()).containsExactlyElementsOf(NOTICES);
     }
 
     @Test
@@ -51,7 +53,7 @@ class ContributionMarginReportDetailPresenterTest {
 
         var response = presenter.toResponse(info);
 
-        assertThat(response.notices()).containsExactlyElementsOf(EXCLUSION_NOTICES);
+        assertThat(response.notices()).containsExactlyElementsOf(NOTICES);
         assertThat(evidence(response).map(Evidence::status).map(CodeNameDescriptionMetadata::code))
             .contains("COMPLETE", "ESTIMATED", "INCOMPLETE");
         assertThat(evidence(response).filter(row -> row.status().code().equals("INCOMPLETE")))

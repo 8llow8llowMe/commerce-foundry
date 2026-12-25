@@ -1,10 +1,12 @@
 package com.commercefoundry.domainlayer.contributionmargin.application.service.processor;
 
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportException;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportAttempt;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportJob;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportSnapshot;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
+import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderCohortSourcePort;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderSourcePort.Query;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.VerifiedContributionMarginCohortPort;
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginCalculator;
@@ -23,6 +25,10 @@ import tools.jackson.databind.ObjectMapper;
 /** 조회와 계산만 수행하고 결과 확정과 알림은 작업 워커에 맡긴다. */
 @RequiredArgsConstructor
 public class ContributionMarginReportJobProcessor implements JobHandler {
+
+    /** 코호트를 확인하는 동안의 진행 표시. 증거를 고정할 때의 heartbeat도 같은 값을 쓴다. */
+    public static final int COHORT_PROGRESS_PERCENT = 10;
+    public static final String COHORT_PROGRESS_MESSAGE = "승인 주문과 환불 근거를 확인하고 있습니다.";
 
     private static final String REQUEST_INVALID = "MARGIN_REQUEST_INVALID";
     private static final String COHORT_REJECTED = "MARGIN_COHORT_REJECTED";
@@ -54,7 +60,8 @@ public class ContributionMarginReportJobProcessor implements JobHandler {
     public String failureNotice(String errorCode) {
         return switch (errorCode) {
             case REQUEST_INVALID -> "리포트의 요청 조건을 확인해 주세요.";
-            case COHORT_REJECTED -> "승인 주문과 환불 근거의 완결성을 확인할 수 없습니다.";
+            case COHORT_REJECTED -> "승인 주문과 환불 근거의 완결성을 확인할 수 없습니다. 한 번에 승인 " + ContributionMarginOrderCohortSourcePort.MAX_APPROVALS
+                + "건까지 만들 수 있으니 넘으면 기간을 나눠 주세요.";
             case SOURCE_UNAVAILABLE -> "리포트 원천 자료를 일시적으로 조회할 수 없습니다.";
             case SNAPSHOT_INVALID -> "계산 결과를 리포트로 저장할 수 없습니다.";
             default -> null;
@@ -64,7 +71,7 @@ public class ContributionMarginReportJobProcessor implements JobHandler {
     @Override
     public JobOutcome execute(JobExecution execution) {
         Query query = readQuery(execution);
-        execution.checkpoint(10, "승인 주문과 환불 근거를 확인하고 있습니다.");
+        checkpointCohort(execution);
         var orders = loadOrders(execution, query);
         execution.checkpoint(75, "통화별 공헌이익을 계산하고 있습니다.");
         try {
@@ -91,9 +98,18 @@ public class ContributionMarginReportJobProcessor implements JobHandler {
         }
     }
 
+    private static ContributionMarginReportAttempt attempt(JobExecution execution) {
+        return new ContributionMarginReportAttempt(execution.jobId(), execution.workerId(), execution.attempt(), execution.payloadJson(),
+            () -> checkpointCohort(execution));
+    }
+
+    private static void checkpointCohort(JobExecution execution) {
+        execution.checkpoint(COHORT_PROGRESS_PERCENT, COHORT_PROGRESS_MESSAGE);
+    }
+
     private List<ContributionMarginOrder> loadOrders(JobExecution execution, Query query) {
         try {
-            return cohorts.loadForReport(query, source.load(execution.jobId(), query),
+            return cohorts.loadForReport(query, source.load(attempt(execution), query),
                 () -> execution.checkpoint(45, "원가와 수수료를 조회하고 있습니다."));
         } catch (ContributionMarginSourceFailure failure) {
             if (failure.kind() == Kind.UNAVAILABLE) {

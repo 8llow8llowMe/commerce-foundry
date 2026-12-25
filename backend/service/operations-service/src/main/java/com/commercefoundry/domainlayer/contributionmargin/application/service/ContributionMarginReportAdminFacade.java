@@ -8,6 +8,7 @@ import com.commercefoundry.domainlayer.contributionmargin.application.exception.
 import com.commercefoundry.domainlayer.contributionmargin.application.exception.ContributionMarginReportException;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportJob;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.in.ContributionMarginReportAdminUseCase;
+import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginReportExecutionGate;
 import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginReportReadProcessor;
 import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginReportRequestProcessor;
 import com.commercefoundry.domainlayer.job.application.service.processor.JobContextReadProcessor;
@@ -29,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class ContributionMarginReportAdminFacade implements ContributionMarginReportAdminUseCase {
 
     private final ContributionMarginReportRequestProcessor requests;
+    private final ContributionMarginReportExecutionGate executionGate;
     private final JobRegistrationProcessor registration;
     private final JobHandlerProcessor handlers;
     private final ContributionMarginReportAdminPresenter presenter;
@@ -50,8 +52,8 @@ public class ContributionMarginReportAdminFacade implements ContributionMarginRe
         Long acceptedJobId = null;
         try {
             JobRequest request = requests.jobRequest(memberId, requestKey, from, to, currency);
-            // 검증된 실행기가 연결되기 전에는 접수하지 않으며, 다른 권한으로 등록된 핸들러도 사용하지 않는다.
-            if (!handlers.readableTypes(Set.of(AdminPermission.COST_READ)).contains(request.type())) {
+            // 설정이 꺼져 있으면 접수하지 않으며, 다른 권한으로 등록된 핸들러도 사용하지 않는다.
+            if (!executionGate.enabled() || !handlers.readableTypes(Set.of(AdminPermission.COST_READ)).contains(request.type())) {
                 throw new ContributionMarginReportException(ContributionMarginReportErrorCode.EXECUTION_UNAVAILABLE);
             }
             Job job = registerJob(request);

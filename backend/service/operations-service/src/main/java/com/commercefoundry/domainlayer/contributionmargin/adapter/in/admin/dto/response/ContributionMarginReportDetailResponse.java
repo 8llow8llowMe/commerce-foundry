@@ -29,7 +29,7 @@ public record ContributionMarginReportDetailResponse(
     @Schema(description = "통화별 요약과 상품 순위")
     List<CurrencyDetail> currencies,
 
-    @Schema(description = "공헌이익 산식에서 제외된 비용 안내")
+    @Schema(description = "항상 제공하는 안내. 산식에서 제외된 비용, 회계 순이익과의 차이, 발급한 뒤 바뀌지 않아 새 리포트가 필요한 경우의 순서입니다.")
     List<String> notices
 ) {
 

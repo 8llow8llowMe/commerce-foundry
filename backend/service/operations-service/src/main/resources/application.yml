@@ -307,6 +307,11 @@ operations:
       daily-at: "07:00"
       weekly-at: "07:30"
       monthly-at: "08:00"
+  # 공헌이익 리포트 접수 (#362, contribution-margin.md "접수 켜기와 끄기"). 기본 OFF, 비밀 아님. 꺼져 있으면 요청은 503(CONTRIBUTION_MARGIN_501)이다.
+  # 핸들러는 항상 등록되므로 꺼도 이미 접수한 작업은 끝까지 실행된다. 켰는데 증거 테이블이 없으면 기동하지 않는다
+  contribution-margin:
+    report:
+      execution-enabled: ${CONTRIBUTION_MARGIN_REPORT_EXECUTION_ENABLED:false}
   # 운영 비서 어드민 질문 접수 POST /api/v1/admin/assistant/questions (#224, operations-assistant.md). 기본 OFF, 비밀 아님.
   # 꺼져 있으면 권한 확인 뒤 503(OPERATIONS_ASSISTANT_502)이고 작업을 만들지 않는다. 저장된 질문 조회는 이 플래그와 무관하다.
   # 질문 처리기(ASSISTANT_SALES_QUESTION)는 항상 등록된다. 같은 Kafka 그룹에서 실행 신호를 받는 모든 워커가 그 버전 이상으로 배포된 뒤 켠다
