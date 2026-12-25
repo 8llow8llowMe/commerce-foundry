@@ -147,6 +147,9 @@ api-gateway 의 GeoIP(MMDB) 파일(#226)은 저장소 · 이미지에 넣지 않
 | `PAYMENT_ORDER_RESULT_RECONCILIATION_ENABLED` | payment | 재대조 DDL 과 커서 seed (`payment-order-reconciliation.sql`) |
 | `PAYMENT_WEBHOOK_ENABLED` | payment | inbox DDL 과 PG 웹훅 등록 (`payment-webhook-guide.md`) |
 
+**compose 에 키를 처음 더한 버전을 배포하기 전에 환경별 Vault 에 그 키가 이미 있는지 확인한다.** Jenkins 는 compose 가 보간하는 키만 컨테이너에 넘기므로,
+지금까지 무시되던 `true` 가 있으면 그 배포에서 바로 켜진다. 선행 조건을 끝내지 않은 키는 `false` 로 바꾸거나 지운 뒤 배포한다.
+
 `payment.enabled` 와 `order.cancellation.retry.enabled` 는 compose 가 넘기지 않는다. dev 는 `application-dev.yml` 이 켜는데, 환경 변수가 프로파일 yml 보다 우선하므로
 기본값 `false` 를 넘기면 dev 결제가 꺼진다. 운영에서 켤 때는 dev 배포 값도 함께 정하고 넘긴다.
 
@@ -256,7 +259,7 @@ compose 가 env 파일과 무관하게 고정하는 값:
 
 #### 주문 서비스 필수 입력 합성 검증 (#32)
 
-저장소 루트에서 Docker Compose v2 CLI로 실행한다.
+저장소 루트에서 Docker Compose v2 이상 CLI로 실행한다.
 
 ```bash
 python3 -B -X utf8 scripts/test_order_deploy_compose_inputs.py -v
@@ -266,7 +269,7 @@ python3 -B -X utf8 scripts/test_order_deploy_compose_inputs.py -v
 
 각 필수 입력의 누락과 빈 값을 넣어 설정 단계의 실패와 오류에 표시된 키 이름을 확인한다. Compose는 서비스 하나를 선택해도 파일 전체를 보간하므로 dev에서 반대 환경 포트와 prod의 공용 DB 입력도 필요하다. 외부 네트워크 이름의 필수 여부는 [Compose 이름 합성 검증](#6-1-compose-이름의-합성-검증-197)에서 다룬다.
 
-격리된 환경에서 Compose v2 CLI를 찾지 못하면 시험을 건너뛴다. 배포 Compose 파일만 바뀌면 기존 Python 시험 워크플로가 실행되지 않는다. 검증 범위는 Compose 입력과 렌더링 결과다. 실제 Vault 주입, 토큰 검증, DB 연결과 애플리케이션 기동은 별도 검증 대상이다.
+격리된 환경에서 Compose v2 이상 CLI를 찾지 못하면 시험을 건너뛴다. 배포 Compose 파일만 바뀌면 기존 Python 시험 워크플로가 실행되지 않는다. 검증 범위는 Compose 입력과 렌더링 결과다. 실제 Vault 주입, 토큰 검증, DB 연결과 애플리케이션 기동은 별도 검증 대상이다.
 
 ### 4-3. 배포 전 반드시 채울 것
 
@@ -325,7 +328,7 @@ Admin · Producer · Consumer는 제공된 CA 묶음으로 브로커를 신뢰�
 | 이름 | **namespace `commerce-foundry.<env>`**(local · dev · prod). 토픽 `<ns>.<생산 서비스>.<aggregate>-<event>`(예: `commerce-foundry.dev.order.order-expired`), DLT `<토픽>.dlt`, 컨슈머 그룹 `<ns>.<소비 서비스>.<목적>`(예: `commerce-foundry.dev.product.order-stock-release`). 다른 고객사가 같은 클러스터를 쓰면 namespace 만 바꾼다 — 코드에 스토어 이름을 넣지 않는다 | prefix 를 `commerce-foundry` 로 둘지 `cf` 로 줄일지(#304 Q7 — 권장 `commerce-foundry`) |
 | 토픽 생성 | **앱은 만들지 않는다**(브로커 자동 생성 끔 · `spring.kafka.admin.auto-create=false` · `NewTopic` 빈 금지 — #306). 목록의 정본은 `backend/docker/kafka/topics.txt`(`<생산 서비스>.<aggregate>-<event> <보존 ms>`). 생산 서비스는 `create-topics.sh` 가 허용 목록(auth · product · order · payment · delivery · operations · support)으로 검사한다 — 새 서비스가 이벤트를 내면 그 PR 이 목록을 넓힌다(support 는 #471-B). 로컬은 `create-topics.sh` 가 만들고, dev · prod 는 `create-topics.sh dev` · `prod` 가 출력한 목록을 Infra 레포의 선언 스크립트가 `--if-not-exists` 로 만든다. 파티션 local 3 · dev 3 · prod 6, 복제 local 1 · dev · prod 3, DLT 는 같이 만든다 | prod 파티션 6 · 보존 168h 확정, dev · prod 가 한 클러스터를 namespace 로만 나눠 써도 되는지(#304 Q6) |
 | 토픽 추가 절차 | **이벤트를 정의하는 PR(#307 · #308 · #309 …)이 `topics.txt` 에 그 토픽을 더하고**, PR 본문에 `create-topics.sh dev` · `prod` 출력을 붙여 Infra 반영을 요청한다. 앱은 기동 때 토픽이 있는지 보고 없으면 뜨지 않는다(#306) — Infra 반영이 배포보다 먼저다 | — |
-| 결제 → 주문 반영 켜는 순서 (#308) | 거꾸로 켜면 기동이 실패하거나(토픽 · 테이블 부재) 이벤트가 쌓인다. ① 운영 DDL — 각 PR 본문의 테이블(order 의 `order_payment` · `processed_event` · 확정 증거 테이블, payment 의 `outbox` · `processed_event`) ② 토픽 — `payment.payment-approved` · `order.order-paid` · `order.order-payment-rejected`(+ `.dlt`)를 Infra 에 반영 ③ `MESSAGING_ENABLED=true`(order · payment) — **④ · ⑤ 소비 게이트를 켜기 전에 #582(결제 반영 재고 복원 · 거절 회신 스윕)를 배포하고 스윕 `ORDER_PAYMENT_RESTORATION_SWEEP_ENABLED=true` 를 켠다 — 순서는 아래 "결제 반영 복원 작업원장 배포 (#582 A)" 의 켜는 순서 체크리스트.** 스윕 없이 켜면 DLT · 복원 대기 행이 사람 손으로만 풀리고, 결제 전 취소 거절이 product 장애에 묶인다(`order-flow-guide.md` §3-6) ④ order 컨슈머 `ORDER_PAYMENT_APPROVAL_CONSUMER_ENABLED=true` — 기동 때 위 토픽을 확인한다 ⑤ payment 회신 컨슈머 `payment.order-result.consumer.enabled=true`(#308 PR-C3c 구현 · 기본 OFF — 메시징과 이 게이트가 모두 켜져야 리스너와 두 회신 토픽 · DLT 확인이 등록된다) ⑤-1 payment 주문 만료 컨슈머 `PAYMENT_ORDER_EXPIRY_CONSUMER_ENABLED=true`(#892, 기본 OFF · 새 DDL 없음 — 토픽 `order.order-expired` · `.dlt` 가 있어야 기동한다. 꺼져 있으면 결제 기한으로 만료된 주문의 결제가 `READY`(결제 대기)로 남는다, `payment-guide.md` §5-1) ⑥ 운영 결제 게이트 `payment.enabled`(#15 복구 경로까지 갖춘 뒤, `payment-guide.md` §3-4) ⑦ 결제 후 취소 재시도 `order.cancellation.retry.enabled=true`(환경 변수 `ORDER_CANCELLATION_RETRY_ENABLED`, #16 PR-2 — ⑥ 과 같은 배포 또는 그 전에 켠다. 꺼져 있으면 결제 후 고객 취소가 503 `ORDER_035` 로 닫힌다, `order-flow-guide.md` §1-1 · §5) ⑧ **결제 후 취소 종결 실패 수습 경로 확인 — #17 어드민 처리 또는 #477 알림 연결 전에는 운영 결제를 열지 않는다.** 그 전까지 운영자는 어드민 클레임 목록(`GET /api/v1/admin/claims?type=CANCELLATION&status=`)에서 `REFUND_FAILED` · `RESTORATION_FAILED` 를 매일 확인하고, 실패 코드(`failure_code` — 지금 어드민 응답에는 없어 error 로그 `cancellation claim failed` 또는 DB 로 본다)가 `*_UNCONFIRMED` 면 PG 거래 · 재고의 실제 상태를 먼저 확인한다. **#17 A3 의 수동 환불 확정(`POST /api/v1/admin/claims/{claimId}/refund-confirmation`)은 #693 배포로 이 조건이 풀린다** — 확정 전에 payment 에 외부 확인 환불을 먼저 기록하고 기록됐을 때만 order 를 커밋한다(`payment-guide.md` §8). 배포 순서는 **payment 먼저**(#719 외부 확인 환불 상태 DDL → #721 기록 명령, 모든 인스턴스 새 버전 — 아래 "외부 확인 환불 상태 배포 (#693)"), 그 뒤 order(#693 PR-2)다. order 가 먼저 올라가도 확정이 503 `ORDER_063` 로 막힐 뿐(확정하지 않는 닫힌 쪽) 장부가 갈라지지는 않는다. **대조할 수 없는 결제(가상계좌 · USD · 결제키 없음)는 '환불 없음' 출구만 있다** — payment 가 PG 잔액으로 확인하지 못해(`PG_CHECK_UNSUPPORTED`) 수동 환불 확정은 409 `ORDER_062`, 일반 취소 거절은 409 `ORDER_078`(수동 확정 플래그 켜짐) · `ORDER_053`(꺼짐)이다. 환불이 없었으면 대표가 '환불 없음' 수동 확정(#795, 아래 "'환불 없음' 수동 확정 켜기 (#795 PR-B)")으로 거절해 닫지만, 실제로 환불이 나간 결제를 기록할 '환불함' 출구(#879)는 아직 없다. #879 전에는 그 결제수단 · 통화를 운영에서 열지 않는다. 끌 때는 거꾸로 — 결제 게이트부터 닫는다 | — |
+| 결제 → 주문 반영 켜는 순서 (#308) | 거꾸로 켜면 기동이 실패하거나(토픽 · 테이블 부재) 이벤트가 쌓인다. ① 운영 DDL — 각 PR 본문의 테이블(order 의 `order_payment` · `processed_event` · 확정 증거 테이블, payment 의 `outbox` · `processed_event`) ② 토픽 — `payment.payment-approved` · `order.order-paid` · `order.order-payment-rejected`(+ `.dlt`)를 Infra 에 반영 ③ `MESSAGING_ENABLED=true`(order · payment) — **④ · ⑤ 소비 게이트를 켜기 전에 #582(결제 반영 재고 복원 · 거절 회신 스윕)를 배포하고 스윕 `ORDER_PAYMENT_RESTORATION_SWEEP_ENABLED=true` 를 켠다 — 순서는 아래 "결제 반영 복원 작업원장 배포 (#582 A)" 의 켜는 순서 체크리스트.** **회신 재대조 `PAYMENT_ORDER_RESULT_RECONCILIATION_ENABLED`(#591)와 거절된 결제의 자동 전액 취소 `PAYMENT_AUTO_CANCEL_ENABLED`(#579)도 아래 각 절의 DDL · 확인을 끝내고 ⑥ 전에 켠다** — 자동 취소가 꺼져 있으면 order 가 거절한 결제에 환불이 만들어지지 않고, 재대조가 꺼져 있으면 유실된 회신을 되찾지 못한다. 스윕 없이 켜면 DLT · 복원 대기 행이 사람 손으로만 풀리고, 결제 전 취소 거절이 product 장애에 묶인다(`order-flow-guide.md` §3-6) ④ order 컨슈머 `ORDER_PAYMENT_APPROVAL_CONSUMER_ENABLED=true` — 기동 때 위 토픽을 확인한다 ⑤ payment 회신 컨슈머 `PAYMENT_ORDER_RESULT_CONSUMER_ENABLED=true`(#308 PR-C3c 구현 · 기본 OFF — 메시징과 이 게이트가 모두 켜져야 리스너와 두 회신 토픽 · DLT 확인이 등록된다) ⑤-1 payment 주문 만료 컨슈머 `PAYMENT_ORDER_EXPIRY_CONSUMER_ENABLED=true`(#892, 기본 OFF · 새 DDL 없음 — 토픽 `order.order-expired` · `.dlt` 가 있어야 기동한다. 꺼져 있으면 결제 기한으로 만료된 주문의 결제가 `READY`(결제 대기)로 남는다, `payment-guide.md` §5-1) ⑥ 운영 결제 게이트 `payment.enabled`(#15 복구 경로까지 갖춘 뒤, `payment-guide.md` §3-4) ⑦ 결제 후 취소 재시도 `order.cancellation.retry.enabled=true`(환경 변수 `ORDER_CANCELLATION_RETRY_ENABLED`, #16 PR-2 — ⑥ 과 같은 배포 또는 그 전에 켠다. 꺼져 있으면 결제 후 고객 취소가 503 `ORDER_035` 로 닫힌다, `order-flow-guide.md` §1-1 · §5) ⑧ **결제 후 취소 종결 실패 수습 경로 확인 — #17 어드민 처리 또는 #477 알림 연결 전에는 운영 결제를 열지 않는다.** 그 전까지 운영자는 어드민 클레임 목록(`GET /api/v1/admin/claims?type=CANCELLATION&status=`)에서 `REFUND_FAILED` · `RESTORATION_FAILED` 를 매일 확인하고, 실패 코드(`failure_code` — 지금 어드민 응답에는 없어 error 로그 `cancellation claim failed` 또는 DB 로 본다)가 `*_UNCONFIRMED` 면 PG 거래 · 재고의 실제 상태를 먼저 확인한다. **#17 A3 의 수동 환불 확정(`POST /api/v1/admin/claims/{claimId}/refund-confirmation`)은 #693 배포로 이 조건이 풀린다** — 확정 전에 payment 에 외부 확인 환불을 먼저 기록하고 기록됐을 때만 order 를 커밋한다(`payment-guide.md` §8). 배포 순서는 **payment 먼저**(#719 외부 확인 환불 상태 DDL → #721 기록 명령, 모든 인스턴스 새 버전 — 아래 "외부 확인 환불 상태 배포 (#693)"), 그 뒤 order(#693 PR-2)다. order 가 먼저 올라가도 확정이 503 `ORDER_063` 로 막힐 뿐(확정하지 않는 닫힌 쪽) 장부가 갈라지지는 않는다. **대조할 수 없는 결제(가상계좌 · USD · 결제키 없음)는 '환불 없음' 출구만 있다** — payment 가 PG 잔액으로 확인하지 못해(`PG_CHECK_UNSUPPORTED`) 수동 환불 확정은 409 `ORDER_062`, 일반 취소 거절은 409 `ORDER_078`(수동 확정 플래그 켜짐) · `ORDER_053`(꺼짐)이다. 환불이 없었으면 대표가 '환불 없음' 수동 확정(#795, 아래 "'환불 없음' 수동 확정 켜기 (#795 PR-B)")으로 거절해 닫지만, 실제로 환불이 나간 결제를 기록할 '환불함' 출구(#879)는 아직 없다. #879 전에는 그 결제수단 · 통화를 운영에서 열지 않는다. 끌 때는 거꾸로 — 결제 게이트부터 닫는다 | — |
 | 접속 주소 | `KAFKA_BOOTSTRAP_SERVERS`에 Infra 외부 리스너 주소를 Vault로 주입한다 | — |
 | 보안 | 로컬·전환 중 dev는 `PLAINTEXT`를 지원한다. 공유 클러스터 인증은 `SASL_SSL` · `SCRAM-SHA-512` · 서버 CA와 환경별 ACL을 사용한다 | — |
 
@@ -479,7 +482,7 @@ PYTHON
 
 ### 6-1. Compose 이름의 합성 검증 (#197)
 
-`python -B -X utf8 -m unittest discover -s scripts -p 'test_deploy_compose_scope.py'`를 저장소 루트에서 실행한다. Docker Compose v2 CLI로 백엔드 9개와 프론트 2개의 기본 배포 파일을 임시 디렉터리에 복사해 `config --no-env-resolution --format json`으로 렌더링한다. 각 환경에는 합성 env 파일을 주고 그 환경의 서비스 하나를 선택한다. 격리된 Docker 설정에서 v2 CLI를 찾지 못하면 시험을 건너뛴다. 로컬 인프라 Compose와 상품 개발 스토리지 오버레이는 검증 범위에서 제외한다.
+`python -B -X utf8 -m unittest discover -s scripts -p 'test_deploy_compose_scope.py'`를 저장소 루트에서 실행한다. Docker Compose v2 이상 CLI로 백엔드 9개와 프론트 2개의 기본 배포 파일을 임시 디렉터리에 복사해 `config --no-env-resolution --format json`으로 렌더링한다. 각 환경에는 합성 env 파일을 주고 그 환경의 서비스 하나를 선택한다. 격리된 Docker 설정에서 v2 CLI를 찾지 못하면 시험을 건너뛴다. 로컬 인프라 Compose와 상품 개발 스토리지 오버레이는 검증 범위에서 제외한다.
 
 - 프로젝트 이름은 배포 호출의 `-p commerce-<모듈 또는 앱>-<환경>`에서 주어진다. 별도 프로젝트 이름 설정 없이 `-p`를 생략하면 동일 파일의 dev/prod가 디렉터리 이름을 공유한다.
 - `COMMERCE_DOCKER_NETWORK`는 기본값이 없는 필수 외부 네트워크 이름이다. 미설정과 빈 값은 렌더링 오류다. 두 환경에 같은 값을 주면 프로젝트를 구분해도 같은 외부 네트워크가 렌더링되므로 환경별 최종 이름을 대조한다. 같은 환경의 백엔드와 BFF에는 공통 값을 사용한다.

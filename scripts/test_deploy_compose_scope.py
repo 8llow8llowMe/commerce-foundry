@@ -27,7 +27,7 @@ class DeployComposeScopeTest(unittest.TestCase):
     def setUpClass(cls):
         docker = shutil.which("docker")
         if docker is None:
-            raise unittest.SkipTest("Docker Compose v2 실행 파일이 필요합니다")
+            raise unittest.SkipTest("Docker Compose v2 이상 실행 파일이 필요합니다")
         temp = TemporaryDirectory()
         cls.addClassCleanup(temp.cleanup)
         cls.scratch = Path(temp.name)
@@ -39,8 +39,8 @@ class DeployComposeScopeTest(unittest.TestCase):
         cls.command = [docker, "compose"]
         version = subprocess.run([*cls.command, "version", "--short"], cwd=cls.scratch, env=cls.env,
                                  capture_output=True, text=True, timeout=20)
-        if version.returncode != 0 or not version.stdout.strip().removeprefix("v").startswith("2."):
-            raise unittest.SkipTest("Docker Compose v2 CLI를 확인할 수 없습니다")
+        if version.returncode != 0 or not re.match(r"v?([2-9]|\d{2,})\.", version.stdout.strip()):
+            raise unittest.SkipTest("Docker Compose v2 이상 CLI를 확인할 수 없습니다")
 
         cls.files = []
         for directory, modules in DEPLOYMENT_MODULES.items():
