@@ -374,8 +374,8 @@ operations:
         window: 30d
         min-members: 3
         reminder-interval: 0s
-      # 결제 실패 급증 (payment GET /internal/v1/payment-observations/approval-outcomes, #224). 창은 승인 요청 시작 시각 [now - window, now - 1m)(window 10m~24h, 분 단위).
-      # 통화마다 실패 주문 수가 min-failed-orders(2~10000) 이상이고 실패율(실패 ÷ (실패 + 승인), %)이 min-failure-rate-percent(1~100) 이상이면 탐지한다.
+      # 결제 실패 급증 (payment GET /internal/v1/payment-observations/approval-outcomes, #224). 창은 승인 요청 시작 시각 [now - window, now - 1m)(window 15m~24h, 분 단위 — scan.fixed-delay 보다 1분 넘게 길게).
+      # 통화마다 실패 주문 수가 min-failed-orders(2~10000) 이상이고 실패율(실패 ÷ (실패 + 승인), %)이 min-failure-rate-percent(1~100) 이상이면 탐지하고, 열린 통화는 두 기준의 절반 아래로 내려가야 닫는다(고정 규칙).
       # 수신자는 SETTLEMENT_READ 를 가진 대표 관리자(ADMIN · OWNER), 링크 /admin/payments?status=FAILED. 켜기 전: payment 의 approval-outcomes 선배포 — deploy-guide.md
       payment-failure-spike:
         enabled: ${OPERATIONS_ASSISTANT_PAYMENT_FAILURE_SPIKE_ENABLED:false}

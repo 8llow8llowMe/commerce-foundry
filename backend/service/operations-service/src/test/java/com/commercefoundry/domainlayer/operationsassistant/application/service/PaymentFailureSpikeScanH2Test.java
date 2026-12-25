@@ -79,7 +79,7 @@ class PaymentFailureSpikeScanH2Test {
     static final long CLAIM = 9_007_199_254_740_993L;
     static final long ADMIN = 101L;
     static final long OWNER = 104L;
-    static final String WON_TITLE = "최근 1시간 동안 원화 결제의 승인 실패가 기준(실패 주문 10건 · 실패율 50%)을 넘었습니다. 결제 목록을 확인해 주세요.";
+    static final String WON_TITLE = "최근 1시간 동안 원화 결제의 승인 실패가 기준(실패 주문 10건 · 실패율 50%) 이상입니다. 결제 목록을 확인해 주세요.";
 
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactionManager;
@@ -103,6 +103,9 @@ class PaymentFailureSpikeScanH2Test {
     @Autowired FakeRecipients operators;
     @Autowired FakeAdminRecipients admins;
     @Autowired CapturingPush push;
+
+    /** 다음 합성 주문 아이디 — 시험 하나 안에서 시도마다 다른 주문이다. */
+    private long nextOrder = ORDER;
 
     @BeforeEach
     void reset() {
@@ -169,21 +172,98 @@ class PaymentFailureSpikeScanH2Test {
         assertThat(notificationRows()).hasSize(4);
         assertThat(push.batches).hasSize(2);
         assertThat(output.getAll()).contains("assistant_finding_scan_recorded type=PAYMENT_FAILURE_SPIKE complete=true seen=1 alerts=2")
-            .doesNotContain(Long.toString(ORDER));
+            .doesNotContain(Long.toString(ORDER).substring(0, 13));
     }
 
-    /** 실패가 계속 있어도 승인이 늘어 비율이 기준 아래로 내려가면 급증이 끝난 것이다. */
+    /** 기준 근처에서 10건 → 9건 → 10건으로 오르내려도 닫혔다 열리지 않아 한 번만 알린다. */
     @Test
-    void aSpikeWhoseRateFallsBelowTheMinimumIsResolved() {
+    void aCountWaveringAroundTheMinimumAlertsOnlyOnce() {
+        attempts(CurrencyCode.KRW, false, 1, NOW.minus(Duration.ofMinutes(55)));
+        attempts(CurrencyCode.KRW, false, 9, NOW.minus(Duration.ofMinutes(20)));
+        spikesOnly().scan();
+        var opened = finding(1L);
+        assertThat(notificationRows()).hasSize(2);
+
+        // 가장 이른 실패가 창을 벗어나 9건
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+        spikesOnly().scan();
+        assertThat(finding(1L).get("status")).isEqualTo("OPEN");
+
+        attempts(CurrencyCode.KRW, false, 1, NOW.plus(Duration.ofMinutes(15)));
+        clock.now = NOW.plus(Duration.ofMinutes(20));
+        spikesOnly().scan();
+
+        var held = finding(1L);
+        assertThat(held.get("status")).isEqualTo("OPEN");
+        assertThat(held.get("first_detected_at")).as("같은 회차다").isEqualTo(opened.get("first_detected_at"));
+        assertThat(((Number) held.get("observed_count")).intValue()).isEqualTo(3);
+        assertThat(notificationRows()).hasSize(2);
+        assertThat(push.batches).hasSize(1);
+    }
+
+    @Test
+    void aSpikeIsHeldAtExactlyHalfTheCountResolvedBelowItAndAlertsAgainWhenItComesBack() {
+        attempts(CurrencyCode.KRW, false, 5, NOW.minus(Duration.ofMinutes(58)));
+        attempts(CurrencyCode.KRW, false, 1, NOW.minus(Duration.ofMinutes(45)));
+        attempts(CurrencyCode.KRW, false, 4, NOW.minus(Duration.ofMinutes(20)));
+        spikesOnly().scan();
+        assertThat(finding(1L).get("status")).isEqualTo("OPEN");
+
+        // 5건 — 딱 절반
+        clock.now = NOW.plus(Duration.ofMinutes(10));
+        spikesOnly().scan();
+        assertThat(finding(1L).get("status")).isEqualTo("OPEN");
+
+        // 4건 — 절반 미만
+        clock.now = NOW.plus(Duration.ofMinutes(20));
+        spikesOnly().scan();
+        assertThat(finding(1L).get("status")).isEqualTo("RESOLVED");
+        assertThat(notificationRows()).hasSize(2);
+
+        // 닫힌 뒤에는 유지 구간(9건)으로는 열리지 않고, 여는 기준에 다시 이르러야 새 회차로 알린다.
+        attempts(CurrencyCode.KRW, false, 5, NOW.plus(Duration.ofMinutes(22)));
+        clock.now = NOW.plus(Duration.ofMinutes(25));
+        spikesOnly().scan();
+        assertThat(finding(1L).get("status")).isEqualTo("RESOLVED");
+        attempts(CurrencyCode.KRW, false, 1, NOW.plus(Duration.ofMinutes(26)));
+        clock.now = NOW.plus(Duration.ofMinutes(30));
+        spikesOnly().scan();
+        assertThat(finding(1L).get("status")).isEqualTo("OPEN");
+        assertThat(notificationRows()).hasSize(4);
+    }
+
+    /** 실패가 계속 있어도 승인이 늘어 비율이 기준의 절반 아래로 내려가면 급증이 끝난 것이다. */
+    @Test
+    void aSpikeIsHeldAtExactlyHalfTheRateAndResolvedBelowIt() {
         attempts(CurrencyCode.KRW, false, 10, NOW.minus(Duration.ofMinutes(30)));
         spikesOnly().scan();
         assertThat(finding(1L).get("status")).isEqualTo("OPEN");
 
-        attempts(CurrencyCode.KRW, true, 11, NOW.minus(Duration.ofMinutes(5)));
+        // 10 ÷ 40 = 25%
+        attempts(CurrencyCode.KRW, true, 30, NOW.minus(Duration.ofMinutes(5)));
         clock.now = NOW.plus(Duration.ofMinutes(10));
+        spikesOnly().scan();
+        assertThat(finding(1L).get("status")).isEqualTo("OPEN");
+
+        attempts(CurrencyCode.KRW, true, 1, NOW.plus(Duration.ofMinutes(12)));
+        clock.now = NOW.plus(Duration.ofMinutes(15));
         spikesOnly().scan();
 
         assertThat(finding(1L).get("status")).isEqualTo("RESOLVED");
+        assertThat(notificationRows()).hasSize(2);
+    }
+
+    @Test
+    void turningTheFlagOffLeavesAnOpenSpikeUntouched() {
+        attempts(CurrencyCode.KRW, false, 10, NOW.minus(Duration.ofMinutes(30)));
+        spikesOnly().scan();
+        var before = finding(1L);
+
+        clock.now = NOW.plus(Duration.ofHours(2));
+        scan.scan();
+
+        assertThat(finding(1L)).isEqualTo(before);
+        assertThat(outcomes.calls).hasSize(1);
         assertThat(notificationRows()).hasSize(2);
     }
 
@@ -266,7 +346,7 @@ class PaymentFailureSpikeScanH2Test {
     /** 서로 다른 주문 {@code count} 건의 승인 시도를 1초 간격으로 둔다. 마지막 시도의 요청 시작 시각을 돌려준다. */
     private Instant attempts(CurrencyCode currency, boolean approved, int count, Instant firstStartedAt) {
         for (int index = 0; index < count; index++) {
-            outcomes.put(ORDER + index, currency, approved, firstStartedAt.plusSeconds(index));
+            outcomes.put(nextOrder++, currency, approved, firstStartedAt.plusSeconds(index));
         }
         return firstStartedAt.plusSeconds(count - 1L);
     }

@@ -50,12 +50,12 @@ class AssistantFindingPropertiesTest {
     @DisplayName("결제 실패 급증 키(enabled · window · min-failed-orders · min-failure-rate-percent · reminder-interval)를 그대로 읽고, 다른 종류와 섞이지 않는다 — 양 끝 경계를 받는다")
     void bindsThePaymentFailureSpikeKeys() {
         var properties = bind(Map.of(
-            PREFIX + ".payment-failure-spike.enabled", "true", PREFIX + ".payment-failure-spike.window", "10m",
+            PREFIX + ".payment-failure-spike.enabled", "true", PREFIX + ".payment-failure-spike.window", "15m",
             PREFIX + ".payment-failure-spike.min-failed-orders", "2", PREFIX + ".payment-failure-spike.min-failure-rate-percent", "1",
             PREFIX + ".payment-failure-spike.reminder-interval", "1h"));
 
         assertThat(properties.paymentFailureSpike()).isEqualTo(
-            new AssistantFindingProperties.PaymentFailureSpike(true, Duration.ofMinutes(10), 2, 1, Duration.ofHours(1)));
+            new AssistantFindingProperties.PaymentFailureSpike(true, Duration.ofMinutes(15), 2, 1, Duration.ofHours(1)));
         assertThat(properties.paymentFailureSpike().remindersEnabled()).isTrue();
         assertThat(properties.paymentUnknownStuck().enabled()).isFalse();
         assertThat(properties.sharedShippingAddress().enabled()).isFalse();
@@ -179,7 +179,7 @@ class AssistantFindingPropertiesTest {
         "shared-shipping-address.window, 23h", "shared-shipping-address.window, 32d", "shared-shipping-address.window, 86401s",
         "shared-shipping-address.min-members, 2", "shared-shipping-address.min-members, 101",
         "shared-shipping-address.reminder-interval, 30s", "shared-shipping-address.reminder-interval, 31d",
-        "payment-failure-spike.window, 9m", "payment-failure-spike.window, 1441m", "payment-failure-spike.window, 3601s",
+        "payment-failure-spike.window, 14m", "payment-failure-spike.window, 1441m", "payment-failure-spike.window, 3601s",
         "payment-failure-spike.min-failed-orders, 1", "payment-failure-spike.min-failed-orders, 10001",
         "payment-failure-spike.min-failure-rate-percent, 0", "payment-failure-spike.min-failure-rate-percent, 101",
         "payment-failure-spike.reminder-interval, 30s", "payment-failure-spike.reminder-interval, 31d"

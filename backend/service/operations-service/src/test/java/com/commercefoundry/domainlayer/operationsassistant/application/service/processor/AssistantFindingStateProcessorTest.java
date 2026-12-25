@@ -343,6 +343,23 @@ class AssistantFindingStateProcessorTest {
     }
 
     @Test
+    void openSourceIdsAreReadPerTypeWithoutWriting() throws NoSuchMethodException {
+        assertThat(processor.findOpenSourceIds(OVERDUE_FULFILLMENT)).isEmpty();
+        processor.record(scan(true, item(7L, approvedHoursAgo(T0, 49)), item(8L, approvedHoursAgo(T0, 60))));
+        next(Duration.ofMinutes(10), true, item(7L, approvedHoursAgo(T0, 49)));
+        store.writes.clear();
+
+        // 닫힌 결과(8)와 다른 종류는 빠진다.
+        assertThat(processor.findOpenSourceIds(OVERDUE_FULFILLMENT)).containsExactly(7L);
+        assertThat(processor.findOpenSourceIds(AssistantFindingType.PAYMENT_FAILURE_SPIKE)).isEmpty();
+        assertThat(store.writes).isEmpty();
+        // 저장과 달리 자기 읽기 전용 트랜잭션이다.
+        var transaction = AssistantFindingStateProcessor.class.getMethod("findOpenSourceIds", AssistantFindingType.class).getAnnotation(Transactional.class);
+        assertThat(transaction.readOnly()).isTrue();
+        assertThat(transaction.propagation()).isEqualTo(Propagation.REQUIRED);
+    }
+
+    @Test
     void everyStorageMethodJoinsTheCallerTransaction() throws NoSuchMethodException {
         for (var method : List.of(
             AssistantFindingStateProcessor.class.getMethod("record", AssistantFindingObservation.class),
