@@ -64,6 +64,23 @@ public record PaymentCancelLedger(Money pgCanceled, Money refundedTotal) {
     }
 
     /**
+     * 결제 상태가 이 원장으로 설명되는가. 결제 상태는 PG 상태의 거울이라 {@code pgCanceled} 만 본다 — DONE 은 0, PARTIAL_CANCELED 는 0 과 결제액 사이,
+     * CANCELED 는 결제액 전부다. 환불 합계가 결제액을 넘으면 상태와 무관하게 거짓이다. 그 밖의 상태를 지원할지는 호출자가 정한다.
+     */
+    public boolean explains(Payment payment) {
+        Money paid = payment.amount();
+        if (refundedTotal.isGreaterThan(paid)) {
+            return false;
+        }
+        return switch (payment.status()) {
+            case DONE -> pgCanceled.isZero();
+            case PARTIAL_CANCELED -> !pgCanceled.isZero() && !pgCanceled.equals(paid);
+            case CANCELED -> pgCanceled.equals(paid);
+            default -> true;
+        };
+    }
+
+    /**
      * PG 관측 잔액이 외부 확인 환불 신고를 설명하는가 (#693, {@code payment-guide.md} §8). 원장에 없는 환불액 = (결제액 − {@code pgCanceled}) − 관측 잔액.
      *
      * <ul>

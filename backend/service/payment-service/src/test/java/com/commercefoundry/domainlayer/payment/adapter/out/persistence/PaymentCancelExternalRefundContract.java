@@ -40,6 +40,7 @@ import com.commercefoundry.domainlayer.payment.application.service.processor.Man
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentCancelExternalRefundProcessor;
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentCancelProcessor;
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentGatewayProcessor;
+import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentUnreconciledRefundProcessor;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentAutoCancel;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel;
@@ -82,6 +83,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest
 @Import({QuerydslConfigurer.class, PaymentServiceFeaturesConfig.class, PaymentMapperImpl.class, PaymentRepositoryAdapter.class,
     PaymentCancelPersistenceAdapter.class, PaymentCancelProcessor.class, PaymentCancelExternalRefundProcessor.class, PaymentGatewayProcessor.class,
+    PaymentUnreconciledRefundProcessor.class, ManualNoRefundEvidenceAdapter.class, UnreconciledRefundEvidenceAdapter.class,
     PaymentCancellationFacade.class, PaymentCancellationExternalRefundFacade.class, PaymentInternalPresenter.class,
     ManualRefundCandidateQueryAdapter.class, ManualRefundReconciliationProcessor.class,
     PaymentCancelExternalRefundContract.ExternalRefundConfig.class})
@@ -125,7 +127,7 @@ abstract class PaymentCancelExternalRefundContract {
     }
 
     PaymentCancelExternalRefundResponse record(long claimId, Channel channel) {
-        return externalRefunds.recordExternalRefund(PAYMENT_ID, ORDER_ID, claimId, AMOUNT, CurrencyCode.KRW, channel);
+        return externalRefunds.recordExternalRefund(PAYMENT_ID, ORDER_ID, claimId, AMOUNT, CurrencyCode.KRW, channel, null);
     }
 
     /** PG 잔액이 원장 기대보다 이만큼 줄어 있다. 다시 스텁해도 앞 답이 돌지 않게 willAnswer().given() 으로 건다. */
@@ -157,6 +159,8 @@ abstract class PaymentCancelExternalRefundContract {
         assertThat(recorded.reason()).isEqualTo("PG_VERIFIED");
         assertThat(again.reason()).isEqualTo("CLAIM_ALREADY_RECORDED");
         assertThat(again.channel()).isEqualTo("PG");
+        assertThat(recorded.pgReconciled()).isTrue();
+        assertThat(again.pgReconciled()).isTrue();
         assertThat(statusOf(42)).isEqualTo(Status.EXTERNAL_PG_REFUNDED);
         assertThat(paymentStatus()).isEqualTo(PaymentStatus.PARTIAL_CANCELED);
         // 재요청은 PG 를 다시 조회하지 않는다
@@ -181,6 +185,8 @@ abstract class PaymentCancelExternalRefundContract {
 
         assertThat(recorded.outcome()).isEqualTo("RECORDED");
         assertThat(recorded.channel()).isEqualTo("OFF_PG");
+        assertThat(recorded.pgReconciled()).isTrue();
+        assertThat(record(42, Channel.OFF_PG).pgReconciled()).isTrue();
         assertThat(recorded.paymentStatus().code()).isEqualTo("DONE");
         assertThat(statusOf(42)).isEqualTo(Status.OFF_PG_REFUNDED);
         assertThat(paymentStatus()).isEqualTo(PaymentStatus.DONE);

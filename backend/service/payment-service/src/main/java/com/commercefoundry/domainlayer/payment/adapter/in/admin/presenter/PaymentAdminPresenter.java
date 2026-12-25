@@ -23,7 +23,8 @@ public class PaymentAdminPresenter {
         if (refund == null) {
             return null;
         }
-        return new PaymentAdminExternalRefundItem(MoneyItems.of(refund.pgAmount()), MoneyItems.of(refund.offPgAmount()));
+        return new PaymentAdminExternalRefundItem(MoneyItems.of(refund.pgAmount()), MoneyItems.of(refund.offPgAmount()),
+            MoneyItems.of(refund.unreconciledOffPgAmount()));
     }
 
     private static CodeNameDescriptionMetadata unknownReasonOf(PaymentUnknownReason reason) {

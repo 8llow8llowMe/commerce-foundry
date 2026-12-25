@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.payment.application.info.PaymentCancelExt
 import com.commercefoundry.domainlayer.payment.application.info.PaymentCancelExternalRefundInfo.Reason;
 import com.commercefoundry.domainlayer.payment.application.port.out.PaymentCancelPersistencePort;
 import com.commercefoundry.domainlayer.payment.application.port.out.PaymentRepositoryPort;
+import com.commercefoundry.domainlayer.payment.application.port.out.UnreconciledRefundEvidenceStore;
 import com.commercefoundry.domainlayer.payment.application.service.processor.PaymentGatewayProcessor.Retention;
 import com.commercefoundry.domainlayer.payment.domain.model.Payment;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel;
@@ -55,6 +56,7 @@ public class PaymentCancelExternalRefundProcessor {
 
     private final PaymentCancelPersistencePort cancelPort;
     private final PaymentRepositoryPort paymentPort;
+    private final UnreconciledRefundEvidenceStore unreconciledEvidence;
     private final PaymentCancelVoidProperties voidProperties;
     private final PaymentCancelExternalRefundProperties properties;
     private final Clock clock;
@@ -158,19 +160,22 @@ public class PaymentCancelExternalRefundProcessor {
             log.warn("external refund recorded with unexplained PG refund beyond this claim. code={}, paymentId={}, claimId={}",
                 EXTERNAL_REFUND_SURPLUS, paymentId, candidate.claimId());
         }
-        return PaymentCancelExternalRefundInfo.recorded(paymentId, candidate.claimId(), Reason.PG_VERIFIED, candidate.channel(), after.status(),
+        return PaymentCancelExternalRefundInfo.recorded(paymentId, candidate.claimId(), Reason.PG_VERIFIED, candidate.channel(), true, after.status(),
             refunded, payment.amount().minus(refunded));
     }
 
     /** 이 claimId 의 환불이 이미 확정됐으면 그 답(외부 기록 = RECORDED · 기록된 채널, SUCCEEDED = ALREADY_REFUNDED), 아니면 null. PG 를 부르지 않는다. */
-    private static PaymentCancelExternalRefundInfo alreadySettled(Payment payment, PaymentCancel existing, PaymentCancelLedger ledger) {
+    private PaymentCancelExternalRefundInfo alreadySettled(Payment payment, PaymentCancel existing, PaymentCancelLedger ledger) {
         if (existing == null) {
             return null;
         }
         Money refunded = ledger.refundedTotal();
         Money retained = ledger.retained(payment.amount());
         if (existing.status().refundedExternally()) {
-            return PaymentCancelExternalRefundInfo.recorded(payment.id(), existing.claimId(), Reason.CLAIM_ALREADY_RECORDED, Channel.of(existing.status()),
+            Channel recorded = Channel.of(existing.status());
+            // 대조 없는 기록(#879)은 PG 밖 채널에만 있고 근거 행이 그 표시다.
+            boolean pgReconciled = recorded != Channel.OFF_PG || unreconciledEvidence.find(existing.claimId()).isEmpty();
+            return PaymentCancelExternalRefundInfo.recorded(payment.id(), existing.claimId(), Reason.CLAIM_ALREADY_RECORDED, recorded, pgReconciled,
                 payment.status(), refunded, retained);
         }
         if (existing.status() == PaymentCancel.Status.SUCCEEDED) {

@@ -102,7 +102,8 @@ class PaymentSchemaSnapshotTest {
 
     @Test
     void automaticOperationalScriptsSetUtf8BeforeTransaction() throws IOException {
-        for (String name : List.of("payment-auto-cancel.sql", "payment-auto-cancel-scheduler.sql", "payment-partial-cancelable.sql")) {
+        for (String name : List.of("payment-auto-cancel.sql", "payment-auto-cancel-scheduler.sql", "payment-partial-cancelable.sql",
+            "payment-unreconciled-refund-evidence.sql")) {
             try (var input = getClass().getResourceAsStream("/ddl/" + name)) {
                 assertThat(input).isNotNull();
                 String sql = new String(input.readAllBytes(), StandardCharsets.UTF_8);
@@ -154,6 +155,26 @@ class PaymentSchemaSnapshotTest {
             operational = new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
         assertThat(automaticSchedulerStatements(operational)).containsExactlyElementsOf(automaticSchedulerStatements(generateDdl()));
+    }
+
+    @Test
+    @DisplayName("대조 없는 환불 근거(#879) 운영 DDL 은 Hibernate 출력의 테이블 · 코멘트 문장과 같다")
+    void unreconciledRefundEvidenceOperationalDdlMatchesHibernateOutput() throws IOException {
+        String operational;
+        try (var input = getClass().getResourceAsStream("/ddl/payment-unreconciled-refund-evidence.sql")) {
+            assertThat(input).isNotNull();
+            operational = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        assertThat(unreconciledRefundEvidenceStatements(operational)).hasSize(9)
+            .containsExactlyElementsOf(unreconciledRefundEvidenceStatements(generateDdl()));
+    }
+
+    private static List<String> unreconciledRefundEvidenceStatements(String sql) {
+        return java.util.Arrays.stream(sql.replaceAll("(?m)^--.*$", "").split(";"))
+            .map(String::trim)
+            .filter(s -> s.contains("payment.payment_unreconciled_refund_evidence"))
+            .map(s -> s.replaceAll("\\s+", " "))
+            .sorted().toList();
     }
 
     private static List<String> automaticSchedulerStatements(String sql) {

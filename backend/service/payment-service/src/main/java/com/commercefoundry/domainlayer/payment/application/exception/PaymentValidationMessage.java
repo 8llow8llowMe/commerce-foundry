@@ -54,6 +54,12 @@ public final class PaymentValidationMessage {
     public static final String MANUAL_SEAL_SOURCE_INVALID = "PAYMENT_129:확인 출처가 올바르지 않습니다.";
     public static final String MANUAL_SEAL_MEMO_INVALID = "PAYMENT_130:확인 메모가 올바르지 않습니다.";
 
+    // 결제사 대조 없는 환불 기록의 근거 네 칸 (#879) — 하나라도 오면 모두 필수다. 131 은 승인 조회 기간 오류 코드가 쓴다
+    public static final String REFUND_EVIDENCE_ACTOR_INVALID = "PAYMENT_132:환불 확정 관리자 아이디가 올바르지 않습니다.";
+    public static final String REFUND_EVIDENCE_REASON_INVALID = "PAYMENT_133:환불 확정 사유가 올바르지 않습니다.";
+    public static final String REFUND_EVIDENCE_DATE_INVALID = "PAYMENT_134:환불일은 YYYY-MM-DD 형식이어야 합니다.";
+    public static final String REFUND_EVIDENCE_REFERENCE_INVALID = "PAYMENT_135:이체 확인번호는 영문 · 숫자 · 하이픈 50자 이하여야 합니다.";
+
     private PaymentValidationMessage() {
     }
 }

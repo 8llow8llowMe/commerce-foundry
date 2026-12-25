@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentCancel.Status;
+import com.commercefoundry.domainlayer.payment.support.PaymentFixtures;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import java.util.List;
@@ -134,6 +135,33 @@ class PaymentCancelLedgerTest {
 
         assertThat(evidence).isEqualTo(expected);
         assertThat(evidence.recordable()).isEqualTo(expected != PaymentCancelLedger.Evidence.NONE);
+    }
+
+    @ParameterizedTest(name = "{0}: PG 취소 {1} · PG 밖 {2} → {3}")
+    @CsvSource({
+        "DONE, 0, 0, true",
+        "DONE, 0, 129000, true",
+        "DONE, 0, 129001, false",
+        "DONE, 1, 0, false",
+        "PARTIAL_CANCELED, 0, 0, false",
+        "PARTIAL_CANCELED, 0, 1, false",
+        "PARTIAL_CANCELED, 128999, 1, true",
+        "PARTIAL_CANCELED, 128999, 2, false",
+        "PARTIAL_CANCELED, 129000, 0, false",
+        "CANCELED, 129000, 0, true",
+        "CANCELED, 128999, 1, false",
+        "CANCELED, 129000, 1, false"
+    })
+    @DisplayName("결제 상태를 설명하는 것은 pgCanceled 뿐이고, 환불 합계가 결제액을 넘으면 상태와 무관하게 설명되지 않는다")
+    void explainsPaymentStatus(PaymentStatus status, long pgCanceled, long offPg, boolean expected) {
+        Payment payment = switch (status) {
+            case DONE -> PaymentFixtures.done();
+            case PARTIAL_CANCELED -> PaymentFixtures.done().recordCancellation(krw(1));
+            default -> PaymentFixtures.done().recordCancellation(krw(129_000));
+        };
+        assertThat(payment.status()).isEqualTo(status);
+
+        assertThat(new PaymentCancelLedger(krw(pgCanceled), krw(pgCanceled + offPg)).explains(payment)).isEqualTo(expected);
     }
 
     @Test

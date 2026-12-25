@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import com.commercefoundry.common.dto.item.MoneyItem;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.PaymentInternalResponse;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.PaymentCancelResponse;
+import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.request.PaymentCancelExternalRefundRequest;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.PaymentCancelExternalRefundResponse;
 import com.commercefoundry.domainlayer.payment.adapter.in.internal.dto.response.PaymentCancelVoidResponse;
 import com.commercefoundry.domainlayer.payment.application.info.PaymentCancelExternalRefundInfo.Channel;
@@ -21,6 +22,7 @@ import com.commercefoundry.domainlayer.payment.application.port.in.PaymentCancel
 import com.commercefoundry.domainlayer.payment.domain.model.ManualNoRefundEvidence.Source;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentMethod;
 import com.commercefoundry.domainlayer.payment.domain.model.PaymentStatus;
+import com.commercefoundry.domainlayer.payment.domain.model.UnreconciledRefundEvidence.Statement;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.internal.InternalTokenPropertiesConfig;
 import com.commercefoundry.security.principal.MemberRole;
@@ -30,15 +32,20 @@ import com.commercefoundry.security.support.SecurityEnvelopeAssertions;
 import com.commercefoundry.security.support.TestServiceTokens;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
@@ -279,7 +286,7 @@ class PaymentInternalControllerTest {
         @EnumSource(Channel.class)
         @DisplayName("order-service 면 200 — 판정은 데이터다. 식별자는 문자열, 채널은 제어 코드, 상태는 metadata, 금액은 {amount, currency}")
         void orderServiceGetsDecision(Channel channel) {
-            given(paymentCancellationExternalRefundUseCase.recordExternalRefund(PAYMENT_ID, ORDER_ID, 42, 10_000, CurrencyCode.KRW, channel))
+            given(paymentCancellationExternalRefundUseCase.recordExternalRefund(PAYMENT_ID, ORDER_ID, 42, 10_000, CurrencyCode.KRW, channel, null))
                 .willReturn(PaymentCancelExternalRefundResponse.builder().paymentId(String.valueOf(PAYMENT_ID)).claimId("42")
                     .outcome("RECORDED").reason("PG_VERIFIED").channel(channel.name()).paymentStatus(PaymentStatus.PARTIAL_CANCELED.toMetadata())
                     .refundedAmount(MoneyItem.of(10_000, "KRW")).retainedAmount(MoneyItem.of(119_000, "KRW")).build());
@@ -302,7 +309,7 @@ class PaymentInternalControllerTest {
         @Test
         @DisplayName("미확정 판정의 channel 은 null 로 나간다")
         void unconfirmedHasNullChannel() {
-            given(paymentCancellationExternalRefundUseCase.recordExternalRefund(PAYMENT_ID, ORDER_ID, 42, 10_000, CurrencyCode.KRW, Channel.PG))
+            given(paymentCancellationExternalRefundUseCase.recordExternalRefund(PAYMENT_ID, ORDER_ID, 42, 10_000, CurrencyCode.KRW, Channel.PG, null))
                 .willReturn(PaymentCancelExternalRefundResponse.builder().paymentId(String.valueOf(PAYMENT_ID)).claimId("42")
                     .outcome("UNCONFIRMED").reason("PG_LEDGER_MISMATCH").paymentStatus(PaymentStatus.DONE.toMetadata())
                     .refundedAmount(MoneyItem.of(0, "KRW")).retainedAmount(MoneyItem.of(129_000, "KRW")).build());
@@ -361,6 +368,91 @@ class PaymentInternalControllerTest {
             verifyNoInteractions(paymentCancellationExternalRefundUseCase);
         }
 
+        private static final String EVIDENCE_BODY = """
+            {"orderId":"4611686018427387905","amount":10000,"currency":"KRW","channel":"OFF_PG",
+             "actorId":"71","reason":"합성 환불 사유","refundedOn":"2026-12-01","transferReference":"TEST-0001"}
+            """;
+
+        @Test
+        @DisplayName("근거 네 칸을 그대로 넘기고 대조 여부를 답한다 — 근거 원문은 응답에 없고 모르는 칸이 더 있어도 200 이다 (#879)")
+        void evidenceIsPassedAndNotEchoed() throws Exception {
+            given(paymentCancellationExternalRefundUseCase.recordExternalRefund(PAYMENT_ID, ORDER_ID, 42, 10_000, CurrencyCode.KRW, Channel.OFF_PG,
+                new Statement(71, "합성 환불 사유", LocalDate.of(2026, 12, 1), "TEST-0001")))
+                .willReturn(PaymentCancelExternalRefundResponse.builder().paymentId(String.valueOf(PAYMENT_ID)).claimId("42")
+                    .outcome("RECORDED").reason("UNRECONCILED_EVIDENCE").channel("OFF_PG").pgReconciled(false)
+                    .paymentStatus(PaymentStatus.DONE.toMetadata())
+                    .refundedAmount(MoneyItem.of(10_000, "KRW")).retainedAmount(MoneyItem.of(119_000, "KRW")).build());
+
+            for (String body : new String[] {EVIDENCE_BODY, EVIDENCE_BODY.replace("\"actorId\"", "\"laterField\":1,\"actorId\"")}) {
+                MvcTestResult result = externalAs(TestServiceTokens.bearer(ORDER_SERVICE, SELF), "42", body);
+
+                assertThat(result).hasStatusOk();
+                assertThat(result).bodyJson().extractingPath("$.dataBody.reason").isEqualTo("UNRECONCILED_EVIDENCE");
+                assertThat(result).bodyJson().extractingPath("$.dataBody.pgReconciled").isEqualTo(false);
+                assertThat(result.getResponse().getContentAsString(StandardCharsets.UTF_8)).doesNotContain("합성 환불 사유", "TEST-0001", "2026-12-01");
+            }
+        }
+
+        @ParameterizedTest(name = "{0} → {1} · {2}")
+        @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+            "\"actorId\":\"71\",                     | \"laterField\":1,                     | PAYMENT_132",
+            "\"actorId\":\"71\"                      | \"actorId\":null                      | PAYMENT_132",
+            "\"actorId\":\"71\"                      | \"actorId\":0                         | PAYMENT_132",
+            "\"reason\":\"합성 환불 사유\",          | \"laterField\":1,                     | PAYMENT_133",
+            "합성 환불 사유                            | ` `                                   | PAYMENT_133",
+            "합성 환불 사유                            | 금지\\n문자                             | PAYMENT_133",
+            "\"refundedOn\":\"2026-12-01\",          | \"laterField\":1,                     | PAYMENT_134",
+            "2026-12-01                                | 2026-02-30                            | PAYMENT_134",
+            "2026-12-01                                | 2026-12-1                             | PAYMENT_134",
+            "2026-12-01                                | 2026-12-01T00:00:00Z                  | PAYMENT_134",
+            "2026-12-01                                | +2026-12-01                           | PAYMENT_134",
+            ",\"transferReference\":\"TEST-0001\"    | ``                                    | PAYMENT_135",
+            "TEST-0001                                 | ``                                    | PAYMENT_135",
+            "TEST-0001                                 | TEST 0001                             | PAYMENT_135",
+            "TEST-0001                                 | 시험-0001                             | PAYMENT_135",
+            "TEST-0001                                 | 123456789012345678901234567890123456789012345678901 | PAYMENT_135",
+            "\"71\"                                    | 71.9                                  | PAYMENT_100",
+            "\"합성 환불 사유\"                        | 42                                    | PAYMENT_100",
+            "\"2026-12-01\"                            | 20261201                              | PAYMENT_100",
+            "\"TEST-0001\"                             | 90909090                              | PAYMENT_100"
+        })
+        @DisplayName("근거는 전부 있거나 전부 없어야 한다 — 빠지거나 틀린 칸의 코드로 400 이고, 받은 값을 응답 · 로그에 되풀이하지 않는다")
+        @ExtendWith(OutputCaptureExtension.class)
+        void evidenceValidation(String target, String replacement, String code, CapturedOutput output) throws Exception {
+            assertThat(EVIDENCE_BODY).contains(target);
+
+            MvcTestResult result = externalAs(TestServiceTokens.bearer(ORDER_SERVICE, SELF), "42", EVIDENCE_BODY.replace(target, replacement));
+
+            assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
+            assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
+            assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors.length()").isEqualTo(1);
+            assertThat(result.getResponse().getContentAsString(StandardCharsets.UTF_8) + output.getAll())
+                .doesNotContain("합성 환불 사유", "TEST-0001", "TEST 0001", "2026-12-01", "2026-02-30", "20261201", "90909090", "문자");
+            verifyNoInteractions(paymentCancellationExternalRefundUseCase);
+        }
+
+        @Test
+        @DisplayName("사유는 200자까지 받고 201자는 133 이다. 여러 칸이 빠지면 선언 순서대로 모두 알려 준다")
+        void evidenceLengthAndSeveralMissing() {
+            MvcTestResult tooLong = externalAs(TestServiceTokens.bearer(ORDER_SERVICE, SELF), "42", EVIDENCE_BODY.replace("합성 환불 사유", "가".repeat(201)));
+            assertThat(tooLong).hasStatus(HttpStatus.BAD_REQUEST);
+            assertThat(tooLong).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("PAYMENT_133");
+            assertThat(externalAs(TestServiceTokens.bearer(ORDER_SERVICE, SELF), "42", EVIDENCE_BODY.replace("합성 환불 사유", "가".repeat(200)))).hasStatusOk();
+
+            MvcTestResult onlyReference = externalAs(TestServiceTokens.bearer(ORDER_SERVICE, SELF), "42",
+                EXTERNAL_BODY.replace("}", ",\"transferReference\":\"TEST-0001\"}"));
+            assertThat(onlyReference).hasStatus(HttpStatus.BAD_REQUEST);
+            assertThat(onlyReference).bodyJson().extractingPath("$.dataHeader.fieldErrors[*].code").asArray()
+                .containsExactly("PAYMENT_132", "PAYMENT_133", "PAYMENT_134");
+        }
+
+        @Test
+        @DisplayName("요청 toString 에는 근거 원문이 없다")
+        void requestToStringMasksEvidence() {
+            var request = new PaymentCancelExternalRefundRequest(ORDER_ID, 10_000, CurrencyCode.KRW, "OFF_PG", 71L, "합성 환불 사유", "2026-12-01", "TEST-0001");
+            assertThat(request.toString()).contains("evidence=present").doesNotContain("합성 환불 사유", "2026-12-01", "TEST-0001");
+        }
+
         @ParameterizedTest(name = "paymentId={0} → {1}")
         @CsvSource(delimiter = '|', value = {"0 | PAYMENT_115", "abc | PAYMENT_198"})
         @DisplayName("경로 paymentId 가 양수가 아니면 115, 숫자가 아니면 198 로 400 이다")
@@ -375,7 +467,7 @@ class PaymentInternalControllerTest {
         @Test
         @DisplayName("도메인 오류는 404 PAYMENT_001 · 409 PAYMENT_019 · 409 PAYMENT_017 · 409 PAYMENT_012 로 나간다")
         void domainErrors() {
-            given(paymentCancellationExternalRefundUseCase.recordExternalRefund(PAYMENT_ID, ORDER_ID, 42, 10_000, CurrencyCode.KRW, Channel.PG))
+            given(paymentCancellationExternalRefundUseCase.recordExternalRefund(PAYMENT_ID, ORDER_ID, 42, 10_000, CurrencyCode.KRW, Channel.PG, null))
                 .willThrow(new PaymentException(PaymentErrorCode.NOT_FOUND_PAYMENT))
                 .willThrow(new PaymentException(PaymentErrorCode.CANCELLATION_KEY_REUSED))
                 .willThrow(new PaymentException(PaymentErrorCode.CANCELLATION_AMOUNT_INVALID))

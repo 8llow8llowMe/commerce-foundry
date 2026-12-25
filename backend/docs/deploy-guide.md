@@ -1365,7 +1365,19 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 - 적용 뒤 #691 스크립트를 다시 돌리지 않는다. 돌려도 자기 점검이 `P0001` 로 막아 6값이 남는다.
 - 외부 확인 환불 행이 한 건이라도 생기면 이전 payment-service 로 롤백하지 않는다. 기록 명령(internal `.../external-refund`)과 order 의 호출은 payment-service 모든 인스턴스가 새 버전이 된 뒤에 켠다.
 - order 의 호출은 따로 켜는 플래그가 없다 — #693 PR-2 order 배포가 곧 켜기다(어드민 수동 환불 확정 한 번에 한 번). 그래서 위 payment 배포가 끝난 뒤에 order 를 올린다.
-  거꾸로 올라가면 확정이 404 · 계약 위반으로 늘 503 `ORDER_063` 라 확정되지 않는다(장부는 갈라지지 않는다). 운영 개방의 남은 조건은 게이트 ⑧(대조 불가 결제의 '환불함' #879)이다.
+  거꾸로 올라가면 확정이 404 · 계약 위반으로 늘 503 `ORDER_063` 라 확정되지 않는다(장부는 갈라지지 않는다). 운영 개방의 남은 조건은 게이트 ⑧이다.
+
+### 대조 없는 환불 근거 배포 (#879)
+
+순서는 payment DDL → payment-service → order-service(플래그 끔) → FE → 플래그 켜기다.
+
+1. 새 payment-service 기동 **전**에 `service/payment-service/src/test/resources/ddl/payment-unreconciled-refund-evidence.sql`을 적용하고
+   `select to_regclass('payment.payment_unreconciled_refund_evidence')` 가 null 이 아닌지 본다. 운영은 `ddl-auto: none` 이라 테이블이 없어도 기동에서 걸리지 않고,
+   어드민 결제 목록과 `OFF_PG` 재요청까지 5xx 가 된다. 내용은 [취소 DDL 문서](payment-cancellation-ddl.md) "#879 대조 없는 환불 근거".
+2. payment-service **모든 인스턴스**를 올린다. 요청 칸은 선택이고 응답 칸(`pgReconciled`)은 늘기만 해서, 이전 order-service 의 확정은 그대로 동작한다.
+3. 그 뒤 order-service 를 올리고 플래그를 켠다. 켜기 전에는 근거를 보내지 않는다.
+
+롤백할 때도 테이블과 근거는 지우지 않는다.
 
 ### 결제수단 부분 취소 가능 여부 배포 (#684 PR-3b)
 

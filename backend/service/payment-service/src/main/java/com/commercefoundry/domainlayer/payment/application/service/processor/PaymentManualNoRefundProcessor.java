@@ -93,16 +93,8 @@ public class PaymentManualNoRefundProcessor {
         } catch (ArithmeticException overflow) {
             return null;
         }
-        if (ledger.refundedTotal().isGreaterThan(paid)) {
-            return null;
-        }
-        boolean consistent = switch (payment.status()) {
-            case DONE -> ledger.pgCanceled().isZero();
-            case PARTIAL_CANCELED -> !ledger.pgCanceled().isZero() && !ledger.pgCanceled().equals(paid);
-            case CANCELED -> ledger.pgCanceled().equals(paid);
-            default -> true; // 기존 로컬 판정에서 미지원 결제 상태로 거절한다.
-        };
-        return consistent ? ledger : null;
+        // 미지원 결제 상태는 뒤의 로컬 판정이 거절한다.
+        return ledger.explains(payment) ? ledger : null;
     }
 
     private static PaymentCancelVoidInfo unconfirmed(LockedLedger snapshot, long claimId, Reason reason, Money retained) {

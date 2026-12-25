@@ -87,7 +87,7 @@ class PaymentCancelExternalRefundPostgresTest extends PaymentCancelExternalRefun
             assertThat(firstInserted.await(10, TimeUnit.SECONDS)).isTrue();
             var second = pool.submit(() -> {
                 try {
-                    externalRefunds.recordExternalRefund(OTHER_PAYMENT, ORDER_ID + 1, 42, AMOUNT, CurrencyCode.KRW, Channel.PG);
+                    externalRefunds.recordExternalRefund(OTHER_PAYMENT, ORDER_ID + 1, 42, AMOUNT, CurrencyCode.KRW, Channel.PG, null);
                     return null;
                 } catch (PaymentException refused) {
                     return refused.getErrorCode();

@@ -64,7 +64,7 @@ class PaymentAdminControllerTest {
             "paymentId", "orderId", "status", "amount", "method", "unknownReason", "orderSynced", "orderSyncFailureCode",
             "createdAt", "updatedAt", "approvalStartedAt", "approvedAt", "externalRefund");
         assertThat(Arrays.stream(PaymentAdminExternalRefundItem.class.getRecordComponents()).map(RecordComponent::getName))
-            .containsExactly("pgAmount", "offPgAmount");
+            .containsExactly("pgAmount", "offPgAmount", "unreconciledOffPgAmount");
     }
 
     @Test
@@ -72,15 +72,16 @@ class PaymentAdminControllerTest {
     void externalRefundedFilterIsAcceptedAndResponseCarriesChannelTotals() {
         PaymentAdminItem item = new PaymentAdminItem("4611686018427387904", "4611686018427387905", PaymentStatus.DONE.toMetadata(),
             MoneyItem.of(129000, "KRW"), null, null, false, null, Instant.parse("2026-11-01T00:00:00Z"), Instant.parse("2026-11-01T00:00:00Z"), null, null,
-            new PaymentAdminExternalRefundItem(MoneyItem.of(500, "KRW"), MoneyItem.of(0, "KRW")));
+            new PaymentAdminExternalRefundItem(MoneyItem.of(500, "KRW"), MoneyItem.of(300, "KRW"), MoneyItem.of(200, "KRW")));
         given(useCase.search(any())).willReturn(new PageResponse<>(List.of(item), 0, 20, 1, 1));
         var result = mvc.get().uri(PATH + "?status=EXTERNAL_REFUNDED&orderId=100").header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN)).exchange();
         assertThat(result).hasStatusOk();
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].status.code").isEqualTo("DONE");
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].externalRefund.pgAmount.amount").isEqualTo(500);
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].externalRefund.pgAmount.currency").isEqualTo("KRW");
-        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].externalRefund.offPgAmount.amount").isEqualTo(0);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].externalRefund.offPgAmount.amount").isEqualTo(300);
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].externalRefund.offPgAmount.currency").isEqualTo("KRW");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].externalRefund.unreconciledOffPgAmount.amount").isEqualTo(200);
         verify(useCase).search(new PaymentAdminSearchCommand(PaymentAdminStatusFilter.EXTERNAL_REFUNDED, 100L, null, 0, 20));
     }
 

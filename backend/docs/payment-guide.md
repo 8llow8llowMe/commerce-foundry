@@ -233,11 +233,12 @@ FE는 새 필터를 "취소거절 이력"으로 표시하고 응답 상태를 �
 - **`REFUND_FAILED` 의 예외** — 거절 원장(`REJECTED`)이 외부 확인 환불로 바뀌면 그 행은 더 이상 거절 이력이 아니므로 `REFUND_FAILED` 에서 **저절로 빠진다.**
   "거절 이력은 지우지 않는다"는 위 규칙은 다른 클레임의 후속 성공 · 현재 결제 상태에 대한 것이고, 같은 원장 행의 상태가 바뀐 경우는 예외다.
   같은 결제에 거절 행이 남아 있으면(다른 클레임) 두 필터에 모두 나온다.
-- 항목 `externalRefund` = `{pgAmount, offPgAmount}`(각각 `{amount, currency}`), 외부 확인 환불 원장이 없으면 null. `pgAmount` 는 `EXTERNAL_PG_REFUNDED` 합(PG 잔액이
+- 항목 `externalRefund` = `{pgAmount, offPgAmount, unreconciledOffPgAmount}`(각각 `{amount, currency}`), 외부 확인 환불 원장이 없으면 null. `pgAmount` 는 `EXTERNAL_PG_REFUNDED` 합(PG 잔액이
   줄었다), `offPgAmount` 는 `OFF_PG_REFUNDED` 합(PG 잔액 · 결제 상태 무관)이고 없는 채널은 0 이다. 우리 PG 취소 성공(`SUCCEEDED`)은 넣지 않는다 — §8-1 의
   `pgCanceled` · `refundedTotal` 과 다른 값이며, `amount`(결제 시도 원금)에서 빼지 않는다. 필터와 무관하게 모든 항목에 싣는다.
+  `unreconciledOffPgAmount` 는 `offPgAmount` 가운데 **결제사 대조 없이** 기록한 몫이다(#879, 아래 "대조 없는 환불 기록"). `offPgAmount` 에 이미 들어 있으므로 더하지 않는다.
 - 집계는 **페이지 단위 한 번**이다 — 목록의 결제 아이디(최대 100개)로 `payment_cancel` 을 `payment_id IN (...)` · 외부 확인 환불 상태로 거르고
-  결제 · 상태 · 통화별 GROUP BY 한 문장(`idx_payment_cancel_payment_id`). 빈 페이지면 질의하지 않는다. 그래서 목록은 최대 3회 질의(목록 · count · 집계)이며 같은
+  결제 · 상태 · 통화별 GROUP BY 한 문장(`idx_payment_cancel_payment_id`, 대조 없는 기록의 근거는 claimId PK 로 LEFT JOIN). 빈 페이지면 질의하지 않는다. 그래서 목록은 최대 3회 질의(목록 · count · 집계)이며 같은
   읽기 스냅숏(REPEATABLE_READ)이다. 원장 통화가 결제 통화와 다르면 데이터 오류라 조용히 넘기지 않고 실패한다(`PaymentCancelLedger` 와 같은 태도).
 
 ### 리포트용 정상 승인 집계 internal (#550)
@@ -687,8 +688,8 @@ listener OFF와 cleanup OFF는 독립이다. cleanup은 기존 messaging/relay/c
   (#693 — PR A 원장 상태 · 두 합계 · 이중 환불 차단, PR B 받는 쪽 명령, order PR-1 호출 계층, PR-2 흐름 연결. outbox 없음). 기록되면 그 claimId 의 `payment_cancel` 은
   `EXTERNAL_PG_REFUNDED`(PG 채널 — 결제 상태도 `PARTIAL_CANCELED` · `CANCELED` 로 옮긴다) · `OFF_PG_REFUNDED`(PG 밖 — 결제 상태 그대로)가 되고, 어드민 결제 목록의
   `status=EXTERNAL_REFUNDED`(외부 확인 환불 이력)에 나온다. 기록하지 못하면(`UNCONFIRMED` · `UNAVAILABLE`) order 는 409 `ORDER_062` · 503 `ORDER_063` 로 확정하지 않는다.
-  가상계좌 · KRW 외 · 결제키 없는 결제는 `PG_CHECK_UNSUPPORTED` 라 확정이 늘 `ORDER_062` 이다 — '환불 없음'이면 #795 수동 확정(아래 void 절 "order 쪽 구현"),
-  '환불함'이면 후속 #879 이고 그 전에는 운영 개방 게이트에서 막는다(`deploy-guide.md` ⑧). 운영 규칙:
+  가상계좌 · KRW 외 · 결제키 없는 결제는 `PG_CHECK_UNSUPPORTED` 라 근거 없는 확정이 늘 `ORDER_062` 이다 — '환불 없음'이면 #795 수동 확정(아래 void 절 "order 쪽 구현"),
+  PG 밖으로 '환불함'이면 대표가 근거를 넣어 기록한다(#879, 아래 "대조 없는 환불 기록"). 결제사 화면에서 한 환불(`PG` 채널)은 이 결제에서 여전히 기록하지 못한다. 운영 규칙:
   - **PG 상점관리자(콘솔)에서 다시 취소하지 않는다** — order 는 이미 환불 완료로 보고 재고를 돌렸다. 콘솔 재취소는 이중 환불이 되거나 우리 장부에 없는 취소를 만든다.
   - **대사 기준** — 클레임 아이디(= 결제 취소 멱등 키 · `payment_cancel` 의 클레임 아이디) · 결제 아이디로 맞춘다. 정상이면 payment `status=EXTERNAL_REFUNDED` 의 원장 행과
     order 클레임 `REFUNDED` 이후 상태가 claimId 로 짝을 이룬다. order-service 가 확정 때 남기는 warn 로그
@@ -753,12 +754,13 @@ order 수집은 `order-flow-guide.md` §5의 주기 대사를 따른다. operati
 
 `payment_cancel.status` 는 여섯 값이다. 상태는 `PaymentCancel` 의 도메인 메서드로만 바뀌고, 허용 전이 표는 `PaymentCancel.Status.canBecome` 한 곳이다.
 저장 어댑터(`PaymentCancelPersistenceAdapter.save`)도 기존 행의 상태 변경을 이 표로 거르고, 표 밖이면 409 `PAYMENT_016` 이다.
-외부 확인 환불 상태는 일반 `save` 로 쓰지 않는다(`IllegalArgumentException`) — PG 검증 · 결제 행 잠금을 거친 `recordExternalRefund` 가 유일한 경로다.
+외부 확인 환불 상태는 일반 `save` 로 쓰지 않는다(`IllegalArgumentException`) — 결제 행 잠금 아래의 `recordExternalRefund` 가 유일한 경로다. 부르는 곳은 둘이다:
+PG 검증을 통과한 기록(#693)과, 대조할 수 없는 결제에 근거를 함께 남기는 기록(#879 — `OFF_PG_REFUNDED` 만).
 
 | 기존 | 갈 수 있는 상태 | 누가 |
 |------|-----------------|------|
 | `PENDING` | `SUCCEEDED` · `REJECTED` | 결제 후 취소의 PG 결과(`complete` · `reject`) |
-| `PENDING` | `EXTERNAL_PG_REFUNDED` · `OFF_PG_REFUNDED` | 외부 확인 환불 기록 — 생성 14일 + 여유가 지난 뒤, PG 검증을 통과할 때만 |
+| `PENDING` | `EXTERNAL_PG_REFUNDED` · `OFF_PG_REFUNDED` | 외부 확인 환불 기록 — 생성 14일 + 여유가 지난 뒤, PG 검증을 통과할 때만(대조할 수 없는 결제의 `OFF_PG_REFUNDED` 는 #879 근거) |
 | `REJECTED` | `EXTERNAL_PG_REFUNDED` · `OFF_PG_REFUNDED` | 외부 확인 환불 기록 — 거절 유예가 지난 뒤 |
 | `VOIDED` | `EXTERNAL_PG_REFUNDED` | 외부 확인 환불 기록 — PG 증거가 있을 때만. PG 밖 신고는 받지 않는다 |
 | `SUCCEEDED` · `EXTERNAL_PG_REFUNDED` · `OFF_PG_REFUNDED` | 없음(종결) | |
@@ -799,14 +801,16 @@ order 수집은 `order-flow-guide.md` §5의 주기 대사를 따른다. operati
 
 - **본문** `{orderId, amount, currency, channel}` — 주문 · 금액 · 통화는 접수 때 클레임에 저장한 값이다(`orderId` 는 문자열로 보내도 된다).
   `channel` 은 운영자가 신고한 경로 `PG`(상점관리자 콘솔 환불) | `OFF_PG`(계좌 송금 등)이고, 없거나 그 밖의 값(소문자 포함)이면 400 `PAYMENT_124` 다.
-  운영자 식별 · 사유 · 확정 시각 · 거래키는 받지 않는다 — 감사는 order 의 몫이고, 거래키 저장은 별도 이슈다. 멱등 키 헤더는 없다(경로 claimId 가 키).
-- **응답** 200 `{paymentId, claimId, outcome, reason, channel, paymentStatus(metadata), refundedAmount, retainedAmount}`.
+  대조할 수 없는 결제의 근거 네 칸(`actorId` · `reason` · `refundedOn` · `transferReference`, #879)은 선택이다 — 아래 "대조 없는 환불 기록".
+  확정 시각 · 거래키는 받지 않는다 — 감사는 order 의 몫이고, 거래키 저장은 별도 이슈다. 멱등 키 헤더는 없다(경로 claimId 가 키).
+- **응답** 200 `{paymentId, claimId, outcome, reason, channel, pgReconciled, paymentStatus(metadata), refundedAmount, retainedAmount}`.
   - `outcome` — `RECORDED`(외부 확인 환불로 원장에 있음) · `ALREADY_REFUNDED`(우리 PG 취소가 이미 성공) · `UNCONFIRMED`(지금은 기록 못 함).
     order 는 `RECORDED` · `ALREADY_REFUNDED` 일 때만 수동 확정한다.
   - `channel` 은 `RECORDED` 에만 있고 그 밖은 null 이다. **응답 `channel` 이 원장의 정본이다** — 이미 기록된 claimId 면 요청 채널이 아니라 기록된 채널을 답하므로
     요청과 다를 수 있다. order 는 응답 `channel` 을 어드민 확정 응답 `refundConfirmation.channel` 로 내고, 요청 채널과 다르면 warn(운영자 확인)을 남긴다.
     order 의 매핑 — `UNCONFIRMED` 는 운영자 안내 묶음별 409 `ORDER_062`, `PG_UNAVAILABLE` · 전송 실패 · 시간 초과 · 서킷 · 계약 위반 · 호출 예외는 503 `ORDER_063`
     (`order-flow-guide.md` §5 "수동 환불 확정" 표).
+  - `pgReconciled` 도 `RECORDED` 에만 있다 — PG 잔액과 대조해 기록했으면 true, 결제사 대조 없이 근거로 기록했으면 false. 이미 기록된 claimId 는 저장된 근거 유무로 답한다.
   - `refundedAmount` = 이 결제의 `refundedTotal`, `retainedAmount` = 결제액 − `refundedTotal`. 기록됐으면 기록 뒤 값, 아니면 판정에 쓴 원장 값이다.
   - `paymentStatus` 는 응답 시점의 결제 상태다 — PG 채널 기록이면 전이 뒤 값, PG 밖 채널은 그대로다.
 
@@ -855,7 +859,7 @@ tx1 판정은 위에서부터 처음 맞는 행이다.
 | PG 결과 · 관측 | `PG` 채널 | `OFF_PG` 채널 |
 |----------------|-----------|---------------|
 | `UNKNOWN` | `PG_UNAVAILABLE` | `PG_UNAVAILABLE` |
-| `UNSUPPORTED`(가상계좌 · KRW 외 · 결제키 없음) | `PG_CHECK_UNSUPPORTED` | `PG_CHECK_UNSUPPORTED` |
+| `UNSUPPORTED`(가상계좌 · KRW 외 · 결제키 없음) | `PG_CHECK_UNSUPPORTED` | `PG_CHECK_UNSUPPORTED`(근거 네 칸이 있으면 이 표 대신 아래 "대조 없는 환불 기록") |
 | 관측 잔액 > 기대 잔액(원장의 PG 취소가 PG 에 없음) | `PG_LEDGER_MISMATCH` | `PG_LEDGER_MISMATCH` |
 | 원장에 없는 환불액 = 금액 | 기록 → `EXTERNAL_PG_REFUNDED` | `PG_LEDGER_MISMATCH`(0 이 아님) |
 | 원장에 없는 환불액 > 금액 | 기록 → `EXTERNAL_PG_REFUNDED` + WARN `code=PAYMENT_EXTERNAL_REFUND_PG_SURPLUS` | `PG_LEDGER_MISMATCH`(0 이 아님) |
@@ -889,6 +893,40 @@ Facade 는 순서만 잇는다.
 - **재호출** — 같은 claimId 로 다시 부르면 기록된 상태에서는 PG 를 다시 조회하지 않는다. 미확정(`UNCONFIRMED`)은 쓰지 않았으므로 원인을 해소한 뒤 다시 부른다.
   이 조회는 승인과 같은 `toss` 서킷을 쓴다 — 어드민 동작 1회당 1회로 부르고 자동 재시도 루프를 만들지 않는다.
 - **롤백** — 이 명령으로 외부 환불 행이 한 건이라도 생기면 이전 앱으로 롤백할 수 없다([취소 DDL 문서](payment-cancellation-ddl.md) "#693").
+
+#### 대조 없는 환불 기록 (#879)
+
+PG 잔액으로 대조할 수 없는 결제(가상계좌 · KRW 외 · 결제키 없음)를 PG 밖으로 환불했을 때, 대표가 낸 근거로 `OFF_PG_REFUNDED` 를 기록한다. 같은 internal 명령에 선택 네 칸을 더한 것이고
+PG 는 부르지 않는다. 돈을 보내는 명령이 아니라 **이미 보낸 돈의 기록**이다. 대표 권한은 order 가 확인한다.
+
+| 칸 | 규칙 | 코드 |
+|----|------|------|
+| `actorId` | 양의 정수. order 가 인증 · 인가한 관리자 아이디 | 400 `PAYMENT_132` |
+| `reason` | 공백만은 안 됨, 1~200자, 제어 · 서식 문자 금지(#795 메모와 같은 규칙). 다듬지 않는다 | 400 `PAYMENT_133` |
+| `refundedOn` | `YYYY-MM-DD` 문자열, 실제로 있는 날짜 | 400 `PAYMENT_134` |
+| `transferReference` | `[A-Za-z0-9-]{1,50}`. 계좌번호 · 고객 정보를 넣지 않는다 | 400 `PAYMENT_135` |
+
+네 칸은 모두 있거나 모두 없어야 한다. 일부만 오면 빠진 칸의 코드로 400 이다. 모두 없으면 위 판정 그대로이고 답도 바뀌지 않는다.
+네 칸이 있으면 위 오류 · tx1 판정을 먼저 거치고, 그 결과에 따라 아래로 간다. 결제 행 잠금 하나로 판정부터 기록까지 끝낸다(`PaymentUnreconciledRefundProcessor`).
+
+| 조건 | outcome | reason |
+|------|---------|--------|
+| 이미 외부 확인 환불 행이고 저장된 근거와 `refundedOn` · `transferReference` 가 다름 | `UNCONFIRMED` | `EVIDENCE_CONFLICT` |
+| 이미 외부 확인 환불 행이고 위가 아님(PG 대조로 기록한 행 포함) | `RECORDED` | `CLAIM_ALREADY_RECORDED` |
+| 후보인데 `PG` 채널이거나 PG 로 대조할 수 있는 결제 | 위 PG 검증 표 | 근거는 저장하지 않는다 |
+| 같은 claimId 에 #795 '환불 없음' 근거가 있음(정착한 `REJECTED` 행을 그대로 둔 봉인 포함) | `UNCONFIRMED` | `CLAIM_VOIDED` |
+| 결제 상태가 원장 합계와 맞지 않음, 또는 외부 환불이 아닌 행에 이 근거가 있음 | `UNCONFIRMED` | `LOCAL_LEDGER_MISMATCH` |
+| `refundedOn` 이 오늘(UTC+14)보다 뒤이거나 승인일(UTC−12)보다 앞 | `UNCONFIRMED` | `EVIDENCE_DATE_INVALID` |
+| 그 밖 — 원장 행과 근거 행을 한 트랜잭션에 기록 | `RECORDED`(`OFF_PG`, `pgReconciled=false`) | `UNRECONCILED_EVIDENCE` |
+
+- **근거** — `payment_unreconciled_refund_evidence`(claimId PK). 이 행이 있다는 것이 곧 '결제사 대조 없음' 표시다. INSERT 만 하고 고치거나 지우는 경로는 없다(엔티티 `@Immutable`).
+  재요청에서 사유 · 행위자가 달라도 처음 근거를 그대로 두고 `CLAIM_ALREADY_RECORDED` 로 답한다. 근거 INSERT 가 실패하면 원장 행도 롤백된다.
+- **한도** — 금액 ≤ 결제액 − `refundedTotal` 은 tx1 의 `RETAINED_SHORT` 가 결제 행 잠금 아래에서 본다. 준비 · 확정 · void · 수동 봉인 · 자동 취소와 같은 잠금이라 동시에 와도 합계를 넘지 않는다.
+- **오래된 `PENDING`** — 생성 14일 + 여유가 지난 `PENDING` 도 기록 대상이다. 우리 PG 취소가 실제로 성공했는지는 시스템이 확인할 수 없으므로,
+  **결제사 화면에서 그 취소가 없음을 먼저 확인한 뒤** 기록한다. 확인하지 않으면 이미 환불된 돈을 한 번 더 보낸 것을 놓친다.
+- **남은 한계** — 대조할 수 없는 결제를 결제사 화면에서 환불한 경우(`PG` 채널)와 #795 봉인 뒤 발견한 환불은 여기서 기록하지 못한다. 결제사 거래 내역과 수동 대사한다.
+- **로그** — 결제 · 클레임 아이디와 상태만 남긴다. 사유 · 확인번호 · 행위자는 로그 · 예외 · 응답 · `toString` 어디에도 원문이 없다.
+- **배포** — [근거 테이블 DDL](payment-cancellation-ddl.md)이 먼저다. 테이블이 없으면 이 기록뿐 아니라 어드민 결제 목록과 `OFF_PG` 재요청도 실패한다.
 
 ### 전액 취소 실패 필드 제약 보정 (#551)
 
@@ -1008,7 +1046,7 @@ gauge 질의는 read-only 트랜잭션 timeout 2초와 JPA query timeout 2000ms�
 
 - **근거는 `MATCHED` 만** — 무환불 확정의 근거는 `MATCHED` 하나다. 나머지 셋은 모두 거절 금지 쪽으로 닫힌다. `MISMATCHED` 만 "외부 환불 감지"로 읽을 수 있다.
   `UNKNOWN` 은 다시 물으면 바뀔 수 있고, `UNSUPPORTED` 는 다시 물어도 바뀌지 않는다(자동 확정 불가 — '환불 없음'은 #795 수동 봉인(`manual-no-refund-seal.md`),
-  '환불함'은 후속 #879. #693 수동 환불 확정도 PG 증거가 필요해 이 결제에서는 `ORDER_062` 다).
+  PG 밖으로 '환불함'은 근거를 넣은 수동 환불 확정(#879). 근거 없는 #693 수동 환불 확정은 PG 증거가 필요해 이 결제에서는 `ORDER_062` 다).
 - **대상** — 카드 · 간편결제처럼 취소가 동기로 잔액에 반영되는 **KRW 결제만** 대조한다. 아래는 PG 를 부르지 않고 `UNSUPPORTED` 다.
   - 가상계좌: 환불이 환불 계좌 송금이라, 끝나지 않은 환불이 조회에 보이지 않을 수 있다.
   - USD(PayPal 비동기 환불)
