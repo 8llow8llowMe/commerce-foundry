@@ -294,7 +294,11 @@ order 가 기준 횟수(`order.claim-refund-recording-alert.threshold`, 기본 3
 같은 배송지 여러 계정 알림은 기간 · 하한 · 배송지 건수만 담고 배송지 · 받는 분 · 회원 · 주문번호를 담지 않는다. 링크도 고액 주문과 같은 모양이다.
 새 알림 종류 · DB CHECK 변경 · 새 Vault 비밀 · FE 응답 스키마 변경은 없다. 위의 시스템 경보(대표 관리자 전원, `NotificationRecipientPort`)와 수신자 범위가 다르다.
 결제 결과 미확정 탐지(`PAYMENT_UNKNOWN_STUCK`, #224 P3-1 PR-C)는 이 경계를 쓰지 않는다 — 같은 사건을 위 결제 이상 알림(ADMIN · OWNER)이 이미 알려 목록 전용이고,
-조회 권한 `SETTLEMENT_READ` 는 아래 허용 목록 밖이라 스캔 Facade 가 수신자 조회 전에 그 종류를 건너뛴다(`AssistantFindingTypePolicy.notifiesOperators`).
+스캔 Facade 가 수신자 조회 전에 그 종류를 건너뛴다(`AssistantFindingTypePolicy.alertRecipients` 가 `NONE`).
+결제 실패 급증 탐지(`PAYMENT_FAILURE_SPIKE`, #224)는 알림을 보내지만 **수신자 경로가 다르다**. 조회 권한 `SETTLEMENT_READ` 는 대표(ADMIN · OWNER)만 가진 권한이고 아래 운영자 조회의 허용 목록 밖이다.
+목록을 넓히면 대표 전용 범위가 업무 할 일 알림의 GET 으로 넓어지므로, 대신 `AdminNotificationRecipientProcessor.findRecipients(SETTLEMENT_READ)`(NEVER)가 위 시스템 경보와 같은 `NotificationRecipientPort`
+(auth `admin-notification-recipients`)를 읽는다. 0명 · 1,000명 초과 · 실패는 예외라 결과만 저장하고 다음 주기에 다시 알린다. 저장 · 전달은 아래 요약 알림 경계를 그대로 쓴다(종류 `ANOMALY`,
+출처 `ASSISTANT_PAYMENT_FAILURE_SPIKE`, 링크 `/admin/payments?status=FAILED`). 제목에는 통화 · 기간 · 기준만 담는다. 위 결제 이상 알림의 여섯 버킷에는 `FAILED` 가 없어 같은 사건을 두 번 알리지 않는다.
 
 - 수신자: `OperatorNotificationRecipientProcessor.findRecipients(AdminPermission)` — DB 트랜잭션 안에서 부르면 실패한다(NEVER). auth
   `GET /internal/v1/operator-notification-recipients?authority=&afterId=&size=100`(서비스 토큰, 응답 `{memberIds:[String]}`) 을 `afterId=0` 부터 마지막 아이디로 keyset 순회해

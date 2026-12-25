@@ -331,7 +331,7 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 종류마다 따�
 
 ## 탐지 결과 조회 (P3-1)
 
-운영자가 위 탐지(미출고 · 미처리 반품 · 결제 결과 미확정 · 반복 취소 회원 · 고액 주문 · 같은 배송지 여러 계정)의 결과를 콘솔 목록으로 본다. 알림은 건수만 알리고, 어떤 주문 · 클레임 · 회원인지는 이 목록과 원천 화면에서 본다.
+운영자가 위 탐지(미출고 · 미처리 반품 · 결제 결과 미확정 · 반복 취소 회원 · 고액 주문 · 같은 배송지 여러 계정 · 결제 실패 급증)의 결과를 콘솔 목록으로 본다. 알림은 건수(결제 실패 급증은 통화 · 기준)만 알리고, 어떤 주문 · 클레임 · 회원인지는 이 목록과 원천 화면에서 본다.
 결제 결과 미확정은 알림 없이 이 목록에서만 본다(아래 "결제 UNKNOWN 장기 체류").
 계약 표는 [api-design-guide.md](api-design-guide.md) §7-6, 권한은 [security-guide.md](security-guide.md) §3-1.
 
@@ -345,7 +345,8 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
 ```
 
 - **보이는 종류** — 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ` — 그 종류의 알림 수신자 권한과 같다,
-  `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ` — 알림이 없어 수신자 권한으로 쓰지 않는다, `REPEATED_CANCELLATION` · `HIGH_VALUE_ORDER` · `SHARED_SHIPPING_ADDRESS` → `ORDER_READ` — 수신자 권한과 같다)이고,
+  `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ` — 알림이 없어 수신자 권한으로 쓰지 않는다, `REPEATED_CANCELLATION` · `HIGH_VALUE_ORDER` · `SHARED_SHIPPING_ADDRESS` → `ORDER_READ` — 수신자 권한과 같다,
+  `PAYMENT_FAILURE_SPIKE` → `SETTLEMENT_READ` — 알림은 대표 관리자 조회로 보낸다)이고,
   `status=OPEN` 이면 그중 켜진 종류(공통 `scan.enabled` 와 그 종류의 `enabled` 가 모두 켜짐)만 남긴다. **OPEN 에서 꺼진 종류는 숨긴다** — 플래그를 끄면 스캔이
   그 종류를 건드리지 않아 OPEN 행이 닫히지 않고 남으므로, 보여 주면 이미 처리된 건이 할 일로 보인다. 다시 켜면 다음 완전 스캔이 해소 · 만료를 판정한 뒤의 상태가 보인다.
   `RESOLVED` · `EXPIRED` 는 닫힌 이력이라 꺼져도 권한만 맞으면 보인다.
@@ -357,18 +358,18 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
 - **정렬** — 탐지 결과 행 생성순(최근 생성 먼저)이다. 행은 `(type, source_id)` 마다 하나라 닫혔다가 다시 열린 결과는 원래 자리에 남는다 — 화면은 `firstDetectedAt`
   (이번 회차 첫 탐지 시각)을 함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다. 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
 - **응답 칸** — `findingId`, `type` · `status` · `severity`(`{code, name, description}`), `sourceId`(미출고 · 고액 주문의 주문 아이디 · 같은 배송지 여러 계정의 대표 주문 아이디 · 미처리 반품 클레임 아이디 · 결제 결과 미확정 결제 아이디 ·
-  반복 취소 회원 아이디, 문자열), `linkPath`(원천 상세 콘솔 경로 `/admin/orders/{orderId}` · `/admin/claims/{claimId}` · 결제는 상세 화면이 없어 목록 결과 미확정 필터
-  `/admin/payments?status=UNKNOWN` 고정 · 반복 취소 회원은 회원 필터 화면이 없어 취소 클레임 목록 `/admin/claims?type=CANCELLATION` 고정 — 알림 링크와 같이 `/admin` 아래로 적고
+  반복 취소 회원 아이디 · 결제 실패 급증의 통화 고정 값(KRW 1 · USD 2), 문자열), `linkPath`(원천 상세 콘솔 경로 `/admin/orders/{orderId}` · `/admin/claims/{claimId}` · 결제는 상세 화면이 없어 목록 결과 미확정 필터
+  `/admin/payments?status=UNKNOWN` 고정 · 반복 취소 회원은 회원 필터 화면이 없어 취소 클레임 목록 `/admin/claims?type=CANCELLATION` 고정 · 결제 실패 급증은 `/admin/payments?status=FAILED` 고정 — 알림 링크와 같이 `/admin` 아래로 적고
   콘솔이 앞 마디를 뗀다),
   `occurredAt` · `firstDetectedAt` · `lastSeenAt` · `resolvedAt`. 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다.
   단계 문구(예: "환불 실패")는 후속이다 — 지금은 `severity` 로만 구분한다.
 - **오류** — 400 `ASSISTANT_FINDING_100`(없는 status · 접두어 없는 검증) · `101`(page 범위 — 음수 · page × size 초과) · `102`(size 1~100) · `103`(type 형식) · `198`(숫자 아닌 page · size),
   저장소 · 트랜잭션 실패 503 `ASSISTANT_FINDING_501`. 모든 응답은 `Cache-Control: no-store` 이고 예외 원문을 싣지 않는다.
-- **종류를 더할 때** — `AssistantFindingType` 에 표시 이름 · 설명을, `AssistantFindingTypePolicy` 의 네 switch(조회 권한 · 알림 여부 · 플래그 · 콘솔 경로)와
+- **종류를 더할 때** — `AssistantFindingType` 에 표시 이름 · 설명을, `AssistantFindingTypePolicy` 의 네 switch(조회 권한 · 알림 수신자 조회 · 플래그 · 콘솔 경로)와
   `AssistantFindingScanLockAdapter.lockName` 에 한 줄씩 더한다 —
   switch 식이라 빠뜨리면 컴파일이 깨진다. 조회 권한은 그 `linkPath` 화면의 권한을 포함해야 하고, 새 권한이면 컨트롤러 `READ_AUTHORITY` 의 `or` 에도 더한다.
-  알림을 보내는 종류(`notifiesOperators`)의 조회 권한은 auth 수신자 조회 허용 목록(`FULFILLMENT_READ` · `ORDER_READ` · `CS_READ` · `INVENTORY_READ` · `CATALOG_READ` ·
-  `REPORT_READ`) 안이어야 한다 — 밖이면 수신자 조회가 400 으로 늘 실패한다
+  알림 수신자 조회(`alertRecipients`)는 없음 `NONE` · 운영자 권한별 `OPERATORS` · 대표 관리자 `ADMINS` 셋이다. `OPERATORS` 종류의 조회 권한은 auth 수신자 조회 허용 목록(`FULFILLMENT_READ` · `ORDER_READ` · `CS_READ` · `INVENTORY_READ` · `CATALOG_READ` ·
+  `REPORT_READ`) 안이어야 한다 — 밖이면 수신자 조회가 늘 실패한다. 대표만 가진 권한이면 `ADMINS` 를 쓴다
   (`AssistantFindingAdminControllerTest` · `OperationsAdminAuthorizationMappingTest` 가 대조한다).
   원천 순회는 시각 순 원천이면 `AssistantFindingSourceWalk`(· 기준 전 행을 거르면 `AssistantFindingFilteredWalk`), 아이디 keyset 원천이면 `AssistantFindingKeysetWalk`
   (끝까지 읽지 못한 스캔은 해소 없음 — 아래 "반복 취소 회원")를 쓴다.
@@ -402,7 +403,7 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
   원천 계약 창 상한이 366일이라 `lookback` 도 366일 이하이고, 그보다 오래 남은 UNKNOWN 은 이 목록에 없다(결제 이상 알림의 `unknownCount` · `unknownOldestAt` 에는 남는다).
   창보다 오래된 OPEN 은 `EXPIRED` 로 닫힌다.
 - **알림 없음 — 이유** — 결제 UNKNOWN · 수동 검토는 이미 notification 의 결제 이상 알림(ADMIN · OWNER, [anomaly-notifications.md](anomaly-notifications.md))이 알린다.
-  같은 사건을 두 번 알리지 않으려고 수신자 조회 · 요약 알림 · push 를 하지 않는다(`AssistantFindingTypePolicy.notifiesOperators` 거짓 → Facade 는 auth 를 부르지 않는다).
+  같은 사건을 두 번 알리지 않으려고 수신자 조회 · 요약 알림 · push 를 하지 않는다(`AssistantFindingTypePolicy.alertRecipients` 가 `NONE` → Facade 는 auth 를 부르지 않는다).
   `alerted_stage` 는 늘 null 이고 스캔 행 `last_alert_at` 도 비어 있다. 운영자는 결제 이상 알림을 받은 뒤 이 목록에서 어떤 결제인지 본다.
 - **권한** — 조회 권한은 `SETTLEMENT_READ`(ADMIN · OWNER) — 콘솔 결제 화면(`/payments`)의 권한과 같다. 컨트롤러 `READ_AUTHORITY` 의 `or` 에 들어 있다.
   `SETTLEMENT_READ` 는 auth 수신자 조회 허용 목록 밖이지만 이 종류는 수신자를 묻지 않으므로 문제가 없다(`AssistantFindingTypePolicyTest` · `AssistantFindingScanSchedulerFacadeTest` 가 고정).
@@ -590,4 +591,47 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
 - **배포 순서** — order 먼저, operations 다음, 플래그는 운영자가 켠다([deploy-guide.md](deploy-guide.md) "운영 비서 같은 배송지 여러 계정 탐지 활성화").
 - 시험: order `SharedShippingAddressGroupQueryTest` · `SharedShippingAddressGroupInternalControllerTest` · `SharedShippingAddressGroupH2Test` · `SharedShippingAddressGroupPostgresTest`(회원 수 · 주소 비교 · 상태 · 창 · keyset · 비노출),
   operations `SharedShippingAddressFindingProcessorTest` · `SharedShippingAddressSourceProcessorTest` · `SharedShippingAddressSourceClientAdapterTest` · `SharedShippingAddressScanH2Test`(알림 · 해소 · 만료 · 대표 교체 · 500묶음 상한 · 원천 실패 · 꺼짐)와
+  종류 공통 시험(`AssistantFindingScanSchedulerFacadeTest` · `AssistantFindingTypePolicyTest` · `AssistantFindingPropertiesTest`).
+
+## 결제 실패 급증
+
+최근 기간에 **결제 승인 실패가 통화별 기준을 넘으면** 그 통화마다 탐지 결과 하나를 올리고 대표 관리자(ADMIN · OWNER)에게 알린다. 종류는 `PAYMENT_FAILURE_SPIKE` 다.
+읽기 전용이다 — 결제 · 주문 상태를 바꾸지 않고 PG 와 AI 를 부르지 않는다. DDL 도 없다. 기존 결제 이상 알림([anomaly-notifications.md](anomaly-notifications.md))은 결과 미확정 · 처리 정체처럼
+멈춘 결제를 세고 `FAILED` 는 세지 않아 같은 사건을 두 번 알리지 않는다.
+구조(락 → 수신자 → 원천 → 저장 → 커밋 뒤 전달)와 재알림 규칙은 위 종류들과 같다. 다른 점만 적는다.
+
+- **원천** — payment 결제 승인 결과 집계([api-design-guide.md](api-design-guide.md) §1-5k)를 한 번 읽는다. 통화별 건수라 쪽이 없고 순회도 하지 않는다. 읽기에 성공하면 언제나 완전 스캔이다.
+- **집계 창** — 마지막 승인 요청 시작 시각 `[관측 − window, 관측 − 1분)`(기본 1시간).
+- **판정** — 통화마다 따로 본다. `실패 주문 수 >= min-failed-orders` 이고 `실패 × 100 >= min-failure-rate-percent × (실패 + 승인)` 이면 1 · `WARNING` 이다(정수 계산, 반올림 없음).
+  통화를 합치지 않는 이유는 원화(국내 카드 · 간편결제)와 달러(해외 PayPal)가 다른 PG 계약이라 한쪽 장애가 다른 쪽 거래량에 묻히기 때문이다.
+- **원천 아이디** — 결제 · 주문 아이디가 아니라 통화의 **고정 값**이다: KRW `1`, USD `2`. 통화가 늘면 `PaymentFailureSpikeFindingProcessor.sourceId` 의 switch 가 컴파일되지 않는다. 이미 쓴 값은 바꾸지 않는다.
+  `occurred_at` 은 창 안 마지막 실패 시도의 승인 요청 시작 시각이며 관측마다 갱신한다.
+- **닫힘** — 실패가 멎거나 비율이 기준 아래로 내려가면 다음 스캔에서 `RESOLVED` 다. 저장 경계는 `occurred_at` 이 관측 창보다 이르면 `EXPIRED` 로 닫으므로, 집계 창(1시간)을 그대로 관측 창으로 쓰면
+  끝난 급증이 "창을 벗어나 모른다"로 닫힌다. 원천이 통화별 현재 값을 통째로 주어 보이지 않으면 끝난 것이 확실하므로 관측 창의 시작은 **관측 − 31일 고정**으로 둔다(설정 아님).
+  스캔이 31일 넘게 멈춘 뒤의 첫 관측만 `EXPIRED` 가 될 수 있다. 다시 급증하면 같은 행이 새 회차로 열려 다시 알린다.
+- **알림** — `ANOMALY` · `WARNING`, 출처 `ASSISTANT_PAYMENT_FAILURE_SPIKE`. 제목은 통화 · 기간 · 기준만 담는다: "최근 1시간 동안 원화 결제의 승인 실패가 기준(실패 주문 10건 · 실패율 50%)을 넘었습니다. 결제 목록을 확인해 주세요."
+  두 통화가 함께 새로 걸리면 "원화 · 달러"다. 재알림은 "… 승인 실패가 아직 기준(…) 이상입니다. 결제 목록을 확인해 주세요."다. 실제 건수 · 비율 · 결제 아이디 · 결제키 · 주문 · 회원 · 금액 · PG 메시지는 제목 · 로그 · 예외에 없다.
+- **권한 · 수신자 · 링크** — 조회 권한은 `SETTLEMENT_READ`(결제 화면 권한)이고, 알림은 운영자 권한별 조회가 아니라 **대표 관리자 조회**(`AdminNotificationRecipientProcessor`, auth `admin-notification-recipients`)로 보낸다.
+  운영자 권한별 조회의 허용 목록에 `SETTLEMENT_READ` 를 넣지 않는 기존 결정을 지킨다. 행 링크와 알림 링크는 모두 `/admin/payments?status=FAILED` 다.
+- **원천 호출** — Feign `paymentApprovalOutcomeSourceClient`(연결 2초 · 읽기 3초), 서킷 `payment-approval-outcomes`, 락 `operations-assistant-finding-scan-payment-failure-spike`. 응답이 계약과 다르면
+  (모르는 통화 · 중복 · 순서 · 음수 · 둘 다 0 · 시각 불일치) 원문 없이 `INVALID_RESPONSE` 로 닫는다. 실패하면 스캔 행에 `SOURCE_UNAVAILABLE` 만 남기고 결과를 바꾸지 않으며, 다른 종류의 스캔을 막지 않는다.
+
+| 설정 (`operations.assistant.findings.payment-failure-spike.*`) | 기본 | 범위 | 뜻 |
+|----------------------------------------------------------------|------|------|----|
+| `enabled` | `false` (`OPERATIONS_ASSISTANT_PAYMENT_FAILURE_SPIKE_ENABLED`) | | 공통 `scan.enabled` 도 켜야 돈다. 꺼져 있으면 목록의 OPEN 에서 이 종류를 숨긴다 |
+| `window` | 1시간 | 10분~24시간, 분 단위 | 집계 창 길이. 알림 제목에 쓴다 |
+| `min-failed-orders` | 10 | 2~10000 | 통화별 실패 주문 수 하한 |
+| `min-failure-rate-percent` | 50 | 1~100 | 통화별 실패율 하한(%) |
+| `reminder-interval` | `0s` | 0 또는 1분~30일 | 이어지는 급증 재알림 간격(0 이면 없음) |
+
+한계:
+
+- **조회 시점의 상태**를 센다. 미확정(`UNKNOWN`) 결제가 나중에 실패로 확정되거나 실패가 늦은 승인으로 바뀌면 같은 창의 수가 달라진다. 승인 응답이 오지 않는 장애는 `UNKNOWN` 이라 이 종류가 아니라 결제 이상 알림이 알린다.
+- 한도 초과 · 잔액 부족처럼 **고객 사유로 거절된 실패도 센다**. 실패 코드로 가르지 않으므로 PG 장애 판정이 아니다.
+- 실패한 뒤 다시 결제해 성공한 주문은 **실패와 승인 양쪽에 센다**. 그래서 분모(실패 + 승인)는 주문 수보다 클 수 있고 실패율은 주문 기준 비율보다 낮게 나온다.
+- 거래가 적으면 전부 실패해도 `min-failed-orders` 에 못 미쳐 탐지되지 않는다. 거래량에 맞춰 하한이나 기간을 조정한다.
+
+- **배포 순서** — payment 먼저, operations 다음, 플래그는 운영자가 켠다([deploy-guide.md](deploy-guide.md) "운영 비서 결제 실패 급증 탐지 활성화").
+- 시험: payment `PaymentApprovalOutcomeQueryContract`(H2 · PG), operations `PaymentFailureSpikeFindingProcessorTest`(건수 · 비율 경계 · 통화별 독립 · 제목) · `PaymentApprovalOutcomeSourceProcessorTest` ·
+  `PaymentApprovalOutcomeSourceClientAdapterTest`(계약 위반) · `PaymentFailureSpikeScanH2Test`(알림 · 해소 · 재발 · 원천 실패 · 꺼짐) · `AdminNotificationRecipientProcessorTest` 와
   종류 공통 시험(`AssistantFindingScanSchedulerFacadeTest` · `AssistantFindingTypePolicyTest` · `AssistantFindingPropertiesTest`).

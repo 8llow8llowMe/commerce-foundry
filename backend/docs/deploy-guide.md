@@ -1254,6 +1254,25 @@ API 가 없으면 404 `REQUEST_REJECTED`, 이전 payment 가 순회 위치를 �
 설정 범위는 [operations-assistant.md](operations-assistant.md) "같은 배송지 여러 계정" 표를 따른다. 롤백은 종류 게이트를 `false` 로 재기동하는 것이고(OPEN 목록에서 이 종류가 숨는다) 탐지 결과 · 알림 행은 남겨도 무해하다.
 알림 링크는 `/admin/assistant/findings?type=SHARED_SHIPPING_ADDRESS` 다 — 콘솔 탐지 결과 화면이 이 종류 코드를 알기 전에는 종류 필터 없이 전체 목록이 열린다.
 
+### 운영 비서 결제 실패 급증 탐지 활성화 (#224)
+
+새 DDL · 새 Vault 비밀은 없다. 게이트는 공통 `OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED` 와 종류 게이트 `OPERATIONS_ASSISTANT_PAYMENT_FAILURE_SPIKE_ENABLED`(기본 `false`, 비밀 아님) 둘 다 켜야 돈다.
+
+순서:
+
+1. payment 결제 승인 결과 집계 API(`GET /internal/v1/payment-observations/approval-outcomes`, operations 서비스 토큰만 허용)를 모든 payment 인스턴스에 배포한다.
+2. P1-2 운영 DDL 이 끝나 있는지 확인한다(위 절). 수신자는 시스템 경보와 같은 auth 대표 관리자 조회(`admin-notification-recipients`)라 auth 를 새로 배포하지 않는다.
+3. operations 를 모든 인스턴스에 배포한다(게이트 OFF 그대로).
+4. 기준을 정한다 — 기본 최근 1시간 · 통화별 실패 주문 10건 · 실패율 50%. 거래가 적으면 10건에 못 미쳐 탐지되지 않는다. 바꾸려면
+   `operations.assistant.findings.payment-failure-spike.window` · `min-failed-orders` · `min-failure-rate-percent` 를 준다.
+5. **운영자가** `OPERATIONS_ASSISTANT_PAYMENT_FAILURE_SPIKE_ENABLED=true`(스캔 게이트가 꺼져 있으면 그것도)를 주입하고 재기동한다.
+6. 첫 주기 로그 `assistant_finding_scan_recorded type=PAYMENT_FAILURE_SPIKE` 와 스캔 행의 `last_scan_at` · `incomplete_reason` 을 확인한다.
+
+1이 빠지면 주기마다 `assistant_finding_scan_failed type=PAYMENT_FAILURE_SPIKE reason=source source_reason=REQUEST_REJECTED` 와 스캔 행 `SOURCE_UNAVAILABLE` 만 남고 결과는 바뀌지 않는다.
+락은 `operations-assistant-finding-scan-payment-failure-spike`, 서킷은 `payment-approval-outcomes`, Feign `paymentApprovalOutcomeSourceClient` 타임아웃은 연결 2초 · 읽기 3초(원천 상한 2초보다 길다)다.
+설정 범위는 [operations-assistant.md](operations-assistant.md) "결제 실패 급증" 표를 따른다. 롤백은 종류 게이트를 `false` 로 재기동하는 것이고(OPEN 목록에서 이 종류가 숨는다) 탐지 결과 · 알림 행은 남겨도 무해하다.
+알림과 목록 행의 링크는 기존 결제 목록 `/admin/payments?status=FAILED` 이고 ADMIN · OWNER 만 받는다.
+
 ### SKU 재주문 설정 테이블 (#229 ② R1)
 
 product 스키마 스냅숏(`ddl/product-schema.sql`)에서 신규 `product.sku_reorder_setting`(PK `sku_id`, CHECK 4개, 보조 인덱스 없음)의 `create table` · 제약 · 주석만

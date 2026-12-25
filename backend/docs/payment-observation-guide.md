@@ -130,8 +130,9 @@ operations 소비(PAYMENT_UNKNOWN_STUCK 탐지)는 #224 P3-1 PR-C다.
 | `approvedOrderCount` | 정상 승인된 시도가 있는 서로 다른 주문 수. `DONE` · `PARTIAL_CANCELED` · `CANCELED`이고 `failure_code`와 `abort_reason`이 모두 null인 시도다 |
 | `lastFailedAttemptAt` | 실패 시도의 승인 요청 시작 시각 최댓값. 실패가 확정된 시각이 아니다. 실패가 0이면 null |
 
-- 실패한 뒤 다시 결제해 성공한 주문은 양쪽에 센다. 두 값의 합은 주문 수가 아니며, 실패율의 분모로 그대로 쓰지 않는다.
-- `UNKNOWN` · `IN_PROGRESS` · `READY` · `ABORTED` · `LATE_APPROVED`와 늦은 승인을 취소한 `CANCELED`(`failure_code` 또는 `abort_reason`이 남음)는 어느 쪽에도 세지 않는다.
+- 실패한 뒤 다시 결제해 성공한 주문은 양쪽에 센다. 두 값의 합은 서로 다른 주문 수가 아니다. operations "결제 실패 급증"은 이 점을 알고 합을 분모로 쓴다 — 재시도로 성공한 주문만큼
+  분모가 커져 실패율이 주문 기준보다 낮게 나온다([operations-assistant.md](operations-assistant.md) "결제 실패 급증" 한계).
+- `UNKNOWN` · `IN_PROGRESS` · `READY` · `WAITING_FOR_DEPOSIT` · `ABORTED` · `LATE_APPROVED`와 늦은 승인을 취소한 `CANCELED`(`failure_code` 또는 `abort_reason`이 남음)는 어느 쪽에도 세지 않는다.
 - 이력이 아니라 **조회 시점의 상태**를 센다. 같은 범위라도 `UNKNOWN`이 확정되면 늘고, `FAILED`가 `LATE_APPROVED`로 바뀌면 실패 쪽이 준다.
 - 결제키 · 주문/회원/결제 아이디 · 금액 · 실패 코드 · PG 메시지는 싣지 않는다.
 
@@ -139,7 +140,9 @@ operations 소비(PAYMENT_UNKNOWN_STUCK 탐지)는 #224 P3-1 PR-C다.
 로그 · 응답에 입력값과 원인 메시지를 싣지 않는다. 정상 빈 결과는 200의 `currencies: []`이며, 실패(503)는 0건을 뜻하지 않는다.
 
 계층 · 검사 순서는 위 `unknown-candidates`와 같다. payment `PaymentApprovalOutcomeProcessor`(readOnly 트랜잭션 2초)가 QueryDSL 한 문장(질의 timeout 2000ms)으로
-통화가 몇 개든 함께 집계한다. status 목록과 시각 범위 조건은 기존 인덱스 `idx_payment_status_approval_started_at_id`에 맞췄지만 실행 계획은 운영 규모 데이터로 확인하지 않았다.
+통화가 몇 개든 함께 집계한다. status 목록과 시각 범위 조건은 기존 인덱스 `idx_payment_status_approval_started_at_id`에 맞췄다 —
+PostgreSQL 17 · 합성 결제 100만 건 · 24시간 창에서 이 인덱스를 탔고 약 1.4ms였다(운영 데이터 아님).
 상태 전이 · PG 호출 · outbox · 쓰기 · DDL · Vault 키는 없고 FE 계약 영향도 없다.
 
 시험: H2 · PostgreSQL 공통 질의 계약(`PaymentApprovalOutcomeQueryContract`), Processor · Facade 단위, 웹(`PaymentApprovalOutcomeWebTest` — 실제 JWT 체인 · 필드 한정 · 읽기 전용 트랜잭션 · 오류 코드 · 원문 비노출).
+operations 소비는 운영 비서 `PAYMENT_FAILURE_SPIKE` 탐지다([operations-assistant.md](operations-assistant.md) "결제 실패 급증").

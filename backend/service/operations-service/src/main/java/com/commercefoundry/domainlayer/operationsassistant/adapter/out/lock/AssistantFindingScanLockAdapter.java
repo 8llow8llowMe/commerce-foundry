@@ -16,7 +16,8 @@ import org.springframework.stereotype.Component;
  * 종류별 ShedLock — 미출고 {@code operations-assistant-finding-scan}(P1-3 이름 그대로), 미처리 반품 {@code operations-assistant-finding-scan-unresolved-return},
  * 결제 결과 미확정 {@code operations-assistant-finding-scan-payment-unknown-stuck}, 반복 취소 회원 {@code operations-assistant-finding-scan-repeated-cancellation},
  * 고액 주문 {@code operations-assistant-finding-scan-high-value-order},
- * 같은 배송지 여러 계정 {@code operations-assistant-finding-scan-shared-shipping-address} (ShedLock {@code name} 열 64자 이하).
+ * 같은 배송지 여러 계정 {@code operations-assistant-finding-scan-shared-shipping-address},
+ * 결제 실패 급증 {@code operations-assistant-finding-scan-payment-failure-spike} (ShedLock {@code name} 열 64자 이하).
  * lease 만료가 직렬화를 보장하지 않으므로 저장 쪽(종류별 스캔 행 NOWAIT · 관측 시각 증가)이 겹친 스캔을 다시 걸러낸다.
  */
 @Slf4j
@@ -30,6 +31,7 @@ public class AssistantFindingScanLockAdapter implements AssistantFindingScanLock
     static final String REPEATED_CANCELLATION_LOCK_NAME = "operations-assistant-finding-scan-repeated-cancellation";
     static final String HIGH_VALUE_ORDER_LOCK_NAME = "operations-assistant-finding-scan-high-value-order";
     static final String SHARED_SHIPPING_ADDRESS_LOCK_NAME = "operations-assistant-finding-scan-shared-shipping-address";
+    static final String PAYMENT_FAILURE_SPIKE_LOCK_NAME = "operations-assistant-finding-scan-payment-failure-spike";
 
     private final LockProvider locks;
     private final Clock clock;
@@ -58,6 +60,7 @@ public class AssistantFindingScanLockAdapter implements AssistantFindingScanLock
             case REPEATED_CANCELLATION -> REPEATED_CANCELLATION_LOCK_NAME;
             case HIGH_VALUE_ORDER -> HIGH_VALUE_ORDER_LOCK_NAME;
             case SHARED_SHIPPING_ADDRESS -> SHARED_SHIPPING_ADDRESS_LOCK_NAME;
+            case PAYMENT_FAILURE_SPIKE -> PAYMENT_FAILURE_SPIKE_LOCK_NAME;
         };
     }
 

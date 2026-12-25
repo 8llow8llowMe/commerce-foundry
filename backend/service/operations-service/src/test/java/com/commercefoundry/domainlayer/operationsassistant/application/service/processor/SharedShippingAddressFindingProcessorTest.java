@@ -36,7 +36,7 @@ class SharedShippingAddressFindingProcessorTest {
 
     private static SharedShippingAddressFindingProcessor processor(Duration window, Integer minMembers, Duration reminder) {
         var properties = new AssistantFindingProperties(null, null, null, null, null, null,
-            new AssistantFindingProperties.SharedShippingAddress(true, window, minMembers, reminder));
+            new AssistantFindingProperties.SharedShippingAddress(true, window, minMembers, reminder), null);
         return new SharedShippingAddressFindingProcessor(properties, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 

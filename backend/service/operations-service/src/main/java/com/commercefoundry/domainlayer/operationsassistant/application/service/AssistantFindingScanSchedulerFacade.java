@@ -1,11 +1,13 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.service;
 
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.service.processor.FulfillmentEvidenceComparisonProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.AdminNotificationRecipientProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorNotificationRecipientProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationPushProcessor;
 import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.HighValueOrderSourceException;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentApprovalOutcomeSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.RepeatedCancellationSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.SharedShippingAddressSourceException;
@@ -18,6 +20,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentApprovalOutcomeSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentFailureSpikeFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
@@ -42,13 +46,13 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 운영 비서 업무 할 일 탐지 스캔 한 번 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문 · 같은 배송지 여러 계정): 종류마다 락 → 수신자 → 원천 순회 → 저장(15초 트랜잭션) → 커밋 뒤 SSE 전달.
+ * 운영 비서 업무 할 일 탐지 스캔 한 번 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문 · 같은 배송지 여러 계정 · 결제 실패 급증): 종류마다 락 → 수신자 → 원천 순회 → 저장(15초 트랜잭션) → 커밋 뒤 SSE 전달.
  *
- * <p>종류(미출고 {@code FULFILLMENT_READ} · 미처리 반품 {@code ORDER_READ} · 결제 결과 미확정 — 알림 없는 목록 전용 · 반복 취소 회원 · 고액 주문 · 같은 배송지 여러 계정 {@code ORDER_READ})는
- * 서로 독립이다 — 락 · 스캔 행 · 저장 트랜잭션이 종류별이고
+ * <p>종류(미출고 {@code FULFILLMENT_READ} · 미처리 반품 {@code ORDER_READ} · 결제 결과 미확정 — 알림 없는 목록 전용 · 반복 취소 회원 · 고액 주문 · 같은 배송지 여러 계정 {@code ORDER_READ} ·
+ * 결제 실패 급증 {@code SETTLEMENT_READ})는 서로 독립이다 — 락 · 스캔 행 · 저장 트랜잭션이 종류별이고
  * 한 종류의 원천 · 저장 · 락 실패는 그 종류에서 끝나 다음 종류를 막지 않는다. 종류를 더할 때는 {@link #scan()} 에 한 줄과 그 종류의 순회 메서드를 더한다.
  * 켜짐(공통 스캔 플래그 ∧ 종류 플래그) · 수신자 권한은 어드민 목록과 같은 {@link AssistantFindingTypePolicy} 판정을 쓴다. 알림이 없는 종류
- * ({@link AssistantFindingTypePolicy#notifiesOperators} 거짓 — 결제 결과 미확정)는 수신자 단계를 건너뛰고 알림을 저장 · 전달하지 않는다.
+ * ({@link AssistantFindingTypePolicy#alertRecipients} 가 {@code NONE} — 결제 결과 미확정)는 수신자 단계를 건너뛰고 알림을 저장 · 전달하지 않는다.
  *
  * <p>원격 호출(auth 수신자 · order · payment 원천)은 모두 DB 트랜잭션 밖이다. 저장 트랜잭션 하나에서 탐지 결과 반영 · 수신자별 알림 저장 · 알림 표시를 함께 커밋하거나
  * 함께 롤백하고, 커밋된 뒤에만 전달한다. 실패 처리:
@@ -85,7 +89,10 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
     private final HighValueOrderSourceProcessor highValueOrderSource;
     private final SharedShippingAddressFindingProcessor sharedAddresses;
     private final SharedShippingAddressSourceProcessor sharedAddressSource;
+    private final PaymentFailureSpikeFindingProcessor paymentFailures;
+    private final PaymentApprovalOutcomeSourceProcessor approvalOutcomeSource;
     private final OperatorNotificationRecipientProcessor recipients;
+    private final AdminNotificationRecipientProcessor adminRecipients;
     private final OperatorSummaryNotificationProcessor summaries;
     private final OperatorSummaryNotificationPushProcessor push;
     private final TransactionTemplate write;
@@ -97,8 +104,9 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         RepeatedCancellationFindingProcessor repeatedCancellations, RepeatedCancellationSourceProcessor cancellationSource,
         HighValueOrderFindingProcessor highValueOrders, HighValueOrderSourceProcessor highValueOrderSource,
         SharedShippingAddressFindingProcessor sharedAddresses, SharedShippingAddressSourceProcessor sharedAddressSource,
-        OperatorNotificationRecipientProcessor recipients, OperatorSummaryNotificationProcessor summaries, OperatorSummaryNotificationPushProcessor push,
-        PlatformTransactionManager transactions
+        PaymentFailureSpikeFindingProcessor paymentFailures, PaymentApprovalOutcomeSourceProcessor approvalOutcomeSource,
+        OperatorNotificationRecipientProcessor recipients, AdminNotificationRecipientProcessor adminRecipients,
+        OperatorSummaryNotificationProcessor summaries, OperatorSummaryNotificationPushProcessor push, PlatformTransactionManager transactions
     ) {
         this.scans = scans;
         this.overdue = overdue;
@@ -115,7 +123,10 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         this.highValueOrderSource = highValueOrderSource;
         this.sharedAddresses = sharedAddresses;
         this.sharedAddressSource = sharedAddressSource;
+        this.paymentFailures = paymentFailures;
+        this.approvalOutcomeSource = approvalOutcomeSource;
         this.recipients = recipients;
+        this.adminRecipients = adminRecipients;
         this.summaries = summaries;
         this.push = push;
         this.write = new TransactionTemplate(transactions);
@@ -135,6 +146,7 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         scanLocked(AssistantFindingType.REPEATED_CANCELLATION, this::scanRepeatedCancellation);
         scanLocked(AssistantFindingType.HIGH_VALUE_ORDER, this::scanHighValueOrder);
         scanLocked(AssistantFindingType.SHARED_SHIPPING_ADDRESS, this::scanSharedShippingAddress);
+        scanLocked(AssistantFindingType.PAYMENT_FAILURE_SPIKE, this::scanPaymentFailureSpike);
     }
 
     /** 꺼진 종류({@link AssistantFindingTypePolicy#enabled})는 락도 잡지 않는다. 한 종류의 실패는 여기서 끝나 다음 종류로 넘어간다. */
@@ -299,16 +311,37 @@ public class AssistantFindingScanSchedulerFacade implements AssistantFindingScan
         record(type, walk.observation(), orderOperators, sharedAddresses::alert);
     }
 
+    private void scanPaymentFailureSpike() {
+        var type = AssistantFindingType.PAYMENT_FAILURE_SPIKE;
+        // 1) 수신자 — 종류 조회 권한(결제 화면 /payments 를 여는 SETTLEMENT_READ) 대표 관리자(ADMIN · OWNER). 실패하면 알림만 다음 주기로 미룬다.
+        var admins = findRecipients(type);
+
+        // 2) 원천 집계 — payment 원격 조회 한 번(승인 요청 시작 시각 창, 쪽 없음). 실패하면 결과를 그대로 두고 스캔 행에 사유만 남긴다 — 실패를 0건으로 보지 않는다.
+        var reading = paymentFailures.startReading();
+        AssistantFindingObservation observation;
+        try {
+            observation = paymentFailures.observation(reading, approvalOutcomeSource.readOutcomes(reading.fromInclusive(), reading.cutoffExclusive()));
+        } catch (RuntimeException failure) {
+            var sourceReason = failure instanceof PaymentApprovalOutcomeSourceException source ? source.reason().name() : "UNEXPECTED";
+            log.warn("assistant_finding_scan_failed type={} reason=source source_reason={}", type, sourceReason);
+            recordSourceFailure(type, reading.observedAt(), PaymentFailureSpikeFindingProcessor.SOURCE_UNAVAILABLE);
+            return;
+        }
+        record(type, observation, admins, result -> paymentFailures.alert(result, observation));
+    }
+
     /**
-     * 수신자 원격 조회(auth) — 그 종류의 조회 권한을 가진 운영자. 실패하면 null — 탐지 결과는 저장하고 알림만 미룬다.
-     * 알림이 없는 종류는 묻지 않고 빈 목록이다 — 그 조회 권한(결제 결과 미확정 {@code SETTLEMENT_READ})은 auth 수신자 조회 허용 목록 밖이다.
+     * 수신자 원격 조회(auth) — 그 종류의 조회 권한을 가진 운영자 또는 대표 관리자({@link AssistantFindingTypePolicy#alertRecipients} 가 정한다).
+     * 실패하면 null — 탐지 결과는 저장하고 알림만 미룬다. 알림이 없는 종류는 묻지 않고 빈 목록이다.
      */
     private List<Long> findRecipients(AssistantFindingType type) {
-        if (!AssistantFindingTypePolicy.notifiesOperators(type)) {
-            return List.of();
-        }
+        var permission = AssistantFindingTypePolicy.readPermission(type);
         try {
-            return recipients.findRecipients(AssistantFindingTypePolicy.readPermission(type));
+            return switch (AssistantFindingTypePolicy.alertRecipients(type)) {
+                case NONE -> List.of();
+                case OPERATORS -> recipients.findRecipients(permission);
+                case ADMINS -> adminRecipients.findRecipients(permission);
+            };
         } catch (RuntimeException ignored) {
             log.warn("assistant_finding_recipient_failed type={} reason=recipient", type);
             return null;

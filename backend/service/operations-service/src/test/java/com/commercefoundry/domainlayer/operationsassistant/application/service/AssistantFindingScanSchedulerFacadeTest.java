@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.operationsassistant.application.service;
 
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.HIGH_VALUE_ORDER;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_FAILURE_SPIKE;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.REPEATED_CANCELLATION;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.SHARED_SHIPPING_ADDRESS;
@@ -26,6 +27,7 @@ import static org.mockito.Mockito.when;
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.service.processor.FulfillmentEvidenceComparisonProcessor;
 import com.commercefoundry.domainlayer.fulfillmentevidence.domain.model.OverdueFulfillmentCandidate;
 import com.commercefoundry.domainlayer.fulfillmentevidence.domain.model.OverdueFulfillmentCandidatePage;
+import com.commercefoundry.domainlayer.notification.application.service.processor.AdminNotificationRecipientProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorNotificationRecipientProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationPushProcessor;
@@ -33,6 +35,7 @@ import com.commercefoundry.domainlayer.notification.domain.model.Notification;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationKind;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationRequest;
 import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentApprovalOutcomeSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingScanProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingStateProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
@@ -45,6 +48,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.out.
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentApprovalOutcomeSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentFailureSpikeFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
@@ -60,6 +65,7 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.Assistan
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.HighValueOrderCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.HighValueOrderCandidatePage;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentApprovalOutcomes;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.RepeatedCancellationMember;
@@ -70,6 +76,7 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.Unresolv
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.UnresolvedReturnCandidatePage;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.security.principal.AdminPermission;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -112,7 +119,9 @@ class AssistantFindingScanSchedulerFacadeTest {
     private final RepeatedCancellationSourceProcessor cancellationSource = mock(RepeatedCancellationSourceProcessor.class);
     private final HighValueOrderSourceProcessor highValueOrderSource = mock(HighValueOrderSourceProcessor.class);
     private final SharedShippingAddressSourceProcessor sharedAddressSource = mock(SharedShippingAddressSourceProcessor.class);
+    private final PaymentApprovalOutcomeSourceProcessor approvalOutcomeSource = mock(PaymentApprovalOutcomeSourceProcessor.class);
     private final OperatorNotificationRecipientProcessor recipients = mock(OperatorNotificationRecipientProcessor.class);
+    private final AdminNotificationRecipientProcessor adminRecipients = mock(AdminNotificationRecipientProcessor.class);
     private final OperatorSummaryNotificationProcessor summaries = mock(OperatorSummaryNotificationProcessor.class);
     private final OperatorSummaryNotificationPushProcessor push = mock(OperatorSummaryNotificationPushProcessor.class);
     private final SimpleTransactionStatus status = new SimpleTransactionStatus();
@@ -162,19 +171,28 @@ class AssistantFindingScanSchedulerFacadeTest {
         boolean overdueEnabled, boolean returnsEnabled, boolean paymentsEnabled, boolean cancellationsEnabled, boolean highValuesEnabled,
         boolean sharedAddressesEnabled, Clock clock, AssistantFindingScanProcessor scans
     ) {
+        return facade(overdueEnabled, returnsEnabled, paymentsEnabled, cancellationsEnabled, highValuesEnabled, sharedAddressesEnabled, false, clock, scans);
+    }
+
+    private AssistantFindingScanSchedulerFacade facade(
+        boolean overdueEnabled, boolean returnsEnabled, boolean paymentsEnabled, boolean cancellationsEnabled, boolean highValuesEnabled,
+        boolean sharedAddressesEnabled, boolean paymentFailuresEnabled, Clock clock, AssistantFindingScanProcessor scans
+    ) {
         var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
             new AssistantFindingProperties.OverdueFulfillment(overdueEnabled, null, null, null, null, null),
             new AssistantFindingProperties.UnresolvedReturn(returnsEnabled, null, null, null, null, null, null),
             new AssistantFindingProperties.PaymentUnknownStuck(paymentsEnabled, null, null),
             new AssistantFindingProperties.RepeatedCancellation(cancellationsEnabled, null, null, null),
             new AssistantFindingProperties.HighValueOrder(highValuesEnabled, null, null, null, null),
-            new AssistantFindingProperties.SharedShippingAddress(sharedAddressesEnabled, null, null, null));
+            new AssistantFindingProperties.SharedShippingAddress(sharedAddressesEnabled, null, null, null),
+            new AssistantFindingProperties.PaymentFailureSpike(paymentFailuresEnabled, null, null, null, null));
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
             new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
             new HighValueOrderFindingProcessor(properties, clock), highValueOrderSource,
             new SharedShippingAddressFindingProcessor(properties, clock), sharedAddressSource,
-            recipients, summaries, push, transactions);
+            new PaymentFailureSpikeFindingProcessor(properties, clock), approvalOutcomeSource,
+            recipients, adminRecipients, summaries, push, transactions);
     }
 
     private AssistantFindingScanSchedulerFacade paymentsOnly(AssistantFindingScanLockPort lock) {
@@ -251,8 +269,8 @@ class AssistantFindingScanSchedulerFacadeTest {
     void aDisabledDetectorDoesNothing() {
         facade(false).scan();
 
-        verifyNoInteractions(recipients, evidence, returnSource, paymentSource, cancellationSource, highValueOrderSource, sharedAddressSource, states, summaries, push,
-            transactions);
+        verifyNoInteractions(recipients, adminRecipients, evidence, returnSource, paymentSource, cancellationSource, highValueOrderSource, sharedAddressSource,
+            approvalOutcomeSource, states, summaries, push, transactions);
     }
 
     @Test
@@ -625,7 +643,7 @@ class AssistantFindingScanSchedulerFacadeTest {
     }
 
     @Test
-    void theSharedShippingAddressScanRunsLastAndIndependentlyOfTheOtherTypes() {
+    void theSharedShippingAddressScanRunsAfterAndIndependentlyOfTheOtherTypes() {
         var locked = new ArrayList<AssistantFindingType>();
         AssistantFindingScanLockPort lock = (type, action) -> {
             locked.add(type);
@@ -641,6 +659,103 @@ class AssistantFindingScanSchedulerFacadeTest {
 
         assertThat(locked).containsExactly(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN, PAYMENT_UNKNOWN_STUCK, REPEATED_CANCELLATION, HIGH_VALUE_ORDER,
             SHARED_SHIPPING_ADDRESS);
+        verify(states).record(any());
+    }
+
+    private AssistantFindingScanSchedulerFacade paymentFailuresOnly() {
+        return facade(false, false, false, false, false, false, true, Clock.fixed(NOW, ZoneOffset.UTC),
+            new AssistantFindingScanProcessor((type, action) -> action.run()));
+    }
+
+    /** 원화 실패 12 · 승인 3(80%) — 기준(10건 · 50%) 이상. */
+    private void approvalOutcomesSpikeInWon() {
+        when(approvalOutcomeSource.readOutcomes(any(), any())).thenReturn(new PaymentApprovalOutcomes(
+            List.of(new PaymentApprovalOutcomes.CurrencyOutcome(CurrencyCode.KRW, 12, 3, NOW.minus(Duration.ofMinutes(5))))));
+    }
+
+    /** 결제 실패 급증 반영 결과 — 새로 연 원화 결과 하나가 알림 대기다. */
+    private static AssistantFindingRecordResult spikePendingResult() {
+        var item = new AssistantFindingObservation.Item(1L, NOW.minus(Duration.ofMinutes(5)), 1, AssistantFinding.Severity.WARNING);
+        return new AssistantFindingRecordResult(null, new AssistantFindingScan(PAYMENT_FAILURE_SPIKE, NOW, NOW, null, null, 0L), 1, 0, 0, 0, 0, 1,
+            List.of(AssistantFinding.open(60L, PAYMENT_FAILURE_SPIKE, item, NOW)));
+    }
+
+    @Test
+    void paymentFailureSpikesAlertAdminsOnlyThroughTheAdminRecipientLookup(CapturedOutput output) {
+        when(adminRecipients.findRecipients(AdminPermission.SETTLEMENT_READ)).thenReturn(List.of(71L));
+        approvalOutcomesSpikeInWon();
+        var result = spikePendingResult();
+        when(states.record(any())).thenReturn(result);
+        // 실제 알림 요청 검증(출처 종류 길이 · 경로 형식)을 지나는 값이다.
+        var notification = Notification.create(161L, new NotificationRequest(NotificationKind.ANOMALY, NotificationSeverity.WARNING, "요약",
+            PaymentFailureSpikeFindingProcessor.LINK_PATH, 71L, PaymentFailureSpikeFindingProcessor.SOURCE_TYPE, 161L));
+        when(summaries.fanOut(List.of(71L), NotificationKind.ANOMALY, NotificationSeverity.WARNING,
+            "최근 1시간 동안 원화 결제의 승인 실패가 기준(실패 주문 10건 · 실패율 50%)을 넘었습니다. 결제 목록을 확인해 주세요.",
+            "/admin/payments?status=FAILED", "ASSISTANT_PAYMENT_FAILURE_SPIKE")).thenReturn(List.of(notification));
+
+        paymentFailuresOnly().scan();
+
+        // 집계 창은 [관측 − 1시간, 관측 − 1분), 저장 경계의 창 시작은 관측 − 31일이다.
+        verify(approvalOutcomeSource).readOutcomes(NOW.minus(Duration.ofHours(1)), NOW.minus(Duration.ofMinutes(1)));
+        var observation = ArgumentCaptor.forClass(AssistantFindingObservation.class);
+        verify(states).record(observation.capture());
+        assertThat(observation.getValue().complete()).isTrue();
+        assertThat(observation.getValue().windowStart()).isEqualTo(NOW.minus(Duration.ofDays(31)));
+        verify(states).markAlerted(PAYMENT_FAILURE_SPIKE, result.pendingAlerts());
+        verify(push).push(List.of(notification));
+        // 운영자(매니저 · 스태프 포함) 조회와 다른 종류의 원천은 부르지 않는다.
+        verifyNoInteractions(recipients, evidence, returnSource, paymentSource, cancellationSource, highValueOrderSource, sharedAddressSource);
+        assertThat(output.getAll()).contains("assistant_finding_scan_recorded type=PAYMENT_FAILURE_SPIKE complete=true seen=1 alerts=1");
+    }
+
+    @Test
+    void anAdminRecipientFailureStillRecordsTheSpikeAndDefersTheAlert(CapturedOutput output) {
+        when(adminRecipients.findRecipients(any())).thenThrow(new IllegalStateException("synthetic auth"));
+        approvalOutcomesSpikeInWon();
+        when(states.record(any())).thenReturn(spikePendingResult());
+
+        paymentFailuresOnly().scan();
+
+        verify(states).record(any());
+        verify(states, never()).markAlerted(any(), any());
+        verifyNoInteractions(recipients, summaries, push);
+        assertSafeLog(output, "assistant_finding_alert_deferred type=PAYMENT_FAILURE_SPIKE reason=recipient pending=1", "synthetic auth");
+    }
+
+    @Test
+    void anApprovalOutcomeSourceFailureOnlyRecordsTheScanReasonWithAFixedCode(CapturedOutput output) {
+        when(approvalOutcomeSource.readOutcomes(any(), any()))
+            .thenThrow(new PaymentApprovalOutcomeSourceException(PaymentApprovalOutcomeSourceException.Reason.INVALID_RESPONSE))
+            .thenThrow(new IllegalStateException("synthetic outcome"));
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertThatCode(() -> paymentFailuresOnly().scan()).doesNotThrowAnyException();
+        }
+
+        verify(states, times(2)).recordSourceFailure(PAYMENT_FAILURE_SPIKE, NOW, "SOURCE_UNAVAILABLE");
+        verify(states, never()).record(any());
+        verifyNoInteractions(summaries, push);
+        assertSafeLog(output, "assistant_finding_scan_failed type=PAYMENT_FAILURE_SPIKE reason=source source_reason=INVALID_RESPONSE", "결제 승인 결과 집계 원천");
+        assertSafeLog(output, "assistant_finding_scan_failed type=PAYMENT_FAILURE_SPIKE reason=source source_reason=UNEXPECTED", "synthetic outcome");
+    }
+
+    @Test
+    void thePaymentFailureSpikeScanRunsLastAndIndependentlyOfTheOtherTypes() {
+        var locked = new ArrayList<AssistantFindingType>();
+        AssistantFindingScanLockPort lock = (type, action) -> {
+            locked.add(type);
+            if (type != PAYMENT_FAILURE_SPIKE) {
+                throw new IllegalStateException("synthetic lock");
+            }
+            action.run();
+        };
+        approvalOutcomesSpikeInWon();
+        when(states.record(any())).thenReturn(AssistantFindingRecordResult.rejected(AssistantFindingRecordResult.Rejection.STALE_OBSERVATION, null));
+
+        facade(true, true, true, true, true, true, true, Clock.fixed(NOW, ZoneOffset.UTC), new AssistantFindingScanProcessor(lock)).scan();
+
+        assertThat(locked).containsExactly(OVERDUE_FULFILLMENT, UNRESOLVED_RETURN, PAYMENT_UNKNOWN_STUCK, REPEATED_CANCELLATION, HIGH_VALUE_ORDER,
+            SHARED_SHIPPING_ADDRESS, PAYMENT_FAILURE_SPIKE);
         verify(states).record(any());
     }
 

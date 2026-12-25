@@ -91,7 +91,7 @@ class OperationsServiceApplicationTests {
     }
 
     @Test
-    @DisplayName("운영 비서 미출고 · 미처리 반품 · 결제 결과 미확정 · 반복 취소 회원 · 고액 주문 · 같은 배송지 여러 계정 탐지(#224)는 기본 OFF — 스케줄러 · 전용 스레드 빈이 없고, 실행 경로(UseCase)와 기본 설정은 조립된다")
+    @DisplayName("운영 비서 미출고 · 미처리 반품 · 결제 결과 미확정 · 반복 취소 회원 · 고액 주문 · 같은 배송지 여러 계정 · 결제 실패 급증 탐지(#224)는 기본 OFF — 스케줄러 · 전용 스레드 빈이 없고, 실행 경로(UseCase)와 기본 설정은 조립된다")
     void assistantFindingScanIsOffByDefault() {
         Environment environment = applicationContext.getEnvironment();
 
@@ -102,6 +102,7 @@ class OperationsServiceApplicationTests {
         assertThat(environment.getProperty("operations.assistant.findings.repeated-cancellation.enabled", Boolean.class)).isFalse();
         assertThat(environment.getProperty("operations.assistant.findings.high-value-order.enabled", Boolean.class)).isFalse();
         assertThat(environment.getProperty("operations.assistant.findings.shared-shipping-address.enabled", Boolean.class)).isFalse();
+        assertThat(environment.getProperty("operations.assistant.findings.payment-failure-spike.enabled", Boolean.class)).isFalse();
         assertThat(applicationContext.getBeanNamesForType(AssistantFindingScanScheduler.class)).isEmpty();
         assertThat(applicationContext.containsBean("assistantFindingScanTaskScheduler")).isFalse();
         assertThat(applicationContext.getBeanNamesForType(AssistantFindingScanSchedulerUseCase.class)).hasSize(1);
@@ -115,6 +116,7 @@ class OperationsServiceApplicationTests {
         assertThat(properties.repeatedCancellation()).isEqualTo(new AssistantFindingProperties.RepeatedCancellation(false, Duration.ofDays(30), 3, Duration.ZERO));
         assertThat(properties.highValueOrder()).isEqualTo(new AssistantFindingProperties.HighValueOrder(false, Duration.ofDays(31), 1_000_000L, 100_000L, Duration.ZERO));
         assertThat(properties.sharedShippingAddress()).isEqualTo(new AssistantFindingProperties.SharedShippingAddress(false, Duration.ofDays(30), 3, Duration.ZERO));
+        assertThat(properties.paymentFailureSpike()).isEqualTo(new AssistantFindingProperties.PaymentFailureSpike(false, Duration.ofHours(1), 10, 50, Duration.ZERO));
     }
 
 

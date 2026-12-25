@@ -93,7 +93,8 @@ class AssistantFindingAdminControllerTest {
                 new AssistantFindingProperties.PaymentUnknownStuck(true, null, null),
                 new AssistantFindingProperties.RepeatedCancellation(true, null, null, null),
                 new AssistantFindingProperties.HighValueOrder(true, null, null, null, null),
-                new AssistantFindingProperties.SharedShippingAddress(true, null, null, null));
+                new AssistantFindingProperties.SharedShippingAddress(true, null, null, null),
+                new AssistantFindingProperties.PaymentFailureSpike(true, null, null, null, null));
         }
     }
 
@@ -125,7 +126,7 @@ class AssistantFindingAdminControllerTest {
 
     @ParameterizedTest(name = "{0}")
     @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER", "STAFF"})
-    @DisplayName("운영자 역할 전체가 200 이고, 기본 조건은 OPEN · 보이는 종류(SETTLEMENT_READ 가 있는 ADMIN · OWNER 는 결제 결과 미확정 포함) · page 0 · size 20 이다")
+    @DisplayName("운영자 역할 전체가 200 이고, 기본 조건은 OPEN · 보이는 종류(SETTLEMENT_READ 가 있는 ADMIN · OWNER 는 결제 결과 미확정 · 결제 실패 급증 포함) · page 0 · size 20 이다")
     void operatorsReadOpenFindingsByDefault(MemberRole role) {
         givenFindings();
 
@@ -151,6 +152,24 @@ class AssistantFindingAdminControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/payments?status=UNKNOWN");
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].severity.code").isEqualTo("CRITICAL");
         verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.of(AssistantFindingType.PAYMENT_UNKNOWN_STUCK), 0, 20);
+    }
+
+    @Test
+    @DisplayName("결제 실패 급증 행의 sourceId 는 통화의 고정 값(달러 2)이고 linkPath 는 결제 목록 결제 실패 필터 /admin/payments?status=FAILED 고정이다 — 건수 · 비율 칸은 없다")
+    void paymentFailureSpikeLinksToTheFailedPaymentList() throws Exception {
+        var item = new AssistantFindingObservation.Item(2L, NOW.minusSeconds(300), 1, AssistantFinding.Severity.WARNING);
+        givenFindings(AssistantFinding.open(FINDING_ID, AssistantFindingType.PAYMENT_FAILURE_SPIKE, item, NOW));
+
+        MvcTestResult result = get(PATH + "?type=PAYMENT_FAILURE_SPIKE", MemberRole.OWNER);
+
+        assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].type.code").isEqualTo("PAYMENT_FAILURE_SPIKE");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].type.name").isEqualTo("결제 실패 급증");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].sourceId").isEqualTo("2");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].linkPath").isEqualTo("/admin/payments?status=FAILED");
+        assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0].severity.code").isEqualTo("WARNING");
+        assertThat(result.getResponse().getContentAsString()).doesNotContainIgnoringCase("OrderCount", "currency", "rate");
+        verify(queryPort).findPage(AssistantFinding.Status.OPEN, EnumSet.of(AssistantFindingType.PAYMENT_FAILURE_SPIKE), 0, 20);
     }
 
     @ParameterizedTest(name = "{0}")

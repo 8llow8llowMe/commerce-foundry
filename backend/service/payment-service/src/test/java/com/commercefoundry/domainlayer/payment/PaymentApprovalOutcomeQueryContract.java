@@ -14,6 +14,7 @@ import com.commercefoundry.shared.commerce.CurrencyCode;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import java.time.Instant;
+import java.util.List;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.Test;
@@ -99,24 +100,62 @@ abstract class PaymentApprovalOutcomeQueryContract {
         assertThat(statistics.getEntityLoadCount()).isZero();
     }
 
+    /** 상태를 하나도 빼지 않고 본다 — {@code PaymentStatus} 에 값이 늘면 {@link #attempt} 의 switch 가 컴파일되지 않는다. */
     @Test
-    void undecidedAbortedAndLateApprovedAttemptsCountOnNeitherSide() {
-        persist(base(1, 101, CurrencyCode.KRW, PaymentStatus.READY, MIDDLE).activeOrderId(101L));
-        persist(base(2, 102, CurrencyCode.KRW, PaymentStatus.IN_PROGRESS, MIDDLE).activeOrderId(102L));
-        persist(base(3, 103, CurrencyCode.KRW, PaymentStatus.UNKNOWN, MIDDLE).activeOrderId(103L).unknownReason(PaymentUnknownReason.TIMEOUT));
-        persist(base(4, 104, CurrencyCode.KRW, PaymentStatus.ABORTED, MIDDLE).abortReason(PaymentAbortReason.ADMIN));
-        // 늦은 승인과 그것을 취소한 시도 — 실패에서 온 것과 중단에서 온 것 모두 뺀다.
-        persist(withApproval(base(5, 105, CurrencyCode.KRW, PaymentStatus.LATE_APPROVED, MIDDLE)).failureCode("sentinel-failure"));
-        persist(withApproval(base(6, 106, CurrencyCode.KRW, PaymentStatus.LATE_APPROVED, MIDDLE)).abortReason(PaymentAbortReason.ADMIN));
-        persist(withApproval(base(7, 107, CurrencyCode.KRW, PaymentStatus.CANCELED, MIDDLE)).failureCode("sentinel-failure"));
-        persist(withApproval(base(8, 108, CurrencyCode.KRW, PaymentStatus.CANCELED, MIDDLE)).abortReason(PaymentAbortReason.ADMIN));
+    void everyStatusCountsOnlyOnItsOwnSideAndTheRestCountOnNeither() {
+        var statuses = PaymentStatus.values();
+        for (var status : statuses) {
+            persist(attempt(status, slotOf(status)));
+        }
+        flushAndClear();
+
+        for (var status : statuses) {
+            var from = slotOf(status);
+            var expected = switch (status) {
+                case FAILED -> List.of(new CurrencyOutcome(CurrencyCode.KRW, 1, 0, from));
+                case DONE, PARTIAL_CANCELED, CANCELED -> List.of(new CurrencyOutcome(CurrencyCode.KRW, 0, 1, null));
+                case READY, IN_PROGRESS, UNKNOWN, ABORTED, LATE_APPROVED, WAITING_FOR_DEPOSIT -> List.<CurrencyOutcome>of();
+            };
+            assertThat(adapter.countOutcomesByCurrency(from, from.plusSeconds(1))).as(status.name()).isEqualTo(expected);
+        }
+        assertThat(adapter.countOutcomesByCurrency(FROM, CUTOFF))
+            .containsExactly(new CurrencyOutcome(CurrencyCode.KRW, 1, 3, slotOf(PaymentStatus.FAILED)));
+    }
+
+    @Test
+    void lateApprovedAttemptsAndTheirCancellationsCountOnNeitherSide() {
+        // 실패에서 온 것과 중단에서 온 것 모두 뺀다.
+        persist(withApproval(base(1, 101, CurrencyCode.KRW, PaymentStatus.LATE_APPROVED, MIDDLE)).failureCode("sentinel-failure"));
+        persist(withApproval(base(2, 102, CurrencyCode.KRW, PaymentStatus.LATE_APPROVED, MIDDLE)).abortReason(PaymentAbortReason.ADMIN));
+        persist(withApproval(base(3, 103, CurrencyCode.KRW, PaymentStatus.CANCELED, MIDDLE)).failureCode("sentinel-failure"));
+        persist(withApproval(base(4, 104, CurrencyCode.KRW, PaymentStatus.CANCELED, MIDDLE)).abortReason(PaymentAbortReason.ADMIN));
         flushAndClear();
         assertThat(adapter.countOutcomesByCurrency(FROM, CUTOFF)).isEmpty();
 
-        failed(9, 109, CurrencyCode.KRW, MIDDLE.minusSeconds(1));
+        failed(5, 105, CurrencyCode.KRW, MIDDLE.minusSeconds(1));
         flushAndClear();
         assertThat(adapter.countOutcomesByCurrency(FROM, CUTOFF))
             .containsExactly(new CurrencyOutcome(CurrencyCode.KRW, 1, 0, MIDDLE.minusSeconds(1)));
+    }
+
+    /** 상태마다 겹치지 않는 1초 자리. */
+    private static Instant slotOf(PaymentStatus status) {
+        return MIDDLE.plusSeconds(status.ordinal());
+    }
+
+    /** 그 상태로 저장할 수 있는(CHECK 제약을 지키는) 평범한 시도 하나. */
+    private static PaymentEntity.PaymentEntityBuilder attempt(PaymentStatus status, Instant approvalStartedAt) {
+        long id = 1L + status.ordinal();
+        long orderId = 100L + id;
+        var base = base(id, orderId, CurrencyCode.KRW, status, approvalStartedAt);
+        return switch (status) {
+            case READY, IN_PROGRESS, WAITING_FOR_DEPOSIT -> base.activeOrderId(orderId);
+            case UNKNOWN -> base.activeOrderId(orderId).unknownReason(PaymentUnknownReason.TIMEOUT);
+            case DONE, PARTIAL_CANCELED, CANCELED -> withApproval(base).activeOrderId(orderId);
+            case FAILED -> base.failureCode("sentinel-failure");
+            case ABORTED -> base.abortReason(PaymentAbortReason.ADMIN);
+            case LATE_APPROVED -> withApproval(base).failureCode("sentinel-failure");
+        };
     }
 
     private void flushAndClear() {

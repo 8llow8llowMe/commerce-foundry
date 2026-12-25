@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.fulfillmentevidence.application.service.processor.FulfillmentEvidenceComparisonProcessor;
+import com.commercefoundry.domainlayer.notification.application.service.processor.AdminNotificationRecipientProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorNotificationRecipientProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationPushProcessor;
@@ -22,6 +23,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentApprovalOutcomeSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentFailureSpikeFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
@@ -93,7 +96,9 @@ class RepeatedCancellationScanH2Test {
     @Autowired RepeatedCancellationSourceProcessor cancellationSource;
     @Autowired HighValueOrderSourceProcessor highValueOrderSource;
     @Autowired SharedShippingAddressSourceProcessor sharedAddressSource;
+    @Autowired PaymentApprovalOutcomeSourceProcessor approvalOutcomeSource;
     @Autowired OperatorNotificationRecipientProcessor recipientProcessor;
+    @Autowired AdminNotificationRecipientProcessor adminRecipientProcessor;
     @Autowired OperatorSummaryNotificationProcessor summaries;
     @Autowired OperatorSummaryNotificationPushProcessor pushProcessor;
     @Autowired SampleClock clock;
@@ -289,13 +294,14 @@ class RepeatedCancellationScanH2Test {
     /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. */
     private AssistantFindingScanSchedulerUseCase facade(UnresolvedReturn returnSettings, RepeatedCancellation cancellationSettings) {
         var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), null, returnSettings, null,
-            cancellationSettings, null, null);
+            cancellationSettings, null, null, null);
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
             new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
             new HighValueOrderFindingProcessor(properties, clock), highValueOrderSource,
             new SharedShippingAddressFindingProcessor(properties, clock), sharedAddressSource,
-            recipientProcessor, summaries, pushProcessor, transactionManager);
+            new PaymentFailureSpikeFindingProcessor(properties, clock), approvalOutcomeSource,
+            recipientProcessor, adminRecipientProcessor, summaries, pushProcessor, transactionManager);
     }
 
     private static void assertNoMemberIdIn(CapturedOutput output) {
