@@ -4,6 +4,7 @@ import static com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.
 import static com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.entity.QKnowledgeRevisionEntity.knowledgeRevisionEntity;
 
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEvidence;
+import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeFaqKeyword;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgePublishedFaqQueryResult;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgeSearchQueryResult;
@@ -12,6 +13,7 @@ import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeStatus;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeType;
 import com.querydsl.core.BooleanBuilder;
+import com.querydsl.core.types.OrderSpecifier;
 import com.querydsl.core.types.Projections;
 import com.querydsl.core.types.dsl.CaseBuilder;
 import com.querydsl.core.types.dsl.Expressions;
@@ -19,6 +21,7 @@ import com.querydsl.core.types.dsl.NumberExpression;
 import com.querydsl.jpa.impl.JPAQueryFactory;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -64,7 +67,7 @@ public class KnowledgeSearchCustomRepositoryImpl implements KnowledgeSearchCusto
 
     @Override
     public Page<KnowledgePublishedFaqQueryResult> findPublishedFaqs(
-        KnowledgeLocale locale, KnowledgeCategory category, Instant cutoff, Pageable pageable
+        KnowledgeLocale locale, KnowledgeCategory category, KnowledgeFaqKeyword keyword, Instant cutoff, Pageable pageable
     ) {
         var d = knowledgeDocumentEntity;
         var r = knowledgeRevisionEntity;
@@ -73,10 +76,22 @@ public class KnowledgeSearchCustomRepositoryImpl implements KnowledgeSearchCusto
             filter.and(r.category.eq(category));
         }
         filter.and(activeAt(cutoff));
+        List<OrderSpecifier<?>> order = new ArrayList<>();
+        if (keyword != null) {
+            NumberExpression<Integer> titleMatches = Expressions.asNumber(0);
+            for (String token : keyword.tokens()) {
+                String pattern = literalPattern(token);
+                var inTitle = r.title.lower().like(pattern, '!');
+                filter.and(inTitle.or(r.body.lower().like(pattern, '!')));
+                titleMatches = titleMatches.add(new CaseBuilder().when(inTitle).then(1).otherwise(0));
+            }
+            order.add(titleMatches.desc());
+        }
+        order.add(d.id.asc());
         List<KnowledgePublishedFaqQueryResult> content = queryFactory
             .select(Projections.constructor(KnowledgePublishedFaqQueryResult.class, d.id, r.revisionNumber, r.category, r.title, r.body))
             .from(d).join(r).on(r.documentId.eq(d.id).and(r.revisionNumber.eq(d.publishedRevision)))
-            .where(filter).orderBy(d.id.asc()).offset(pageable.getOffset()).limit(pageable.getPageSize()).fetch();
+            .where(filter).orderBy(order.toArray(OrderSpecifier[]::new)).offset(pageable.getOffset()).limit(pageable.getPageSize()).fetch();
         return PageableExecutionUtils.getPage(content, pageable, () -> {
             Long total = queryFactory.select(d.id.count())
                 .from(d).join(r).on(r.documentId.eq(d.id).and(r.revisionNumber.eq(d.publishedRevision)))

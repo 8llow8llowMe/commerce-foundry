@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.knowledge.application.exception.Knowledge
 import com.commercefoundry.domainlayer.knowledge.application.exception.KnowledgeException;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEvidence;
 import com.commercefoundry.domainlayer.knowledge.application.mapper.KnowledgeMapper;
+import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeFaqKeyword;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.KnowledgeRepositoryPort;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.query.KnowledgePublishedFaqQueryResult;
@@ -55,9 +56,9 @@ public class KnowledgeRepositoryAdapter implements KnowledgeRepositoryPort {
 
     @Override
     public Page<KnowledgePublishedFaqQueryResult> findPublishedFaqs(
-        KnowledgeLocale locale, KnowledgeCategory category, Instant cutoff, int page, int size
+        KnowledgeLocale locale, KnowledgeCategory category, KnowledgeFaqKeyword keyword, Instant cutoff, int page, int size
     ) {
-        return revisions.findPublishedFaqs(locale, category, cutoff, PageRequest.of(page, size));
+        return revisions.findPublishedFaqs(locale, category, keyword, cutoff, PageRequest.of(page, size));
     }
 
     @Override

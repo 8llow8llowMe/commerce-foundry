@@ -5,13 +5,16 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.repository.KnowledgeDocumentRepository;
 import com.commercefoundry.domainlayer.knowledge.adapter.out.persistence.repository.KnowledgeRevisionRepository;
 import com.commercefoundry.domainlayer.knowledge.application.command.KnowledgeSearchCommand;
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeSearchInfo;
+import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeFaqKeyword;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
 import com.commercefoundry.domainlayer.knowledge.application.command.KnowledgeContentCommand;
 import com.commercefoundry.domainlayer.knowledge.application.exception.KnowledgeErrorCode;
@@ -28,11 +31,14 @@ import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeType;
 import com.commercefoundry.global.config.SupportServiceFeaturesConfig;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.List;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -395,7 +401,7 @@ abstract class KnowledgePersistenceContract {
         processor.approve(approvedOnly.documentId(), 1, approvedOnly.version(), 99, NOW);
         processor.create(KnowledgeType.FAQ, KnowledgeLocale.KO, content(NOW, null));
 
-        var all = processor.listPublishedFaqs(KnowledgeLocale.KO, null, 0, 20, NOW);
+        var all = processor.listPublishedFaqs(KnowledgeLocale.KO, null, null, 0, 20, NOW);
         assertThat(all.getContent()).extracting(row -> row.documentId()).containsExactly(first.documentId(), second.documentId());
         assertThat(all.getTotalElements()).isEqualTo(2);
         assertThat(all.getContent().getFirst()).satisfies(row -> {
@@ -404,15 +410,15 @@ abstract class KnowledgePersistenceContract {
             assertThat(row.question()).isEqualTo("size q");
             assertThat(row.answer()).isEqualTo("size a");
         });
-        var paged = processor.listPublishedFaqs(KnowledgeLocale.KO, null, 1, 1, NOW);
+        var paged = processor.listPublishedFaqs(KnowledgeLocale.KO, null, null, 1, 1, NOW);
         assertThat(paged.getContent()).extracting(row -> row.documentId()).containsExactly(second.documentId());
         assertThat(paged.getTotalElements()).isEqualTo(2);
-        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, KnowledgeCategory.SIZE, 0, 20, NOW).getContent())
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, KnowledgeCategory.SIZE, null, 0, 20, NOW).getContent())
             .extracting(row -> row.documentId()).containsExactly(first.documentId());
-        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, KnowledgeCategory.SHIPPING, 0, 20, NOW)).isEmpty();
-        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, 0, 20, NOW.plusSeconds(60)).getContent())
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, KnowledgeCategory.SHIPPING, null, 0, 20, NOW)).isEmpty();
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, null, 0, 20, NOW.plusSeconds(60)).getContent())
             .extracting(row -> row.documentId()).containsExactly(first.documentId());
-        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, 0, 20, NOW.minusSeconds(1))).isEmpty();
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, null, 0, 20, NOW.minusSeconds(1))).isEmpty();
     }
 
     @Test
@@ -420,28 +426,142 @@ abstract class KnowledgePersistenceContract {
         var first = publishSearch("old q", "old a", KnowledgeLocale.EN, KnowledgeCategory.MATERIAL, null);
         var draft = processor.createDraft(first.documentId(),
             new KnowledgeRevision.Content("new q", "new a", KnowledgeCategory.MATERIAL, NOW, null));
-        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, 0, 20, NOW).getContent())
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, null, 0, 20, NOW).getContent())
             .singleElement().satisfies(row -> assertThat(row.answer()).isEqualTo("old a"));
         processor.approve(first.documentId(), 2, draft.version(), 99, NOW);
-        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, 0, 20, NOW).getContent())
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, null, 0, 20, NOW).getContent())
             .singleElement().satisfies(row -> assertThat(row.revisionNumber()).isEqualTo(1));
         processor.publish(first.documentId(), 2, NOW);
-        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, 0, 20, NOW).getContent())
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, null, 0, 20, NOW).getContent())
             .singleElement().satisfies(row -> {
                 assertThat(row.revisionNumber()).isEqualTo(2);
                 assertThat(row.answer()).isEqualTo("new a");
             });
         processor.archive(first.documentId(), 2);
-        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, 0, 20, NOW)).isEmpty();
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, null, 0, 20, NOW)).isEmpty();
     }
 
     @Test
     void customerFaqListRejectsOutOfRangePagingAsInvalidInput() {
         for (int[] paging : new int[][] {{-1, 20}, {0, 0}, {0, 101}}) {
-            assertThatThrownBy(() -> processor.listPublishedFaqs(KnowledgeLocale.KO, null, paging[0], paging[1], NOW))
+            assertThatThrownBy(() -> processor.listPublishedFaqs(KnowledgeLocale.KO, null, null, paging[0], paging[1], NOW))
                 .isInstanceOfSatisfying(KnowledgeException.class, e -> assertThat(e.getErrorCode()).isEqualTo(KnowledgeErrorCode.INVALID_INPUT));
         }
-        assertThatThrownBy(() -> processor.listPublishedFaqs(null, null, 0, 20, NOW))
+        assertThatThrownBy(() -> processor.listPublishedFaqs(null, null, null, 0, 20, NOW))
+            .isInstanceOfSatisfying(KnowledgeException.class, e -> assertThat(e.getErrorCode()).isEqualTo(KnowledgeErrorCode.INVALID_INPUT));
+    }
+
+    @Test
+    void customerFaqKeywordRequiresEveryTokenInQuestionOrAnswer() {
+        var both = publishSearch("배송 기간", "Shipping 은 3일 걸립니다", KnowledgeLocale.KO, KnowledgeCategory.SHIPPING, null);
+        var crossed = publishSearch("SHIPPING fee", "배송 비용 안내", KnowledgeLocale.KO, KnowledgeCategory.OTHER, null);
+        publishSearch("배송 조회", "운송장 번호", KnowledgeLocale.KO, KnowledgeCategory.SHIPPING, null);
+        publishSearch("shipping only", "abroad", KnowledgeLocale.KO, KnowledgeCategory.OTHER, null);
+
+        for (String keyword : List.of("배송 shipping", "SHIPPING,배송", "ｓｈｉｐｐｉｎｇ 배송 배송", " 배 shipp ")) {
+            var result = processor.listPublishedFaqs(KnowledgeLocale.KO, null, keyword, 0, 20, NOW);
+            assertThat(result.getContent()).extracting(row -> row.documentId())
+                .containsExactlyInAnyOrder(both.documentId(), crossed.documentId());
+            assertThat(result.getTotalElements()).isEqualTo(2);
+        }
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, KnowledgeCategory.OTHER, "배송 shipping", 0, 20, NOW).getContent())
+            .extracting(row -> row.documentId()).containsExactly(crossed.documentId());
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, "배송 shipping 없는말", 0, 20, NOW)).isEmpty();
+    }
+
+    @Test
+    void customerFaqKeywordOrdersByQuestionTokenCountThenIdAcrossPages() {
+        var none = publishSearch("other", "alpha beta", KnowledgeLocale.EN, KnowledgeCategory.OTHER, null);
+        var one = publishSearch("alpha alpha alpha", "beta beta", KnowledgeLocale.EN, KnowledgeCategory.OTHER, null);
+        var two = publishSearch("beta alpha", "none", KnowledgeLocale.EN, KnowledgeCategory.OTHER, null);
+        var oneLater = publishSearch("beta", "alpha", KnowledgeLocale.EN, KnowledgeCategory.OTHER, null);
+        var twoLater = publishSearch("alpha beta", "alpha beta", KnowledgeLocale.EN, KnowledgeCategory.OTHER, null);
+        publishSearch("alpha", "missing the other word", KnowledgeLocale.EN, KnowledgeCategory.OTHER, null);
+        var expected = List.of(two.documentId(), twoLater.documentId(), one.documentId(), oneLater.documentId(), none.documentId());
+
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, "alpha beta", 0, 20, NOW).getContent())
+            .extracting(row -> row.documentId()).containsExactlyElementsOf(expected);
+        List<Long> paged = new ArrayList<>();
+        for (int page = 0; page < 3; page++) {
+            var result = processor.listPublishedFaqs(KnowledgeLocale.EN, null, "alpha beta", page, 2, NOW);
+            assertThat(result.getTotalElements()).isEqualTo(5);
+            result.forEach(row -> paged.add(row.documentId()));
+        }
+        assertThat(paged).containsExactlyElementsOf(expected);
+        var beyond = processor.listPublishedFaqs(KnowledgeLocale.EN, null, "alpha beta", 3, 2, NOW);
+        assertThat(beyond.getContent()).isEmpty();
+        assertThat(beyond.getTotalElements()).isEqualTo(5);
+    }
+
+    @Test
+    void customerFaqKeywordKeepsExposureConditions() {
+        var visible = publishSearch("target q", "target a", KnowledgeLocale.KO, KnowledgeCategory.SIZE, null);
+        publishSearch("target expired", "target", KnowledgeLocale.KO, KnowledgeCategory.SIZE, NOW.plusSeconds(60));
+        publishSearch("target english", "target", KnowledgeLocale.EN, KnowledgeCategory.SIZE, null);
+        var content = new KnowledgeRevision.Content("target hidden", "target", KnowledgeCategory.SIZE, NOW, null);
+        for (KnowledgeType type : List.of(KnowledgeType.POLICY, KnowledgeType.TEMPLATE)) {
+            var other = processor.create(type, KnowledgeLocale.KO, content);
+            processor.approve(other.documentId(), 1, other.version(), 99, NOW);
+            processor.publish(other.documentId(), 1, NOW);
+        }
+        processor.create(KnowledgeType.FAQ, KnowledgeLocale.KO, content);
+        var approvedOnly = processor.create(KnowledgeType.FAQ, KnowledgeLocale.KO, content);
+        processor.approve(approvedOnly.documentId(), 1, approvedOnly.version(), 99, NOW);
+        processor.createDraft(visible.documentId(),
+            new KnowledgeRevision.Content("draftword", "draftword", KnowledgeCategory.SIZE, NOW, null));
+
+        var result = processor.listPublishedFaqs(KnowledgeLocale.KO, null, "target", 0, 20, NOW.plusSeconds(60));
+        assertThat(result.getContent()).extracting(row -> row.documentId()).containsExactly(visible.documentId());
+        assertThat(result.getTotalElements()).isEqualTo(1);
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, "draftword", 0, 20, NOW)).isEmpty();
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, "target", 0, 20, NOW.minusSeconds(1))).isEmpty();
+    }
+
+    @Test
+    void customerFaqKeywordTreatsWildcardsAsSeparatorsAndEscapesThemInActualQueryDsl() {
+        var literal = publishSearch("literal %_! marker", "literal", KnowledgeLocale.EN, KnowledgeCategory.OTHER, null);
+        var plain = publishSearch("literal abc marker", "other", KnowledgeLocale.EN, KnowledgeCategory.OTHER, null);
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, "lit%marker", 0, 20, NOW).getContent())
+            .extracting(row -> row.documentId()).containsExactly(literal.documentId(), plain.documentId());
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, "a_c", 0, 20, NOW).getContent())
+            .extracting(row -> row.documentId()).containsExactly(plain.documentId());
+        for (String token : List.of("%", "_", "!", "%_!")) {
+            var result = tx.execute(status ->
+                port.findPublishedFaqs(KnowledgeLocale.EN, null, new KnowledgeFaqKeyword(List.of(token)), NOW, 0, 20));
+            assertThat(result.getContent()).extracting(row -> row.documentId()).containsExactly(literal.documentId());
+        }
+    }
+
+    @Test
+    void customerFaqKeywordWithoutLetterOrDigitIsEmptyWithoutQueryAndBlankIsPlainList() {
+        var second = publishSearch("other", "other", KnowledgeLocale.EN, KnowledgeCategory.OTHER, null);
+        var first = publishSearch("a b", "c", KnowledgeLocale.EN, KnowledgeCategory.OTHER, null);
+        for (String blank : new String[] {null, "", " \t\n", "\u3000"}) {
+            assertThat(processor.listPublishedFaqs(KnowledgeLocale.EN, null, blank, 0, 20, NOW).getContent())
+                .extracting(row -> row.documentId()).containsExactly(second.documentId(), first.documentId());
+        }
+        clearInvocations(adapter);
+        var symbols = processor.listPublishedFaqs(KnowledgeLocale.EN, null, "!!!", 0, 20, NOW);
+        assertThat(symbols.getContent()).isEmpty();
+        assertThat(symbols.getTotalElements()).isZero();
+        verifyNoInteractions(adapter);
+    }
+
+    @Test
+    void customerFaqKeywordAcceptsWorstCaseExpansionAndRejectsOverLimit() {
+        // 괄호 문자는 NFKC 로 3자가 되며 저마다 다른 낱말이 된다 — 한 글자가 한 낱말인 최악의 경우다.
+        String circled = IntStream.concat(IntStream.rangeClosed(0x3200, 0x321C), IntStream.rangeClosed(0x3220, 0x3243))
+            .mapToObj(Character::toString).collect(Collectors.joining())
+            + IntStream.rangeClosed(0x2474, 0x2487).mapToObj(Character::toString).collect(Collectors.joining())
+            + IntStream.rangeClosed(0x249C, 0x24AA).mapToObj(Character::toString).collect(Collectors.joining());
+        assertThat(circled).hasSize(100);
+        assertThat(KnowledgeFaqKeyword.from(circled).tokens()).hasSize(100);
+        var all = publishSearch("every", String.join(" ", KnowledgeFaqKeyword.from(circled).tokens()),
+            KnowledgeLocale.KO, KnowledgeCategory.OTHER, null);
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, circled, 0, 20, NOW).getContent())
+            .extracting(row -> row.documentId()).containsExactly(all.documentId());
+        assertThat(processor.listPublishedFaqs(KnowledgeLocale.KO, null, "\uFDFA".repeat(100), 0, 20, NOW)).isEmpty();
+        assertThatThrownBy(() -> processor.listPublishedFaqs(KnowledgeLocale.KO, null, "a".repeat(101), 0, 20, NOW))
             .isInstanceOfSatisfying(KnowledgeException.class, e -> assertThat(e.getErrorCode()).isEqualTo(KnowledgeErrorCode.INVALID_INPUT));
     }
 

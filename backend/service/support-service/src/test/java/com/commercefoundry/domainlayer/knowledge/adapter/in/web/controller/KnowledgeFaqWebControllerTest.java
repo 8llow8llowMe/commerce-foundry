@@ -16,12 +16,14 @@ import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.resourceserver.ResourceServerSecurityConfigurer;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.security.token.JwtVerificationPropertiesConfig;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -61,7 +63,7 @@ class KnowledgeFaqWebControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataBody.contents[0]").asMap()
             .doesNotContainKeys("approvedBy", "status", "validFrom", "documentVersion");
         assertThat(result).bodyJson().extractingPath("$.dataBody.totalElements").isEqualTo(1);
-        verify(useCase).list(new KnowledgeFaqQuery(KnowledgeLocale.KO, KnowledgeCategory.SIZE, 0, 20));
+        verify(useCase).list(new KnowledgeFaqQuery(KnowledgeLocale.KO, KnowledgeCategory.SIZE, null, 0, 20));
     }
 
     @Test
@@ -70,7 +72,7 @@ class KnowledgeFaqWebControllerTest {
         given(useCase.list(any())).willReturn(new KnowledgeFaqWebPresenter().toPage(new PageImpl<>(List.of(), PageRequest.of(1, 5), 0)));
 
         assertThat(get("?locale=EN&page=1&size=5", MemberRole.CUSTOMER)).hasStatusOk();
-        verify(useCase).list(new KnowledgeFaqQuery(KnowledgeLocale.EN, null, 1, 5));
+        verify(useCase).list(new KnowledgeFaqQuery(KnowledgeLocale.EN, null, null, 1, 5));
     }
 
     @Test
@@ -94,6 +96,52 @@ class KnowledgeFaqWebControllerTest {
         assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].field").isEqualTo(field);
         assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
         verifyNoInteractions(useCase);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   ", "\t\n", "\u3000"})
+    @DisplayName("공백뿐인 검색어는 생략한 것과 같다")
+    void blankKeywordIsPlainList(String keyword) {
+        givenEmptyPage();
+
+        assertThat(search(keyword)).hasStatusOk();
+        verify(useCase).list(new KnowledgeFaqQuery(KnowledgeLocale.KO, null, null, 0, 20));
+    }
+
+    @Test
+    @DisplayName("비로그인 고객이 검색하고 앞뒤 공백을 뺀 100자까지 받는다. 기호만 있는 검색어도 빈 페이지로 답한다")
+    void anonymousSearchesWithinLimit() {
+        givenEmptyPage();
+
+        for (String keyword : List.of("배송 Shipping", "가".repeat(100), "\uFDFA".repeat(100), "!!!")) {
+            MvcTestResult result = search("  " + keyword + "  ");
+            assertThat(result).hasStatusOk();
+            assertThat(result).headers().hasValue(HttpHeaders.CACHE_CONTROL, "no-store");
+            assertThat(result).bodyJson().extractingPath("$.dataBody.contents").asArray().isEmpty();
+            verify(useCase).list(new KnowledgeFaqQuery(KnowledgeLocale.KO, null, keyword, 0, 20));
+        }
+    }
+
+    @Test
+    @DisplayName("101자는 SUPPORT_134 이고 응답에도 예외 메시지에도 검색어가 남지 않는다")
+    void tooLongKeywordIsFieldErrorWithoutEchoingInput() throws Exception {
+        MvcTestResult result = search("비밀번호" + "a".repeat(97));
+
+        assertThat(result).hasStatus(400);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("SUPPORT_134");
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].field").isEqualTo("keyword");
+        assertThat(result.getResponse().getContentAsString(StandardCharsets.UTF_8)).doesNotContain("비밀번호", "aaa");
+        assertThat(result.getMvcResult().getResolvedException()).isNotNull()
+            .satisfies(e -> assertThat(e.toString()).contains("keyword").doesNotContain("비밀번호", "aaa"));
+        verifyNoInteractions(useCase);
+    }
+
+    private void givenEmptyPage() {
+        given(useCase.list(any())).willReturn(new KnowledgeFaqWebPresenter().toPage(new PageImpl<>(List.of(), PageRequest.of(0, 20), 0)));
+    }
+
+    private MvcTestResult search(String keyword) {
+        return mvc.get().uri(PATH).param("locale", "KO").param("keyword", keyword).exchange();
     }
 
     private MvcTestResult get(String query, MemberRole role) {

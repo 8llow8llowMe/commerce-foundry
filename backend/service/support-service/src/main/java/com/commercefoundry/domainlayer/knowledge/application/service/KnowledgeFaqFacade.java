@@ -21,6 +21,7 @@ public class KnowledgeFaqFacade implements KnowledgeFaqUseCase {
 
     @Override
     public PageResponse<KnowledgeFaqResponses.Faq> list(KnowledgeFaqQuery query) {
-        return presenter.toPage(processor.listPublishedFaqs(query.locale(), query.category(), query.page(), query.size(), clock.instant()));
+        return presenter.toPage(processor.listPublishedFaqs(
+            query.locale(), query.category(), query.keyword(), query.page(), query.size(), clock.instant()));
     }
 }
