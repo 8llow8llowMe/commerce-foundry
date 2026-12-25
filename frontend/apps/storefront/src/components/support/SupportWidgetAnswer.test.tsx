@@ -144,6 +144,28 @@ async function openWriting(options?: { locale?: Locale }) {
   expect(history().at(-1)).toBe(`${copy.aiWriting}First sentence.`);
 }
 
+/** jsdom 에는 배치가 없어 이력 영역의 높이를 정해 준다 */
+function scrollable(initial: number) {
+  let height = initial;
+  const scroll = container.querySelector('ol')!.parentElement!;
+  Object.defineProperties(scroll, {
+    scrollHeight: { get: () => height },
+    clientHeight: { get: () => 200 },
+  });
+  return {
+    scroll,
+    resize(next: number) {
+      height = next;
+    },
+    scrollTo(top: number) {
+      act(() => {
+        scroll.scrollTop = top;
+        scroll.dispatchEvent(new Event('scroll', { bubbles: true }));
+      });
+    },
+  };
+}
+
 const settled = () => [`${copy.ai}Old answer`, `${copy.customer}New question`];
 
 beforeEach(() => {
@@ -310,17 +332,50 @@ describe('작성 중인 자동 답변', () => {
     expect(history()).toEqual([...settled(), `${copy.ai}${answerText}`]);
   });
 
-  it('탭을 벗어났다 돌아오거나 창을 다시 열면 남지 않는다', async () => {
+  it('탭을 벗어났다 돌아오면 남지 않는다', async () => {
     await openWriting();
     act(() => window.dispatchEvent(new Event('blur')));
     act(() => window.dispatchEvent(new Event('focus')));
     await advance(100);
     expect(history()).toEqual(settled());
+  });
 
-    await frame('snapshot');
+  it('보이는 중에 창을 닫으면 지우고 다시 열어도 이어 붙이지 않는다', async () => {
+    await openWriting();
     await click(copy.close);
+    expect(history()).toEqual([]);
     await click(copy.title);
+    await frame('snapshot');
+    await advance(100);
     expect(history()).toEqual(settled());
+    await delta(1, 'Second sentence.');
+    expect(history()).toEqual(settled());
+  });
+
+  it('다른 대화로 바뀌면 앞 대화의 조각을 버리고 새 대화의 조각만 보인다', async () => {
+    await open();
+    await store(question);
+    await delta(0, 'First sentence.');
+    expect(history()).toHaveLength(3);
+    server.status = 'RESOLVED';
+    await frame('conversation.status.changed');
+    await advance(100);
+    // 원본 아이디가 같아도 앞 대화의 끝난 상태를 이어받지 않는다.
+    server = { id: '456', status: 'AI_ACTIVE', messages: [{ ...question, seq: 1 }] };
+    await click(copy.startNew);
+    await frame('snapshot');
+    await advance(100);
+    const opened = [`${copy.customer}New question`];
+    expect(history()).toEqual(opened);
+    await frame('answer.delta', {
+      conversationId: '123',
+      sourceCustomerMessageId: question.id,
+      index: 0,
+      text: 'Old conversation.',
+    });
+    expect(history()).toEqual(opened);
+    await delta(0, 'New conversation.');
+    expect(history()).toEqual([...opened, `${copy.aiWriting}New conversation.`]);
   });
 
   it('다른 탭의 질문에 답변을 쓰는 중에 다음 메시지를 보내면 지운다', async () => {
@@ -344,24 +399,14 @@ describe('작성 중인 자동 답변', () => {
 
   it('위로 올려 읽는 중이면 조각과 완성 답변이 끌어내리지 않는다', async () => {
     await openWriting();
-    const scroll = container.querySelector('ol')!.parentElement!;
-    let height = 500;
-    Object.defineProperties(scroll, {
-      scrollHeight: { get: () => height },
-      clientHeight: { get: () => 200 },
-    });
-    const scrollTo = (top: number) =>
-      act(() => {
-        scroll.scrollTop = top;
-        scroll.dispatchEvent(new Event('scroll', { bubbles: true }));
-      });
+    const { scroll, resize, scrollTo } = scrollable(500);
     scrollTo(300);
-    height = 600;
+    resize(600);
     await delta(1, 'Second sentence.');
     expect(scroll.scrollTop).toBe(600);
 
     scrollTo(100);
-    height = 700;
+    resize(700);
     await delta(2, 'Third sentence.');
     expect(scroll.scrollTop).toBe(100);
     await store(answer);
@@ -372,6 +417,32 @@ describe('작성 중인 자동 답변', () => {
     expect(scroll.scrollTop).toBe(700);
   });
 });
+
+// 비회원은 질문이 이력보다 조각과 함께 먼저 보이고, 회원은 이력으로 온 질문이 끝으로 내린다.
+it.each([true, false])(
+  '위로 올린 뒤 보내도 질문과 작성 중인 답변을 따라 내려간다: 비회원 %s',
+  async (guest) => {
+    await open({ guest });
+    const { scroll, resize, scrollTo } = scrollable(500);
+    scrollTo(0);
+    await send();
+    expect(scroll.scrollTop).toBe(0);
+    resize(600);
+    if (!guest) {
+      await store(question);
+      expect(scroll.scrollTop).toBe(600);
+    }
+    await delta(0, 'First sentence.');
+    expect(scroll.scrollTop).toBe(600);
+    resize(700);
+    await delta(1, 'Second sentence.');
+    expect(scroll.scrollTop).toBe(700);
+    resize(800);
+    await finishSend(envelope(sent));
+    expect(history()).toEqual([...settled(), `${copy.ai}${answerText}`]);
+    expect(scroll.scrollTop).toBe(800);
+  },
+);
 
 describe('비회원의 작성 중인 자동 답변', () => {
   it('이력을 읽지 못하는 전송 중에는 보내는 내용 뒤에 보이고, 응답이 오면 완성 답변만 남긴다', async () => {
