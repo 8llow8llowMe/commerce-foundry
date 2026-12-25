@@ -19,7 +19,7 @@ public interface MessageRepositoryPort {
 
     /**
      * 한 대화에서 그 작성자 유형인 메시지 중 순번 {@code (afterSeq, lastSeq]} 를 순번 오름차순으로 최대 {@code limit} 건 읽는다 — 저장 시각을 함께 돌려준다.
-     * 어드민 AI 답변 읽기(#472) 전용이며, 고객 · 상담원 메시지만 읽는 {@link #findByConversationIdAndSequenceRange} 와 섞지 않는다.
+     * 어드민 AI 답변 읽기(#472) 전용이며, 대화 이력을 독자별로 읽는 {@link #findByConversationIdAndSequenceRange} 와 섞지 않는다.
      */
     List<MessageQueryResult> findByConversationIdAndAuthorTypeInSequenceRange(long conversationId, MessageAuthorType authorType, long afterSeq, long lastSeq,
                                                                              int limit);
