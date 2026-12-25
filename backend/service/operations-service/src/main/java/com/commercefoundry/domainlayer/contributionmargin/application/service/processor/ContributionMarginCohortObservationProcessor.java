@@ -1,7 +1,10 @@
 package com.commercefoundry.domainlayer.contributionmargin.application.service.processor;
 
-import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
-import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.outOfBounds;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.rejected;
+
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginCohortComparison;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginCohortComparison.Rejection;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderCohortSourcePort;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderCohortSourcePort.Observation;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderSourcePort.Query;
@@ -23,8 +26,11 @@ public class ContributionMarginCohortObservationProcessor {
     private final ContributionMarginPaymentApprovalSourcePort approvals;
     private final ContributionMarginOrderCohortSourcePort orders;
 
-    /** 보류 사유만 반환한다. 현재 두 원천은 운영 계산이나 확정 금액에 필요한 근거를 제공하지 않는다. */
-    public Set<Rejection> compare(Query query) {
+    /**
+     * 결제 승인 참조를 먼저 읽고 주문 DB의 한 스냅숏과 대조한다. 참조를 읽은 뒤 확정돼 스냅숏까지 주문에 반영되지 않은 승인과
+     * 스냅숏까지 기록되지 않은 환불은 완결된 관측에도 없으며 새 리포트가 반영한다.
+     */
+    public ContributionMarginCohortComparison observe(Query query) {
         if (query == null) {
             throw rejected();
         }
@@ -42,7 +48,7 @@ public class ContributionMarginCohortObservationProcessor {
         // 빈 승인 목록도 주문의 독립 PAID 관측과 대조한다.
         expected = List.copyOf(expected);
         var observation = orders.observe(query, expected);
-        return compareObservation(query, expected, paymentById, observation);
+        return new ContributionMarginCohortComparison(observation, compareObservation(query, expected, paymentById, observation));
     }
 
     private static Set<Rejection> compareObservation(Query query, List<Reference> expected, Map<Long, Reference> paymentById, Observation observation) {
@@ -74,17 +80,14 @@ public class ContributionMarginCohortObservationProcessor {
             }
             switch (decision.status()) {
                 case APPLIED -> {
-                    // PAID와 판정이 일치해도 승인 마감은 여전히 확인되지 않았다.
+                    // 같은 스냅숏의 PAID 주문과 참조 전체가 일치한다.
                 }
                 case REFERENCE_MISMATCH -> rejections.add(Rejection.APPROVALS_MISMATCH);
                 case UNOBSERVED -> rejections.add(Rejection.APPROVALS_UNOBSERVED);
                 case REJECTION_RECORDED -> rejections.add(Rejection.ORDER_REJECTION_UNVERIFIED);
             }
         }
-        if (!rejections.isEmpty()) {
-            return Set.copyOf(rejections);
-        }
-        return Set.of(expected.isEmpty() ? Rejection.EMPTY_OBSERVATION_UNVERIFIED : Rejection.SNAPSHOT_UNVERIFIED);
+        return rejections;
     }
 
     private static void addReference(Query query, Reference reference, Map<Long, Reference> byPaymentId, Set<Long> orderIds) {
@@ -97,15 +100,7 @@ public class ContributionMarginCohortObservationProcessor {
 
     private static void checkBounds(int size) {
         if (size > ContributionMarginOrderCohortSourcePort.MAX_APPROVALS) {
-            throw new ContributionMarginSourceFailure(Kind.OUT_OF_BOUNDS);
+            throw outOfBounds();
         }
-    }
-
-    private static ContributionMarginSourceFailure rejected() {
-        return new ContributionMarginSourceFailure(Kind.REJECTED);
-    }
-
-    public enum Rejection {
-        APPROVALS_MISMATCH, APPROVALS_UNOBSERVED, ORDER_REJECTION_UNVERIFIED, EMPTY_OBSERVATION_UNVERIFIED, SNAPSHOT_UNVERIFIED
     }
 }

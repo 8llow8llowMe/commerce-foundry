@@ -6,6 +6,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginCohortComparison;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginCohortComparison.Rejection;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
@@ -21,6 +23,7 @@ import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.stream.LongStream;
 import org.junit.jupiter.api.Test;
 
@@ -32,6 +35,46 @@ class ContributionMarginCohortObservationProcessorTest {
     private final ContributionMarginPaymentApprovalSourcePort payments = mock(ContributionMarginPaymentApprovalSourcePort.class);
     private final ContributionMarginOrderCohortSourcePort orders = mock(ContributionMarginOrderCohortSourcePort.class);
     private final ContributionMarginCohortObservationProcessor processor = new ContributionMarginCohortObservationProcessor(payments, orders);
+
+    @Test
+    void completesAnExactMatchAndReturnsTheObservationThatProvedIt() {
+        when(payments.findApprovals(QUERY)).thenReturn(List.of(APPROVAL));
+        var applied = new Decision(APPROVAL, Status.APPLIED, 9L, RecordedResult.PAID, false, null);
+        var observation = new Observation(QUERY, QUERY.to(), List.of(paid(APPROVAL)), List.of(applied));
+        when(orders.observe(QUERY, List.of(APPROVAL))).thenReturn(observation);
+
+        var comparison = processor.observe(QUERY);
+
+        assertThat(comparison.isComplete()).isTrue();
+        assertThat(comparison).isEqualTo(new ContributionMarginCohortComparison(observation, Set.of()));
+    }
+
+    @Test
+    void completesWhenBothSourcesAreEmpty() {
+        when(payments.findApprovals(QUERY)).thenReturn(List.of());
+        when(orders.observe(QUERY, List.of())).thenReturn(new Observation(QUERY, QUERY.to(), List.of(), List.of()));
+
+        assertThat(processor.observe(QUERY).isComplete()).isTrue();
+    }
+
+    @Test
+    void holdsEveryDifferenceInsteadOfCompletingTheMatchedPart() {
+        var missing = new Reference(2, 102, QUERY.from(), CurrencyCode.KRW);
+        var rejected = new Reference(3, 103, QUERY.from(), CurrencyCode.KRW);
+        var extra = new Reference(4, 104, QUERY.from(), CurrencyCode.KRW);
+        var expected = List.of(APPROVAL, missing, rejected);
+        when(payments.findApprovals(QUERY)).thenReturn(expected);
+        when(orders.observe(QUERY, expected)).thenReturn(new Observation(QUERY, QUERY.to(), List.of(paid(APPROVAL), paid(extra)), List.of(
+            new Decision(APPROVAL, Status.APPLIED, 9L, RecordedResult.PAID, false, null),
+            new Decision(missing, Status.UNOBSERVED, null, null, false, null),
+            new Decision(rejected, Status.REJECTION_RECORDED, 10L, RecordedResult.REJECTED_ORDER_CANCELED, true, QUERY.to()))));
+
+        var comparison = processor.observe(QUERY);
+
+        assertThat(comparison.isComplete()).isFalse();
+        assertThat(comparison.rejections()).containsExactlyInAnyOrder(Rejection.APPROVALS_MISMATCH, Rejection.APPROVALS_UNOBSERVED,
+            Rejection.ORDER_REJECTION_UNVERIFIED);
+    }
 
     @Test
     void rejectsMissingAndRepeatedPaymentEvidenceBeforeDoingAnyOrderRead() {
@@ -61,15 +104,18 @@ class ContributionMarginCohortObservationProcessorTest {
     @Test
     void failsClosedWhenAnAppliedDecisionLacksItsOrderLedgerEvidence() {
         when(payments.findApprovals(QUERY)).thenReturn(List.of(APPROVAL));
-        var paid = new ContributionMarginOrderFacts(1, 101, QUERY.from(), CurrencyCode.KRW, Money.of(100, CurrencyCode.KRW),
-            Money.zero(CurrencyCode.KRW), Money.of(100, CurrencyCode.KRW), List.of(), List.of());
         var incomplete = new Decision(APPROVAL, Status.APPLIED, null, null, false, null);
-        when(orders.observe(QUERY, List.of(APPROVAL))).thenReturn(new Observation(QUERY, QUERY.to(), List.of(paid), List.of(incomplete)));
+        when(orders.observe(QUERY, List.of(APPROVAL))).thenReturn(new Observation(QUERY, QUERY.to(), List.of(paid(APPROVAL)), List.of(incomplete)));
         assertFailure(Kind.REJECTED);
     }
 
+    private static ContributionMarginOrderFacts paid(Reference approval) {
+        return new ContributionMarginOrderFacts(approval.orderId(), approval.paymentId(), approval.approvedAt(), CurrencyCode.KRW,
+            Money.of(100, CurrencyCode.KRW), Money.zero(CurrencyCode.KRW), Money.of(100, CurrencyCode.KRW), List.of(), List.of());
+    }
+
     private void assertFailure(Kind kind) {
-        assertThatThrownBy(() -> processor.compare(QUERY)).isInstanceOfSatisfying(ContributionMarginSourceFailure.class,
+        assertThatThrownBy(() -> processor.observe(QUERY)).isInstanceOfSatisfying(ContributionMarginSourceFailure.class,
             failure -> assertThat(failure.kind()).isEqualTo(kind));
     }
 }

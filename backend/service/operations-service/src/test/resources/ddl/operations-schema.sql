@@ -400,6 +400,83 @@
     comment on column operations.assistant_finding_scan.version is
         '낙관적 락 버전';
 
+    create table operations.contribution_margin_cohort_evidence (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        approval_count integer not null,
+        body_bytes integer not null,
+        body_json text,
+        body_sha256 varchar(64) not null,
+        currency varchar(3) check ((currency in ('KRW','USD'))),
+        format_version integer not null,
+        job_id bigint not null,
+        job_type varchar(64) not null,
+        order_read_started_at timestamp(6) with time zone not null,
+        period_from timestamp(6) with time zone not null,
+        period_to timestamp(6) with time zone not null,
+        pinned_attempt integer not null,
+        request_version integer not null,
+        primary key (id),
+        constraint uk_contribution_margin_cohort_evidence_job_id unique (job_id),
+        constraint ck_contribution_margin_cohort_evidence_period check (period_from < period_to),
+        constraint ck_contribution_margin_cohort_evidence_approval_count check (approval_count between 0 and 100),
+        constraint ck_contribution_margin_cohort_evidence_pinned_attempt check (pinned_attempt >= 1),
+        constraint ck_contribution_margin_cohort_evidence_body_bytes check (body_bytes between 1 and 1048576),
+        constraint ck_contribution_margin_cohort_evidence_body_sha256 check (length(body_sha256) = 64)
+    );
+
+    comment on table operations.contribution_margin_cohort_evidence is
+        '공헌이익 작업별 승인·주문 관측의 고정 증거. 행은 고정 표식, 본문은 재시도 자료';
+
+    comment on column operations.contribution_margin_cohort_evidence.id is
+        '고정 증거 아이디 (Snowflake)';
+
+    comment on column operations.contribution_margin_cohort_evidence.created_at is
+        '생성 시각';
+
+    comment on column operations.contribution_margin_cohort_evidence.updated_at is
+        '수정 시각';
+
+    comment on column operations.contribution_margin_cohort_evidence.approval_count is
+        '고정한 승인 수 (주문 수와 같다)';
+
+    comment on column operations.contribution_margin_cohort_evidence.body_bytes is
+        '본문의 UTF-8 바이트 수 (1MiB 이하)';
+
+    comment on column operations.contribution_margin_cohort_evidence.body_json is
+        '승인·주문 증거 JSON (회원·주소·연락처·결제키·주문번호 없음). 소실됐으면 null';
+
+    comment on column operations.contribution_margin_cohort_evidence.body_sha256 is
+        '본문 UTF-8 SHA-256';
+
+    comment on column operations.contribution_margin_cohort_evidence.currency is
+        '요청 통화. 전체 통화면 null';
+
+    comment on column operations.contribution_margin_cohort_evidence.format_version is
+        '증거 본문 형식 버전';
+
+    comment on column operations.contribution_margin_cohort_evidence.job_id is
+        '증거를 고정한 작업 (FK: operations.job.id)';
+
+    comment on column operations.contribution_margin_cohort_evidence.job_type is
+        '작업 종류';
+
+    comment on column operations.contribution_margin_cohort_evidence.order_read_started_at is
+        '주문 스냅숏 조회를 시작한 시각';
+
+    comment on column operations.contribution_margin_cohort_evidence.period_from is
+        '승인 기간 시작 (포함, UTC)';
+
+    comment on column operations.contribution_margin_cohort_evidence.period_to is
+        '승인 기간 종료 (미포함, UTC)';
+
+    comment on column operations.contribution_margin_cohort_evidence.pinned_attempt is
+        '증거를 고정한 작업 시도 번호 (감사용)';
+
+    comment on column operations.contribution_margin_cohort_evidence.request_version is
+        '작업 payload 버전';
+
     create table operations.cs_handoff_alert (
         handoff_id bigint not null,
         created_at timestamp(6) with time zone not null,

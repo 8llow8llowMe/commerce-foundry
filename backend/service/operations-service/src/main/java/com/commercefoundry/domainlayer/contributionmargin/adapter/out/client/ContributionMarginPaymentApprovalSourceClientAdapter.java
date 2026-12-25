@@ -1,11 +1,11 @@
 package com.commercefoundry.domainlayer.contributionmargin.adapter.out.client;
 
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.currency;
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.id;
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.instant;
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.outOfBounds;
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.rejected;
-import static com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport.required;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.outOfBounds;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.rejected;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceJson.currency;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceJson.id;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceJson.instant;
+import static com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceJson.required;
 
 import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.feign.ContributionMarginPaymentApprovalSourceClient;
 import com.commercefoundry.domainlayer.contributionmargin.adapter.out.client.support.ContributionMarginSourceInternalResponseSupport;

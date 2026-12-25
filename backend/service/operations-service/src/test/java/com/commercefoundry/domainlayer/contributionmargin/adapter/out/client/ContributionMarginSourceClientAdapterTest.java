@@ -14,6 +14,7 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMoc
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginCohortComparison.Rejection;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot.Gap;
@@ -28,7 +29,6 @@ import com.commercefoundry.domainlayer.contributionmargin.application.port.out.C
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.Costs;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginSourcesPort.FeeAvailability;
 import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginCohortObservationProcessor;
-import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginCohortObservationProcessor.Rejection;
 import com.commercefoundry.domainlayer.contributionmargin.application.service.processor.ContributionMarginOrderCohortProcessor;
 import com.commercefoundry.domainlayer.contributionmargin.domain.model.ContributionMarginOrder.FeeStatus;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
@@ -427,8 +427,8 @@ class ContributionMarginSourceClientAdapterTest {
     }
 
     @Test
-    @DisplayName("결제 100건을 단일 주문 스냅숏과 대조하되 일치해도 승인 마감을 확정하지 않는다")
-    void comparesExactReferencesWithoutCertifyingSnapshot() {
+    @DisplayName("결제 100건이 단일 주문 스냅숏과 정확히 일치하면 완결로 판정하고 관측을 함께 돌려준다")
+    void completesOnlyWhenEveryReferenceMatchesTheOrderSnapshot() {
         var references = LongStream.rangeClosed(1, 100).mapToObj(id -> reference(id, id + 1000)).toList();
         respondApprovals(200, success(approvals(USD_QUERY, approvalRows(100))));
         String zeroShipping = orderRow(1).replace("\"shippingFee\":{\"amount\":100", "\"shippingFee\":{\"amount\":0")
@@ -437,7 +437,12 @@ class ContributionMarginSourceClientAdapterTest {
         String body = observation(USD_QUERY, paid, appliedDecisions(references)).replace(TO.plusNanos(1).toString(), TO.plusNanos(3).toString());
         respondCohort(200, success(body));
 
-        assertThat(observations.compare(USD_QUERY)).containsExactly(Rejection.SNAPSHOT_UNVERIFIED);
+        var comparison = observations.observe(USD_QUERY);
+        assertThat(comparison.rejections()).isEmpty();
+        assertThat(comparison.isComplete()).isTrue();
+        assertThat(comparison.observation().expectedDecisions()).extracting(Decision::reference).isEqualTo(references);
+        assertThat(comparison.observation().paidOrders()).hasSize(100);
+        assertThat(comparison.observation().readStartedAt()).isEqualTo(TO.plusNanos(3));
 
         var request = SERVER.findAll(getRequestedFor(urlPathEqualTo(APPROVAL_PATH)).withQueryParam("from", equalTo(FROM.toString()))
             .withQueryParam("to", equalTo(TO.toString())).withQueryParam("currency", equalTo("USD"))).getFirst();
@@ -469,10 +474,10 @@ class ContributionMarginSourceClientAdapterTest {
         );
         for (int index = 0; index < mismatches.size(); index++) {
             respondCohort(200, success(observation(all, mismatches.get(index), decisions.get(index))));
-            assertThat(observations.compare(all)).containsExactly(Rejection.APPROVALS_MISMATCH);
+            assertThat(observations.observe(all).rejections()).containsExactly(Rejection.APPROVALS_MISMATCH);
         }
         respondCohort(200, success(observation(all, second + "," + first, appliedDecisions(expected))));
-        assertThat(observations.compare(all)).containsExactly(Rejection.SNAPSHOT_UNVERIFIED);
+        assertComplete(all);
         SERVER.verify(4, getRequestedFor(urlPathEqualTo(APPROVAL_PATH)).withQueryParam("currency", absent()));
         assertCompositionCalls(4, 4);
     }
@@ -488,28 +493,28 @@ class ContributionMarginSourceClientAdapterTest {
             + decision(restored, "REJECTION_RECORDED", "\"3001\"", "\"REJECTED_ORDER_CANCELED\"", true, "\"" + TO + "\"");
         respondCohort(200, success(observation(USD_QUERY, orderRow(1) + "," + orderRow(4), decisions)));
 
-        assertThat(observations.compare(USD_QUERY)).containsExactlyInAnyOrder(Rejection.APPROVALS_MISMATCH,
+        assertThat(observations.observe(USD_QUERY).rejections()).containsExactlyInAnyOrder(Rejection.APPROVALS_MISMATCH,
             Rejection.APPROVALS_UNOBSERVED, Rejection.ORDER_REJECTION_UNVERIFIED);
         assertCompositionCalls(1, 1);
     }
 
     @Test
-    @DisplayName("양쪽 0건은 독립 관측으로만 보존하고 빈 결제 목록에서도 추가 PAID를 확인한다")
-    void leavesEmptyCohortUnverified() {
+    @DisplayName("양쪽 0건은 완결이지만 빈 결제 목록에 추가 PAID가 있으면 보류한다")
+    void completesEmptyCohortOnlyWithoutExtraPaidOrders() {
         respondApprovals(200, success(approvals(USD_QUERY, "")));
         respondCohort(200, success(observation(USD_QUERY, "", "")));
-        assertThat(observations.compare(USD_QUERY)).containsExactly(Rejection.EMPTY_OBSERVATION_UNVERIFIED);
+        assertComplete(USD_QUERY);
         SERVER.verify(1, postRequestedFor(urlEqualTo(OBSERVATION_PATH)).withRequestBody(equalToJson("""
             {"from":"%s","to":"%s","currency":"USD","expectedApprovals":[]}
             """.formatted(FROM, TO))));
 
         respondCohort(200, success(observation(USD_QUERY, orderRow(1), "")));
-        assertThat(observations.compare(USD_QUERY)).containsExactly(Rejection.APPROVALS_MISMATCH);
+        assertThat(observations.observe(USD_QUERY).rejections()).containsExactly(Rejection.APPROVALS_MISMATCH);
 
-        // 새 승인 관측과 PAID가 맞아도 같은 요청의 재시도에 고정된 자료를 얻은 것은 아니다.
+        // 결제 목록에 승인이 나타난 새 관측은 앞선 보류와 관계없이 다시 판정한다.
         respondApprovals(200, success(approvals(USD_QUERY, approvalRows(1))));
         respondCohort(200, success(observation(USD_QUERY, orderRow(1), appliedDecisions(List.of(reference(1, 1001))))));
-        assertThat(observations.compare(USD_QUERY)).containsExactly(Rejection.SNAPSHOT_UNVERIFIED);
+        assertComplete(USD_QUERY);
         assertCompositionCalls(3, 3);
     }
 
@@ -519,16 +524,16 @@ class ContributionMarginSourceClientAdapterTest {
         var expected = reference(1, 1001);
         respondApprovals(200, success(approvals(USD_QUERY, approvalRows(1))));
         respondCohort(200, success(observation(USD_QUERY, "", noEvidence(expected, "UNOBSERVED"))));
-        assertThat(observations.compare(USD_QUERY)).containsExactly(Rejection.APPROVALS_UNOBSERVED);
+        assertThat(observations.observe(USD_QUERY).rejections()).containsExactly(Rejection.APPROVALS_UNOBSERVED);
 
         respondCohort(200, success(observation(USD_QUERY, "", "")));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondCohort(200, success(observation(USD_QUERY, "", appliedDecisions(List.of(expected)))));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondCohort(500, orderError("false", "ORDER_067"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondCohort(503, orderError("false", "ORDER_068"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.UNAVAILABLE);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.UNAVAILABLE);
         assertCompositionCalls(5, 5);
     }
 
@@ -536,20 +541,20 @@ class ContributionMarginSourceClientAdapterTest {
     @DisplayName("기간·상한 오류와 101건 응답을 부분 결과나 0으로 치환하지 않는다")
     void classifiesOutOfBoundsWithoutFallback() {
         respondApprovals(409, orderError("false", "PAYMENT_022"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.OUT_OF_BOUNDS);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.OUT_OF_BOUNDS);
         respondApprovals(400, orderError("false", "PAYMENT_131"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.OUT_OF_BOUNDS);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.OUT_OF_BOUNDS);
         assertThat(circuits.circuitBreaker("payment-service").getMetrics().getNumberOfBufferedCalls()).isZero();
         respondApprovals(200, success(approvals(USD_QUERY, approvalRows(101))));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.OUT_OF_BOUNDS);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.OUT_OF_BOUNDS);
         assertCompositionCalls(3, 0);
 
         respondApprovals(200, success(approvals(USD_QUERY, "")));
         respondCohort(400, orderError("false", "ORDER_066"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.OUT_OF_BOUNDS);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.OUT_OF_BOUNDS);
         assertThat(circuits.circuitBreaker("order-service").getMetrics().getNumberOfBufferedCalls()).isZero();
         respondCohort(200, success(observation(USD_QUERY, orderRows(1, 101), "")));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.OUT_OF_BOUNDS);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.OUT_OF_BOUNDS);
         assertCompositionCalls(5, 2);
     }
 
@@ -573,10 +578,10 @@ class ContributionMarginSourceClientAdapterTest {
         );
         for (String body : invalidBodies) {
             respondApprovals(200, success(body));
-            assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+            assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         }
         respondApprovals(200, success(valid) + " {}");
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         assertCompositionCalls(invalidBodies.size() + 1, 0);
     }
 
@@ -585,14 +590,14 @@ class ContributionMarginSourceClientAdapterTest {
     void rejectsPartialAndContradictoryHttpResponses() {
         String payment = success(approvals(USD_QUERY, ""));
         respondApprovals(206, payment);
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondApprovals(200, payment.replace("\"success\":true", "\"success\":true,\"resultCode\":\"PAYMENT_023\""));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         assertCompositionCalls(2, 0);
 
         respondApprovals(200, payment);
         respondCohort(206, success(observation(USD_QUERY, "", "")));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         assertCompositionCalls(3, 1);
     }
 
@@ -600,18 +605,24 @@ class ContributionMarginSourceClientAdapterTest {
     @DisplayName("권한·범위 코드와 상태가 모순된 결제 응답 및 조회 장애를 구분한다")
     void classifiesPaymentFailuresWithoutFallback() {
         respondApprovals(403, orderError("false", "SYNTHETIC_FORBIDDEN"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondApprovals(400, orderError("false", "PAYMENT_022"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondApprovals(409, orderError("true", "PAYMENT_022"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondApprovals(409, orderError("false", "PAYMENT_022").replace("\"dataBody\":null", "\"dataBody\":{}"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondApprovals(500, orderError("false", "PAYMENT_023"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.REJECTED);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondApprovals(503, orderError("false", "PAYMENT_024"));
-        assertFailure(() -> observations.compare(USD_QUERY), Kind.UNAVAILABLE);
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.UNAVAILABLE);
         assertCompositionCalls(6, 0);
+    }
+
+    private void assertComplete(Query query) {
+        var comparison = observations.observe(query);
+        assertThat(comparison.rejections()).isEmpty();
+        assertThat(comparison.isComplete()).isTrue();
     }
 
     private static String appliedDecisions(List<Reference> references) {
