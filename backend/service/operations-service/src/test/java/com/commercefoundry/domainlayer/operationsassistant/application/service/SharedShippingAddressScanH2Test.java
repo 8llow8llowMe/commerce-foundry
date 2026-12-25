@@ -134,9 +134,9 @@ class SharedShippingAddressScanH2Test {
         sharedAddressesOnly().scan();
 
         assertThat(recipients.asked).containsExactly(AdminPermission.ORDER_READ);
-        // 주문 생성 시각 창 [관측 − 30일, 관측 − 1분), 하한 3명, 첫 쪽 커서 0, 50묶음. 다른 원천은 부르지 않는다.
+        // 주문 생성 시각 창 [관측 − 30일, 관측 − 1분), 하한 3명, 커서 0, 한 번에 500묶음. 다른 원천은 부르지 않는다.
         assertThat(shared.calls).singleElement().satisfies(call -> assertThat(call).containsExactly(
-            NOW.minus(Duration.ofDays(30)), NOW.minus(Duration.ofMinutes(1)), 3, 0L, 50));
+            NOW.minus(Duration.ofDays(30)), NOW.minus(Duration.ofMinutes(1)), 3, 0L, 500));
         assertThat(orders.requests).isEmpty();
         assertThat(returns.requests).isEmpty();
         assertThat(payments.requests).isEmpty();
@@ -181,15 +181,19 @@ class SharedShippingAddressScanH2Test {
     void aGroupBelowTheMinimumIsResolvedAndOneWhoseOrdersAllLeftTheWindowExpires() {
         share(ORDER, "home", NOW.minus(Duration.ofHours(2)));
         share(ORDER + 10, "old", NOW.minus(Duration.ofDays(29)));
+        shared.put(ORDER + 20, "thinning", MEMBER, NOW.minus(Duration.ofDays(29)));
+        shared.put(ORDER + 21, "thinning", MEMBER + 1, NOW.minus(Duration.ofDays(5)));
+        shared.put(ORDER + 22, "thinning", MEMBER + 2, NOW.minus(Duration.ofDays(4)));
         sharedAddressesOnly().scan();
-        assertThat(findingStatuses()).containsExactly(Map.entry(ORDER, "OPEN"), Map.entry(ORDER + 10, "OPEN"));
+        assertThat(findingStatuses()).containsExactly(Map.entry(ORDER, "OPEN"), Map.entry(ORDER + 10, "OPEN"), Map.entry(ORDER + 20, "OPEN"));
 
         // home 은 한 회원의 주문이 취소 완료로 빠져 하한 아래가 되고, old 는 이틀이 지나 모든 주문이 창 시작보다 이르다.
+        // thinning 은 첫 주문만 창 밖으로 나가 회원이 두 명 남는다 — 마지막 주문이 아직 창 안이라 만료가 아니라 해소다(문제가 풀렸다는 뜻이 아니다).
         shared.leave(ORDER + 2);
         clock.now = NOW.plus(Duration.ofDays(2));
         sharedAddressesOnly().scan();
 
-        assertThat(findingStatuses()).containsExactly(Map.entry(ORDER, "RESOLVED"), Map.entry(ORDER + 10, "EXPIRED"));
+        assertThat(findingStatuses()).containsExactly(Map.entry(ORDER, "RESOLVED"), Map.entry(ORDER + 10, "EXPIRED"), Map.entry(ORDER + 20, "RESOLVED"));
         assertThat(notificationRows()).hasSize(3);
     }
 
@@ -214,18 +218,23 @@ class SharedShippingAddressScanH2Test {
     void reachingThePageLimitResolvesNothingAndTheNextCompleteScanDoes(CapturedOutput output) {
         var last = ORDER + 100_000;
         share(last, "last", NOW.minus(Duration.ofHours(2)));
+        share(ORDER + 5, "moving", NOW.minus(Duration.ofHours(2)));
+        shared.put(ORDER + 8, "moving", MEMBER + 3, NOW.minus(Duration.ofHours(2)));
         sharedAddressesOnly().scan();
 
-        // 그 배송지는 하한 아래가 됐지만, 앞에 새 묶음 501개가 있어 순회가 10쪽에서 멈춘다.
+        // 그 배송지는 하한 아래가 됐지만, 앞에 새 묶음 501개가 있어 한 쪽(500묶음)을 읽고 멈춘다.
         shared.leave(last);
+        // moving 은 대표 주문이 취소 완료로 빠져 다음 주문이 대표가 된다.
+        shared.leave(ORDER + 5);
         LongStream.rangeClosed(1, 501).forEach(index -> share(ORDER + index * 10, "place-" + index, NOW.minus(Duration.ofHours(3))));
         clock.now = NOW.plus(Duration.ofMinutes(10));
         sharedAddressesOnly().scan();
 
-        assertThat(shared.calls).hasSize(1 + 10);
-        assertThat(shared.calls.getLast()[3]).isEqualTo(ORDER + 4_500);
+        assertThat(shared.calls).as("스캔마다 한 번만 부른다").hasSize(2).allSatisfy(call -> assertThat(call[3]).isEqualTo(0L));
         assertThat(scanRow().get("incomplete_reason")).isEqualTo("MAX_PAGES");
         assertThat(findingStatuses().get(last)).as("끝까지 읽지 못했으니 아무것도 해소하지 않는다").isEqualTo("OPEN");
+        assertThat(findingStatuses()).as("문서에 적은 한계 — 잘린 스캔 동안 같은 배송지가 이전 대표와 새 대표로 두 번 보인다")
+            .containsEntry(ORDER + 5, "OPEN").containsEntry(ORDER + 6, "OPEN");
         assertThat(notificationRows()).as("새로 연 500건은 요약 알림 하나(수신자마다)").hasSize(6);
 
         LongStream.rangeClosed(1, 501).forEach(index -> shared.leave(ORDER + index * 10));
@@ -233,7 +242,9 @@ class SharedShippingAddressScanH2Test {
         sharedAddressesOnly().scan();
 
         assertThat(scanRow().get("incomplete_reason")).isNull();
-        assertThat(findingStatuses().values()).hasSize(501).containsOnly("RESOLVED");
+        var statuses = findingStatuses();
+        assertThat(statuses.remove(ORDER + 6)).as("새 대표의 결과만 남는다").isEqualTo("OPEN");
+        assertThat(statuses.values()).hasSize(501).containsOnly("RESOLVED");
         assertNoIdentifierIn(output);
     }
 
@@ -271,7 +282,7 @@ class SharedShippingAddressScanH2Test {
     @Test
     void theSourceIsNeverReadInsideATransaction() {
         assertThatThrownBy(() -> new TransactionTemplate(transactionManager).executeWithoutResult(status ->
-            sharedAddressSource.readGroups(NOW.minus(Duration.ofDays(1)), NOW.minus(Duration.ofMinutes(1)), 3, 0L, 50)))
+            sharedAddressSource.readGroups(NOW.minus(Duration.ofDays(1)), NOW.minus(Duration.ofMinutes(1)), 3, 0L, 500)))
             .isInstanceOf(IllegalTransactionStateException.class);
         assertThat(shared.calls).isEmpty();
     }

@@ -73,7 +73,7 @@ class SharedShippingAddressFindingProcessorTest {
         assertThat(walk.observedAt()).isEqualTo(NOW);
         assertThat(walk.windowStart()).isEqualTo(NOW.minus(Duration.ofDays(30)));
         assertThat(walk.windowEnd()).isEqualTo(NOW.minus(Duration.ofMinutes(1)));
-        assertThat(walk.pageSize()).isEqualTo(50);
+        assertThat(walk.pageSize()).isEqualTo(500);
         assertThat(walk.afterSourceId()).isZero();
         assertThat(processor.minMembers()).isEqualTo(3);
         assertThat(processor(Duration.ofDays(7), 5, null).minMembers()).isEqualTo(5);
@@ -95,27 +95,26 @@ class SharedShippingAddressFindingProcessorTest {
             new AssistantFindingObservation.Item(ORDER + 5, NOW.minus(Duration.ofDays(29)), 1, AssistantFinding.Severity.WARNING));
     }
 
+    /** 원천이 쪽마다 창 전체를 다시 묶으므로 한 번만 읽는다. 저장 트랜잭션 상한은 넘지 않는다. */
     @Test
-    void aWalkFollowsTheRepresentativeOrderKeysetAndStopsAtTenPagesWithoutResolvingAnything() {
+    void aScanReadsOnePageOfFiveHundredAndATruncatedOneResolvesNothing() {
+        assertThat(SharedShippingAddressFindingProcessor.PAGE_SIZE * SharedShippingAddressFindingProcessor.MAX_PAGES)
+            .isLessThanOrEqualTo(AssistantFindingProperties.MAX_ITEMS_PER_SCAN);
         var processor = defaults();
         var walk = processor.startWalk();
-        boolean more = true;
-        long next = 1;
-        int pages = 0;
-        while (more) {
-            var start = next;
-            var groups = LongStream.range(start, start + 50).mapToObj(id -> group(id, 3, Duration.ofDays(1))).toArray(SharedShippingAddressGroup[]::new);
-            assertThat(walk.afterSourceId()).isEqualTo(pages == 0 ? 0 : ORDER + start - 1);
-            more = processor.accept(walk, page(true, groups));
-            next = start + 50;
-            pages++;
-        }
+        var groups = LongStream.range(0, 500).mapToObj(id -> group(id, 3, Duration.ofDays(1))).toArray(SharedShippingAddressGroup[]::new);
 
-        assertThat(pages).isEqualTo(10);
+        assertThat(processor.accept(walk, page(true, groups))).as("더 있어도 다음 쪽을 읽지 않는다").isFalse();
+
         var observation = walk.observation();
         assertThat(observation.incompleteReason()).isEqualTo(AssistantFindingSourceWalk.MAX_PAGES);
         assertThat(observation.coveredUntil()).isEqualTo(observation.windowStart());
         assertThat(observation.items()).hasSize(500);
+
+        // 정확히 500곳이고 더 없으면 끝까지 읽은 것이다.
+        var full = processor.startWalk();
+        assertThat(processor.accept(full, page(false, groups))).isFalse();
+        assertThat(full.observation().complete()).isTrue();
     }
 
     @Test

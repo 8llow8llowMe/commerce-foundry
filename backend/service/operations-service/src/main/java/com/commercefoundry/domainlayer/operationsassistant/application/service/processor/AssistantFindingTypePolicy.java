@@ -71,7 +71,7 @@ public class AssistantFindingTypePolicy {
      * 결제 결과 미확정은 콘솔에 결제 상세 화면이 없어 결제 목록의 결과 미확정 필터 {@code /admin/payments?status=UNKNOWN} 으로 고정하고 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
      * 반복 취소 회원은 회원 필터 화면이 없어 취소 클레임 목록 {@code /admin/claims?type=CANCELLATION} 으로 고정하고 회원 아이디를 경로에 넣지 않는다.
      * 고액 주문은 행마다 주문 상세를 연다 — 건수만 싣는 알림은 따로 탐지 결과 목록을 연다({@link HighValueOrderFindingProcessor#LINK_PATH}).
-     * 같은 배송지 여러 계정도 같다 — 행마다 대표 주문의 상세를 열고, 배송지는 운영자가 자기 권한으로 그 화면에서 본다.
+     * 같은 배송지 여러 계정도 같다 — 행마다 대표 주문의 상세를 연다. 그 화면에서도 이름 · 연락처 · 상세 주소 · 배송 메모는 가려진 채 보인다.
      */
     public static String linkPath(AssistantFindingType type, long sourceId) {
         return switch (type) {

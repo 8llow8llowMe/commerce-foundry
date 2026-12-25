@@ -554,12 +554,15 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
 구조(락 → 수신자 → 원천 순회 → 저장 → 커밋 뒤 전달), keyset 순회, 재알림 규칙은 위 "반복 취소 회원"과 같다. 다른 점만 적는다.
 
 - **개인정보** — 배송지 비교는 order-service 의 DB 질의 안에서 끝난다. 배송지 · 우편번호 · 받는 분 이름 · 연락처와 그 해시 · 파생값, 회원 아이디는 operations 로 오지 않고 탐지 결과 · 알림 · 로그 · 예외 어디에도 없다.
-  운영자는 목록 행의 링크로 대표 주문 상세를 열어 자기 권한 안에서 배송지를 본다.
+  운영자는 목록 행의 링크로 대표 주문 상세를 연다 — 그 화면에서도 받는 분 이름 · 연락처 · 상세 주소 · 배송 메모는 **가려진 채** 보인다.
+- **하한은 3부터** — 2 를 받으면 운영자가 본인 계정 하나로 주소를 넣어 가며 화면에서 가려진 다른 고객의 상세 주소를 맞혀 볼 수 있다. 원천(order)과 설정 모두 2 를 거절한다.
 - **판정** — 원천([api-design-guide.md](api-design-guide.md) §1-5j)이 돌려준 묶음은 모두 1 · `WARNING` 이다. 같은 배송지인지(국가 · 우편번호 · 기본 · 상세 주소 · 도시 · 주/도, 대소문자와 공백 무시)와
   하한 판정은 원천이 끝냈고, operations 는 계정 수가 하한 이상인지만 다시 본다(어기면 계약 위반으로 원천 실패).
 - **조회 창** — 주문 생성 시각 `[관측 − window, 관측 − 1분)`(기본 30일). `occurred_at` 은 그 배송지의 마지막 주문 생성 시각이며 관측마다 갱신한다. 결제가 확인된 적 있는 주문만 세고 결제 대기 · 만료 · 취소 완료는 세지 않는다.
-- **닫힘** — 계정 수가 기준 아래로 내려가면 다음 완전 스캔에서 `RESOLVED`, 마지막 주문까지 창을 벗어나면 `EXPIRED` 다. 누가 무엇을 고쳤다는 뜻이 아니다.
-- **쪽 상한** — 50묶음 × 10쪽 고정(500묶음). 넘으면 `MAX_PAGES` 로 해소를 판정하지 않고 대표 주문 아이디가 큰 묶음이 빠진다. `assistant_finding_scan_incomplete type=SHARED_SHIPPING_ADDRESS` 가 이어지면 `min-members` 를 올린다.
+- **닫힘** — 계정 수가 기준 아래로 내려가면 다음 완전 스캔에서 `RESOLVED`, 관측 사이에 마지막 주문까지 창을 벗어났으면 `EXPIRED` 다. 주문은 하나씩 창을 벗어나므로
+  시간이 지나 계정 수가 줄어든 경우도 마지막 주문이 아직 창 안에 있어 대개 `RESOLVED` 다. **`RESOLVED` 는 문제가 풀렸다거나 누가 고쳤다는 뜻이 아니다.**
+- **한 번에 읽기** — 스캔마다 원천을 한 번만 불러 최대 500묶음을 읽는다(고정, 저장 상한 1,000 이하). 원천이 부를 때마다 창 안 주문 전체를 묶으므로 다른 종류처럼 50 × 10쪽으로 나누면 같은 집계를 열 번 한다.
+  500묶음을 넘으면 `MAX_PAGES` 로 해소를 판정하지 않고 대표 주문 아이디가 큰 묶음이 빠진다. `assistant_finding_scan_incomplete type=SHARED_SHIPPING_ADDRESS` 가 이어지면 `min-members` 를 올리거나 `window` 를 줄인다.
 - **알림** — `ANOMALY` · `WARNING`, 출처 `ASSISTANT_SHARED_ADDRESS`(출처 종류 32자 상한). 제목은 "최근 30일 동안 계정 3개 이상이 함께 쓴 배송지 N곳을 새로 확인했습니다. 주문을 확인해 주세요.",
   재알림은 "여러 계정이 함께 쓰는 배송지 N곳이 아직 기준 이상입니다. 주문을 확인해 주세요."다. 주문 목록에 배송지 필터가 없어 링크는 탐지 결과 목록 `/admin/assistant/findings?type=SHARED_SHIPPING_ADDRESS` 이고,
   목록의 각 행이 대표 주문 상세 `/admin/orders/{orderId}` 를 연다.
@@ -570,17 +573,21 @@ AssistantFindingScanSchedulerFacade.scan() (NOT_SUPPORTED) — 미출고 · 미�
 |-----------------------------------------------------------------|------|------|----|
 | `enabled` | `false` (`OPERATIONS_ASSISTANT_SHARED_SHIPPING_ADDRESS_ENABLED`) | | 공통 `scan.enabled` 도 켜야 돈다. 꺼져 있으면 목록의 OPEN 에서 이 종류를 숨긴다 |
 | `window` | 30일 | 1일~31일, 분 단위 | 주문 생성 시각 조회 기간. 알림 제목에 쓴다 |
-| `min-members` | 3 | 2~100 | 한 배송지의 서로 다른 계정 수 하한 |
+| `min-members` | 3 | 3~100 | 한 배송지의 서로 다른 계정 수 하한 |
 | `reminder-interval` | `0s` | 0 또는 1분~30일 | 남은 묶음 재알림 간격(0 이면 없음) |
 
 한계:
 
 - 가족 · 회사 · 기숙사 · 배송 대행지처럼 정상적으로 함께 쓰는 배송지도 걸린다. 알려진 배송지를 빼는 기능은 없다.
-- **대표 주문이 창 밖으로 빠지거나 취소 완료되면 다음 주문이 대표가 된다** — 이전 결과는 `RESOLVED` 로 닫히고 새 결과로 다시 알린다. 같은 배송지에 주문이 이어지면 되풀이될 수 있다.
+- **대표 주문이 바뀌면 새 결과가 된다** — 대표 주문이 창 밖으로 빠지거나 취소 완료되면 다음 주문이, 더 앞선(아이디가 작은) 주문이 늦게 결제되면 그 주문이 대표가 된다.
+  이전 결과는 `RESOLVED` 로 닫히고 새 결과로 다시 알린다. 같은 배송지에 주문이 이어지면 되풀이될 수 있다.
+- 잘린 스캔(`MAX_PAGES`)이 이어지면 아무것도 닫지 않으므로, 그 사이 대표가 바뀐 배송지는 이전 대표의 결과가 `OPEN` 으로 남아 **같은 배송지가 두 번 보일 수 있다**. 끝까지 읽은 다음 스캔에서 이전 결과가 닫힌다.
+- 묶음 기준에 상세 주소가 들어가므로, 탐지 결과는 화면에서 가려진 값에 대해 "여러 계정의 **상세 주소까지 같다**"는 사실을 알려 준다. 하한 3 은 이를 이용해 상세 주소를 맞혀 보기 어렵게 할 뿐,
+  계정을 여러 개 쓰는 경우까지 막지는 못한다.
 - 표기가 다른 주소(도로명/지번, 약어)는 같은 곳으로 보지 못한다.
-- 원천은 쪽마다 창 안 주문 전체를 다시 묶는다. 한 스캔의 비용은 쪽 수 × 창 안 주문 수다.
+- 원천은 부를 때마다 창 안 주문 전체를 묶는다. 창 안 주문이 100만 건이면 읽기 제한 5초에 가깝다 — 실측과 켜기 전 확인은 [deploy-guide.md](deploy-guide.md) 활성화 절.
 
 - **배포 순서** — order 먼저, operations 다음, 플래그는 운영자가 켠다([deploy-guide.md](deploy-guide.md) "운영 비서 같은 배송지 여러 계정 탐지 활성화").
 - 시험: order `SharedShippingAddressGroupQueryTest` · `SharedShippingAddressGroupInternalControllerTest` · `SharedShippingAddressGroupH2Test` · `SharedShippingAddressGroupPostgresTest`(회원 수 · 주소 비교 · 상태 · 창 · keyset · 비노출),
-  operations `SharedShippingAddressFindingProcessorTest` · `SharedShippingAddressSourceProcessorTest` · `SharedShippingAddressSourceClientAdapterTest` · `SharedShippingAddressScanH2Test`(알림 · 해소 · 만료 · 대표 교체 · 쪽 상한 · 원천 실패 · 꺼짐)와
+  operations `SharedShippingAddressFindingProcessorTest` · `SharedShippingAddressSourceProcessorTest` · `SharedShippingAddressSourceClientAdapterTest` · `SharedShippingAddressScanH2Test`(알림 · 해소 · 만료 · 대표 교체 · 500묶음 상한 · 원천 실패 · 꺼짐)와
   종류 공통 시험(`AssistantFindingScanSchedulerFacadeTest` · `AssistantFindingTypePolicyTest` · `AssistantFindingPropertiesTest`).

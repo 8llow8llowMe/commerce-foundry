@@ -390,7 +390,8 @@ delivery-service · operations-service · support-service 어드민 엔드포인
   반복 취소 회원 `ORDER_READ`(#224 P3-2) — 콘솔 취소 클레임 목록 권한 · 알림 수신자 권한과 같고 식에 이미 있어 식은 그대로다. `sourceId` 가 회원 아이디라
   `ORDER_READ` 운영자에게만 보이고, 로그 · 알림 제목 · 본문 · 외부 AI 입력에는 싣지 않는다.
   고액 주문 `ORDER_READ`(#224) — 콘솔 주문 상세 권한 · 알림 수신자 권한과 같고 식은 그대로다. 금액은 목록 · 알림 · 로그 어디에도 싣지 않는다.
-  같은 배송지 여러 계정 `ORDER_READ`(#224) — 고액 주문과 같은 까닭이고 식은 그대로다. 배송지 · 회원 아이디는 order-service 밖으로 나오지 않는다 — 운영자는 대표 주문 상세에서 자기 권한으로 배송지를 본다)
+  같은 배송지 여러 계정 `ORDER_READ`(#224) — 고액 주문과 같은 까닭이고 식은 그대로다. 배송지 · 회원 아이디는 order-service 밖으로 나오지 않는다 — 운영자가 여는 대표 주문 상세에서도 이름 · 연락처 · 상세 주소 · 배송 메모는
+  가려진 채 보인다. 묶음 기준에 상세 주소가 들어가 결과가 "상세 주소까지 같다"를 알려 주므로, 본인 계정 하나로 다른 고객의 상세 주소를 맞혀 보지 못하게 회원 수 하한을 3 이상으로 둔다)
   URL 단계는 종류별 조회 권한 중 하나를 요구하고(괄호 안 `or` 라 정적 식 규칙의 머리 `OPERATOR` 가 필요조건),
   `AssistantFindingQueryProcessor` 가 토큰 역할의 `AdminPermission.grantedTo(role)` 로 보이는 종류를 다시 거른다(작업 목록이 종류별 READ 권한을 거르는 모양과 같다).
   권한 밖 · 모르는 · (OPEN 에서) 꺼진 종류는 숨기고, 거른 뒤 볼 종류가 없으면 403 이 아니라 빈 목록이다. 종류별 조회 권한은 `AssistantFindingTypePolicy` 의 switch 가
@@ -1072,7 +1073,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/claims/unresolved-return-review-candidates` | `SERVICE_operations-service` | 읽기, 최대 31일 접수 범위의 미처리 반품 클레임 · 주문 아이디(문자열) · 상태 · 접수 · 승인 시각 · 시도 횟수 · 다음 시각 최대 50건과 잘림 여부. 고객 정보 · 금액 · 실패 원문 없음, `no-store` (#224) |
   | `GET /internal/v1/claims/repeated-cancellation-members` | `SERVICE_operations-service` | 읽기, 최대 31일 접수 범위에서 서로 다른 주문을 하한 이상 결제 후 취소 접수한 회원 아이디(문자열) · 취소 주문 수 · 마지막 접수 시각 최대 50명과 잘림 여부. 고객 정보 · 주문 아이디 · 금액 · 사유 원문 없음, `no-store` (#224) |
   | `GET /internal/v1/orders/high-value-review-candidates` | `SERVICE_operations-service` | 읽기, 최대 31일 주문 생성 범위에서 결제 금액이 통화별 하한 이상인 출고 전 주문 아이디(문자열) · 주문 생성 시각 최대 50건과 잘림 여부. 금액 · 통화 · 회원 · 고객 정보 없음, `no-store` (#224) |
-  | `GET /internal/v1/orders/shared-shipping-address-groups` | `SERVICE_operations-service` | 읽기, 최대 31일 주문 생성 범위에서 서로 다른 회원이 하한 이상 함께 쓴 배송지의 대표 주문 아이디(문자열) · 회원 수 · 마지막 주문 시각 최대 50건과 잘림 여부. 배송지 · 받는 분 · 회원 아이디와 그 파생값 없음(비교는 DB 질의 안에서만), `no-store` (#224) |
+  | `GET /internal/v1/orders/shared-shipping-address-groups` | `SERVICE_operations-service` | 읽기, 최대 31일 주문 생성 범위에서 서로 다른 회원이 하한(3~100) 이상 함께 쓴 배송지의 대표 주문 아이디(문자열) · 회원 수 · 마지막 주문 시각 최대 500건과 잘림 여부. 배송지 · 받는 분 · 회원 아이디와 그 파생값 없음(비교는 DB 질의 안에서만), `no-store` (#224) |
   | `GET /internal/v1/members/{memberId}/order-observation` | `SERVICE_auth-service` | 읽기, 한 회원의 주문 상태별 · 클레임 유형 · 상태 · 환불 실패 분류별 건수와 관측시각만 반환. 아이디 · 금액 · 고객 정보 · 실패 코드 원문 없음, 판정 없음, `no-store` (#884 BE-2) — 호출 연결은 §9-9c (BE-3a) |
   | `GET /internal/v1/orders/picking-snapshots?orderIds=` | `SERVICE_delivery-service` | 읽기, 피킹용 주문 스냅숏(상태 · 국가 코드 · 항목 SKU · 수량 · 제작 여부) 최대 20건. 받는 분 · 연락처 · 주소는 SELECT 하지 않는다 (#363) |
 

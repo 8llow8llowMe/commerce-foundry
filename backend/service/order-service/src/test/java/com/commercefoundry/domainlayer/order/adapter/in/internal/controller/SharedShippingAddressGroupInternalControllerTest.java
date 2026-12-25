@@ -69,34 +69,34 @@ class SharedShippingAddressGroupInternalControllerTest {
     void exposesOnlyRepresentativeOrderCountAndLastOrderedAtAndPreservesTruncation() throws Exception {
         given(queryPort.findGroups(any(), eq(3))).willReturn(List.of(
             new GroupQueryResult(ORDER_ID, 3, LAST_AT),
-            new GroupQueryResult(ORDER_ID + 2, 2, FROM),
+            new GroupQueryResult(ORDER_ID + 2, 5, FROM),
             new GroupQueryResult(ORDER_ID + 4, 7, LAST_AT)));
 
-        var result = validRequest("2").param("minMembers", "2").param("afterOrderId", "7").header(HttpHeaders.AUTHORIZATION, operationsToken()).exchange();
+        var result = validRequest("2").param("minMembers", "3").param("afterOrderId", "7").header(HttpHeaders.AUTHORIZATION, operationsToken()).exchange();
 
         assertThat(result).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         assertThat(result).bodyJson().extractingPath("$.dataBody").isEqualTo(Map.of(
             "groups", List.of(
                 Map.of("representativeOrderId", Long.toString(ORDER_ID), "memberCount", 3, "lastOrderedAt", LAST_AT.toString()),
-                Map.of("representativeOrderId", Long.toString(ORDER_ID + 2), "memberCount", 2, "lastOrderedAt", FROM.toString())),
+                Map.of("representativeOrderId", Long.toString(ORDER_ID + 2), "memberCount", 5, "lastOrderedAt", FROM.toString())),
             "truncated", true
         ));
         assertThat(result.getResponse().getContentAsString()).doesNotContainIgnoringCase("memberId", "address", "postal", "recipient", "phone", "amount");
-        verify(queryPort).findGroups(new SharedShippingAddressGroupQuery(FROM, CUTOFF, 2, 7, 2), 3);
+        verify(queryPort).findGroups(new SharedShippingAddressGroupQuery(FROM, CUTOFF, 3, 7, 2), 3);
     }
 
     @Test
     void defaultsTheCursorToZeroAndReturnsAnExplicitEmptySuccessAtTheMaximumLimit() {
-        var result = validRequest("50").param("minMembers", "100").header(HttpHeaders.AUTHORIZATION, operationsToken()).exchange();
+        var result = validRequest("500").param("minMembers", "100").header(HttpHeaders.AUTHORIZATION, operationsToken()).exchange();
 
         assertThat(result).hasStatusOk().hasHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         assertThat(result).bodyJson().extractingPath("$.dataBody").isEqualTo(Map.of("groups", List.of(), "truncated", false));
-        verify(queryPort).findGroups(new SharedShippingAddressGroupQuery(FROM, CUTOFF, 100, 0, 50), 51);
+        verify(queryPort).findGroups(new SharedShippingAddressGroupQuery(FROM, CUTOFF, 100, 0, 500), 501);
     }
 
     @Test
     void onlyOperationsServiceForTheOrderAudienceMayRead() {
-        SecurityEnvelopeAssertions.assertEnvelope(validRequest("1").param("minMembers", "2").exchange().getResponse(), SecurityErrorCode.SERVICE_UNAUTHORIZED);
+        SecurityEnvelopeAssertions.assertEnvelope(validRequest("1").param("minMembers", "3").exchange().getResponse(), SecurityErrorCode.SERVICE_UNAUTHORIZED);
         assertDenied(TestServiceTokens.bearer("operations-service", "delivery-service"), SecurityErrorCode.SERVICE_UNAUTHORIZED);
         String userJwt = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.ADMIN).tokenValue();
         assertDenied("Bearer " + userJwt, SecurityErrorCode.SERVICE_UNAUTHORIZED);
@@ -108,20 +108,20 @@ class SharedShippingAddressGroupInternalControllerTest {
 
     @ParameterizedTest
     @CsvSource({
-        "not-an-instant, 2026-12-01T00:00:00Z, 2, 0, 1, ORDER_198",
+        "not-an-instant, 2026-12-01T00:00:00Z, 3, 0, 1, ORDER_198",
         "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, two, 0, 1, ORDER_198",
-        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 2, x, 1, ORDER_198",
-        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 2, 0, NaN, ORDER_198",
-        "2026-11-01T00:00:00Z, 2026-11-01T00:00:00Z, 2, 0, 1, ORDER_086",
-        "2026-11-01T00:00:00Z, 2026-12-02T00:00:00.000001Z, 2, 0, 1, ORDER_086",
-        "2026-11-01T00:00:00.000000001Z, 2026-12-01T00:00:00Z, 2, 0, 1, ORDER_086",
-        "1969-12-31T23:59:59Z, 1970-01-01T00:00:00Z, 2, 0, 1, ORDER_086",
-        "2026-11-02T00:00:00Z, 2026-12-02T00:00:00.000002Z, 2, 0, 1, ORDER_086",
-        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 1, 0, 1, ORDER_086",
+        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 3, x, 1, ORDER_198",
+        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 3, 0, NaN, ORDER_198",
+        "2026-11-01T00:00:00Z, 2026-11-01T00:00:00Z, 3, 0, 1, ORDER_086",
+        "2026-11-01T00:00:00Z, 2026-12-02T00:00:00.000001Z, 3, 0, 1, ORDER_086",
+        "2026-11-01T00:00:00.000000001Z, 2026-12-01T00:00:00Z, 3, 0, 1, ORDER_086",
+        "1969-12-31T23:59:59Z, 1970-01-01T00:00:00Z, 3, 0, 1, ORDER_086",
+        "2026-11-02T00:00:00Z, 2026-12-02T00:00:00.000002Z, 3, 0, 1, ORDER_086",
+        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 2, 0, 1, ORDER_086",
         "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 101, 0, 1, ORDER_086",
-        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 2, -1, 1, ORDER_086",
-        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 2, 0, 0, ORDER_086",
-        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 2, 0, 51, ORDER_086"
+        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 3, -1, 1, ORDER_086",
+        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 3, 0, 0, ORDER_086",
+        "2026-11-01T00:00:00Z, 2026-12-01T00:00:00Z, 3, 0, 501, ORDER_086"
     })
     void rejectsInvalidInputsBeforeReading(String from, String cutoff, String minMembers, String after, String limit, String code) throws Exception {
         var result = mvc.get().uri(PATH).param("fromInclusive", from).param("cutoffExclusive", cutoff).param("minMembers", minMembers)
@@ -138,7 +138,7 @@ class SharedShippingAddressGroupInternalControllerTest {
         var params = new LinkedHashMap<String, String>();
         params.put("fromInclusive", FROM.toString());
         params.put("cutoffExclusive", CUTOFF.toString());
-        params.put("minMembers", "2");
+        params.put("minMembers", "3");
         params.put("afterOrderId", "0");
         params.put("limit", "1");
         params.put(parameter, value);
@@ -159,7 +159,7 @@ class SharedShippingAddressGroupInternalControllerTest {
         Map<String, String> params = new LinkedHashMap<>();
         params.put("fromInclusive", FROM.toString());
         params.put("cutoffExclusive", CUTOFF.toString());
-        params.put("minMembers", "2");
+        params.put("minMembers", "3");
         params.put("limit", "1");
         params.remove(missing);
         var request = mvc.get().uri(PATH);
@@ -178,7 +178,7 @@ class SharedShippingAddressGroupInternalControllerTest {
             .willThrow(new QueryTimeoutException("synthetic query timeout"), new TransactionSystemException("synthetic transaction failure"));
 
         for (int attempt = 0; attempt < 2; attempt++) {
-            var result = validRequest("1").param("minMembers", "2").header(HttpHeaders.AUTHORIZATION, operationsToken()).exchange();
+            var result = validRequest("1").param("minMembers", "3").header(HttpHeaders.AUTHORIZATION, operationsToken()).exchange();
             assertThat(result).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
             assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("ORDER_087");
             assertThat(result).bodyJson().extractingPath("$.dataBody").isNull();
@@ -192,7 +192,7 @@ class SharedShippingAddressGroupInternalControllerTest {
     }
 
     private void assertDenied(String token, SecurityErrorCode code) {
-        var result = validRequest("1").param("minMembers", "2").header(HttpHeaders.AUTHORIZATION, token).exchange();
+        var result = validRequest("1").param("minMembers", "3").header(HttpHeaders.AUTHORIZATION, token).exchange();
         SecurityEnvelopeAssertions.assertEnvelope(result.getResponse(), code);
     }
 

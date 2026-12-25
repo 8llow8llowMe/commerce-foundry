@@ -1543,7 +1543,8 @@ operations-service 는 internal `GET /internal/v1/claims/repeated-cancellation-m
 operations-service 는 internal `GET /internal/v1/orders/high-value-review-candidates`(`api-design-guide.md` §1-5i)로 읽는다. 입력 오류 400 `ORDER_084`, 조회 불가 503 `ORDER_085`.
 
 **같은 배송지 묶음 원천 (#224)** — `SharedShippingAddressGroupUseCase`는 주문 생성 시각(`orders.created_at`)의 `[fromInclusive, cutoffExclusive)`에 속하고 결제가 확인된 적 있는 주문을
-배송지 스냅숏(`order_shipping_address`)의 국가 · 우편번호 · 기본 · 상세 주소 · 도시 · 주/도로 묶어, 서로 다른 회원이 하한(2~100) 이상인 묶음을 대표 주문(가장 작은 주문 아이디) keyset 으로 최대 50건 읽는다.
+배송지 스냅숏(`order_shipping_address`)의 국가 · 우편번호 · 기본 · 상세 주소 · 도시 · 주/도로 묶어, 서로 다른 회원이 하한(3~100) 이상인 묶음을 대표 주문(가장 작은 주문 아이디) keyset 으로 최대 500건 읽는다.
+하한이 3부터인 까닭은 어드민이 가리는 상세 주소를 본인 계정 하나로 맞혀 보지 못하게 하려는 것이다.
 범위 규칙은 위 원천들과 같다. 결제 대기 · 만료 · 취소 완료는 넣지 않는다 — 주문 상태를 늘리면 어느 쪽인지 정한다(`SharedShippingAddressGroupQueryContract` 가 먼저 깨진다).
 비교는 DB 질의 안에서만 하고 반환은 대표 주문 아이디 · 회원 수 · 마지막 주문 시각뿐이다 — 배송지 · 받는 분 · 회원 아이디를 애플리케이션으로 올리지 않는다. 읽기만 하며 주문을 막거나 상태를 바꾸지 않는다.
 operations-service 는 internal `GET /internal/v1/orders/shared-shipping-address-groups`(`api-design-guide.md` §1-5j)로 읽는다. 입력 오류 400 `ORDER_086`, 조회 불가 503 `ORDER_087`.
