@@ -148,8 +148,13 @@ const gateway = createServer(async (req, res) => {
         const customer = { seq, authorType: 'CUSTOMER', content: body.content };
         scenario.accepted.set(key, { body, customer });
         if (scenario.faq) {
-          // 자동 답변은 이 응답에만 싣고 이력 조회에는 내보내지 않는다.
-          scenario.history.push(customer);
+          // 자동 답변은 이 응답과 이력 조회에 같은 아이디 · 순번으로 나간다.
+          scenario.history.push(customer, {
+            id: faqAnswerId,
+            seq: seq + 1,
+            authorType: 'AI',
+            content: scenario.faq,
+          });
           return respond(res, {
             ...customer,
             faqAnswer: {
@@ -430,10 +435,15 @@ function testResolution(locale, labels) {
       await assertAnswered();
 
       const refresh = page.waitForResponse(
-        (res) => res.url() === storefrontOrigin + messages + '?cursor=1',
+        (res) => res.url() === storefrontOrigin + messages + '?cursor=2',
       );
       await action(labels.refresh).click();
       assert.equal((await refresh).status(), 200);
+      await assertAnswered();
+
+      // 페이지를 새로 불러와도 같은 답변을 이력에서 복원하고 해결을 확인할 수 있다.
+      assert.equal((await page.reload()).status(), 200);
+      await page.getByRole('button', { name: labels.entry, exact: true }).click();
       await assertAnswered();
 
       await action(labels.resolve).click();
@@ -451,7 +461,7 @@ function testResolution(locale, labels) {
         [{ content: labels.draft, includeFaqAnswer: true }],
       );
       assert.deepEqual(scenario.resolutions, [{ answerMessageId: faqAnswerId }]);
-      assert.deepEqual(scenario.opens, [locale.toUpperCase(), locale.toUpperCase()]);
+      assert.deepEqual(scenario.opens, Array(3).fill(locale.toUpperCase()));
     } finally {
       await context.close();
     }
