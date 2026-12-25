@@ -184,6 +184,11 @@ resilience4j:
       # 원천은 부를 때마다 창 안 주문 전체를 묶으므로 느려져도 다른 종류의 스캔을 막지 않게 서킷을 나눈다. 타임아웃은 위 Feign sharedShippingAddressSourceClient(연결 2초 · 읽기 7초).
       order-shared-shipping-addresses:
         base-config: default
+      # 결제 승인 결과 집계 (GET /internal/v1/payment-observations/approval-outcomes) — 운영 비서 결제 실패 급증 탐지(#224)가 10분마다 한 번 부른다(쪽 없음).
+      # 타임아웃은 Feign default(연결 2초 · 읽기 3초 — payment 의 읽기 트랜잭션 · 질의 상한 2초가 먼저 걸린다). 열려 있으면 그 스캔은 결과를 건드리지 않고 스캔 행에 SOURCE_UNAVAILABLE 만 남긴다.
+      # 결제 이상 알림(payment-service) · 결제 결과 미확정(payment-unknown-candidates)과 서킷을 나눈다 — 한쪽 장애가 다른 쪽 서킷을 열지 않게
+      payment-approval-outcomes:
+        base-config: default
 
 eureka:
   client:
@@ -368,6 +373,15 @@ operations:
         enabled: ${OPERATIONS_ASSISTANT_SHARED_SHIPPING_ADDRESS_ENABLED:false}
         window: 30d
         min-members: 3
+        reminder-interval: 0s
+      # 결제 실패 급증 (payment GET /internal/v1/payment-observations/approval-outcomes, #224). 창은 승인 요청 시작 시각 [now - window, now - 1m)(window 10m~24h, 분 단위).
+      # 통화마다 실패 주문 수가 min-failed-orders(2~10000) 이상이고 실패율(실패 ÷ (실패 + 승인), %)이 min-failure-rate-percent(1~100) 이상이면 탐지한다.
+      # 수신자는 SETTLEMENT_READ 를 가진 대표 관리자(ADMIN · OWNER), 링크 /admin/payments?status=FAILED. 켜기 전: payment 의 approval-outcomes 선배포 — deploy-guide.md
+      payment-failure-spike:
+        enabled: ${OPERATIONS_ASSISTANT_PAYMENT_FAILURE_SPIKE_ENABLED:false}
+        window: 1h
+        min-failed-orders: 10
+        min-failure-rate-percent: 50
         reminder-interval: 0s
   jobs:
     result-file:

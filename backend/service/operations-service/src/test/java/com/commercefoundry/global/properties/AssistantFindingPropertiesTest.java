@@ -13,7 +13,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
-/** 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문 · 같은 배송지 여러 계정) — 닫힌 기본값 · yml 표기 바인딩 · 범위 밖 거절. */
+/** 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문 · 같은 배송지 여러 계정 · 결제 실패 급증) — 닫힌 기본값 · yml 표기 바인딩 · 범위 밖 거절. */
 class AssistantFindingPropertiesTest {
 
     private static final String PREFIX = "operations.assistant.findings";
@@ -42,6 +42,27 @@ class AssistantFindingPropertiesTest {
         assertThat(properties.highValueOrder().remindersEnabled()).isFalse();
         assertThat(properties.sharedShippingAddress()).isEqualTo(new AssistantFindingProperties.SharedShippingAddress(false, Duration.ofDays(30), 3, Duration.ZERO));
         assertThat(properties.sharedShippingAddress().remindersEnabled()).isFalse();
+        assertThat(properties.paymentFailureSpike()).isEqualTo(new AssistantFindingProperties.PaymentFailureSpike(false, Duration.ofHours(1), 10, 50, Duration.ZERO));
+        assertThat(properties.paymentFailureSpike().remindersEnabled()).isFalse();
+    }
+
+    @Test
+    @DisplayName("결제 실패 급증 키(enabled · window · min-failed-orders · min-failure-rate-percent · reminder-interval)를 그대로 읽고, 다른 종류와 섞이지 않는다 — 양 끝 경계를 받는다")
+    void bindsThePaymentFailureSpikeKeys() {
+        var properties = bind(Map.of(
+            PREFIX + ".payment-failure-spike.enabled", "true", PREFIX + ".payment-failure-spike.window", "10m",
+            PREFIX + ".payment-failure-spike.min-failed-orders", "2", PREFIX + ".payment-failure-spike.min-failure-rate-percent", "1",
+            PREFIX + ".payment-failure-spike.reminder-interval", "1h"));
+
+        assertThat(properties.paymentFailureSpike()).isEqualTo(
+            new AssistantFindingProperties.PaymentFailureSpike(true, Duration.ofMinutes(10), 2, 1, Duration.ofHours(1)));
+        assertThat(properties.paymentFailureSpike().remindersEnabled()).isTrue();
+        assertThat(properties.paymentUnknownStuck().enabled()).isFalse();
+        assertThat(properties.sharedShippingAddress().enabled()).isFalse();
+        var upper = new AssistantFindingProperties.PaymentFailureSpike(true, Duration.ofHours(24), 10_000, 100, Duration.ofDays(30));
+        assertThat(upper.window()).isEqualTo(Duration.ofHours(24));
+        assertThat(upper.minFailedOrders()).isEqualTo(10_000);
+        assertThat(upper.minFailureRatePercent()).isEqualTo(100);
     }
 
     @Test
@@ -157,7 +178,11 @@ class AssistantFindingPropertiesTest {
         "high-value-order.reminder-interval, 30s", "high-value-order.reminder-interval, 31d",
         "shared-shipping-address.window, 23h", "shared-shipping-address.window, 32d", "shared-shipping-address.window, 86401s",
         "shared-shipping-address.min-members, 2", "shared-shipping-address.min-members, 101",
-        "shared-shipping-address.reminder-interval, 30s", "shared-shipping-address.reminder-interval, 31d"
+        "shared-shipping-address.reminder-interval, 30s", "shared-shipping-address.reminder-interval, 31d",
+        "payment-failure-spike.window, 9m", "payment-failure-spike.window, 1441m", "payment-failure-spike.window, 3601s",
+        "payment-failure-spike.min-failed-orders, 1", "payment-failure-spike.min-failed-orders, 10001",
+        "payment-failure-spike.min-failure-rate-percent, 0", "payment-failure-spike.min-failure-rate-percent, 101",
+        "payment-failure-spike.reminder-interval, 30s", "payment-failure-spike.reminder-interval, 31d"
     })
     @DisplayName("범위 밖이면 기동하지 않는다 — 한 스캔 원천은 1,000건(쪽 크기 × 쪽 수) 이하다")
     void outOfRangeValuesStopTheStartup(String key, String value) {

@@ -13,9 +13,11 @@ import com.commercefoundry.domainlayer.notification.adapter.out.persistence.enti
 import com.commercefoundry.domainlayer.notification.adapter.out.persistence.repository.NotificationRepository;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationErrorCode;
 import com.commercefoundry.domainlayer.notification.application.exception.NotificationException;
+import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRepositoryPort;
 import com.commercefoundry.domainlayer.notification.application.port.out.OperatorNotificationRecipientQueryPort;
 import com.commercefoundry.domainlayer.notification.application.port.out.OperatorSummaryNotificationPushPort;
+import com.commercefoundry.domainlayer.notification.application.service.processor.AdminNotificationRecipientProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorNotificationRecipientProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationProcessor;
 import com.commercefoundry.domainlayer.notification.application.service.processor.OperatorSummaryNotificationPushProcessor;
@@ -24,6 +26,7 @@ import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persisten
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.entity.AssistantFindingEntity;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingRepository;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.repository.AssistantFindingScanRepository;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentApprovalOutcomeSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.HighValueOrderSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.PaymentUnknownSourceException;
@@ -32,6 +35,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.exception
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.UnresolvedReturnSourceException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingScanLockPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.HighValueOrderSourcePort;
+import com.commercefoundry.domainlayer.operationsassistant.application.port.out.PaymentApprovalOutcomeSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.PaymentUnknownSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.RepeatedCancellationSourcePort;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.SharedShippingAddressSourcePort;
@@ -42,6 +46,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.HighValueOrderSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.OverdueFulfillmentFindingProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentApprovalOutcomeSourceProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentFailureSpikeFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.PaymentUnknownStuckFindingProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.RepeatedCancellationFindingProcessor;
@@ -55,6 +61,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.UnresolvedReturnSourceProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.HighValueOrderCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.HighValueOrderCandidatePage;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentApprovalOutcomes;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidate.Cursor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.PaymentUnknownCandidatePage;
@@ -67,6 +74,7 @@ import com.commercefoundry.domainlayer.operationsassistant.domain.model.Unresolv
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.principal.AdminPermission;
+import com.commercefoundry.shared.commerce.CurrencyCode;
 import jakarta.persistence.EntityManagerFactory;
 import java.time.Clock;
 import java.time.Duration;
@@ -139,7 +147,9 @@ class AssistantFindingScanH2Test {
     @Autowired RepeatedCancellationSourceProcessor cancellationSource;
     @Autowired HighValueOrderSourceProcessor highValueOrderSource;
     @Autowired SharedShippingAddressSourceProcessor sharedAddressSource;
+    @Autowired PaymentApprovalOutcomeSourceProcessor approvalOutcomeSource;
     @Autowired OperatorNotificationRecipientProcessor recipientProcessor;
+    @Autowired AdminNotificationRecipientProcessor adminRecipientProcessor;
     @Autowired OperatorSummaryNotificationProcessor summaries;
     @Autowired OperatorSummaryNotificationPushProcessor pushProcessor;
     @Autowired NotificationRepositoryPort notifications;
@@ -426,13 +436,14 @@ class AssistantFindingScanH2Test {
 
     /** 설정을 바꾼 Facade. 안의 Processor 는 컨텍스트의 프록시라 트랜잭션 전파(MANDATORY · NEVER)가 그대로 걸린다. 미처리 반품 탐지는 꺼 둔다. */
     private AssistantFindingScanSchedulerUseCase facade(AssistantFindingProperties.OverdueFulfillment settings) {
-        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), settings, null, null, null, null, null);
+        var properties = new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null), settings, null, null, null, null, null, null);
         return new AssistantFindingScanSchedulerFacade(scans, new OverdueFulfillmentFindingProcessor(properties, clock),
             new UnresolvedReturnFindingProcessor(properties, clock), states, new AssistantFindingTypePolicy(properties), evidence, returnSource,
             new PaymentUnknownStuckFindingProcessor(properties, clock), paymentSource, new RepeatedCancellationFindingProcessor(properties, clock), cancellationSource,
             new HighValueOrderFindingProcessor(properties, clock), highValueOrderSource,
             new SharedShippingAddressFindingProcessor(properties, clock), sharedAddressSource,
-            recipientProcessor, summaries, pushProcessor, transactionManager);
+            new PaymentFailureSpikeFindingProcessor(properties, clock), approvalOutcomeSource,
+            recipientProcessor, adminRecipientProcessor, summaries, pushProcessor, transactionManager);
     }
 
     private Map<String, Object> onlyFinding() {
@@ -469,6 +480,7 @@ class AssistantFindingScanH2Test {
         RepeatedCancellationFindingProcessor.class, RepeatedCancellationSourceProcessor.class,
         HighValueOrderFindingProcessor.class, HighValueOrderSourceProcessor.class,
         SharedShippingAddressFindingProcessor.class, SharedShippingAddressSourceProcessor.class,
+        PaymentFailureSpikeFindingProcessor.class, PaymentApprovalOutcomeSourceProcessor.class, AdminNotificationRecipientProcessor.class,
         OperatorNotificationRecipientProcessor.class, OperatorSummaryNotificationProcessor.class, OperatorSummaryNotificationPushProcessor.class,
         NotificationBatchInsertAdapter.class, NotificationRepositoryAdapter.class})
     static class Config {
@@ -502,7 +514,7 @@ class AssistantFindingScanH2Test {
         @Bean
         AssistantFindingProperties assistantFindingProperties() {
             return new AssistantFindingProperties(new AssistantFindingProperties.Scan(true, null, null, null),
-                new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null, null, null, null, null);
+                new AssistantFindingProperties.OverdueFulfillment(true, null, null, null, null, null), null, null, null, null, null, null);
         }
 
         @Bean
@@ -541,6 +553,11 @@ class AssistantFindingScanH2Test {
         }
 
         @Bean
+        FakeApprovalOutcomes fakeApprovalOutcomes() {
+            return new FakeApprovalOutcomes();
+        }
+
+        @Bean
         FulfillmentShipmentSourcePort unusedShipments() {
             return orderIds -> {
                 throw new AssertionError("미출고 스캔은 배송 원천을 부르지 않는다");
@@ -550,6 +567,11 @@ class AssistantFindingScanH2Test {
         @Bean
         FakeRecipients fakeRecipients() {
             return new FakeRecipients();
+        }
+
+        @Bean
+        FakeAdminRecipients fakeAdminRecipients() {
+            return new FakeAdminRecipients();
         }
 
         @Bean
@@ -826,6 +848,70 @@ class AssistantFindingScanH2Test {
                 .toList();
             var page = matching.subList(0, Math.min(limit, matching.size()));
             return new SharedShippingAddressGroupPage(page, matching.size() > page.size());
+        }
+    }
+
+    /**
+     * payment {@code approval-outcomes} 계약 흉내: 승인 시도(주문 · 통화 · 성공 여부 · 요청 시작 시각)를 두고 {@code [from, cutoff)} 안을 통화별 서로 다른 주문 수로 센다.
+     * 어떤 상태를 실패 · 승인으로 보는지는 payment 쪽 시험이 본다.
+     */
+    static final class FakeApprovalOutcomes implements PaymentApprovalOutcomeSourcePort {
+
+        private record Attempt(long orderId, CurrencyCode currency, boolean approved, Instant startedAt) {
+        }
+
+        private final List<Attempt> attempts = new CopyOnWriteArrayList<>();
+        final List<List<Instant>> calls = new CopyOnWriteArrayList<>();
+        volatile boolean failing;
+
+        void reset() {
+            attempts.clear();
+            calls.clear();
+            failing = false;
+        }
+
+        void put(long orderId, CurrencyCode currency, boolean approved, Instant startedAt) {
+            attempts.add(new Attempt(orderId, currency, approved, startedAt));
+        }
+
+        @Override
+        public PaymentApprovalOutcomes readOutcomes(Instant fromInclusive, Instant cutoffExclusive) {
+            calls.add(List.of(fromInclusive, cutoffExclusive));
+            if (failing) {
+                throw new PaymentApprovalOutcomeSourceException(PaymentApprovalOutcomeSourceException.Reason.UNAVAILABLE);
+            }
+            var inside = attempts.stream().filter(attempt -> !attempt.startedAt().isBefore(fromInclusive) && attempt.startedAt().isBefore(cutoffExclusive)).toList();
+            var currencies = inside.stream().map(Attempt::currency).distinct().sorted(Comparator.comparing(CurrencyCode::name)).map(currency -> {
+                var failed = inside.stream().filter(attempt -> attempt.currency() == currency && !attempt.approved()).toList();
+                var approved = inside.stream().filter(attempt -> attempt.currency() == currency && attempt.approved()).toList();
+                return new PaymentApprovalOutcomes.CurrencyOutcome(currency, failed.stream().mapToLong(Attempt::orderId).distinct().count(),
+                    approved.stream().mapToLong(Attempt::orderId).distinct().count(),
+                    failed.stream().map(Attempt::startedAt).max(Comparator.naturalOrder()).orElse(null));
+            }).toList();
+            return new PaymentApprovalOutcomes(currencies);
+        }
+    }
+
+    /** 대표 관리자 수신자(auth {@code admin-notification-recipients}) 대역 — 물은 권한을 기록한다. */
+    static final class FakeAdminRecipients implements NotificationRecipientPort {
+
+        final List<AdminPermission> asked = new CopyOnWriteArrayList<>();
+        volatile List<Long> admins = List.of();
+        volatile boolean failing;
+
+        void reset(List<Long> admins) {
+            this.admins = admins;
+            asked.clear();
+            failing = false;
+        }
+
+        @Override
+        public List<Long> findAllActiveAdminIds(AdminPermission authority) {
+            asked.add(authority);
+            if (failing) {
+                throw new NotificationException(NotificationErrorCode.RECIPIENTS_UNAVAILABLE);
+            }
+            return admins;
         }
     }
 

@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.operationsassistant.application.service.
 
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.HIGH_VALUE_ORDER;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.OVERDUE_FULFILLMENT;
+import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_FAILURE_SPIKE;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.PAYMENT_UNKNOWN_STUCK;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.REPEATED_CANCELLATION;
 import static com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType.SHARED_SHIPPING_ADDRESS;
@@ -47,7 +48,7 @@ class AssistantFindingQueryProcessorTest {
 
     private static AssistantFindingProperties properties(
         boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown, boolean repeatedCancellation, boolean highValueOrder,
-        boolean sharedShippingAddress
+        boolean sharedShippingAddress, boolean paymentFailureSpike
     ) {
         return new AssistantFindingProperties(new AssistantFindingProperties.Scan(scan, null, null, null),
             new AssistantFindingProperties.OverdueFulfillment(overdue, null, null, null, null, null),
@@ -55,10 +56,11 @@ class AssistantFindingQueryProcessorTest {
             new AssistantFindingProperties.PaymentUnknownStuck(paymentUnknown, null, null),
             new AssistantFindingProperties.RepeatedCancellation(repeatedCancellation, null, null, null),
             new AssistantFindingProperties.HighValueOrder(highValueOrder, null, null, null, null),
-            new AssistantFindingProperties.SharedShippingAddress(sharedShippingAddress, null, null, null));
+            new AssistantFindingProperties.SharedShippingAddress(sharedShippingAddress, null, null, null),
+            new AssistantFindingProperties.PaymentFailureSpike(paymentFailureSpike, null, null, null, null));
     }
 
-    /** 결제 결과 미확정 · 반복 취소 회원 · 고액 주문 · 같은 배송지 여러 계정 탐지는 꺼 둔다 — 그 종류의 경우는 4 · 5 · 6 · 7인자 판을 쓴다. */
+    /** 결제 결과 미확정 · 반복 취소 회원 · 고액 주문 · 같은 배송지 여러 계정 · 결제 실패 급증 탐지는 꺼 둔다 — 그 종류의 경우는 4 · 5 · 6 · 7 · 8인자 판을 쓴다. */
     private AssistantFindingQueryProcessor processor(boolean scan, boolean overdue, boolean unresolvedReturn) {
         return processor(scan, overdue, unresolvedReturn, false);
     }
@@ -83,8 +85,15 @@ class AssistantFindingQueryProcessorTest {
         boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown, boolean repeatedCancellation, boolean highValueOrder,
         boolean sharedShippingAddress
     ) {
-        return new AssistantFindingQueryProcessor(port,
-            new AssistantFindingTypePolicy(properties(scan, overdue, unresolvedReturn, paymentUnknown, repeatedCancellation, highValueOrder, sharedShippingAddress)));
+        return processor(scan, overdue, unresolvedReturn, paymentUnknown, repeatedCancellation, highValueOrder, sharedShippingAddress, false);
+    }
+
+    private AssistantFindingQueryProcessor processor(
+        boolean scan, boolean overdue, boolean unresolvedReturn, boolean paymentUnknown, boolean repeatedCancellation, boolean highValueOrder,
+        boolean sharedShippingAddress, boolean paymentFailureSpike
+    ) {
+        return new AssistantFindingQueryProcessor(port, new AssistantFindingTypePolicy(
+            properties(scan, overdue, unresolvedReturn, paymentUnknown, repeatedCancellation, highValueOrder, sharedShippingAddress, paymentFailureSpike)));
     }
 
     private static AssistantFindingSearchCommand command(String type) {
@@ -166,6 +175,22 @@ class AssistantFindingQueryProcessorTest {
 
         assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.of(SHARED_SHIPPING_ADDRESS));
         assertThat(withoutOrderRead.getContent()).isEmpty();
+        assertThat(disabled.getContent()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER", "STAFF"})
+    @DisplayName("결제 실패 급증은 SETTLEMENT_READ 가 있는 ADMIN · OWNER 만 본다 — 결제 결과 미확정과 플래그가 따로이고 켜져 있을 때만 OPEN 에 보인다")
+    void onlySettlementReadersSeePaymentFailureSpikes(MemberRole role) {
+        var visible = processor(true, false, false, false, false, false, false, true).search(command(null), AdminPermission.grantedTo(role));
+        var disabled = processor(true, true, true, true, true, true, true, false).search(command("PAYMENT_FAILURE_SPIKE"), AdminPermission.grantedTo(role));
+
+        if (role == MemberRole.ADMIN || role == MemberRole.OWNER) {
+            assertThat(port.calls).extracting(Call::types).containsExactly(EnumSet.of(PAYMENT_FAILURE_SPIKE));
+        } else {
+            assertThat(port.calls).isEmpty();
+            assertThat(visible.getContent()).isEmpty();
+        }
         assertThat(disabled.getContent()).isEmpty();
     }
 
@@ -292,17 +317,20 @@ class AssistantFindingQueryProcessorTest {
             finding(900L, PAYMENT_UNKNOWN_STUCK, 9001L, AssistantFinding.Severity.CRITICAL),
             finding(899L, REPEATED_CANCELLATION, 9_007_199_254_740_993L, AssistantFinding.Severity.WARNING),
             finding(898L, HIGH_VALUE_ORDER, 7002L, AssistantFinding.Severity.WARNING),
-            finding(897L, SHARED_SHIPPING_ADDRESS, 7003L, AssistantFinding.Severity.WARNING));
+            finding(897L, SHARED_SHIPPING_ADDRESS, 7003L, AssistantFinding.Severity.WARNING),
+            finding(896L, PAYMENT_FAILURE_SPIKE, 1L, AssistantFinding.Severity.WARNING));
         port.total = 42;
 
-        Page<AssistantFindingSummaryInfo> page = processor(true, true, true, true, true, true, true).search(command(null), AdminPermission.grantedTo(MemberRole.OWNER));
+        Page<AssistantFindingSummaryInfo> page = processor(true, true, true, true, true, true, true, true)
+            .search(command(null), AdminPermission.grantedTo(MemberRole.OWNER));
 
         assertThat(page.getTotalElements()).isEqualTo(42);
         // 결제 결과 미확정은 결제 상세 화면이 없어 결제 목록의 결과 미확정 필터로 고정 — 결제 아이디(PG 주문번호와 같은 값)를 경로에 넣지 않는다.
         // 반복 취소 회원은 회원 필터 화면이 없어 취소 클레임 목록으로 고정 — 회원 아이디를 경로에 넣지 않는다.
         assertThat(page.getContent()).extracting(AssistantFindingSummaryInfo::findingId, AssistantFindingSummaryInfo::linkPath)
             .containsExactly(tuple(902L, "/admin/orders/7001"), tuple(901L, "/admin/claims/8001"), tuple(900L, "/admin/payments?status=UNKNOWN"),
-                tuple(899L, "/admin/claims?type=CANCELLATION"), tuple(898L, "/admin/orders/7002"), tuple(897L, "/admin/orders/7003"));
+                tuple(899L, "/admin/claims?type=CANCELLATION"), tuple(898L, "/admin/orders/7002"), tuple(897L, "/admin/orders/7003"),
+                tuple(896L, "/admin/payments?status=FAILED"));
         assertThat(page.getContent().get(2).sourceId()).isEqualTo(9001L);
         assertThat(page.getContent().get(3).sourceId()).isEqualTo(9_007_199_254_740_993L);
         assertThat(page.getContent().get(1)).satisfies(info -> {

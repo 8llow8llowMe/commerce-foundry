@@ -4,7 +4,7 @@ import java.time.Duration;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문 · 같은 배송지 여러 계정, {@code operations-assistant.md} "업무 할 일 탐지 실행"). <b>기본 OFF</b> — 스캔 플래그와 그 종류의 플래그가
+ * 운영 비서 업무 할 일 탐지 설정 (#224 P1-3 · P2 · P3-1 PR-C · P3-2 · 고액 주문 · 같은 배송지 여러 계정 · 결제 실패 급증, {@code operations-assistant.md} "업무 할 일 탐지 실행"). <b>기본 OFF</b> — 스캔 플래그와 그 종류의 플래그가
  * 모두 켜져야 그 종류의 탐지가 돈다. 값이 빠지면 아래 기본값을 쓰고, 범위를 벗어나면 기동하지 않는다.
  *
  * @param scan 정기 스캔(스케줄러 · ShedLock)
@@ -14,11 +14,13 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param repeatedCancellation 최근 기간에 여러 주문에서 결제 후 취소를 접수한 회원 탐지 (#224 P3-2)
  * @param highValueOrder 결제 금액이 통화별 기준 이상인 출고 전 주문 탐지 (#224)
  * @param sharedShippingAddress 최근 기간에 여러 회원이 함께 쓴 배송지 탐지 (#224)
+ * @param paymentFailureSpike 최근 기간에 통화별 결제 승인 실패가 기준을 넘었는지 보는 탐지 (#224)
  */
 @ConfigurationProperties("operations.assistant.findings")
 public record AssistantFindingProperties(
     Scan scan, OverdueFulfillment overdueFulfillment, UnresolvedReturn unresolvedReturn, PaymentUnknownStuck paymentUnknownStuck,
-    RepeatedCancellation repeatedCancellation, HighValueOrder highValueOrder, SharedShippingAddress sharedShippingAddress
+    RepeatedCancellation repeatedCancellation, HighValueOrder highValueOrder, SharedShippingAddress sharedShippingAddress,
+    PaymentFailureSpike paymentFailureSpike
 ) {
 
     /**
@@ -40,6 +42,7 @@ public record AssistantFindingProperties(
         repeatedCancellation = repeatedCancellation == null ? new RepeatedCancellation(false, null, null, null) : repeatedCancellation;
         highValueOrder = highValueOrder == null ? new HighValueOrder(false, null, null, null, null) : highValueOrder;
         sharedShippingAddress = sharedShippingAddress == null ? new SharedShippingAddress(false, null, null, null) : sharedShippingAddress;
+        paymentFailureSpike = paymentFailureSpike == null ? new PaymentFailureSpike(false, null, null, null, null) : paymentFailureSpike;
     }
 
     /**
@@ -241,6 +244,43 @@ public record AssistantFindingProperties(
             reminderInterval = reminderInterval == null ? Duration.ZERO : reminderInterval;
             if (!reminderInterval.isZero()) {
                 bounded(reminderInterval, null, Duration.ofMinutes(1), Duration.ofDays(30), "shared-shipping-address.reminder-interval");
+            }
+        }
+
+        /** 재알림을 켰는가(간격 0 이면 꺼짐). */
+        public boolean remindersEnabled() {
+            return !reminderInterval.isZero();
+        }
+    }
+
+    /**
+     * 결제 실패 급증 탐지 (#224). 원천(payment {@code approval-outcomes})은 승인 요청 시작 시각 창 {@code [관측 − window, 관측 − 1분)} 의 통화별 실패 · 승인 주문 수를 한 번에 준다.
+     * 통화마다 실패 주문이 {@code minFailedOrders} 건 이상이고 실패율(실패 ÷ (실패 + 승인))이 {@code minFailureRatePercent} % 이상이면 탐지한다.
+     *
+     * @param enabled 결제 실패 급증 탐지 여부
+     * @param window 승인 요청 시작 시각 집계 기간(10분~24시간 — 원천 계약의 창 상한, 분 단위, 기본 1시간). 알림 제목에 쓴다
+     * @param minFailedOrders 실패 주문 수 하한(2~10,000, 기본 10). 거래가 적을 때 한두 건의 실패로 알리지 않게 한다
+     * @param minFailureRatePercent 실패율 하한(1~100 %, 기본 50)
+     * @param reminderInterval 이어지는 급증 재알림 간격(0 이면 재알림 없음 — 기본, 아니면 1분~30일). 다른 종류와 같은 규칙이다
+     */
+    public record PaymentFailureSpike(
+        boolean enabled, Duration window, Integer minFailedOrders, Integer minFailureRatePercent, Duration reminderInterval
+    ) {
+
+        public PaymentFailureSpike {
+            window = minutes(bounded(window, Duration.ofHours(1), Duration.ofMinutes(10), Duration.ofHours(24), "payment-failure-spike.window"),
+                "payment-failure-spike.window");
+            minFailedOrders = minFailedOrders == null ? 10 : minFailedOrders;
+            if (minFailedOrders < 2 || minFailedOrders > 10_000) {
+                throw new IllegalArgumentException("운영 비서 결제 실패 급증 탐지 min-failed-orders 는 2~10000이어야 합니다.");
+            }
+            minFailureRatePercent = minFailureRatePercent == null ? 50 : minFailureRatePercent;
+            if (minFailureRatePercent < 1 || minFailureRatePercent > 100) {
+                throw new IllegalArgumentException("운영 비서 결제 실패 급증 탐지 min-failure-rate-percent 는 1~100이어야 합니다.");
+            }
+            reminderInterval = reminderInterval == null ? Duration.ZERO : reminderInterval;
+            if (!reminderInterval.isZero()) {
+                bounded(reminderInterval, null, Duration.ofMinutes(1), Duration.ofDays(30), "payment-failure-spike.reminder-interval");
             }
         }
 

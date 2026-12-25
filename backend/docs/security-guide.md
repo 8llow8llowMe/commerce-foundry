@@ -351,7 +351,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `GET /api/v1/admin/jobs` · `GET /api/v1/admin/jobs/{jobId}` · `POST .../{jobId}/result-download` | `REPORT_READ` | 200 | 200 | 403 |
 | `POST /api/v1/admin/assistant/questions` (질문 접수, #224) | `REPORT_READ` | 202 | 202 | 403 |
 | `GET /api/v1/admin/assistant/questions/{questionId}` (#224) | `REPORT_READ` 및 본인 질문 | 200 | 200 | 403 |
-| `GET /api/v1/admin/assistant/findings` (탐지 결과 목록, #224 P3-1) | `OPERATOR` + (`FULFILLMENT_READ` 또는 `ORDER_READ` 또는 `SETTLEMENT_READ`), 종류별 조회 권한으로 다시 거름(Processor) — 결제 결과 미확정(`SETTLEMENT_READ`)은 ADMIN · OWNER 만 보인다. 반복 취소 회원(#224 P3-2) · 고액 주문(#224) · 같은 배송지 여러 계정(#224)은 `ORDER_READ` | 200 | 200 | 200 |
+| `GET /api/v1/admin/assistant/findings` (탐지 결과 목록, #224 P3-1) | `OPERATOR` + (`FULFILLMENT_READ` 또는 `ORDER_READ` 또는 `SETTLEMENT_READ`), 종류별 조회 권한으로 다시 거름(Processor) — 결제 결과 미확정 · 결제 실패 급증(`SETTLEMENT_READ`)은 ADMIN · OWNER 만 보인다. 반복 취소 회원(#224 P3-2) · 고액 주문(#224) · 같은 배송지 여러 계정(#224)은 `ORDER_READ` | 200 | 200 | 200 |
 | `GET /api/v1/admin/analytics/products/top` · `GET /api/v1/admin/analytics/products/{productId}/daily` | `REPORT_READ` + ADMIN·OWNER | 200 | 403 | 403 |
 | `GET /api/v1/admin/analytics/summary` · `GET /api/v1/admin/analytics/referrers` · `GET /api/v1/admin/analytics/utm` | `REPORT_READ` + ADMIN·OWNER | 200 | 403 | 403 |
 | `POST /api/v1/admin/jobs/{jobId}/cancel` | `REPORT_MANAGE` | 200 | 403 | 403 |
@@ -382,7 +382,8 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 - **알림 · 온보딩은 `OPERATOR`(본인)** 다. 수신자 · 운영자는 언제나 access 토큰의 memberId 이고 저장소가 그 아이디로 거른다 — 남의 알림 아이디는 404(`NOTIFICATION_001`).
   시스템 경보(DLT · 결제 아웃박스)는 발행 쪽이 대표 관리자(ADMIN · OWNER)에게만 만든다(auth `GET /internal/v1/admin-notification-recipients`). 작업 완료 알림은 요청자에게 간다.
   업무 할 일 알림(#224)은 auth `GET /internal/v1/operator-notification-recipients?authority=` 로 그 조회 권한을 가진 활성 운영자(매니저 · 스태프 포함)에게 만든다 —
-  알림 링크는 그 권한으로 열 수 있는 목록 화면이다.
+  알림 링크는 그 권한으로 열 수 있는 목록 화면이다. 예외로 결제 실패 급증(#224)은 권한이 `SETTLEMENT_READ` 라 대표 전용 GET
+  (`admin-notification-recipients?authority=SETTLEMENT_READ`)으로 ADMIN · OWNER 에게만 만든다 — 운영자 GET 의 허용 목록은 넓히지 않는다.
   알림은 받은 시점의 역할로 만들어진다 — 대표가 매니저 · 스태프로 바뀌어도 이미 받은 경보는 본인 수신함에 남는다(읽을 때 현재 역할로 다시 거르지 않는다).
   업무 할 일 알림도 강등 뒤 수신함에 남고 링크는 403 일 수 있어 제목에는 건수만 넣는다.
 - **운영 비서 탐지 결과 목록(#224 P3-1)은 `OPERATOR and (FULFILLMENT_READ or ORDER_READ or SETTLEMENT_READ)`** 다 — 탐지 종류마다 조회 권한이 달라(출고 지연 `FULFILLMENT_READ` ·
@@ -391,7 +392,8 @@ delivery-service · operations-service · support-service 어드민 엔드포인
   `ORDER_READ` 운영자에게만 보이고, 로그 · 알림 제목 · 본문 · 외부 AI 입력에는 싣지 않는다.
   고액 주문 `ORDER_READ`(#224) — 콘솔 주문 상세 권한 · 알림 수신자 권한과 같고 식은 그대로다. 금액은 목록 · 알림 · 로그 어디에도 싣지 않는다.
   같은 배송지 여러 계정 `ORDER_READ`(#224) — 고액 주문과 같은 까닭이고 식은 그대로다. 배송지 · 회원 아이디는 order-service 밖으로 나오지 않는다 — 운영자가 여는 대표 주문 상세에서도 이름 · 연락처 · 상세 주소 · 배송 메모는
-  가려진 채 보인다. 묶음 기준에 상세 주소가 들어가 결과가 "상세 주소까지 같다"를 알려 주므로, 본인 계정 하나로 다른 고객의 상세 주소를 맞혀 보지 못하게 회원 수 하한을 3 이상으로 둔다)
+  가려진 채 보인다. 묶음 기준에 상세 주소가 들어가 결과가 "상세 주소까지 같다"를 알려 주므로, 본인 계정 하나로 다른 고객의 상세 주소를 맞혀 보지 못하게 회원 수 하한을 3 이상으로 둔다.
+  결제 실패 급증 `SETTLEMENT_READ`(#224) — 콘솔 `/payments` 권한이고 식에 이미 있어 식은 그대로다. `sourceId` 는 통화 고정 값이라 결제 · 주문을 가리키지 않는다)
   URL 단계는 종류별 조회 권한 중 하나를 요구하고(괄호 안 `or` 라 정적 식 규칙의 머리 `OPERATOR` 가 필요조건),
   `AssistantFindingQueryProcessor` 가 토큰 역할의 `AdminPermission.grantedTo(role)` 로 보이는 종류를 다시 거른다(작업 목록이 종류별 READ 권한을 거르는 모양과 같다).
   권한 밖 · 모르는 · (OPEN 에서) 꺼진 종류는 숨기고, 거른 뒤 볼 종류가 없으면 403 이 아니라 빈 목록이다. 종류별 조회 권한은 `AssistantFindingTypePolicy` 의 switch 가
@@ -1104,6 +1106,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/outbox-observations/ready` | `SERVICE_operations-service` | 읽기, 발행 가능한 미발행 건수·최소시각·조회 기준시각만 반환. 결제 정보·outbox 본문 없음 (#477 A3a) |
   | `GET /internal/v1/payment-observations/anomalies` | `SERVICE_operations-service` | 읽기, 고정 여섯 후보 건수·최소시각·관측시각만 반환. 원문 결제 정보 없음, DB 실패는 원인 없는 고정 503 (#477 A4a, [계약](payment-observation-guide.md)) |
   | `GET /internal/v1/payment-observations/unknown-candidates` | `SERVICE_operations-service` | 읽기, UNKNOWN 결제의 결제 아이디 · 승인 요청 시작 시각 · 고정 사유 코드만 반환(최대 50건 + 잘림 여부). 결제키 · 금액 · 주문/회원 아이디 · 사유 원문 없음, `no-store`, DB 실패는 원인 없는 고정 503 (#224, [계약](payment-observation-guide.md#결과-미확정-결제-후보-224-p3-1)) |
+  | `GET /internal/v1/payment-observations/approval-outcomes` | `SERVICE_operations-service` | 읽기, 최대 24시간의 통화별 실패 · 승인 주문 수와 마지막 실패 시도 시각만 반환. 결제키 · 금액 · 결제/주문/회원 아이디 · 실패 코드 · PG 메시지 없음, `no-store`, DB 실패는 원인 없는 고정 503 (#224, [계약](payment-observation-guide.md#결제-승인-결과-집계-224)) |
 
   결제 단건 정보는 order-service만, 비식별 승인 집계와 결제별 PG 수수료(결제 아이디 · 수수료 · 확정 여부만, 결제키 없음, #362), 결과 미확정(UNKNOWN) 결제의 아이디 · 승인 요청 시작 시각 · 사유 코드 목록(#224 — 결제 아이디는 PG 주문번호와 같은 값이라 소비자가 로그 · 알림 · 외부 전송에 싣지 않는다)은 operations-service만 읽는다.
   각 허용 호출자 외 서비스는 403이다(`PaymentInternalControllerTest`, `PaymentApprovalSummaryInternalControllerTest`, `SettlementReconcileInternalControllerTest`,

@@ -484,6 +484,21 @@ DB 조회·트랜잭션 실패는 503 `ORDER_087`이며(읽기 트랜잭션 5초
 
 원천은 `SharedShippingAddressGroupUseCase`다(`order-flow-guide.md` "같은 배송지 묶음 원천").
 
+### 1-5k. 결제 승인 결과 집계 조회 (payment-service, #224)
+
+`GET /internal/v1/payment-observations/approval-outcomes?fromInclusive=&cutoffExclusive=`은 읽기 전용이며
+`SERVICE_operations-service`만 허용한다(`@Hidden`, `Cache-Control: no-store`). 두 인자는 필수다.
+범위는 결제의 마지막 **승인 요청 시작 시각**(`approval_started_at`)이다 — ISO-8601, 마이크로초 정밀도, 시작 포함·컷오프 제외,
+1970-01-01Z ≤ 시작 < 컷오프 ≤ 서버 현재 시각, 기간 최대 **24시간**이다.
+
+성공은 공통 봉투의 `{currencies: [{currency, failedOrderCount, approvedOrderCount, lastFailedAttemptAt}]}`다.
+통화 코드 오름차순이고 실패나 승인이 하나라도 있는 통화만 싣는다. 건수는 서로 다른 주문 수이고, `lastFailedAttemptAt`은 실패가 0이면 null이다.
+실패한 뒤 성공한 주문은 양쪽에 센다. 결제키 · 결제/주문/회원 아이디 · 금액 · 실패 코드 · PG 메시지는 싣지 않는다. 급증 판정 · 알림은 호출자가 정한다.
+
+바인딩 오류 400 `PAYMENT_198`(형식)·`PAYMENT_199`(누락)과 입력 범위 오류 400 `PAYMENT_OBSERVATION_102`를 구분한다.
+DB 조회·트랜잭션 실패는 503 `PAYMENT_OBSERVATION_001`이며 정상 빈 결과는 200의 `currencies: []`다.
+정본은 [결제 관측 계약](payment-observation-guide.md#결제-승인-결과-집계-224)이다.
+
 ## 2. 응답 구조
 
 - 공통 래퍼 `Response<T>` 를 쓰고, Controller 반환은 `ResponseEntity<Response<T>>` 로 통일한다.
@@ -3117,13 +3132,13 @@ commit;
 - `status` 는 `OPEN`(기본) · `RESOLVED` · `EXPIRED`. `type` 은 종류 코드 문자열이고 생략할 수 있다 — `type=`(빈 값) · 공백뿐인 값은 생략과 같이 필터 없음이다.
   모르는 종류 · 권한 밖 종류 · (OPEN 에서) 꺼진 종류를 고르면 403 이 아니라 빈 페이지다(작업 목록 §7-1 과 같다).
 - 보이는 종류 = 토큰 역할의 종류별 조회 권한(`OVERDUE_FULFILLMENT` → `FULFILLMENT_READ`, `UNRESOLVED_RETURN` → `ORDER_READ`, `REPEATED_CANCELLATION` → `ORDER_READ`,
-  `HIGH_VALUE_ORDER` → `ORDER_READ`, `SHARED_SHIPPING_ADDRESS` → `ORDER_READ`, `PAYMENT_UNKNOWN_STUCK` → `SETTLEMENT_READ`(ADMIN · OWNER 만)). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
+  `HIGH_VALUE_ORDER` → `ORDER_READ`, `SHARED_SHIPPING_ADDRESS` → `ORDER_READ`, `PAYMENT_UNKNOWN_STUCK` · `PAYMENT_FAILURE_SPIKE` → `SETTLEMENT_READ`(ADMIN · OWNER 만)). `status=OPEN` 이면 켜진 종류(공통 스캔 플래그와
   종류 플래그 모두 켜짐)만 남긴다 — 꺼진 종류의 OPEN 은 닫히지 않고 남기 때문이다. `RESOLVED` · `EXPIRED` 이력은 꺼져도 권한만 맞으면 보인다. 보이는 종류가 없으면 DB 를 읽지 않는다.
 - 정렬은 탐지 결과 행 생성순(최근 생성 먼저)이지 최신 탐지순이 아니다 — 닫혔다가 다시 열린 결과는 원래 자리에 남으므로 화면은 `firstDetectedAt`(이번 회차 첫 탐지 시각)을
   함께 보여 준다. `RESOLVED` · `EXPIRED` 도 닫힌 시각순이 아니다(`resolvedAt` 을 함께 보여 준다). 정렬 키를 바꾸려면 인덱스 DDL 을 함께 정한다.
 - `type` · `status` · `severity` 는 `{code, name, description}` 다. `findingId` · `sourceId` 는 문자열이고 `sourceId` 는 미출고 · 고액 주문이면 주문 아이디, 같은 배송지 여러 계정이면 대표 주문 아이디, 미처리 반품이면 클레임 아이디,
   결제 결과 미확정이면 결제 아이디, 반복 취소 회원이면 회원 아이디다 — **결제 아이디는 PG 주문번호와 같은 값이라 FE 는 화면 표시 · 검색에만 쓰고 로그 · 분석 이벤트 · 외부 전송에 싣지 않는다.**
-  회원 아이디도 같다(개인 식별자 — 화면 표시에만 쓴다).
+  회원 아이디도 같다(개인 식별자 — 화면 표시에만 쓴다). 결제 실패 급증이면 원천 행의 아이디가 아니라 **통화 고정 값**(KRW `1` · USD `2`)이다.
   `linkPath` 는 원천 상세 콘솔 경로(`/admin/orders/{orderId}` · `/admin/claims/{claimId}`, 알림 `linkPath` 와 같은 `/admin` 아래 형태)다. 결제 결과 미확정은 결제 상세 화면이 없어
   결제 목록 결과 미확정 필터 `/admin/payments?status=UNKNOWN` 고정이다(아이디를 경로에 넣지 않는다). `occurredAt` 은 결제 결과 미확정이면 마지막 승인 요청 시작 시각이다.
   `PAYMENT_UNKNOWN_STUCK` 의 `severity` 는 수동 검토면 `CRITICAL`, 기준 시간(기본 1시간)이 지난 그 밖의 UNKNOWN 이면 `WARNING` 이다. 이 종류는 알림이 없다.
@@ -3135,6 +3150,9 @@ commit;
   `SHARED_SHIPPING_ADDRESS`(같은 배송지 여러 계정, #224)는 최근 기간(기본 30일)에 서로 다른 계정 여러 개(기본 3개 이상)가 결제한 주문에 함께 쓴 배송지다. 가족 · 회사 · 기숙사도 걸리므로
   부정 거래 판정이 아니다. `severity` 는 늘 `WARNING`, `occurredAt` 은 그 배송지의 마지막 주문 생성 시각(관측마다 갱신), `linkPath` 는 대표 주문 상세 `/admin/orders/{orderId}` 다.
   배송지 · 계정 수 · 회원 아이디는 내리지 않는다. 대표 주문 상세에서도 받는 분 이름 · 연락처 · 상세 주소 · 배송 메모는 가려진 채 보인다.
+  `PAYMENT_FAILURE_SPIKE`(결제 실패 급증, #224)는 최근 기간(기본 1시간)에 그 통화의 승인 실패가 기준(기본 실패 주문 10건 이상이고 실패율 50% 이상)을 넘은 상태다. 고객 사유 거절도 세므로 PG 장애 판정이 아니다.
+  `severity` 는 늘 `WARNING`, `occurredAt` 은 마지막 실패 시도의 승인 요청 시작 시각(관측마다 갱신), `linkPath` 는 결제 목록 실패 필터 `/admin/payments?status=FAILED` 고정이다. 기준 아래로 내려가면 `RESOLVED` 다.
+  건수 · 비율은 내리지 않는다.
 - 단계 · 알린 단계 · 관측 수 · 버전 · 주문번호 · 고객 정보 · 금액은 내리지 않는다. 조회는 감사 로그를 남기지 않는다.
 
 ## 8. Swagger
