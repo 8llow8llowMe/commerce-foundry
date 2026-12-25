@@ -5,10 +5,7 @@ import com.commercefoundry.domainlayer.knowledge.application.exception.Knowledge
 import com.commercefoundry.domainlayer.knowledge.application.exception.KnowledgeException;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeCategory;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
-import java.text.Normalizer;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 
 public record KnowledgeSearchCriteria(List<String> tokens, KnowledgeLocale locale, KnowledgeCategory category, int topN) {
     public KnowledgeSearchCriteria {
@@ -25,23 +22,12 @@ public record KnowledgeSearchCriteria(List<String> tokens, KnowledgeLocale local
         if (command == null || command.question() == null || command.question().isBlank() || command.question().length() > 500) {
             throw invalid();
         }
-        String normalized = Normalizer.normalize(command.question(), Normalizer.Form.NFKC);
+        String normalized = KnowledgeTokenizer.normalize(command.question());
         if (normalized.length() > 500) {
             throw invalid();
         }
-        LinkedHashSet<String> tokens = new LinkedHashSet<>();
-        for (String token : normalized.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{Nd}]+")) {
-            if (!token.isEmpty()) {
-                if (token.length() > 64) {
-                    throw invalid();
-                }
-                tokens.add(token);
-                if (tokens.size() == 16) {
-                    break;
-                }
-            }
-        }
-        return new KnowledgeSearchCriteria(List.copyOf(tokens), command.locale(), command.category(), command.topN());
+        List<String> tokens = KnowledgeTokenizer.tokens(normalized).stream().limit(16).toList();
+        return new KnowledgeSearchCriteria(tokens, command.locale(), command.category(), command.topN());
     }
 
     private static KnowledgeException invalid() {

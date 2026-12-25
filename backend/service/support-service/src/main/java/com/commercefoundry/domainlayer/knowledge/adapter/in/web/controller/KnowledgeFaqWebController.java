@@ -30,7 +30,8 @@ public class KnowledgeFaqWebController {
     private final KnowledgeFaqUseCase useCase;
 
     @Operation(summary = "게시 FAQ 목록 조회",
-        description = "지정 언어의 게시 FAQ 를 문서 아이디 오름차순으로 반환한다. 다른 언어로 대체하지 않으며 없으면 빈 페이지다. 질문 · 답변은 plain text 다.")
+        description = "지정 언어의 게시 FAQ 를 문서 아이디 오름차순으로 반환한다. 다른 언어로 대체하지 않으며 없으면 빈 페이지다. 질문 · 답변은 plain text 다. "
+            + "keyword 를 주면 모든 낱말이 질문 또는 답변에 들어 있는 FAQ 만, 질문에 들어 있는 낱말이 많은 순(같으면 문서 아이디 오름차순)으로 반환한다.")
     @PreAuthorize("permitAll()")
     @GetMapping
     public ResponseEntity<Response<PageResponse<KnowledgeFaqResponses.Faq>>> list(

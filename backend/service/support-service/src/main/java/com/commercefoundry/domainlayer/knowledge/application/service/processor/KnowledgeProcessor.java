@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEviden
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeFaqInfo;
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeSearchInfo;
 import com.commercefoundry.domainlayer.knowledge.application.info.KnowledgeSummaryInfo;
+import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeFaqKeyword;
 import com.commercefoundry.domainlayer.knowledge.application.model.KnowledgeSearchCriteria;
 import com.commercefoundry.domainlayer.knowledge.application.port.out.KnowledgeRepositoryPort;
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeCategory;
@@ -28,6 +29,7 @@ import java.util.Objects;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -87,14 +89,25 @@ public class KnowledgeProcessor {
                 row.score(), row.validFrom(), row.validTo())).toList();
     }
 
-    /** 고객 FAQ 목록. 내용과 count 가 같은 스냅숏을 보도록 관리자 목록과 같은 격리 수준을 쓴다. */
+    /**
+     * 고객 FAQ 목록. 내용과 count 가 같은 스냅숏을 보도록 관리자 목록과 같은 격리 수준을 쓴다.
+     * 검색어에 문자 · 숫자가 하나도 없으면 전체 목록으로 새지 않도록 조회하지 않고 빈 페이지를 돌려준다.
+     */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public Page<KnowledgeFaqInfo> listPublishedFaqs(KnowledgeLocale locale, KnowledgeCategory category, int page, int size, Instant cutoff) {
+    public Page<KnowledgeFaqInfo> listPublishedFaqs(
+        KnowledgeLocale locale, KnowledgeCategory category, String keyword, int page, int size, Instant cutoff
+    ) {
         return validated(() -> {
             if (page < 0 || size < 1 || size > 100) {
                 throw new IllegalArgumentException("page");
             }
-            return repository.findPublishedFaqs(Objects.requireNonNull(locale), category, Objects.requireNonNull(cutoff), page, size)
+            Objects.requireNonNull(locale);
+            Objects.requireNonNull(cutoff);
+            KnowledgeFaqKeyword faqKeyword = KnowledgeFaqKeyword.from(keyword);
+            if (faqKeyword != null && faqKeyword.tokens().isEmpty()) {
+                return Page.empty(PageRequest.of(page, size));
+            }
+            return repository.findPublishedFaqs(locale, category, faqKeyword, cutoff, page, size)
                 .map(row -> new KnowledgeFaqInfo(row.documentId(), row.revisionNumber(), row.category(), row.title(), row.body()));
         });
     }

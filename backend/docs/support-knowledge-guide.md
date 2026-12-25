@@ -62,13 +62,27 @@ documentId 내림차순으로 정렬한 뒤 topN을 적용한다. LIKE는 바인
 
 ## 고객 FAQ 목록 계약 (#222)
 
-`GET /api/v1/support/faqs?locale=KO|EN&category=&page=0&size=20`은 비로그인 포함 공개 API다(`@PreAuthorize("permitAll()")`). 틀린 토큰은 기존 규칙대로 401이다.
+`GET /api/v1/support/faqs?locale=KO|EN&category=&keyword=&page=0&size=20`은 비로그인 포함 공개 API다(`@PreAuthorize("permitAll()")`). 틀린 토큰은 기존 규칙대로 401이다.
 KnowledgeFaqWebController → KnowledgeFaqUseCase → KnowledgeFaqFacade(Clock 요청당 1회) → KnowledgeProcessor.listPublishedFaqs(읽기 전용, REPEATABLE_READ)다.
 노출 대상은 유형 FAQ이면서 현재 게시 포인터가 가리키는 PUBLISHED·승인자/승인시각 보유·validFrom <= 현재 < validTo 리비전뿐이다(내부 검색과 같은 활성 조건).
 정책(POLICY)·응답 템플릿(TEMPLATE)·DRAFT·APPROVED(미게시)·ARCHIVED는 나가지 않는다. 새 초안·승인만으로는 게시본이 바뀌지 않는다.
 locale은 필수(SUPPORT_102)이며 다른 언어로 대체하지 않는다. category는 선택이고 page는 0 이상(SUPPORT_113), size는 1~100(SUPPORT_114, 기본 20)이다.
-enum·숫자 형식 오류는 SUPPORT_198이다. 새 오류 코드는 없다. 정렬은 문서 ID 오름차순이며 표시 순서 필드는 없다(후속 결정).
+keyword는 선택이고 앞뒤 공백을 뺀 UTF-16 100자 이하(SUPPORT_134)다. enum·숫자 형식 오류는 SUPPORT_198이다.
+검색하지 않을 때 정렬은 문서 ID 오름차순이며 표시 순서 필드는 없다(후속 결정).
 응답은 PageResponse에 `{documentId(문자열), revisionNumber, category(metadata), question, answer}`만 싣는다. 승인자·상태·버전·유효기간은 싣지 않는다.
 질문·답변은 plain text이며 FE는 이스케이프해 표시한다. 내용과 count는 같은 필터의 QueryDSL 두 SELECT이고 루프 조회가 없다.
 `/api/v1/support/**` 공통 필터로 응답은 `Cache-Control: no-store`다. 게이트웨이 요청 제한은 POST만 세므로 이 GET은 별도 한도가 없다(후속 결정).
-AI·원격 호출·개인정보가 없고 엔티티·DDL·인덱스 변경도 없다.
+AI·원격 호출이 없고 엔티티·DDL·인덱스 변경도 없다.
+
+### 낱말 검색 (keyword)
+
+- 생략하거나 공백뿐이면 검색 없는 기존 목록과 같다. 문자·숫자가 하나도 없으면(`!!!`) 전체 목록이 아니라 조회 없이 빈 페이지다.
+- 낱말 나누기는 내부 키워드 검색과 같은 `KnowledgeTokenizer`(NFKC → 소문자 → 문자·숫자 이외에서 분리 → 중복 제거)를 쓴다.
+  내부 검색의 토큰 64자·16개 상한은 적용하지 않는다. 모든 낱말이 맞아야 하므로 뒤쪽 낱말을 버리면 결과가 틀리기 때문이며, 원문 100자가 낱말 수를 묶는다.
+  길이는 정규화 전 값으로만 보므로 NFKC로 늘어난 입력도 거절하지 않는다.
+- 낱말마다 LOWER(질문) 또는 LOWER(답변)에 부분 문자열로 들어 있어야 하고 낱말끼리는 AND다. 한 낱말은 질문, 다른 낱말은 답변에서 맞아도 된다.
+  LIKE는 내부 검색과 같은 `literalPattern`과 `!` escape를 쓴다. 노출 조건·locale·category 필터는 그대로 함께 걸린다.
+- 정렬은 질문에 들어 있는 낱말 수 내림차순(출현 횟수 무관), 같으면 문서 ID 오름차순이다. count도 같은 필터를 쓴다.
+- DB 원문에는 LOWER만 적용한다. 원문이 전각이나 자모 분리형으로 저장됐으면 일반 검색어로 찾지 못하고, 형태소·동의어 검색도 없다.
+- 앞뒤 와일드카드 LIKE라 인덱스를 타지 않는다. 언어별 게시 FAQ 수가 적다는 기존 전제를 따르며, 크게 늘면 검색 인덱스를 따로 정한다.
+- 검색어는 고객이 쓴 글이라 로그·예외 메시지·toString에 남기지 않는다. 상한을 넘은 값은 요청 DTO가 가려서 Spring 검증 예외에도 실리지 않는다.
