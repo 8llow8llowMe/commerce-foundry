@@ -47,7 +47,9 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationRecontactObservationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationResolutionProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqAnswerStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqDecisionProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.PublishedFaqAnswerSource;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationActorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationChannel;
@@ -114,6 +116,7 @@ import org.springframework.transaction.support.TransactionTemplate;
     GuestSessionProcessor.class, MessageRepositoryAdapter.class, MessageMapperImpl.class, MessageContentPolicy.class,
     ConversationMessageProcessor.class, ConversationMessageInternalFacade.class, ConversationAiMessageInternalFacade.class,
     ConversationWebFacade.class, ConversationWebPresenter.class, FaqDecisionProcessor.class, ConversationFaqTurnFacade.class,
+    FaqAnswerStreamProcessor.class, PublishedFaqAnswerSource.class,
     KnowledgeRepositoryAdapter.class, KnowledgeMapperImpl.class, KnowledgeProcessor.class, KnowledgeSearchFacade.class,
     ConversationMetricsReadAdapter.class, ConversationMetricsProcessor.class, ConversationAgentFirstResponseFacade.class,
     ConversationDailyQualityObservationTestSupport.class, ConversationRecontactObservationProcessor.class,
@@ -150,7 +153,7 @@ abstract class MessagePersistenceContract {
         @Bean SnowflakeIdGenerator messageIds() { return new SnowflakeIdGenerator(1, 1); }
         @Bean Clock messageClock() { return mock(Clock.class); }
         @Bean SupportStoreProperties messageStore() { return new SupportStoreProperties(false); }
-        @Bean SupportFaqAnswerProperties messageFaqAnswer() { return new SupportFaqAnswerProperties(true); }
+        @Bean SupportFaqAnswerProperties messageFaqAnswer() { return new SupportFaqAnswerProperties(true, false); }
         // 상담 영업시간(#471)은 기본 꺼짐 — 안내 없이 기존 응답 모양이다
         @Bean ConversationHandoffNoticeProcessor messageHandoffNotices(Clock clock) {
             return new ConversationHandoffNoticeProcessor(new SupportBusinessHoursProperties(false, null, null, null, null), clock);

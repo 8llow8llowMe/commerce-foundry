@@ -93,6 +93,42 @@ class ConversationEventRedisRelayAdapterTest {
         verify(local).publishEvent(FAQ_ANSWER);
     }
 
+    /** 답변 조각(#222)은 기존 구성요소만으로 오간다 — 이전 버전 인스턴스가 다른 이벤트까지 못 읽게 되면 안 된다. */
+    @Test
+    void answerDeltaAndDiscardRoundTripWithoutNewComponentsOrContentInToString() {
+        var other = new ConversationEventRedisRelayAdapter(mock(ApplicationEventPublisher.class), redis, JSON);
+        var delta = ConversationStreamEvent.answerDelta(11L, 500L, 4, 12, "\n둘째 줄: 본문 표식.");
+        var discarded = ConversationStreamEvent.answerDiscarded(11L, 500L, 4);
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        other.publish(delta);
+        other.publish(discarded);
+        other.publish(CREATED);
+        verify(redis, org.mockito.Mockito.times(3)).convertAndSend(eq(ConversationEventRedisRelayAdapter.CHANNEL), payload.capture());
+
+        payload.getAllValues().forEach(value -> relay.onMessage(message(value), null));
+
+        ArgumentCaptor<Object> received = ArgumentCaptor.forClass(Object.class);
+        verify(local, org.mockito.Mockito.times(3)).publishEvent(received.capture());
+        assertThat(received.getAllValues()).containsExactly(delta, discarded, CREATED);
+        var restored = (ConversationStreamEvent) received.getAllValues().getFirst();
+        assertThat(restored.deltaIndex()).isEqualTo(12);
+        assertThat(restored.deltaText()).isEqualTo("\n둘째 줄: 본문 표식.");
+        assertThat(restored.messageId()).isEqualTo(500L);
+        assertThat(restored.seq()).isEqualTo(4);
+        assertThat(restored.toString()).doesNotContain("본문 표식");
+        assertThat(JSON.readTree(payload.getAllValues().getFirst()).path("event").propertyNames())
+            .containsExactlyInAnyOrder("type", "conversationId", "seq", "messageId", "authorType", "messageStatus", "content", "conversationStatus");
+    }
+
+    /** 새 유형을 모르는 인스턴스도 이렇게 그 이벤트만 버린다. 번호가 없는 조각도 연결까지 가지 않는다. */
+    @Test
+    void unknownTypeAndMalformedDeltaDropOnlyThatEvent() {
+        relay.onMessage(message("{\"origin\":\"x\",\"event\":{\"type\":\"SOMETHING_NEW\",\"conversationId\":11,\"seq\":4}}"), null);
+        relay.onMessage(message("{\"origin\":\"x\",\"event\":{\"type\":\"ANSWER_DELTA\",\"conversationId\":11,\"seq\":4,\"messageId\":500,\"content\":\"no index\"}}"), null);
+
+        verify(local, never()).publishEvent(any(Object.class));
+    }
+
     @Test
     void ownFramesAndUndecodableFramesAreIgnored() {
         relay.publish(CREATED);

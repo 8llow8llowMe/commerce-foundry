@@ -11,10 +11,12 @@ import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqAnswerStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqDecisionProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.domainlayer.knowledge.application.service.processor.KnowledgeProcessor;
@@ -50,19 +52,21 @@ public class ConversationFaqTurnFacade {
     private final KnowledgeProcessor knowledge;
     private final ConversationHandoffProcessor handoffs;
     private final ConversationStreamProcessor streams;
+    private final FaqAnswerStreamProcessor answerStreams;
     private final SupportFaqAnswerProperties faqAnswer;
     private final Clock clock;
     private final TransactionTemplate transactions;
 
     public ConversationFaqTurnFacade(ConversationMessageProcessor messages, FaqDecisionProcessor decisions, GuestSessionProcessor guests,
                                      KnowledgeProcessor knowledge, ConversationHandoffProcessor handoffs, ConversationStreamProcessor streams,
-                                     SupportFaqAnswerProperties faqAnswer, Clock clock, PlatformTransactionManager transactionManager) {
+                                     FaqAnswerStreamProcessor answerStreams, SupportFaqAnswerProperties faqAnswer, Clock clock, PlatformTransactionManager transactionManager) {
         this.messages = messages;
         this.decisions = decisions;
         this.guests = guests;
         this.knowledge = knowledge;
         this.handoffs = handoffs;
         this.streams = streams;
+        this.answerStreams = answerStreams;
         this.faqAnswer = faqAnswer;
         this.clock = clock;
         this.transactions = new TransactionTemplate(transactionManager);
@@ -98,6 +102,7 @@ public class ConversationFaqTurnFacade {
                 permitted = false;
             }
             if (permitted) {
+                boolean shown = faqAnswer.streamEnabled() && streamBeforeSave(id, memberId, guestToken, write, prepared);
                 try {
                     FaqAnswerInfo saved = transactions.execute(tx -> save(lock(id, memberId, guestToken), write, prepared.candidate()));
                     if (saved != null) {
@@ -106,6 +111,9 @@ public class ConversationFaqTurnFacade {
                 } catch (RuntimeException failure) {
                     // 고객 메시지는 이미 저장됐다. 원장·DB의 본문이나 자격 증명은 로그에 싣지 않는다.
                     log.warn("Support FAQ turn failed. type={}", failure.getClass().getSimpleName());
+                }
+                if (shown) {
+                    discardStreamed(id, write);
                 }
             }
         }
@@ -128,7 +136,7 @@ public class ConversationFaqTurnFacade {
         }
         // 민감 정보(마스킹 전 원문 판정)는 비회원 이관이 꺼져 이관되지 않은 턴에서도 후보 조회 · 모델 판정 없이 고정 안내로 보낸다(#471)
         if (write.sensitiveContent() || decisions.requiresHumanReview(source.get().content())) {
-            return receivesNewAnswer(conversation, write) ? new Preparation(null, null) : null;
+            return receivesNewAnswer(conversation, write) ? Preparation.NOTICE : null;
         }
 
         KnowledgeLocale locale = knowledgeLocale(conversation);
@@ -136,16 +144,50 @@ public class ConversationFaqTurnFacade {
             return messages.findStoredAi(conversation.id(), sourceId)
                 .filter(message -> message.knowledgeDocumentId() != null && message.knowledgeRevisionNumber() != null)
                 .filter(message -> knowledge.lockCurrentFaqBody(message.knowledgeDocumentId(), message.knowledgeRevisionNumber(), locale, clock).isPresent())
-                .map(message -> new Preparation(null, FaqAnswerInfo.from(message))).orElse(null);
+                .map(message -> new Preparation(null, null, FaqAnswerInfo.from(message))).orElse(null);
         }
         if (!receivesNewAnswer(conversation, write)) {
             return null;
         }
-        KnowledgeFaqEvidence candidate = knowledge.exactFaq(source.get().content(), locale, clock.instant())
-            .filter(evidence -> knowledge.lockCurrentFaqBody(evidence.documentId(), evidence.revisionNumber(), locale, clock)
-                .filter(messages::canStoreGroundedAi).isPresent())
-            .orElse(null);
-        return new Preparation(candidate, null);
+        return knowledge.exactFaq(source.get().content(), locale, clock.instant())
+            .flatMap(evidence -> knowledge.lockCurrentFaqBody(evidence.documentId(), evidence.revisionNumber(), locale, clock)
+                .filter(messages::canStoreGroundedAi).map(body -> new Preparation(evidence, body, null)))
+            .orElse(Preparation.NOTICE);
+    }
+
+    /**
+     * 저장할 답변을 검사를 통과한 문장부터 실시간 연결로 먼저 보낸다(#222, 기본 꺼짐). 문장마다 짧은 새 트랜잭션에서 대화를 잠그고 이 턴이 여전히 최신인지와
+     * 게시본이 그대로인지 다시 본 뒤 커밋 뒤에 낸다 — 상담원 수락 · 새 메시지 · 철회가 먼저 커밋되면 그 뒤 문장은 나가지 않는다. 잠금 경합도 다시 시도하지 않고 멈춘다.
+     * 멈춰도 저장 경로는 그대로 탄다. 최종 본문은 운영자가 승인한 게시본이고 저장이 같은 조건을 다시 확인한다.
+     *
+     * @return 보낸 문장이 화면에 남아 있는가 — 저장되지 않으면 거둬야 한다
+     */
+    private boolean streamBeforeSave(long id, Long memberId, String guestToken, MessageAppendInfo write, Preparation prepared) {
+        KnowledgeFaqEvidence candidate = prepared.candidate();
+        FaqAnswerStreamProcessor.Result result = answerStreams.stream(prepared.body(), (index, sentence) ->
+            Boolean.TRUE.equals(transactions.execute(tx -> {
+                Conversation conversation = lock(id, memberId, guestToken);
+                if (!receivesNewAnswer(conversation, write)
+                    || knowledge.lockCurrentFaqBody(candidate.documentId(), candidate.revisionNumber(), knowledgeLocale(conversation), clock)
+                    .filter(prepared.body()::equals).isEmpty()) {
+                    return false;
+                }
+                streams.publishAfterCommit(ConversationStreamEvent.answerDelta(id, write.message().id(), write.message().seq(), index, sentence));
+                return true;
+            })));
+        if (result.stopped() && result.sent() > 0) {
+            discardStreamed(id, write);
+            return false;
+        }
+        return result.sent() > 0;
+    }
+
+    private void discardStreamed(long id, MessageAppendInfo write) {
+        try {
+            streams.publishNow(ConversationStreamEvent.answerDiscarded(id, write.message().id(), write.message().seq()));
+        } catch (RuntimeException failure) {
+            log.warn("Support FAQ answer stream discard failed. type={}", failure.getClass().getSimpleName());
+        }
     }
 
     private FaqAnswerInfo save(Conversation conversation, MessageAppendInfo write, KnowledgeFaqEvidence candidate) {
@@ -257,6 +299,8 @@ public class ConversationFaqTurnFacade {
         };
     }
 
-    private record Preparation(KnowledgeFaqEvidence candidate, FaqAnswerInfo replay) {
+    /** @param body 잠금 아래 읽은 게시 본문 — {@code candidate} 가 있을 때만 */
+    private record Preparation(KnowledgeFaqEvidence candidate, String body, FaqAnswerInfo replay) {
+        private static final Preparation NOTICE = new Preparation(null, null, null);
     }
 }

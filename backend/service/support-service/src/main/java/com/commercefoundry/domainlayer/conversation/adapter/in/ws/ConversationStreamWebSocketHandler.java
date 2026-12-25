@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.in.ws;
 import com.commercefoundry.domainlayer.conversation.adapter.in.web.dto.response.ConversationWebResponses;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationStreamUseCase;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
@@ -12,6 +13,7 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,6 +45,8 @@ import tools.jackson.databind.json.JsonMapper;
  *       본문은 저장된 마스킹 본문이다. snapshot 조회 중 온 이벤트는 조회 뒤에 순번으로 걸러 보낸다.</li>
  *   <li>순번 빈틈 — 보낸 순번보다 2 이상 앞선 메시지, 또는 보낸 순번보다 앞선 lastSeq 의 상태 이벤트가 오면 보낸 순번 다음부터 DB 에서 다시 읽어
  *       {@code snapshot}(afterSeq 포함)으로 먼저 보낸다. 다른 인스턴스 이벤트가 늦게 오거나 pub/sub 에서 빠져도 순서가 지켜진다 (#470 PR-1b).</li>
+ *   <li>답변 조각(#222) — {@code answer.delta} · {@code answer.discarded}. 저장하지 않는 임시 표시라 순번 커서 · 빈틈 복구 · 대기열과 무관하고,
+ *       {@link #deliverDelta} 의 울타리를 통과할 때만 보낸다. 놓친 조각은 다시 보내지 않는다 — 완성은 언제나 {@code message.created} 다.</li>
  *   <li>수명 — {@code support.stream.max-connection-duration}(비회원은 세션 만료까지 중 이른 쪽)이 지나면 서버가 닫는다. 클라이언트는 새 티켓으로 붙어 재구독한다.</li>
  * </ul>
  * 이벤트는 이 인스턴스의 커밋 뒤 이벤트와, 켜져 있으면 다른 인스턴스가 Redis 로 보낸 것(ConversationEventRedisRelayAdapter)이다. 프레임 · 로그에 본문 원문 · 토큰을 싣지 않는다.
@@ -181,7 +185,11 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
                     continue;
                 }
                 try {
-                    if (connection.subscribed) {
+                    if (event.type() == ConversationStreamEvent.Type.ANSWER_DELTA) {
+                        deliverDelta(connection, event);
+                    } else if (event.type() == ConversationStreamEvent.Type.ANSWER_DISCARDED) {
+                        deliverDiscard(connection, event);
+                    } else if (connection.subscribed) {
                         deliver(connection, event);
                     } else if (connection.pending != null) {
                         if (connection.pending.size() == MAX_PENDING_EVENTS) {
@@ -211,6 +219,41 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
         frame.put("truncated", snapshot.truncated());
         connection.send(json(frame));
         connection.lastSentSeq = snapshot.messages().isEmpty() ? afterSeq : snapshot.messages().getLast().seq();
+        connection.aiActive = ConversationStatus.AI_ACTIVE.name().equals(snapshot.conversation().status());
+        for (ConversationWebResponses.Message message : snapshot.messages()) {
+            if (MessageAuthorType.AI.name().equals(message.authorType())) {
+                connection.answerCompleted(message.seq());
+            }
+        }
+    }
+
+    /**
+     * 이 연결이 지금 보고 있는 화면에 맞는 조각만 보낸다. 다른 인스턴스가 낸 이벤트는 순서가 뒤바뀌어 올 수 있어 연결마다 다시 거른다.
+     * <ul>
+     *   <li>구독 전 · snapshot 조회 중이면 버린다(쌓지 않는다).</li>
+     *   <li>마지막으로 보낸 대화 상태가 AI_ACTIVE 가 아니면 보내지 않는다 — 상담원이 받은 화면에 늦은 조각이 끼지 않는다.</li>
+     *   <li>마지막으로 보낸 메시지가 원본 고객 메시지일 때만 보낸다 — 완성 답변이나 새 메시지를 보낸 뒤 늦게 온 조각을 막는다.</li>
+     *   <li>번호가 0부터 이어질 때만 보낸다 — 하나를 놓치면 그 답변의 나머지 조각은 보내지 않는다. 거둔 답변의 조각도 보내지 않는다.</li>
+     * </ul>
+     */
+    private void deliverDelta(Connection connection, ConversationStreamEvent event) throws IOException {
+        int index = event.deltaIndex();
+        if (!connection.subscribed || !connection.aiActive || connection.lastSentSeq != event.seq() || event.seq() <= connection.discardedSourceSeq
+            || connection.shownDeltas.getOrDefault(event.seq(), 0) != index) {
+            return;
+        }
+        connection.send(json(Map.of("type", "answer.delta", "conversationId", String.valueOf(event.conversationId()),
+            "sourceCustomerMessageId", String.valueOf(event.messageId()), "index", index, "text", event.deltaText())));
+        connection.shownDeltas.put(event.seq(), index + 1);
+    }
+
+    /** 조각을 보낸 적이 있는 연결에만 보낸다. 재구독 조회 중이어도 이미 보인 조각은 바로 거둔다. */
+    private void deliverDiscard(Connection connection, ConversationStreamEvent event) throws IOException {
+        connection.discardedSourceSeq = Math.max(connection.discardedSourceSeq, event.seq());
+        if (connection.shownDeltas.remove(event.seq()) != null) {
+            connection.send(json(Map.of("type", "answer.discarded", "conversationId", String.valueOf(event.conversationId()),
+                "sourceCustomerMessageId", String.valueOf(event.messageId()))));
+        }
     }
 
     private void deliver(Connection connection, ConversationStreamEvent event) throws IOException {
@@ -236,10 +279,14 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
             message.put("content", event.content());
             connection.send(json(Map.of("type", "message.created", "message", message)));
             connection.lastSentSeq = event.seq();
+            if (event.authorType() == MessageAuthorType.AI) {
+                connection.answerCompleted(event.seq());
+            }
             return;
         }
         connection.send(json(Map.of("type", "conversation.status.changed", "conversationId", String.valueOf(event.conversationId()),
             "status", event.conversationStatus().name(), "lastSeq", event.seq())));
+        connection.aiActive = event.conversationStatus() == ConversationStatus.AI_ACTIVE;
     }
 
     @Override
@@ -282,10 +329,20 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
         private List<ConversationStreamEvent> pending;
         private boolean subscribed;
         private long lastSentSeq;
+        /** 마지막으로 보낸 대화 상태가 AI_ACTIVE 인가. */
+        private boolean aiActive;
+        /** 완성 · 폐기되지 않은 답변 조각 — 원본 고객 메시지 순번 → 다음 조각 번호. */
+        private final Map<Long, Integer> shownDeltas = new HashMap<>();
+        private long discardedSourceSeq;
 
         private Connection(ConversationStreamGrant grant, WebSocketSession session) {
             this.grant = grant;
             this.session = session;
+        }
+
+        /** 자동 답변은 원본 고객 메시지 바로 다음 순번에만 저장된다(그 사이 다른 메시지가 오면 저장하지 않는다). */
+        private void answerCompleted(long answerSeq) {
+            shownDeltas.remove(answerSeq - 1);
         }
 
         private void send(String payload) throws IOException {

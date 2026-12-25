@@ -99,6 +99,11 @@ public class ConversationStreamProcessor {
         });
     }
 
+    /** 커밋과 무관한 신호(먼저 보낸 답변 조각의 폐기, #222)를 바로 전달한다. 저장한 사실은 {@link #publishAfterCommit} 으로만 보낸다. */
+    public void publishNow(ConversationStreamEvent event) {
+        eventPublishPort.publish(event);
+    }
+
     public static ConversationStreamEvent messageCreated(MessageInfo message) {
         return ConversationStreamEvent.messageCreated(message.conversationId(), message.id(), message.seq(), message.authorType(), message.status(),
             message.content());

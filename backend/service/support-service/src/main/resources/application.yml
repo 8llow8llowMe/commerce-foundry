@@ -208,6 +208,8 @@ support:
     # 사용 한도 초과(BUDGET_EXCEEDED)는 이관하지 않는다. 비회원은 store.support.guest-handoff 가 켜진 경우만. 끄면 고정 안내 문구만 준다.
     # 비우거나 빠지면 켜짐(SupportFaqAnswerProperties)
     decision-failure-handoff: ${SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED:true}
+    # 저장할 FAQ 답변을 문장마다 근거 · 금지 표현 검사 뒤 WebSocket answer.delta 로 먼저 보낸다(#222). 비우거나 빠지면 꺼짐(SupportFaqAnswerProperties)
+    stream-enabled: ${SUPPORT_FAQ_ANSWER_STREAM_ENABLED:false}
   ai-feedback:
     # 운영자 AI 답변 피드백 어드민 API(#472) 3개를 연다. 운영 DB 에 support_cs_message_feedback DDL(#1027)을 적용한 뒤 켠다 — 꺼지면 경로가 없다(404)
     enabled: ${SUPPORT_AI_FEEDBACK_ENABLED:false}
