@@ -14,7 +14,8 @@ public record UnreconciledRefundEvidence(long claimId, long paymentId, Statement
     public static final int REASON_MAX_LENGTH = ManualNoRefundEvidence.MEMO_MAX_LENGTH;
     public static final String REASON_PATTERN = ManualNoRefundEvidence.MEMO_PATTERN;
     public static final int TRANSFER_REFERENCE_MAX_LENGTH = 50;
-    public static final String TRANSFER_REFERENCE_PATTERN = "[A-Za-z0-9-]{1,50}";
+    /** 하이픈만으로는 이체를 찾을 수 없어 영문이나 숫자를 하나 이상 요구한다. order-service 가 같은 식을 쓴다. */
+    public static final String TRANSFER_REFERENCE_PATTERN = "(?=.*[A-Za-z0-9])[A-Za-z0-9-]{1,50}";
 
     public UnreconciledRefundEvidence {
         if (claimId <= 0 || paymentId <= 0) {

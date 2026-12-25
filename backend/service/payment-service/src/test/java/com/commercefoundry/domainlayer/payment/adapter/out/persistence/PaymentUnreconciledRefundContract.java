@@ -50,6 +50,7 @@ import com.commercefoundry.global.properties.PaymentCancelVoidProperties;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.shared.commerce.CurrencyCode;
+import com.commercefoundry.shared.commerce.Money;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Duration;
@@ -197,6 +198,62 @@ abstract class PaymentUnreconciledRefundContract {
         assertThat(record(42, new Statement(71, "합성 환불 사유", EVIDENCE.refundedOn(), "TEST-0002")).reason()).isEqualTo("EVIDENCE_CONFLICT");
         assertThat(jdbc.queryForMap("select * from payment.payment_unreconciled_refund_evidence")).isEqualTo(stored);
         verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void recordsForUsdPayment() {
+        Payment card = done();
+        save(new Payment(card.id(), card.orderId(), card.memberId(), card.pgOrderId(), card.gateway(), Money.of(8_950, CurrencyCode.USD), card.orderName(),
+            card.status(), card.paymentKey(), card.method(), card.easyPayProvider(), card.pgStatus(), card.approvalStartedAt(), card.approvedAt(), null, null,
+            null, false, null, null, card.approvalIdempotencyKey(), null, null));
+
+        var first = externalRefunds.recordExternalRefund(PAYMENT_ID, ORDER_ID, 42, 950, CurrencyCode.USD, Channel.OFF_PG, EVIDENCE);
+        assertThat(first.reason()).isEqualTo("UNRECONCILED_EVIDENCE");
+        assertThat(first.pgReconciled()).isFalse();
+        assertThat(first.retainedAmount().amount()).isEqualTo(8_000);
+        assertThat(first.retainedAmount().currency()).isEqualTo("USD");
+        assertThat(externalRefunds.recordExternalRefund(PAYMENT_ID, ORDER_ID, 43, 8_001, CurrencyCode.USD, Channel.OFF_PG, EVIDENCE).reason())
+            .isEqualTo("RETAINED_SHORT");
+
+        assertThat(cancellations.findByPaymentId(PAYMENT_ID)).singleElement()
+            .satisfies(row -> assertThat(row.amount()).isEqualTo(Money.of(950, CurrencyCode.USD)));
+        assertThat(evidenceRows()).isEqualTo(1);
+        assertThat(adminQueries.findExternalRefundTotals(List.of(PAYMENT_ID))).containsExactly(
+            new PaymentAdminExternalRefundQueryResult(PAYMENT_ID, Status.OFF_PG_REFUNDED, 950, 950, CurrencyCode.USD));
+        verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void recordsForPartiallyCanceledPaymentWithinRemainder() {
+        save(virtualAccount());
+        orderCancellations.prepare(PAYMENT_ID, 41, krw(29_000));
+        orderCancellations.complete(PAYMENT_ID, 41);
+        var before = paymentRow();
+        assertThat(before).containsEntry("status", "PARTIAL_CANCELED");
+
+        assertThat(record(42, 100_001, EVIDENCE).reason()).isEqualTo("RETAINED_SHORT");
+        var recorded = record(42, 100_000, EVIDENCE);
+
+        assertThat(recorded.reason()).isEqualTo("UNRECONCILED_EVIDENCE");
+        assertThat(recorded.paymentStatus().code()).isEqualTo("PARTIAL_CANCELED");
+        assertThat(recorded.refundedAmount().amount()).isEqualTo(129_000);
+        assertThat(recorded.retainedAmount().amount()).isZero();
+        assertThat(paymentRow()).as("PG 밖 환불은 결제 상태를 바꾸지 않는다").isEqualTo(before);
+        assertThat(evidenceRows()).isEqualTo(1);
+        verifyNoInteractions(gateway);
+    }
+
+    /** 운영 예외 절차(payment-cancellation-ddl.md #879) — 마스킹한 값도 검증 규칙을 만족해 앱이 계속 읽는다. */
+    @Test
+    void maskedEvidenceStillAnswersReplays() {
+        save(virtualAccount());
+        record(42, EVIDENCE);
+
+        jdbc.update("update payment.payment_unreconciled_refund_evidence set reason = '개인정보 마스킹', transfer_reference = 'MASKED-' || claim_id where claim_id = 42");
+
+        assertThat(record(42, null).reason()).isEqualTo("CLAIM_ALREADY_RECORDED");
+        assertThat(record(42, null).pgReconciled()).isFalse();
+        assertThat(record(42, EVIDENCE).reason()).isEqualTo("EVIDENCE_CONFLICT");
     }
 
     @Test

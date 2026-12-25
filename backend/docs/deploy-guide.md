@@ -1369,13 +1369,20 @@ Hibernate validate·생성 DDL/스냅숏 일치·PG 계약/복구/락 시험을 
 
 ### 대조 없는 환불 근거 배포 (#879)
 
-순서는 payment DDL → payment-service → order-service(플래그 끔) → FE → 플래그 켜기다.
+순서는 payment DDL → payment-service → order-service(플래그 꺼짐) → 어드민 화면 → 플래그 켜기다.
 
-1. 새 payment-service 기동 **전**에 `service/payment-service/src/test/resources/ddl/payment-unreconciled-refund-evidence.sql`을 적용하고
-   `select to_regclass('payment.payment_unreconciled_refund_evidence')` 가 null 이 아닌지 본다. 운영은 `ddl-auto: none` 이라 테이블이 없어도 기동에서 걸리지 않고,
-   어드민 결제 목록과 `OFF_PG` 재요청까지 5xx 가 된다. 내용은 [취소 DDL 문서](payment-cancellation-ddl.md) "#879 대조 없는 환불 근거".
+1. 새 payment-service 기동 **전**에 `service/payment-service/src/test/resources/ddl/payment-unreconciled-refund-evidence.sql`을
+   **DDL 적용 계정(`commerce_ddl`)으로** 적용하고 `select to_regclass('payment.payment_unreconciled_refund_evidence')` 가 null 이 아닌지 본다. 이어서 payment-service 의 **앱 계정으로 접속해**
+   아래가 `t`, `t` 인지 본다. 하나라도 아니면 배포를 중단한다.
+
+   ```sql
+   select has_table_privilege('payment.payment_unreconciled_refund_evidence','select'), has_table_privilege('payment.payment_unreconciled_refund_evidence','insert');
+   ```
+
+   운영은 `ddl-auto: none` 이라 테이블이나 권한이 없어도 기동에서 걸리지 않고, 어드민 결제 목록과 `OFF_PG` 재요청까지 5xx 가 된다. 내용은 [취소 DDL 문서](payment-cancellation-ddl.md) "#879 대조 없는 환불 근거".
 2. payment-service **모든 인스턴스**를 올린다. 요청 칸은 선택이고 응답 칸(`pgReconciled`)은 늘기만 해서, 이전 order-service 의 확정은 그대로 동작한다.
-3. 그 뒤 order-service 를 올리고 플래그를 켠다. 켜기 전에는 근거를 보내지 않는다.
+3. order-service(플래그 꺼짐) → 어드민 화면 → 플래그 켜기 순서로 연다. order 는 플래그가 꺼져 있으면 근거를 보내지 않는다.
+   order 플래그를 꺼도 payment 는 근거가 있는 요청을 받는다. payment 쪽 문은 내부 서비스 토큰과 호출자 제한(order-service 만)이다.
 
 롤백할 때도 테이블과 근거는 지우지 않는다.
 

@@ -109,7 +109,7 @@ public class PaymentCancelPersistenceAdapter implements PaymentCancelPersistence
     @Override
     public PaymentCancel save(PaymentCancel cancel) {
         if (cancel.status().refundedExternally()) {
-            // 외부 확인 환불은 PG 검증 · 결제 행 잠금을 거친 recordExternalRefund 로만 쓴다 — 일반 저장 경로로 새지 않게 막는다
+            // 외부 확인 환불은 결제 행 잠금 아래에서 PG 검증(#693)이나 관리자 근거(#879)를 갖춘 recordExternalRefund 로만 쓴다 — 일반 저장 경로로 새지 않게 막는다
             throw new IllegalArgumentException("External refund must be written through recordExternalRefund");
         }
         return update(cancel);

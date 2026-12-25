@@ -33,11 +33,18 @@ class UnreconciledRefundEvidenceTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "TEST 0001", "TEST_0001", "시험-0001", "123456789012345678901234567890123456789012345678901"})
+    @ValueSource(strings = {"", "-", "---", "TEST 0001", "TEST_0001", "시험-0001", "123456789012345678901234567890123456789012345678901"})
     void transferReferenceAllowsOnlyLettersDigitsAndHyphens(String reference) {
         assertThat(UnreconciledRefundEvidence.isTransferReference(reference)).isFalse();
         assertThatThrownBy(() -> new Statement(71, "합성 환불 사유", DATE, reference))
             .isInstanceOf(IllegalArgumentException.class).hasMessage("Invalid unreconciled refund evidence").hasNoCause();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "a", "-0", "0-", "---Z---", "TEST-0001"})
+    void transferReferenceNeedsOnlyOneLetterOrDigit(String reference) {
+        assertThat(UnreconciledRefundEvidence.isTransferReference(reference)).isTrue();
+        assertThat(new Statement(71, "합성 환불 사유", DATE, reference).transferReference()).isEqualTo(reference);
     }
 
     @Test
@@ -45,6 +52,7 @@ class UnreconciledRefundEvidenceTest {
     void limitsAndMasking() {
         assertThat(UnreconciledRefundEvidence.isTransferReference("A".repeat(UnreconciledRefundEvidence.TRANSFER_REFERENCE_MAX_LENGTH))).isTrue();
         assertThat(UnreconciledRefundEvidence.isTransferReference("A".repeat(UnreconciledRefundEvidence.TRANSFER_REFERENCE_MAX_LENGTH + 1))).isFalse();
+        assertThat(UnreconciledRefundEvidence.isTransferReference("-".repeat(UnreconciledRefundEvidence.TRANSFER_REFERENCE_MAX_LENGTH))).isFalse();
         assertThat(UnreconciledRefundEvidence.isReason("가".repeat(UnreconciledRefundEvidence.REASON_MAX_LENGTH))).isTrue();
         assertThat(UnreconciledRefundEvidence.isReason("가".repeat(UnreconciledRefundEvidence.REASON_MAX_LENGTH + 1))).isFalse();
         var evidence = new UnreconciledRefundEvidence(42, 7, STATEMENT, Instant.parse("2026-11-03T00:00:00Z"));

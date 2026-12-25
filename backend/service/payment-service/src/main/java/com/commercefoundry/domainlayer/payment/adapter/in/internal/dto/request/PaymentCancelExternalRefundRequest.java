@@ -53,7 +53,7 @@ public record PaymentCancelExternalRefundRequest(
     @JsonDeserialize(using = PaymentManualNoRefundRequest.TextOnly.class)
     String refundedOn,
 
-    @Schema(description = "이체 확인번호 — 영문 · 숫자 · 하이픈 50자 이하", example = "TEST-0001", nullable = true)
+    @Schema(description = "이체 확인번호 — 영문 · 숫자 · 하이픈 50자 이하, 영문이나 숫자 하나 이상", example = "TEST-0001", nullable = true)
     @JsonDeserialize(using = PaymentManualNoRefundRequest.TextOnly.class)
     String transferReference
 ) {

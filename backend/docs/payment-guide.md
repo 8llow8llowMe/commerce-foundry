@@ -904,7 +904,7 @@ PG 는 부르지 않는다. 돈을 보내는 명령이 아니라 **이미 보낸
 | `actorId` | 양의 정수. order 가 인증 · 인가한 관리자 아이디 | 400 `PAYMENT_132` |
 | `reason` | 공백만은 안 됨, 1~200자, 제어 · 서식 문자 금지(#795 메모와 같은 규칙). 다듬지 않는다 | 400 `PAYMENT_133` |
 | `refundedOn` | `YYYY-MM-DD` 문자열, 실제로 있는 날짜 | 400 `PAYMENT_134` |
-| `transferReference` | `[A-Za-z0-9-]{1,50}`. 계좌번호 · 고객 정보를 넣지 않는다 | 400 `PAYMENT_135` |
+| `transferReference` | 영문 · 숫자 · 하이픈 1~50자, 영문이나 숫자를 하나 이상(`(?=.*[A-Za-z0-9])[A-Za-z0-9-]{1,50}`). 계좌번호 · 고객 정보를 넣지 않는다 | 400 `PAYMENT_135` |
 
 네 칸은 모두 있거나 모두 없어야 한다. 일부만 오면 빠진 칸의 코드로 400 이다. 모두 없으면 위 판정 그대로이고 답도 바뀌지 않는다.
 네 칸이 있으면 위 오류 · tx1 판정을 먼저 거치고, 그 결과에 따라 아래로 간다. 결제 행 잠금 하나로 판정부터 기록까지 끝낸다(`PaymentUnreconciledRefundProcessor`).
@@ -915,16 +915,21 @@ PG 는 부르지 않는다. 돈을 보내는 명령이 아니라 **이미 보낸
 | 이미 외부 확인 환불 행이고 위가 아님(PG 대조로 기록한 행 포함) | `RECORDED` | `CLAIM_ALREADY_RECORDED` |
 | 후보인데 `PG` 채널이거나 PG 로 대조할 수 있는 결제 | 위 PG 검증 표 | 근거는 저장하지 않는다 |
 | 같은 claimId 에 #795 '환불 없음' 근거가 있음(정착한 `REJECTED` 행을 그대로 둔 봉인 포함) | `UNCONFIRMED` | `CLAIM_VOIDED` |
-| 결제 상태가 원장 합계와 맞지 않음, 또는 외부 환불이 아닌 행에 이 근거가 있음 | `UNCONFIRMED` | `LOCAL_LEDGER_MISMATCH` |
+| 결제 상태가 `pgCanceled` 와 맞지 않음(`DONE` ↔ 0, `PARTIAL_CANCELED` ↔ 0 과 결제액 사이), 또는 외부 환불이 아닌 행에 이 근거가 있음 | `UNCONFIRMED` | `LOCAL_LEDGER_MISMATCH` |
 | `refundedOn` 이 오늘(UTC+14)보다 뒤이거나 승인일(UTC−12)보다 앞 | `UNCONFIRMED` | `EVIDENCE_DATE_INVALID` |
 | 그 밖 — 원장 행과 근거 행을 한 트랜잭션에 기록 | `RECORDED`(`OFF_PG`, `pgReconciled=false`) | `UNRECONCILED_EVIDENCE` |
 
 - **근거** — `payment_unreconciled_refund_evidence`(claimId PK). 이 행이 있다는 것이 곧 '결제사 대조 없음' 표시다. INSERT 만 하고 고치거나 지우는 경로는 없다(엔티티 `@Immutable`).
   재요청에서 사유 · 행위자가 달라도 처음 근거를 그대로 두고 `CLAIM_ALREADY_RECORDED` 로 답한다. 근거 INSERT 가 실패하면 원장 행도 롤백된다.
 - **한도** — 금액 ≤ 결제액 − `refundedTotal` 은 tx1 의 `RETAINED_SHORT` 가 결제 행 잠금 아래에서 본다. 준비 · 확정 · void · 수동 봉인 · 자동 취소와 같은 잠금이라 동시에 와도 합계를 넘지 않는다.
+- **이미 넘은 원장** — `refundedTotal` 이 벌써 결제액보다 큰 원장은 `LOCAL_LEDGER_MISMATCH` 가 아니라 업무 코드 없는 오류(5xx)로 끝난다. 남은 금액을 음수로 만들 수 없어 공용 판정에서
+  멈추는 것이고, #879 이전부터의 동작이라 근거가 없는 요청과 재요청도 같다. 아무것도 기록하지 않으며 개발자가 원장을 대사한다.
+- **결제키 없는 결제** — 승인된 결제에는 결제키가 있어야 해서(도메인 · DB 제약) 실제로는 결제 상태에서 `PAYMENT_STATE_UNSUPPORTED` 로 멈춘다. 기록되는 것은 가상계좌와 KRW 외 결제다.
 - **오래된 `PENDING`** — 생성 14일 + 여유가 지난 `PENDING` 도 기록 대상이다. 우리 PG 취소가 실제로 성공했는지는 시스템이 확인할 수 없으므로,
   **결제사 화면에서 그 취소가 없음을 먼저 확인한 뒤** 기록한다. 확인하지 않으면 이미 환불된 돈을 한 번 더 보낸 것을 놓친다.
 - **남은 한계** — 대조할 수 없는 결제를 결제사 화면에서 환불한 경우(`PG` 채널)와 #795 봉인 뒤 발견한 환불은 여기서 기록하지 못한다. 결제사 거래 내역과 수동 대사한다.
+- **이상 신호** — WARN 두 가지를 남긴다. `code=PAYMENT_EXTERNAL_REFUND_EVIDENCE_CONFLICT` 는 기록된 클레임에 다른 환불일 · 확인번호가 온 것으로, 같은 환불을 두 번 송금했을 수 있다.
+  `code=PAYMENT_EXTERNAL_REFUND_UNRECONCILED_PENDING` 은 결과를 모르는 `PENDING` 을 대조 없이 바꾼 것으로, PG 에서도 환불됐을 수 있다. 둘 다 운영자가 송금 내역 · 결제사 화면과 대조한다.
 - **로그** — 결제 · 클레임 아이디와 상태만 남긴다. 사유 · 확인번호 · 행위자는 로그 · 예외 · 응답 · `toString` 어디에도 원문이 없다.
 - **배포** — [근거 테이블 DDL](payment-cancellation-ddl.md)이 먼저다. 테이블이 없으면 이 기록뿐 아니라 어드민 결제 목록과 `OFF_PG` 재요청도 실패한다.
 

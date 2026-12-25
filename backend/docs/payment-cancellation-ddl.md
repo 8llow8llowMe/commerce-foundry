@@ -177,18 +177,61 @@ PG 잔액으로 대조할 수 없는 결제의 PG 밖 환불을 기록할 때(`p
 `payment.payment_unreconciled_refund_evidence` 하나다. `payment_cancel` 의 행 · 제약은 바꾸지 않는다 — 상태는 #693 의 `OFF_PG_REFUNDED` 를 그대로 쓴다.
 
 [`payment-unreconciled-refund-evidence.sql`](../service/payment-service/src/test/resources/ddl/payment-unreconciled-refund-evidence.sql)을
-`psql -v ON_ERROR_STOP=1 -f <파일>`로 새 payment-service 기동 **전**에 한 번 적용하고 확인한다.
+DDL 적용 계정(`commerce_ddl`, `service-inventory.md` §4-2)으로 `psql -v ON_ERROR_STOP=1 -f <파일>`을 새 payment-service 기동 **전**에 한 번 적용하고 확인한다.
+앱 계정 권한은 이 계정의 `ALTER DEFAULT PRIVILEGES` 로 붙으므로 다른 계정으로 적용하면 테이블이 있어도 앱이 읽고 쓰지 못한다.
 
 ```sql
 select to_regclass('payment.payment_unreconciled_refund_evidence');  -- null 이면 배포하지 않는다
 ```
 
-- **확인이 필수인 이유** — 운영은 `ddl-auto: none` 이라 테이블이 없어도 앱이 뜬다. 그 상태에서는 근거 있는 기록뿐 아니라 어드민 결제 목록(근거 LEFT JOIN)과 이미 기록된 `OFF_PG` 재요청도 5xx 다.
-- **dev** — `ddl-auto: update` 가 새 테이블은 만들지만, 이미 만든 테이블의 check · 길이 · 코멘트 변경은 반영하지 않는다.
+이어서 payment-service 의 **앱 계정으로 접속해** 권한을 본다. `t`, `t` 가 아니면 배포를 중단한다.
+
+```sql
+select has_table_privilege('payment.payment_unreconciled_refund_evidence','select'), has_table_privilege('payment.payment_unreconciled_refund_evidence','insert');
+```
+
+- **확인이 필수인 이유** — 운영은 `ddl-auto: none` 이라 테이블이나 권한이 없어도 앱이 뜬다. 그 상태에서는 근거 있는 기록뿐 아니라 어드민 결제 목록(근거 LEFT JOIN)과 이미 기록된 `OFF_PG` 재요청도 5xx 다.
+- **dev** — `ddl-auto: update` 가 새 테이블은 만들지만, 이미 만든 테이블의 check · 코멘트 변경은 반영하지 않는다.
 - **재실행** — 두 번째 실행은 `create table` 에서 실패하고 전체가 롤백된다. 이미 있는 테이블과 근거는 그대로다.
 - **롤백** — 앱을 내려도 테이블과 근거를 지우지 않는다. `OFF_PG_REFUNDED` 행이 있으므로 #693 이전 앱으로는 내릴 수 없다. #693 이후 · #879 이전 앱은 이 테이블을 읽지 않고 돌지만
   '결제사 대조 없음'을 구분하지 못한다.
-- **수정 불가** — 앱에는 고치거나 지우는 경로가 없다. DB 권한 · 트리거로는 막지 않으므로 운영 SQL 로도 고치지 않는다.
+- **수정 불가** — 앱에는 고치거나 지우는 경로가 없다. DB 권한 · 트리거로는 막지 않으므로 운영 SQL 로도 고치지 않는다. 예외는 아래 개인정보 마스킹 하나다.
+
+**처음 근거 보기.** 재요청이 `EVIDENCE_CONFLICT` 면 개발자가 읽기 전용으로 처음 값을 조회해 대표에게 직접 전달한다. 결과를 채팅 · 이슈 · PR 에 붙이지 않는다.
+환불일 · 확인번호가 정말 다르면 같은 환불을 두 번 송금했을 수 있으므로 송금 내역부터 대조한다.
+
+```sql
+begin read only;
+select claim_id, payment_id, actor_id, refunded_on, transfer_reference, reason, recorded_at
+  from payment.payment_unreconciled_refund_evidence
+ where claim_id = :claim_id;
+rollback;
+```
+
+**확인번호 중복 대사.** 같은 확인번호가 여러 클레임에 쓰였는지 찾는다. 여러 건을 묶어 송금했을 수 있어 앱은 막지 않는다. 나온 묶음은 송금액과 클레임 금액 합계를 대조한다.
+
+```sql
+begin read only;
+select transfer_reference, count(*) as claims, array_agg(claim_id order by claim_id) as claim_ids
+  from payment.payment_unreconciled_refund_evidence
+ group by transfer_reference
+having count(*) > 1;
+rollback;
+```
+
+**개인정보 마스킹(예외).** 계좌번호 · 이름 같은 개인정보가 `reason` · `transfer_reference` 에 잘못 들어갔을 때만 한다. 대표 승인을 받고 클레임 아이디 · 바꾼 칸 · 승인자 · 시각을 기록한 뒤
+(원문은 적지 않는다) 해당 칸만 바꾼다. 다른 칸과 행은 고치거나 지우지 않는다.
+
+```sql
+begin;
+update payment.payment_unreconciled_refund_evidence
+   set reason = '개인정보 마스킹', transfer_reference = 'MASKED-' || claim_id  -- 필요한 칸만
+ where claim_id = :claim_id;  -- 1행이 아니면 rollback
+commit;
+```
+
+- 바꾼 값도 DB check 와 앱 검증 규칙(`payment-guide.md` 의 칸 규칙)을 만족해야 한다. 어긋나면 그 클레임의 재요청이 근거를 읽다가 5xx 로 실패한다.
+- 확인번호를 바꾼 뒤 처음 값으로 재요청하면 `EVIDENCE_CONFLICT` 다. order 확정이 아직이면 환불일 · 확인번호를 비워 재요청한다(`CLAIM_ALREADY_RECORDED`).
 
 `PaymentSchemaSnapshotTest` 가 이 스크립트를 Hibernate 출력과 비교하고, `PaymentUnreconciledRefundPostgresTest` 가 PostgreSQL 에서 적용한 뒤 기록까지 확인한다.
 

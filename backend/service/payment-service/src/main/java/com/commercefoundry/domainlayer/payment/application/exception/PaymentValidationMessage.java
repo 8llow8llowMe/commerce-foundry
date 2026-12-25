@@ -58,7 +58,7 @@ public final class PaymentValidationMessage {
     public static final String REFUND_EVIDENCE_ACTOR_INVALID = "PAYMENT_132:환불 확정 관리자 아이디가 올바르지 않습니다.";
     public static final String REFUND_EVIDENCE_REASON_INVALID = "PAYMENT_133:환불 확정 사유가 올바르지 않습니다.";
     public static final String REFUND_EVIDENCE_DATE_INVALID = "PAYMENT_134:환불일은 YYYY-MM-DD 형식이어야 합니다.";
-    public static final String REFUND_EVIDENCE_REFERENCE_INVALID = "PAYMENT_135:이체 확인번호는 영문 · 숫자 · 하이픈 50자 이하여야 합니다.";
+    public static final String REFUND_EVIDENCE_REFERENCE_INVALID = "PAYMENT_135:이체 확인번호는 영문 · 숫자 · 하이픈 50자 이하이고 영문이나 숫자를 하나 이상 넣어야 합니다.";
 
     private PaymentValidationMessage() {
     }

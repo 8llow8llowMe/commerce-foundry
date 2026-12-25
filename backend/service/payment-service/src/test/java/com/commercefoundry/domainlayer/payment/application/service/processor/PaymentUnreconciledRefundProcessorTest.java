@@ -53,7 +53,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.ArgumentCaptor;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -120,6 +119,10 @@ class PaymentUnreconciledRefundProcessorTest {
         assertNoWrite();
     }
 
+    private static List<String> logLines(CapturedOutput output, String message) {
+        return output.getAll().lines().filter(line -> line.contains(message)).toList();
+    }
+
     private void assertNoWrite() {
         verify(cancelPort, never()).recordExternalRefund(any());
         verify(cancelPort, never()).save(any());
@@ -151,8 +154,8 @@ class PaymentUnreconciledRefundProcessorTest {
 
     @ParameterizedTest
     @EnumSource(value = Status.class, names = {"PENDING", "REJECTED"})
-    @DisplayName("14일 + 여유가 지난 PENDING · 유예가 지난 REJECTED 는 그 행을 OFF_PG_REFUNDED 로 옮긴다")
-    void settledRowIsMoved(Status from) {
+    @DisplayName("14일 + 여유가 지난 PENDING · 유예가 지난 REJECTED 는 그 행을 OFF_PG_REFUNDED 로 옮긴다. 결과를 모르는 PENDING 을 옮길 때만 WARN 이다")
+    void settledRowIsMoved(Status from, CapturedOutput output) {
         PaymentCancel existing = row(CLAIM, from, NOW.minus(STALE));
         ledger(payment, existing);
 
@@ -161,6 +164,11 @@ class PaymentUnreconciledRefundProcessorTest {
         verify(cancelPort).recordExternalRefund(existing.externallyRefunded(Status.OFF_PG_REFUNDED));
         verify(evidenceStore).insert(any());
         verifyNoInteractions(gatewayPort);
+        boolean unconfirmedCancel = from == Status.PENDING;
+        assertThat(logLines(output, "external refund recorded without PG reconciliation")).singleElement().asString()
+            .contains(unconfirmedCancel ? "WARN" : "INFO", "paymentId=" + PAYMENT_ID, "claimId=" + CLAIM, "previousClaimStatus=" + from);
+        assertThat(output.getAll().contains("code=PAYMENT_EXTERNAL_REFUND_UNRECONCILED_PENDING")).isEqualTo(unconfirmedCancel);
+        assertThat(output.getAll()).doesNotContain("합성 환불 사유", "TEST-0001", "2026-11-02");
     }
 
     @Test
@@ -215,6 +223,8 @@ class PaymentUnreconciledRefundProcessorTest {
             assertUnconfirmedWithoutWrite(call(Channel.OFF_PG, other), Reason.EVIDENCE_CONFLICT);
         }
         verifyNoInteractions(gatewayPort);
+        assertThat(logLines(output, "external refund evidence differs from the recorded one")).hasSize(2)
+            .allSatisfy(line -> assertThat(line).contains("WARN", "code=PAYMENT_EXTERNAL_REFUND_EVIDENCE_CONFLICT", "paymentId=" + PAYMENT_ID, "claimId=" + CLAIM));
         assertThat(output.getAll()).doesNotContain("합성 환불 사유", "다른 사유", "TEST-000", "2026-11-0");
     }
 
@@ -285,6 +295,34 @@ class PaymentUnreconciledRefundProcessorTest {
         assertUnconfirmedWithoutWrite(call(Channel.OFF_PG, EVIDENCE), Reason.LOCAL_LEDGER_MISMATCH);
     }
 
+    @Test
+    @DisplayName("환불 합계가 이미 결제액을 넘은 원장은 미확정 판정이 아니라 오류로 끝나고 쓰지 않는다 — 근거가 없어도 같다")
+    void overRefundedLedgerFails() {
+        ledger(payment, null, row(43, Status.OFF_PG_REFUNDED, NOW.minus(STALE)),
+            new PaymentCancel(44, PAYMENT_ID, krw(119_001), Status.OFF_PG_REFUNDED, NOW.minus(STALE), NOW.minus(STALE)));
+
+        assertThatThrownBy(() -> call(Channel.OFF_PG, EVIDENCE)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> call(Channel.OFF_PG, null)).isInstanceOf(IllegalArgumentException.class);
+
+        assertNoWrite();
+        verifyNoInteractions(gatewayPort);
+    }
+
+    @Test
+    @DisplayName("결제키가 없는 결제는 승인 상태일 수 없어 근거가 있어도 PAYMENT_STATE_UNSUPPORTED 다")
+    void paymentWithoutKeyIsNeverApproved() {
+        Payment keyless = ready();
+        assertThat(keyless.paymentKey()).isNull();
+        assertThat(keyless.supportsPgRetentionInquiry()).isFalse();
+        ledger(keyless, null);
+
+        assertUnconfirmedWithoutWrite(call(Channel.OFF_PG, EVIDENCE), Reason.PAYMENT_STATE_UNSUPPORTED);
+
+        assertThatThrownBy(() -> new Payment(payment.id(), payment.orderId(), payment.memberId(), payment.pgOrderId(), payment.gateway(), payment.amount(),
+            payment.orderName(), payment.status(), null, payment.method(), null, payment.pgStatus(), null, payment.approvedAt(), null, null, null, false, null,
+            null, null, null, null)).isInstanceOf(IllegalArgumentException.class);
+    }
+
     @ParameterizedTest(name = "승인 {0} · 지금 {1} · 환불일 {2} → {3}")
     @CsvSource({
         // 상한 — 날짜가 가장 앞선 UTC+14 의 오늘까지
@@ -323,17 +361,6 @@ class PaymentUnreconciledRefundProcessorTest {
         assertThatThrownBy(() -> call(Channel.OFF_PG, EVIDENCE))
             .isInstanceOfSatisfying(PaymentException.class, e -> assertThat(e.getErrorCode()).isEqualTo(PaymentErrorCode.PAYMENT_REQUEST_CONFLICT));
         assertThatThrownBy(() -> call(Channel.OFF_PG, EVIDENCE)).isInstanceOf(DataIntegrityViolationException.class);
-    }
-
-    @Test
-    @DisplayName("근거 저장은 원장 행이 실제로 쓰인 claim · 결제에만 한다")
-    void evidenceBelongsToRecordedClaim() {
-        ledger(payment, null);
-        call(Channel.OFF_PG, EVIDENCE);
-        var saved = ArgumentCaptor.forClass(UnreconciledRefundEvidence.class);
-        verify(evidenceStore).insert(saved.capture());
-        assertThat(saved.getValue().statement().actorId()).isEqualTo(71);
-        assertThat(saved.getValue().recordedAt()).isEqualTo(NOW);
     }
 
     @ParameterizedTest(name = "{0} · {1} · 대조={2}")

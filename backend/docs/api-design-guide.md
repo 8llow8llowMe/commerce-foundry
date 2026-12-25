@@ -1987,9 +1987,10 @@ commit;
 - `status=EXTERNAL_REFUNDED`(#693)는 조회 전용 **외부 확인 환불 이력** 필터다. `payment_cancel.status` 가 `EXTERNAL_PG_REFUNDED` · `OFF_PG_REFUNDED` 인 원장이
   하나 이상 있는 결제를 포함한다. `REFUND_FAILED` 와 같은 상관 EXISTS · 목록/count 동일 조건 · AND 조합 · 결제 한 번만 반환 규칙을 따르고, 응답 `status` 는 실제
   결제 상태다(PG 밖 환불만 있는 결제는 DONE 그대로). FE 표시 문구 제안은 "외부 환불 확인".
-- `externalRefund`(#693) = `{pgAmount: {amount, currency}, offPgAmount: {amount, currency}}`, 외부 확인 환불 원장이 없으면 null. 필터와 무관하게 모든 항목에 싣는다.
+- `externalRefund`(#693) = `{pgAmount: {amount, currency}, offPgAmount: {amount, currency}, unreconciledOffPgAmount: {amount, currency}}`, 외부 확인 환불 원장이 없으면 null. 필터와 무관하게 모든 항목에 싣는다.
   `pgAmount` 는 `EXTERNAL_PG_REFUNDED` 합(PG 상점관리자 등 — PG 잔액이 줄었다), `offPgAmount` 는 `OFF_PG_REFUNDED` 합(계좌 송금 등 — PG 잔액 · 결제 상태 무관)이며
-  둘 다 결제 통화, 없는 채널은 `amount: 0` 이다. 우리 PG 취소 성공(`SUCCEEDED`)은 넣지 않으며 `amount`(결제 시도 원금)에서 빼지 않는다.
+  모두 결제 통화, 없는 채널은 `amount: 0` 이다. `unreconciledOffPgAmount`(#879)는 결제사 대조 없이 근거로 기록한 몫이고 **`offPgAmount` 에 이미 들어 있으므로 더하지 않는다** —
+  0 보다 크면 FE 는 "결제사 대조 없음"을 함께 표시한다. 우리 PG 취소 성공(`SUCCEEDED`)은 넣지 않으며 `amount`(결제 시도 원금)에서 빼지 않는다.
   집계는 페이지의 결제 아이디로 `payment_id IN (...)` + 상태 · 통화별 GROUP BY 한 문장이다(`idx_payment_cancel_payment_id`, `payment-guide.md` "어드민 결제 목록").
 
 #### 어드민 정산 요약 · 불일치 목록 · 불일치 직접 해소 (#219 PR3a 읽기 · PR3b 직접 해소)
