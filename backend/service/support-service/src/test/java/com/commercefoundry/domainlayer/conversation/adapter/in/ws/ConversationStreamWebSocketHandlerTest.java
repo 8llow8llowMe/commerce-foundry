@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -27,6 +28,8 @@ import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -41,6 +44,9 @@ class ConversationStreamWebSocketHandlerTest {
     private static final long CONVERSATION = 11L;
     private static final String TICKET = "T".repeat(43);
     private static final ConversationStreamGrant GRANT = ConversationStreamGrant.member(CONVERSATION, 7L);
+    private static final String SUBSCRIBE = "{\"type\":\"subscribe\",\"afterSeq\":0}";
+    /** 순번 1 고객 메시지(1001)의 답변 조각을 거두는 이벤트. */
+    private static final ConversationStreamEvent DISCARDED = ConversationStreamEvent.answerDiscarded(CONVERSATION, 1001, 1);
 
     private final ConversationStreamUseCase useCase = mock(ConversationStreamUseCase.class);
     private ConversationStreamWebSocketHandler handler = handler(new SupportStreamProperties(null, null, null, null, null, null, null));
@@ -201,6 +207,108 @@ class ConversationStreamWebSocketHandlerTest {
     }
 
     @Test
+    void answerDeltasReachMemberAndGuestWithoutMovingTheCursorThenTheAnswerFollowsAsAnOrdinaryMessage() throws Exception {
+        String guestTicket = "G".repeat(43);
+        var guestGrant = ConversationStreamGrant.guest(CONVERSATION, 8, NOW.plusSeconds(120));
+        when(useCase.open(guestTicket)).thenReturn(Optional.of(guestGrant));
+        WebSocketSession guest = session("guest", "/ws/v1/support?ticket=" + guestTicket);
+        when(useCase.snapshot(guestGrant, 0)).thenReturn(aiSnapshot(message(1)));
+        WebSocketSession member = subscribedToAi();
+        handler.afterConnectionEstablished(guest);
+        handler.handleMessage(guest, new TextMessage(SUBSCRIBE));
+
+        handler.onEvent(delta(0, "First."));
+        handler.onEvent(delta(1, "\nSecond: 2."));
+        handler.onEvent(ConversationStreamEvent.faqAnswerCreated(CONVERSATION, 1002, 2, MessageStatus.COMPLETED, "First.\nSecond: 2."));
+        handler.onEvent(delta(2, "late"));
+        handler.onEvent(delta(0, "late"));
+        handler.onEvent(DISCARDED);
+
+        for (WebSocketSession session : List.of(member, guest)) {
+            List<JsonNode> frames = sent(session);
+            assertThat(frames).extracting(frame -> frame.path("type").asString())
+                .containsExactly("snapshot", "answer.delta", "answer.delta", "message.created");
+            assertThat(frames.get(1)).isEqualTo(JSON.readTree(
+                "{\"type\":\"answer.delta\",\"conversationId\":\"11\",\"sourceCustomerMessageId\":\"1001\",\"index\":0,\"text\":\"First.\"}"));
+            assertThat(frames.get(2).path("index").asInt()).isOne();
+            assertThat(frames.get(2).path("text").asString()).isEqualTo("\nSecond: 2.");
+        }
+        // 빈틈 복구 조회가 없다 — 구독 때 한 번씩뿐이다
+        verify(useCase, times(2)).snapshot(any(), anyLong());
+    }
+
+    @Test
+    void deltasBeforeSubscribeAndDuringSnapshotAreDroppedNotQueued() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.snapshot(GRANT, 0)).thenAnswer(invocation -> {
+            handler.onEvent(delta(0, "during"));
+            return aiSnapshot(message(1));
+        });
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+        handler.onEvent(delta(0, "before"));
+        handler.handleMessage(session, new TextMessage(SUBSCRIBE));
+
+        handler.onEvent(delta(1, "앞을 놓친 조각"));
+        handler.onEvent(DISCARDED);
+
+        assertThat(sent(session)).extracting(frame -> frame.path("type").asString()).containsExactly("snapshot");
+    }
+
+    /** 다른 인스턴스의 조각이 상태 이벤트보다 늦게 와도 상담원이 받은 화면에는 끼지 않는다. 이미 보인 조각은 거둔다. */
+    @ParameterizedTest
+    @EnumSource(value = ConversationStatus.class, names = "AI_ACTIVE", mode = EnumSource.Mode.EXCLUDE)
+    void deltasStopOnceAStatusOtherThanAiActiveWasSentUntilAiIsActiveAgain(ConversationStatus status) throws Exception {
+        WebSocketSession session = subscribedToAi();
+        handler.onEvent(delta(0, "First."));
+        handler.onEvent(ConversationStreamEvent.statusChanged(CONVERSATION, status, 1));
+        handler.onEvent(delta(1, "late"));
+        handler.onEvent(DISCARDED);
+        handler.onEvent(DISCARDED);
+        handler.onEvent(ConversationStreamEvent.statusChanged(CONVERSATION, ConversationStatus.AI_ACTIVE, 1));
+        handler.onEvent(created(2));
+        handler.onEvent(ConversationStreamEvent.answerDelta(CONVERSATION, 1002, 2, 0, "Next."));
+
+        assertThat(sent(session)).extracting(frame -> frame.path("type").asString()).containsExactly("snapshot", "answer.delta",
+            "conversation.status.changed", "answer.discarded", "conversation.status.changed", "message.created", "answer.delta");
+        assertThat(sent(session).get(3)).isEqualTo(JSON.readTree(
+            "{\"type\":\"answer.discarded\",\"conversationId\":\"11\",\"sourceCustomerMessageId\":\"1001\"}"));
+    }
+
+    @Test
+    void snapshotOfAConversationWithAnAgentBlocksDeltas() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.snapshot(GRANT, 0)).thenReturn(snapshot(message(1)));
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+        handler.handleMessage(session, new TextMessage(SUBSCRIBE));
+
+        handler.onEvent(delta(0, "late"));
+        handler.onEvent(DISCARDED);
+
+        assertThat(sent(session)).hasSize(1);
+    }
+
+    /** 순서가 뒤바뀌거나 빠진 조각, 거둔 뒤 온 조각, 새 메시지를 보낸 뒤 온 조각은 보내지 않고 빈틈 복구도 일으키지 않는다. */
+    @Test
+    void deltasOutOfOrderAfterDiscardOrForAnotherSourceAreDropped() throws Exception {
+        WebSocketSession session = subscribedToAi();
+        handler.onEvent(ConversationStreamEvent.answerDelta(CONVERSATION, 1009, 9, 0, "아직 받지 못한 메시지의 답변"));
+        handler.onEvent(delta(1, "첫 조각보다 먼저"));
+        handler.onEvent(delta(0, "First."));
+        handler.onEvent(delta(2, "하나 빠짐"));
+        handler.onEvent(delta(0, "반복"));
+        handler.onEvent(DISCARDED);
+        handler.onEvent(delta(0, "거둔 뒤"));
+        handler.onEvent(created(2));
+        handler.onEvent(delta(1, "새 메시지 뒤"));
+
+        assertThat(sent(session)).extracting(frame -> frame.path("type").asString())
+            .containsExactly("snapshot", "answer.delta", "answer.discarded", "message.created");
+        verify(useCase, times(1)).snapshot(any(), anyLong());
+    }
+
+    @Test
     void resubscribeReplacesCursorAndPingAnswersPong() throws Exception {
         when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
         when(useCase.snapshot(GRANT, 0)).thenReturn(new ConversationWebResponses.StreamSnapshot(
@@ -350,6 +458,25 @@ class ConversationStreamWebSocketHandlerTest {
         ArgumentCaptor<TextMessage> captor = ArgumentCaptor.forClass(TextMessage.class);
         verify(session, atLeast(1)).sendMessage(captor.capture());
         return captor.getAllValues().stream().map(message -> JSON.readTree(message.getPayload())).toList();
+    }
+
+    /** 고객 메시지 하나(순번 1)까지 본 AI_ACTIVE 연결. */
+    private WebSocketSession subscribedToAi() throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
+        when(useCase.snapshot(GRANT, 0)).thenReturn(aiSnapshot(message(1)));
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+        handler.handleMessage(session, new TextMessage(SUBSCRIBE));
+        return session;
+    }
+
+    private static ConversationStreamEvent delta(int index, String sentence) {
+        return ConversationStreamEvent.answerDelta(CONVERSATION, 1001, 1, index, sentence);
+    }
+
+    private static ConversationWebResponses.StreamSnapshot aiSnapshot(ConversationWebResponses.Message... messages) {
+        return new ConversationWebResponses.StreamSnapshot(
+            new ConversationWebResponses.Detail("11", "KO", "WEB", "AI_ACTIVE", messages[messages.length - 1].seq(), null), List.of(messages), false);
     }
 
     private static ConversationWebResponses.StreamSnapshot snapshot(ConversationWebResponses.Message... messages) {

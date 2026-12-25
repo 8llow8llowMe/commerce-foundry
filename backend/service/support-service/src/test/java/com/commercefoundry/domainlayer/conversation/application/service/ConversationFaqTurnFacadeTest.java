@@ -5,6 +5,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -18,10 +21,14 @@ import com.commercefoundry.domainlayer.conversation.application.info.Conversatio
 import com.commercefoundry.domainlayer.conversation.application.info.FaqTurnResult;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.AnswerTextSource;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqAnswerStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqDecisionProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.MessageContentPolicy;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.PublishedFaqAnswerSource;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationChannel;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
@@ -40,9 +47,14 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.InOrder;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -293,9 +305,176 @@ class ConversationFaqTurnFacadeTest {
         verify(streams, never()).publishAfterCommit(any());
     }
 
+    /** 꺼져 있으면(기본) 추가 잠금 · 조회 · 이벤트가 없다. */
+    @Test
+    void streamingIsOffByDefaultAndAddsNoLockLookupOrEvent() {
+        stubStreamedTurn("첫 문장. 둘째 문장.");
+
+        assertThat(facade(true).answer(CONVERSATION, MEMBER, null, WRITE).answer().id()).isEqualTo(9L);
+
+        // 준비 1 + 저장 1
+        verify(messages, times(2)).lockForMember(CONVERSATION, MEMBER);
+        verify(knowledge, times(2)).lockCurrentFaqBody(CANDIDATE.documentId(), CANDIDATE.revisionNumber(), KnowledgeLocale.KO, clock);
+        verify(streams, times(1)).publishAfterCommit(any());
+        verify(streams, never()).publishNow(any());
+        assertThat(new SupportFaqAnswerProperties(null, null).streamEnabled()).isFalse();
+    }
+
+    @Test
+    void checkedSentencesArePublishedBeforeTheAnswerIsStored() {
+        String body = "첫 문장. 둘째 문장.";
+        stubStreamedTurn(body);
+
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, MEMBER, null, WRITE).answer().content()).isEqualTo(body);
+
+        InOrder order = inOrder(streams, messages);
+        order.verify(streams).publishAfterCommit(ConversationStreamEvent.answerDelta(CONVERSATION, SOURCE, 2, 0, "첫 문장."));
+        order.verify(streams).publishAfterCommit(ConversationStreamEvent.answerDelta(CONVERSATION, SOURCE, 2, 1, " 둘째 문장."));
+        order.verify(messages).storeGroundedAi(any(), eq(SOURCE), eq(body), eq(CANDIDATE.documentId()), eq(CANDIDATE.revisionNumber()));
+        order.verify(streams).publishAfterCommit(ConversationStreamEvent.faqAnswerCreated(CONVERSATION, 9L, 3, MessageStatus.COMPLETED, body));
+        verify(streams, never()).publishNow(any());
+        // 준비 1 + 문장 2 + 저장 1
+        verify(messages, times(4)).lockForMember(CONVERSATION, MEMBER);
+    }
+
+    /** 첫 문장 뒤 상담원이 받거나 새 메시지가 오면 멈추고 거둔다. 저장도 같은 이유로 하지 않는다. */
+    @ParameterizedTest
+    @CsvSource({"HUMAN_ACTIVE, 2, 7", "WAITING_AGENT, 2, 6", "AI_ACTIVE, 3, 6"})
+    void changedTurnStopsAndDiscardsWhatWasShown(ConversationStatus status, long lastSeq, long version) {
+        stubStreamedTurn("첫 문장. 둘째 문장.");
+        Conversation current = member(ConversationStatus.AI_ACTIVE, 2, VERSION);
+        when(messages.lockForMember(CONVERSATION, MEMBER)).thenReturn(current, current, member(status, lastSeq, version));
+
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, MEMBER, null, WRITE)).isEqualTo(FaqTurnResult.NONE);
+
+        assertOnlyFirstSentenceShownAndDiscarded();
+        verify(messages, never()).storeGroundedAi(any(), anyLong(), any(), anyLong(), anyInt());
+    }
+
+    @Test
+    void withdrawnRevisionStopsAndDiscardsThenFallsBackToTheNotice() {
+        String body = "첫 문장. 둘째 문장.";
+        stubStreamedTurn(body);
+        when(knowledge.lockCurrentFaqBody(CANDIDATE.documentId(), CANDIDATE.revisionNumber(), KnowledgeLocale.KO, clock))
+            .thenReturn(Optional.of(body), Optional.of(body), Optional.empty());
+
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, MEMBER, null, WRITE)).isEqualTo(new FaqTurnResult(null, KO_NOTICE));
+
+        assertOnlyFirstSentenceShownAndDiscarded();
+    }
+
+    /** 잠금 경합은 다시 시도하지 않고 멈춘다. 경합이 끝나 있으면 저장은 그대로 된다. */
+    @Test
+    void lockContentionStopsAndDiscardsButTheAnswerIsStillStored() {
+        stubStreamedTurn("첫 문장. 둘째 문장.");
+        Conversation current = member(ConversationStatus.AI_ACTIVE, 2, VERSION);
+        when(messages.lockForMember(CONVERSATION, MEMBER)).thenReturn(current, current)
+            .thenThrow(new ConversationException(ConversationErrorCode.LOCK_UNAVAILABLE)).thenReturn(current);
+
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, MEMBER, null, WRITE).answer().id()).isEqualTo(9L);
+
+        InOrder order = inOrder(streams);
+        order.verify(streams).publishAfterCommit(ConversationStreamEvent.answerDelta(CONVERSATION, SOURCE, 2, 0, "첫 문장."));
+        order.verify(streams).publishNow(ConversationStreamEvent.answerDiscarded(CONVERSATION, SOURCE, 2));
+        order.verify(streams).publishAfterCommit(argThat(event -> event.type() == ConversationStreamEvent.Type.FAQ_ANSWER_CREATED));
+        order.verifyNoMoreInteractions();
+    }
+
+    /** 근거 밖 문장 · 원천 예외 — 어느 쪽이든 보낸 것을 거두고 승인된 본문은 그대로 저장한다. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void rejectedSentenceOrSourceFailureDiscardsAndStillStoresTheApprovedBody(boolean throwing) {
+        stubStreamedTurn("첫 문장. 둘째 문장.");
+        AnswerTextSource source = (evidence, sink) -> {
+            assertThat(sink.test("첫 문장. ")).isTrue();
+            if (throwing) {
+                throw new IllegalStateException("synthetic");
+            }
+            assertThat(sink.test("근거에 없는 문장. 둘째 문장. ")).isFalse();
+        };
+
+        assertThat(streaming(source).answer(CONVERSATION, MEMBER, null, WRITE).answer().id()).isEqualTo(9L);
+
+        verify(streams).publishAfterCommit(ConversationStreamEvent.answerDelta(CONVERSATION, SOURCE, 2, 0, "첫 문장."));
+        verify(streams).publishNow(ConversationStreamEvent.answerDiscarded(CONVERSATION, SOURCE, 2));
+        verify(streams, times(2)).publishAfterCommit(any());
+    }
+
+    @Test
+    void nothingIsPublishedOrDiscardedWhenTheBodyFailsTheCheckOrTheFirstLockFails() {
+        stubStreamedTurn("첫 문장. 무조건 환불됩니다.");
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, MEMBER, null, WRITE).answer().id()).isEqualTo(9L);
+        verify(messages, times(2)).lockForMember(CONVERSATION, MEMBER);
+
+        Conversation current = member(ConversationStatus.AI_ACTIVE, 2, VERSION);
+        when(messages.lockForMember(CONVERSATION, MEMBER)).thenReturn(current)
+            .thenThrow(new ConversationException(ConversationErrorCode.LOCK_UNAVAILABLE)).thenReturn(current);
+        assertThat(streaming((evidence, sink) -> sink.test("첫 문장. ")).answer(CONVERSATION, MEMBER, null, WRITE).answer().id()).isEqualTo(9L);
+
+        verify(streams, never()).publishAfterCommit(argThat(event -> event.type() == ConversationStreamEvent.Type.ANSWER_DELTA));
+        verify(streams, never()).publishNow(any());
+    }
+
+    /** 다 흘린 뒤 저장이 거절되거나 실패해도 보낸 것을 거둔다. 폐기 전달이 실패해도 턴은 실패하지 않는다. */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void unsavedAnswerIsDiscardedAfterAllSentencesWereShown(boolean throwing) {
+        stubStreamedTurn("첫 문장. 둘째 문장.");
+        if (throwing) {
+            when(messages.findStoredAi(CONVERSATION, SOURCE)).thenThrow(new DataAccessResourceFailureException("synthetic"));
+            doThrow(new IllegalStateException("synthetic")).when(streams).publishNow(any());
+        } else {
+            Conversation current = member(ConversationStatus.AI_ACTIVE, 2, VERSION);
+            when(messages.lockForMember(CONVERSATION, MEMBER)).thenReturn(current, current, current, member(ConversationStatus.HUMAN_ACTIVE, 2, VERSION + 2));
+        }
+
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, MEMBER, null, WRITE))
+            .isEqualTo(throwing ? new FaqTurnResult(null, KO_NOTICE) : FaqTurnResult.NONE);
+
+        verify(streams, times(2)).publishAfterCommit(argThat(event -> event.type() == ConversationStreamEvent.Type.ANSWER_DELTA));
+        verify(streams, times(1)).publishNow(ConversationStreamEvent.answerDiscarded(CONVERSATION, SOURCE, 2));
+    }
+
+    @Test
+    void sentencesBeyondTheLimitArriveOnlyWithTheStoredAnswer() {
+        String body = IntStream.rangeClosed(1, 35).mapToObj(number -> "안내 항목 " + number).collect(Collectors.joining("\n"));
+        stubStreamedTurn(body);
+
+        assertThat(streaming(new PublishedFaqAnswerSource()).answer(CONVERSATION, MEMBER, null, WRITE).answer().content()).isEqualTo(body);
+
+        verify(streams, times(30)).publishAfterCommit(argThat(event -> event.type() == ConversationStreamEvent.Type.ANSWER_DELTA));
+        verify(streams).publishAfterCommit(ConversationStreamEvent.answerDelta(CONVERSATION, SOURCE, 2, 29, "\n안내 항목 30"));
+        verify(streams, never()).publishNow(any());
+    }
+
+    private void assertOnlyFirstSentenceShownAndDiscarded() {
+        InOrder order = inOrder(streams);
+        order.verify(streams).publishAfterCommit(ConversationStreamEvent.answerDelta(CONVERSATION, SOURCE, 2, 0, "첫 문장."));
+        order.verify(streams).publishNow(ConversationStreamEvent.answerDiscarded(CONVERSATION, SOURCE, 2));
+        order.verifyNoMoreInteractions();
+    }
+
+    private void stubStreamedTurn(String body) {
+        stubPreparedMemberTurn(member(ConversationStatus.AI_ACTIVE, 2, VERSION));
+        when(knowledge.lockCurrentFaqBody(CANDIDATE.documentId(), CANDIDATE.revisionNumber(), KnowledgeLocale.KO, clock)).thenReturn(Optional.of(body));
+        when(messages.canStoreGroundedAi(body)).thenReturn(true);
+        when(decisions.permitsAnswer(CONVERSATION, SOURCE, TITLE)).thenReturn(true);
+        when(messages.storeGroundedAi(any(), eq(SOURCE), eq(body), eq(CANDIDATE.documentId()), eq(CANDIDATE.revisionNumber())))
+            .thenReturn(new Message(9L, CONVERSATION, 3, MessageAuthorType.AI, null, null, MessageStatus.COMPLETED, null, body, SOURCE,
+                CANDIDATE.documentId(), CANDIDATE.revisionNumber()));
+    }
+
     private ConversationFaqTurnFacade facade(boolean decisionFailureHandoff) {
+        return facade(new SupportFaqAnswerProperties(decisionFailureHandoff, null), new PublishedFaqAnswerSource());
+    }
+
+    private ConversationFaqTurnFacade streaming(AnswerTextSource source) {
+        return facade(new SupportFaqAnswerProperties(true, true), source);
+    }
+
+    private ConversationFaqTurnFacade facade(SupportFaqAnswerProperties properties, AnswerTextSource source) {
         return new ConversationFaqTurnFacade(messages, decisions, guests, knowledge, handoffs, streams,
-            new SupportFaqAnswerProperties(decisionFailureHandoff), clock, mock(PlatformTransactionManager.class));
+            new FaqAnswerStreamProcessor(source, new MessageContentPolicy()), properties, clock, mock(PlatformTransactionManager.class));
     }
 
     private void stubPreparedMemberTurn(Conversation current) {
