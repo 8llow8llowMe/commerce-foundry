@@ -156,7 +156,7 @@ export type SupportConversation = {
   handoffNotice?: SupportHandoffNotice;
 };
 export type SupportMessage = { id?: string; seq: number; authorType: string; content: string };
-/** 자동 답변은 이 응답으로만 온다. 이력 조회와 실시간 알림에는 없다. */
+/** 자동 답변은 이 응답에 먼저 오고, 같은 순번으로 이력 조회에도 있다. 고정 안내는 이 응답에만 있다. */
 export type SentSupportMessage = SupportMessage & {
   faqAnswer?: { id: string; seq: number; content: string };
   faqNotice?: string;

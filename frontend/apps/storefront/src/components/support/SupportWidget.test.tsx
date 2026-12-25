@@ -1225,6 +1225,47 @@ describe('자동 답변과 해결 확인', () => {
     },
   );
 
+  it.each(['ko', 'en'] as const)(
+    '%s 새로고침하거나 창을 다시 열어도 이력의 자동 답변을 한 번만 보이고 해결을 확인할 수 있다',
+    async (locale) => {
+      const copy = getDictionary(locale).support;
+      const stored = {
+        id: faqAnswer.id,
+        seq: faqAnswer.seq,
+        authorType: 'AI',
+        content: faqAnswer.content,
+      };
+      const rows = [`${copy.customer}${question.content}`, `${copy.ai}${faqAnswer.content}`];
+      request
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(0))
+        .mockResolvedValueOnce(answered())
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(2, [question, stored]))
+        .mockResolvedValueOnce(envelope(conversation('AI_ACTIVE')))
+        .mockResolvedValueOnce(page(2, [question, stored]))
+        .mockResolvedValueOnce(envelope(conversation('HUMAN_ACTIVE')))
+        .mockResolvedValueOnce(page(2, [question, stored]));
+      render(true, locale);
+      await click(copy.title);
+      setDraft(question.content);
+      await click(copy.send);
+      expect(textInOrder()).toEqual(rows);
+
+      await click(copy.close);
+      expect(textInOrder()).toEqual([]);
+      await click(copy.title);
+      expect(textInOrder()).toEqual(rows);
+      expect(button(copy.resolve).disabled).toBe(false);
+
+      // 상담원이 받은 뒤 새로 불러와도 이미 받은 답변은 남고 해결 확인만 사라진다.
+      await click(copy.close);
+      await click(copy.title);
+      expect(textInOrder()).toEqual(rows);
+      expect(hasButton(copy.resolve)).toBe(false);
+    },
+  );
+
   it.each(['다음 전송', '상태 변경', '닫기'] as const)(
     '고정 안내는 대화가 아닌 상태로 알리고 %s에서 지운다',
     async (clearing) => {
