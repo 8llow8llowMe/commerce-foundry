@@ -9,6 +9,7 @@ import { Link } from '@/components/i18n/Link';
 import { hasRequiredAgreements, NO_AGREEMENTS, type SignUpAgreements } from '@/lib/auth/agreements';
 import { withSessionChange } from '@/lib/auth/session-change';
 import {
+  RELINK_LOGIN_PATH,
   SOCIAL_ACCOUNTS_PATH,
   callbackPurpose,
   runSocialLinkCallback,
@@ -33,7 +34,7 @@ import { navigateToProvider, requestAuthorizeUrl } from './SocialLoginButtons';
 type View =
   | { kind: 'working' }
   | { kind: 'agreements'; flow: SocialFlow }
-  | { kind: 'error'; message: string; returnPath: string }
+  | { kind: 'error'; message: string; returnPath: string; passwordLogin: boolean }
   /** 계정 연결(#356) 콜백 실패 */
   | { kind: 'link'; failure: SocialLinkFailure };
 
@@ -102,6 +103,7 @@ export function SocialCallback({ provider }: { provider: SocialProvider }) {
         kind: 'error',
         message: result.message,
         returnPath: result.flow?.returnPath ?? '/',
+        passwordLogin: result.passwordLogin === true,
       });
     });
   }, [provider, prefix, localize, router, t]);
@@ -114,12 +116,11 @@ export function SocialCallback({ provider }: { provider: SocialProvider }) {
   }
   if (view.kind === 'error') {
     return (
-      <div className="flex flex-col gap-8">
-        <p role="alert" className="text-center text-sm">
-          {view.message}
-        </p>
-        <RestartLink returnPath={view.returnPath} label={t.social.restart} />
-      </div>
+      <SocialLoginError
+        message={view.message}
+        returnPath={view.returnPath}
+        passwordLogin={view.passwordLogin}
+      />
     );
   }
   // 로그인인지 연결인지는 effect 에서 정해지므로 둘 다에 맞는 안내다
@@ -130,14 +131,46 @@ export function SocialCallback({ provider }: { provider: SocialProvider }) {
   );
 }
 
-function RestartLink({ returnPath, label }: { returnPath: string; label: string }) {
+const PRIMARY_LINK =
+  'inline-flex h-12 w-full items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-fg';
+
+/**
+ * 로그인 콜백 실패. 같은 이메일의 계정이 있으면(AUTH_002, `passwordLogin`) 비밀번호로 로그인해 연결 화면으로 가는 것이 주 버튼이고,
+ * 원래 돌아갈 경로를 이은 로그인 화면은 보조 링크다. 그 밖은 로그인 화면으로만 보낸다.
+ */
+export function SocialLoginError({
+  message,
+  returnPath,
+  passwordLogin,
+}: {
+  message: string;
+  returnPath: string;
+  passwordLogin: boolean;
+}) {
+  const t = useDictionary().auth;
   return (
-    <Link
-      href={restartHref(returnPath)}
-      className="inline-flex h-12 w-full items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-fg"
-    >
-      {label}
-    </Link>
+    <div className="flex flex-col gap-8">
+      <p role="alert" className="text-center text-sm">
+        {message}
+      </p>
+      {passwordLogin ? (
+        <div className="flex flex-col items-center gap-5">
+          <Link href={RELINK_LOGIN_PATH} className={PRIMARY_LINK}>
+            {t.social.passwordLogin}
+          </Link>
+          <Link
+            href={restartHref(returnPath)}
+            className="text-sm text-muted-fg underline underline-offset-4"
+          >
+            {t.social.restart}
+          </Link>
+        </div>
+      ) : (
+        <Link href={restartHref(returnPath)} className={PRIMARY_LINK}>
+          {t.social.restart}
+        </Link>
+      )}
+    </div>
   );
 }
 
@@ -163,8 +196,10 @@ export function missingAgreementErrors(
 /**
  * 신규 가입 약관 동의(AUTH_056 뒤). 앞 흐름의 state 는 이미 쓰였으므로 동의를 흐름에 담아 인가부터 다시 시작한다
  * — 두 번째 콜백이 agreements 를 함께 보낸다. 필수 두 칸에 동의하지 않으면 진행하지 않는다.
+ * 기존 회원이 재설정 뒤 이메일이 다른 소셜로 들어와 여기서 동의하면 별도 계정이 생기고 그 소셜은 원래 계정에 다시 연결할 수 없다(AUTH_057, #1880)
+ * — 동의 칸보다 앞에 비밀번호 로그인 안내를 누구에게나 보인다.
  */
-function SocialAgreements({ flow }: { flow: SocialFlow }) {
+export function SocialAgreements({ flow }: { flow: SocialFlow }) {
   const t = useDictionary().auth;
   const prefix = useLocalePrefix();
   const [agreements, setAgreements] = useState<SignUpAgreements>(NO_AGREEMENTS);
@@ -204,6 +239,15 @@ function SocialAgreements({ flow }: { flow: SocialFlow }) {
     <div className="flex flex-col gap-8">
       <form onSubmit={onSubmit} className="flex flex-col gap-5">
         <h2 className="text-lg font-medium">{t.social.consentTitle}</h2>
+        <p className="rounded-md bg-muted px-4 py-3 text-sm">
+          {t.social.consentMemberNotice}{' '}
+          <Link
+            href={RELINK_LOGIN_PATH}
+            className="inline-block font-medium underline underline-offset-4"
+          >
+            {t.social.consentMemberLogin}
+          </Link>
+        </p>
         <p className="text-sm text-muted-fg">{t.social.consentDescription}</p>
         <AgreementsFieldset value={agreements} onChange={setAgreements} errors={errors} />
         <FieldError messages={formError ? [formError] : []} />
@@ -220,7 +264,7 @@ function SocialAgreements({ flow }: { flow: SocialFlow }) {
           href={restartHref(flow.returnPath)}
           className="text-muted-fg underline underline-offset-4"
         >
-          {t.social.restart}
+          {t.social.consentCancel}
         </Link>
       </p>
     </div>

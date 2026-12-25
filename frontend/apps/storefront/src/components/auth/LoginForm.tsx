@@ -7,6 +7,7 @@ import { useState, type FormEvent } from 'react';
 import { useDictionary, useLocale, useLocalizedHref } from '@/components/i18n/LocaleProvider';
 import { Link } from '@/components/i18n/Link';
 import { SocialLoginButtons } from './SocialLoginButtons';
+import { PASSWORD_RESET_REQUEST_PAGE } from '@/lib/auth/password-reset';
 import { rateLimitTextOf } from '@/lib/auth/rate-limit';
 import { withSessionChange } from '@/lib/auth/session-change';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
@@ -96,6 +97,14 @@ export function LoginForm({
         >
           {submitting ? t.login.submitting : t.login.submit}
         </Button>
+        <p className="text-center text-sm">
+          <Link
+            href={PASSWORD_RESET_REQUEST_PAGE}
+            className="text-muted-fg underline underline-offset-4"
+          >
+            {t.passwordReset.forgot}
+          </Link>
+        </p>
       </form>
 
       {/* 간편 로그인은 동의 없이 시작한다 — 신규 가입이면 콜백 화면이 동의를 받아 다시 시작한다 */}

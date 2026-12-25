@@ -28,6 +28,8 @@ export const SOCIAL_LINK_FLOW_KEY = 'cf-social-link';
 
 /** 연결 화면(언어 접두어 없는 앱 경로) */
 export const SOCIAL_LINK_PAGE = '/mypage/social';
+/** 비밀번호로 로그인한 뒤 연결 화면으로 — 재설정으로 연결이 해제된 소셜을 다시 연결하는 길(#1880) */
+export const RELINK_LOGIN_PATH = `/login?next=${encodeURIComponent(SOCIAL_LINK_PAGE)}`;
 
 /** 연결 API 경로 — 응답에 토큰이 없어 일반 BFF 프록시가 중계한다 */
 export const SOCIAL_ACCOUNTS_PATH = '/api/v1/members/me/social-accounts';

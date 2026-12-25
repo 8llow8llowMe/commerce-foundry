@@ -176,8 +176,13 @@ export const en: Dictionary = {
       callbackTitle: 'Quick sign-in',
       working: 'Just a moment…',
       restart: 'Back to sign in',
+      passwordLogin: 'Sign in with password and link',
       consentTitle: 'Agreements',
-      consentDescription: 'Welcome! Please accept the agreements to finish creating your account.',
+      consentMemberNotice:
+        'If you already have an account, please sign in with your password first. Agreeing here creates a new account.',
+      consentMemberLogin: 'Sign in with password',
+      consentDescription: 'To create a new account, please accept the agreements.',
+      consentCancel: 'Go back without signing up',
       consentSubmit: 'Agree and continue',
       cancelled: 'You cancelled the sign-in.',
       invalid: 'We could not verify this sign-in request. Please start again.',
@@ -187,7 +192,8 @@ export const en: Dictionary = {
       failed: 'We could not sign you in. Please start again.',
       errors: {
         AUTH_001: 'This account cannot sign in here.',
-        AUTH_002: 'An account with this email already exists. Please sign in with your email.',
+        AUTH_002:
+          'An account with this email already exists. Please sign in with your password, then link quick sign-in again in My account. If you first signed up with a different quick sign-in option, please use that one.',
         AUTH_050: 'This sign-in option is not supported.',
         AUTH_051: 'Quick sign-in is unavailable right now. Please sign in with your email.',
         AUTH_052: 'This sign-in request has expired. Please start again.',
@@ -251,6 +257,62 @@ export const en: Dictionary = {
         AUTH_152: 'We could not verify this request. Please start again from the password check.',
       } as Record<string, string>,
     },
+    /** Customer password reset (#1880 · BE #1879). Same wording for everyone — never hints whether an account exists. */
+    passwordReset: {
+      forgot: 'Forgot your password?',
+      migratedNotice:
+        'If you joined our previous store, you need to set a new password because we have moved to a new store.',
+      migratedLink: 'Set a new password',
+      requestTitle: 'Reset your password',
+      requestDescription:
+        'Enter the email you signed up with and we will send you a link to set a new password.',
+      socialNotice: 'If you signed up with Kakao or Naver, please use quick sign-in.',
+      requestSubmit: 'Send reset email',
+      requestSubmitting: 'Sending…',
+      requestFailed: 'We could not request the reset email. Please try again in a moment.',
+      sentTitle: 'Check your email',
+      sent: 'If this email is registered, we have sent a reset email. Open the link in it to set a new password.',
+      sentRetry:
+        'If it does not arrive, check your spam folder and request it again in a little while.',
+      requestAgain: 'Request again',
+      backToLogin: 'Back to sign in',
+      title: 'Set a new password',
+      reading: 'Checking your link…',
+      password: 'New password',
+      passwordConfirm: 'Confirm new password',
+      socialUnlinkNotice:
+        'Changing your password unlinks all linked Kakao and Naver sign-ins. You can link them again after you sign in.',
+      submit: 'Change password',
+      submitting: 'Changing…',
+      failed: 'We could not change your password. Please try again in a moment.',
+      storeUnavailable:
+        'We could not change your password because of a temporary problem. Please try again in a moment. If it keeps failing, request a new link.',
+      missingTitle: 'We could not read your link',
+      missing:
+        'The page may have been refreshed or the address cut off. Open the link in your email again or request a new one.',
+      spentTitle: 'This link cannot be used',
+      spent: 'The link has expired or was already used. Please request a new one.',
+      unknownTitle: 'We could not confirm the result',
+      unknown:
+        'Your password may have been changed. Try signing in with the new password, and request a new link if that does not work.',
+      disabledTitle: 'Password reset is unavailable right now',
+      disabledCare: 'Please contact customer care if you need to reset your password.',
+      disabled: 'Please try again later.',
+      customerCare: 'Go to customer care',
+      requestNew: 'Request a new reset email',
+      doneTitle: 'Your password has been changed',
+      done: 'Please sign in with your new password.',
+      login: 'Sign in with new password',
+      relinkIntro: 'Your quick sign-ins have been unlinked. Link them again in this order.',
+      relinkSteps: [
+        'First, sign in with your new password.',
+        'Then link them again under Quick sign-in in My account.',
+      ],
+      relinkWarning:
+        'If you use quick sign-in first, a separate account may be created and you may not be able to link it to this account again.',
+      viewInThisLanguage: 'View this page in English',
+      loginBeforeLink: 'To link quick sign-in, please sign in with your email and password first.',
+    },
     failed: 'We could not sign you in. Please try again in a moment.',
     /** Field error whose server code is not listed above (draft — pending client review) */
     fieldInvalid: 'Please check this field.',
@@ -259,6 +321,7 @@ export const en: Dictionary = {
         AUTH_040: 'Too many sign-in attempts.',
         AUTH_041: 'Too many sign-up attempts.',
         AUTH_059: 'Too many password attempts.',
+        AUTH_067: 'Too many password reset requests.',
       } as Record<string, string>,
       other: 'Too many requests.',
       retryIn: 'Please try again in {wait}.',

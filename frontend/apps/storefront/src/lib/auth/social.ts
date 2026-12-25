@@ -200,13 +200,19 @@ export function localeHandoffPath(
 
 type SocialTexts = Dictionary['auth'];
 
-/** 소셜 로그인 실패를 다음 화면으로 — 신규 가입 약관 동의(AUTH_056)면 동의 화면, 그 밖은 코드별 문구 */
+/**
+ * 소셜 로그인 실패를 다음 화면으로 — 신규 가입 약관 동의(AUTH_056)면 동의 화면, 그 밖은 코드별 문구.
+ * 같은 이메일의 계정이 있으면(AUTH_002, 비밀번호 재설정으로 연결이 해제된 소셜 포함) 비밀번호 로그인을 앞세우게 `passwordLogin` 을 붙인다.
+ */
 export function socialFailure(
   cause: unknown,
   t: SocialTexts,
-): { kind: 'agreements' } | { kind: 'error'; message: string } {
+): { kind: 'agreements' } | { kind: 'error'; message: string; passwordLogin?: true } {
   if (cause instanceof ApiError && cause.code === 'AUTH_056') return { kind: 'agreements' };
-  return { kind: 'error', message: socialErrorText(cause, t, t.social.failed) };
+  const message = socialErrorText(cause, t, t.social.failed);
+  return cause instanceof ApiError && cause.code === 'AUTH_002'
+    ? { kind: 'error', message, passwordLogin: true }
+    : { kind: 'error', message };
 }
 
 /** 시작(authorize-url) 실패 문구 */
@@ -228,7 +234,7 @@ export type CallbackOutcome =
   | { kind: 'success'; flow: SocialFlow }
   /** 신규 가입인데 동의가 없었다(AUTH_056) — 동의를 받아 인가부터 다시 시작한다 */
   | { kind: 'agreements'; flow: SocialFlow }
-  | { kind: 'error'; message: string; flow: SocialFlow | null };
+  | { kind: 'error'; message: string; flow: SocialFlow | null; passwordLogin?: true };
 
 /**
  * 콜백 하나를 끝까지 처리한다. state · 제공자가 맞을 때만 BFF 로 보내고(`send`), 결과를 화면 상태로 바꾼다.
@@ -258,7 +264,7 @@ export async function completeSocialLogin(
     const failure = socialFailure(cause, t);
     return failure.kind === 'agreements'
       ? { kind: 'agreements', flow: check.flow }
-      : { kind: 'error', message: failure.message, flow: check.flow };
+      : { ...failure, flow: check.flow };
   }
 }
 

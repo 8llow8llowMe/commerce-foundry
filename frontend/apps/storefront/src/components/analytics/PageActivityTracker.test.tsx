@@ -255,6 +255,12 @@ describe('페이지 종류', () => {
     ['/en/customer-care', 'CONTENT'],
     ['/en/preview/main', null],
     ['/login/oauth/example', null],
+    // 새 비밀번호 화면(#1880)만 보내지 않는다. 이메일 요청 화면은 그대로 OTHER 다
+    ['/password-reset', null],
+    ['/en/password-reset/', null],
+    ['/ko/password-reset', null],
+    ['/password-reset/request', 'OTHER'],
+    ['/en/password-reset/request', 'OTHER'],
     ['/unknown/example', 'OTHER'],
   ])('%s → %s', (path, expected) => {
     expect(visitPageFor(path!)).toBe(expected);
