@@ -44,6 +44,29 @@ const faqPages = new Map([
   [sizeFirst, faqPage('2', 'SIZE', 'Synthetic sizing FAQ on page one', 0, 11)],
   [sizeSecond, faqPage('3', 'SIZE', 'Synthetic sizing FAQ on page two', 1, 11)],
 ]);
+// 검색 요청: 카테고리와 함께 · 전체에서 · 결과 없음, 국문
+const enSizeSearch = 'category=SIZE&keyword=sleeve+hem&locale=EN&page=0&size=10';
+const enAllSearch = 'keyword=sleeve+hem&locale=EN&page=0&size=10';
+const enNoMatch = 'keyword=nothing&locale=EN&page=0&size=10';
+const enAll = 'locale=EN&page=0&size=10';
+const koAll = 'locale=KO&page=0&size=10';
+const koSearch = 'keyword=%EC%86%8C%EB%A7%A4+%EA%B8%B8%EC%9D%B4&locale=KO&page=0&size=10';
+const koSizeNoMatch = 'category=SIZE&keyword=%EC%97%86%EB%8A%94%EB%A7%90&locale=KO&page=0&size=10';
+const koSize = 'category=SIZE&locale=KO&page=0&size=10';
+const noResults = { contents: [], page: 0, size: 10, totalPages: 0, totalElements: 0 };
+faqPages
+  .set(enAll, onePage('9', 'SHIPPING', 'Synthetic first page FAQ'))
+  .set(enSizeSearch, onePage('4', 'SIZE', 'Synthetic sleeve hem sizing FAQ'))
+  .set(enAllSearch, onePage('5', 'SHIPPING', 'Synthetic sleeve hem FAQ'))
+  .set(enNoMatch, noResults)
+  .set(koAll, onePage('6', 'SHIPPING', '합성 국문 질문'))
+  .set(koSearch, onePage('7', 'SIZE', '합성 소매 길이 질문'))
+  .set(koSize, onePage('8', 'SIZE', '합성 사이즈 질문'))
+  .set(koSizeNoMatch, noResults);
+
+function onePage(documentId, code, question) {
+  return { ...faqPage(documentId, code, question, 0, 1), totalPages: 1 };
+}
 
 function faqPage(documentId, code, question, page, totalElements) {
   return {
@@ -116,7 +139,7 @@ function startStorefront(standalone, gatewayOrigin) {
 }
 
 test(
-  '영문 FAQ 카테고리와 페이지 링크가 범위를 유지하고 뒤로 가기로 복원된다',
+  '국 · 영문 FAQ의 카테고리 · 페이지 링크와 낱말 검색이 범위를 유지한다',
   {
     timeout: 60_000,
   },
@@ -129,9 +152,10 @@ test(
         const url = new URL(request.url, origin);
         if (url.pathname === '/api/v1/store/profile') return reply(response, profile);
         if (url.pathname === '/api/v1/store/customer-care-guides') {
-          assert.equal(url.searchParams.get('locale'), 'en');
+          const locale = url.searchParams.get('locale');
+          assert.ok(locale === 'en' || locale === 'ko', 'Unexpected guide locale');
           return reply(response, {
-            locale: 'en',
+            locale,
             publishedAt: '2026-12-01T00:00:00Z',
             deliveryPeriodText: guideText,
             exchangeReturnText: null,
@@ -267,5 +291,90 @@ test(
     await deliveryHeading.waitFor();
     await guide.waitFor();
     assert.deepEqual([...new Set(reads)], [allPage, sizeFirst, sizeSecond]);
+
+    // 영문 검색: 2페이지에서 검색해도 카테고리를 유지한 첫 페이지로 간다
+    await pages.getByRole('link', { name: 'Next', exact: true }).click();
+    await item(sizeSecond).waitFor();
+    const search = faq.getByRole('search', { name: 'Search FAQs', exact: true });
+    const input = search.getByRole('searchbox', { name: 'Search FAQs', exact: true });
+    const submit = search.getByRole('button', { name: 'Search questions', exact: true });
+    const clear = faq.getByRole('link', { name: 'Clear FAQ search', exact: true });
+    // 아래의 고객 안내 검색과 이름이 겹치지 않는다
+    assert.equal(
+      await page.getByRole('searchbox', { name: 'Search customer guides', exact: true }).count(),
+      1,
+    );
+    assert.equal(await input.getAttribute('maxlength'), '100');
+    assert.equal(await clear.count(), 0);
+    await input.fill('  sleeve hem  ');
+    await submit.click();
+    await item(enSizeSearch).waitFor();
+    const submitted = new URL(page.url());
+    assert.equal(submitted.pathname + submitted.hash, carePath + faqAnchor);
+    assert.deepEqual(
+      [...submitted.searchParams],
+      [
+        ['faqCategory', 'SIZE'],
+        ['faqKeyword', '  sleeve hem  '],
+      ],
+    );
+    assert.equal(await input.inputValue(), 'sleeve hem');
+
+    await filters.getByRole('link', { name: 'All', exact: true }).click();
+    await page.waitForURL(queryUrl('faqKeyword=sleeve+hem'));
+    await item(enAllSearch).waitFor();
+
+    await input.fill('nothing');
+    await input.press('Enter');
+    await faq.getByText('No questions match “nothing”.', { exact: true }).waitFor();
+
+    await clear.click();
+    await page.waitForURL(origin + carePath + faqAnchor);
+    await item(enAll).waitFor();
+    assert.equal(await input.inputValue(), '');
+    assert.equal(await clear.count(), 0);
+
+    // 국문: JS 없이도 GET 폼과 링크로 검색한다
+    const koContext = await browser.newContext({ javaScriptEnabled: false, locale: 'ko-KR' });
+    await koContext.route(/^https?:\/\//, (route) =>
+      new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+    );
+    const ko = await koContext.newPage();
+    ko.setDefaultTimeout(12_000);
+    const koFaq = ko.getByRole('region', { name: '자주 묻는 질문', exact: true });
+    const koSearchForm = koFaq.getByRole('search', { name: '자주 묻는 질문 검색', exact: true });
+    const koInput = koSearchForm.getByRole('searchbox', {
+      name: '자주 묻는 질문 검색',
+      exact: true,
+    });
+    const koSubmit = koSearchForm.getByRole('button', { name: '질문 검색', exact: true });
+    const koItem = (key) =>
+      koFaq.getByText(faqPages.get(key).contents[0].question, { exact: true });
+    const koUrl = origin + '/customer-care';
+
+    await ko.goto(koUrl);
+    assert.equal(await ko.locator('html').getAttribute('lang'), 'ko');
+    await koItem(koAll).waitFor();
+    await koInput.fill('소매 길이');
+    await koSubmit.click();
+    await koItem(koSearch).waitFor();
+    assert.equal(new URL(ko.url()).pathname, '/customer-care');
+    assert.equal(new URL(ko.url()).searchParams.get('faqKeyword'), '소매 길이');
+    assert.equal(new URL(ko.url()).hash, faqAnchor);
+
+    await koFaq.getByRole('link', { name: '질문 검색어 지우기', exact: true }).click();
+    await koItem(koAll).waitFor();
+    await koFaq.getByRole('link', { name: '사이즈', exact: true }).click();
+    await koItem(koSize).waitFor();
+    await koInput.fill('없는말');
+    await koSubmit.click();
+    await koFaq
+      .getByText('사이즈 카테고리에 ‘없는말’에 맞는 질문이 없습니다.', { exact: true })
+      .waitFor();
+    assert.equal(new URL(ko.url()).searchParams.get('faqCategory'), 'SIZE');
+    await koContext.close();
+    for (const query of [enSizeSearch, enAllSearch, enNoMatch, koSearch, koSizeNoMatch]) {
+      assert.ok(reads.includes(query), 'Missing FAQ read: ' + query);
+    }
   },
 );

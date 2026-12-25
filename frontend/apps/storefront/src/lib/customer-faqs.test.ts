@@ -39,7 +39,7 @@ describe('loadCustomerFaqs', () => {
     async (locale, apiLocale) => {
       serverFetch.mockResolvedValue(page([item()], 4));
 
-      expect(await loadCustomerFaqs(locale, { category: null, page: 1 })).toEqual({
+      expect(await loadCustomerFaqs(locale, { category: null, keyword: null, page: 1 })).toEqual({
         kind: 'loaded',
         items: [
           {
@@ -62,13 +62,21 @@ describe('loadCustomerFaqs', () => {
   it('카테고리와 1부터 세는 화면 페이지를 0부터 세는 API 페이지로 보낸다', async () => {
     serverFetch.mockResolvedValue(page([], 0));
 
-    expect(await loadCustomerFaqs('ko', { category: 'SIZE', page: 3 })).toEqual({
+    expect(await loadCustomerFaqs('ko', { category: 'SIZE', keyword: null, page: 3 })).toEqual({
       kind: 'loaded',
       items: [],
       totalPages: 0,
     });
     expect(serverFetch.mock.calls[0]?.[0]).toBe(
       `/api/v1/support/faqs?locale=KO&category=SIZE&page=2&size=${CUSTOMER_FAQ_PAGE_SIZE}`,
+    );
+  });
+
+  it('검색어는 keyword 파라미터로 인코딩해 카테고리와 함께 보낸다', async () => {
+    serverFetch.mockResolvedValue(page([], 0));
+    await loadCustomerFaqs('en', { category: 'SIZE', keyword: 'sleeve & hem', page: 1 });
+    expect(serverFetch.mock.calls[0]?.[0]).toBe(
+      `/api/v1/support/faqs?locale=EN&category=SIZE&keyword=sleeve+%26+hem&page=0&size=${CUSTOMER_FAQ_PAGE_SIZE}`,
     );
   });
 
@@ -90,7 +98,7 @@ describe('loadCustomerFaqs', () => {
       ]),
     );
 
-    const result = await loadCustomerFaqs('ko', { category: null, page: 1 });
+    const result = await loadCustomerFaqs('ko', { category: null, keyword: null, page: 1 });
     expect(result.kind === 'loaded' && result.items).toEqual([
       expect.objectContaining({ documentId: '1', category: 'SHIPPING' }),
       expect.objectContaining({ documentId: '2', category: null }),
@@ -109,7 +117,7 @@ describe('loadCustomerFaqs', () => {
     ['항목이 모두 형식 오류', { contents: [{ documentId: 1 }, null], totalPages: 1 }],
   ])('%s 응답은 unavailable', async (_case, body) => {
     serverFetch.mockResolvedValue(body);
-    expect(await loadCustomerFaqs('en', { category: null, page: 1 })).toEqual({
+    expect(await loadCustomerFaqs('en', { category: null, keyword: null, page: 1 })).toEqual({
       kind: 'unavailable',
     });
   });
@@ -123,7 +131,7 @@ describe('loadCustomerFaqs', () => {
     ['알 수 없는 예외', new Error('fixture')],
   ])('%s 는 unavailable', async (_case, cause) => {
     serverFetch.mockRejectedValue(cause);
-    expect(await loadCustomerFaqs('ko', { category: null, page: 1 })).toEqual({
+    expect(await loadCustomerFaqs('ko', { category: null, keyword: null, page: 1 })).toEqual({
       kind: 'unavailable',
     });
   });
@@ -133,10 +141,12 @@ describe('parseCustomerFaqQuery · customerFaqHref', () => {
   it('알려진 카테고리와 양의 정수 페이지만 받아들인다', () => {
     expect(parseCustomerFaqQuery({ faqCategory: 'EXCHANGE_REFUND', faqPage: '12' })).toEqual({
       category: 'EXCHANGE_REFUND',
+      keyword: null,
       page: 12,
     });
     expect(parseCustomerFaqQuery({ faqCategory: ['SIZE', 'OTHER'], faqPage: ['2', '3'] })).toEqual({
       category: 'SIZE',
+      keyword: null,
       page: 2,
     });
     for (const faqPage of ['0', '-1', 'abc', '1.5', '1e3', '', '99999', '123456']) {
@@ -149,19 +159,45 @@ describe('parseCustomerFaqQuery · customerFaqHref', () => {
     // 다른 화면 쿼리(category · page)와 섞지 않는다
     expect(parseCustomerFaqQuery({ category: 'SIZE', page: '3' })).toEqual({
       category: null,
+      keyword: null,
       page: 1,
     });
   });
 
+  it('검색어는 앞뒤 공백을 빼고, 비었거나 100자(UTF-16)를 넘으면 검색 없음으로 둔다', () => {
+    expect(parseCustomerFaqQuery({ faqKeyword: '  배송 기간  ' }).keyword).toBe('배송 기간');
+    expect(parseCustomerFaqQuery({ faqKeyword: ['first', 'second'] }).keyword).toBe('first');
+    for (const faqKeyword of ['', '   ', 'a'.repeat(101), '😀'.repeat(51)]) {
+      expect(parseCustomerFaqQuery({ faqKeyword }).keyword).toBeNull();
+    }
+    for (const keyword of ['a'.repeat(100), '😀'.repeat(50)]) {
+      expect(parseCustomerFaqQuery({ faqKeyword: ` ${keyword} ` }).keyword).toBe(keyword);
+    }
+  });
+
+  it('검색어를 인코딩해 화면 주소에 싣는다', () => {
+    const href = customerFaqHref({ category: 'SIZE', keyword: 'a&b #1 길이', page: 2 });
+    const url = new URL(href, 'https://store.example');
+    expect(url.pathname).toBe('/customer-care');
+    expect(url.hash).toBe('#customer-care-faq');
+    expect([...url.searchParams]).toEqual([
+      ['faqCategory', 'SIZE'],
+      ['faqKeyword', 'a&b #1 길이'],
+      ['faqPage', '2'],
+    ]);
+  });
+
   it('기본값은 쿼리에서 빼고 FAQ 섹션으로 이동하는 주소를 만든다', () => {
-    expect(customerFaqHref({ category: null, page: 1 })).toBe('/customer-care#customer-care-faq');
-    expect(customerFaqHref({ category: 'SIZE', page: 1 })).toBe(
+    expect(customerFaqHref({ category: null, keyword: null, page: 1 })).toBe(
+      '/customer-care#customer-care-faq',
+    );
+    expect(customerFaqHref({ category: 'SIZE', keyword: null, page: 1 })).toBe(
       '/customer-care?faqCategory=SIZE#customer-care-faq',
     );
-    expect(customerFaqHref({ category: null, page: 2 })).toBe(
+    expect(customerFaqHref({ category: null, keyword: null, page: 2 })).toBe(
       '/customer-care?faqPage=2#customer-care-faq',
     );
-    expect(customerFaqHref({ category: 'OTHER', page: 3 })).toBe(
+    expect(customerFaqHref({ category: 'OTHER', keyword: null, page: 3 })).toBe(
       '/customer-care?faqCategory=OTHER&faqPage=3#customer-care-faq',
     );
   });

@@ -315,6 +315,9 @@ export const ko = {
     shippingCheckout: '실제 배송비는 주문서에서 배송지를 입력하면 확인할 수 있습니다.',
     /** 고객 FAQ 목록(#223). 카테고리 이름은 BE 코드로 찾는다 — 응답의 metadata name 은 국문 전용이다 */
     faqHeading: '자주 묻는 질문',
+    faqSearch: '자주 묻는 질문 검색',
+    faqSearchSubmit: '질문 검색',
+    faqSearchClear: '질문 검색어 지우기',
     faqCategoryNav: 'FAQ 카테고리',
     faqAllCategories: '전체',
     faqCategories: {
@@ -330,6 +333,8 @@ export const ko = {
     },
     faqEmpty: '이 언어로 게시된 자주 묻는 질문이 아직 없습니다.',
     faqCategoryEmpty: '{category} 카테고리에 게시된 질문이 없습니다.',
+    faqSearchEmpty: '‘{keyword}’에 맞는 질문이 없습니다.',
+    faqCategorySearchEmpty: '{category} 카테고리에 ‘{keyword}’에 맞는 질문이 없습니다.',
     faqPageEmpty: '이 페이지에는 질문이 없습니다.',
     faqFirstPage: '첫 페이지로',
     faqUnavailable: '자주 묻는 질문을 불러오지 못했습니다. 잠시 후 다시 확인해 주세요.',
