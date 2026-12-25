@@ -78,6 +78,25 @@ describe('결제사 대조 없음 표시(#879)', () => {
     expect(html).not.toContain('10,000원');
   });
 
+  it('외화 몫은 결제 통화로 보인다', () => {
+    const usd = (amount: number) => ({ amount, currency: 'USD' as const });
+    const html = renderToStaticMarkup(
+      <PaymentTable
+        payments={[
+          payment({
+            externalRefund: {
+              pgAmount: usd(0),
+              offPgAmount: usd(1234),
+              unreconciledOffPgAmount: usd(234),
+            },
+          }),
+        ]}
+      />,
+    );
+    expect(html).toContain('$12.34');
+    expect(html).toContain('그중 결제사 대조 없음 $2.34');
+  });
+
   it.each([
     ['0원', krw(0)],
     ['null', null],

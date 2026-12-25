@@ -328,6 +328,21 @@ describe('decisionFailure', () => {
     });
   });
 
+  it.each([apiError('unknownOutcome', 504, null), apiError('network', null, null)])(
+    '근거를 보낸 환불 확정의 결과 모름에만 같은 근거로 다시 확정하라고 덧붙인다(#879)',
+    (cause) => {
+      expect(decisionFailure(cause, 'refundConfirmation', true)).toEqual({
+        kind: 'inline',
+        message: `${DECISION_UNKNOWN} 다시 확정할 때는 같은 환불일 · 이체 확인번호를 쓰세요.`,
+        reload: true,
+      });
+      expect(decisionFailure(cause, 'refundConfirmation')).toMatchObject({
+        message: DECISION_UNKNOWN,
+      });
+      expect(decisionFailure(cause, 'completion')).toMatchObject({ message: DECISION_UNKNOWN });
+    },
+  );
+
   it('그 밖의 4xx 코드는 서버 문구를 두고 다시 읽는다', () => {
     expect(decisionFailure(apiError('validation', 400, 'ORDER_166', '아이디'))).toEqual({
       kind: 'inline',
