@@ -41,13 +41,29 @@ class KnowledgeFaqKeywordTest {
     }
 
     @Test
-    @DisplayName("상한은 앞뒤 공백을 뺀 원문 100자이고 낱말을 잘라 버리지 않는다")
+    @DisplayName("길이 상한은 앞뒤 공백을 뺀 원문 100자다")
     void lengthBoundUsesStrippedOriginal() {
         assertThat(KnowledgeFaqKeyword.from("  " + "a".repeat(100) + "  ").tokens()).containsExactly("a".repeat(100));
-        String manyTokens = IntStream.range(0, 50).mapToObj(i -> String.valueOf((char) ('가' + i))).collect(Collectors.joining(" "));
-        assertThat(KnowledgeFaqKeyword.from(manyTokens).tokens()).hasSize(50);
         assertThatThrownBy(() -> KnowledgeFaqKeyword.from("a".repeat(101))).isInstanceOf(IllegalArgumentException.class)
             .hasMessage("keyword");
+        assertThat(KnowledgeFaqKeyword.withinLimits("a".repeat(100))).isTrue();
+        assertThat(KnowledgeFaqKeyword.withinLimits("a".repeat(101))).isFalse();
+    }
+
+    @Test
+    @DisplayName("서로 다른 낱말은 10개까지다. 중복은 하나로 세고 넘으면 자르지 않고 거절한다")
+    void tokenBoundCountsDistinctTokens() {
+        String ten = IntStream.range(0, 10).mapToObj(i -> "t" + i).collect(Collectors.joining(" "));
+
+        assertThat(KnowledgeFaqKeyword.from(ten).tokens()).hasSize(10);
+        assertThat(KnowledgeFaqKeyword.from(ten + " T0 ｔ1 t9").tokens()).hasSize(10);
+        assertThat(KnowledgeFaqKeyword.withinLimits(ten + " T0 ｔ1 t9")).isTrue();
+        assertThat(KnowledgeFaqKeyword.withinLimits(ten + " t10")).isFalse();
+        assertThatThrownBy(() -> KnowledgeFaqKeyword.from(ten + " t10")).isInstanceOf(IllegalArgumentException.class).hasMessage("keyword");
+        // 괄호 문자는 NFKC 로 "(a)" 가 되어 공백 없이도 한 글자가 한 낱말이다.
+        String parenthesized = IntStream.range(0, 11).mapToObj(i -> Character.toString(0x249C + i)).collect(Collectors.joining());
+        assertThat(KnowledgeFaqKeyword.withinLimits(parenthesized.substring(1))).isTrue();
+        assertThat(KnowledgeFaqKeyword.withinLimits(parenthesized)).isFalse();
     }
 
     @Test
