@@ -9,10 +9,12 @@ import com.commercefoundry.domainlayer.member.adapter.out.persistence.entity.Mem
 import com.commercefoundry.domainlayer.member.adapter.out.persistence.repository.MemberRepository;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
+import com.commercefoundry.domainlayer.member.application.info.CustomerPasswordResetInfo;
 import com.commercefoundry.domainlayer.member.application.mapper.MemberAgreementMapperImpl;
 import com.commercefoundry.domainlayer.member.application.mapper.MemberMapperImpl;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberAgreementRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
+import com.commercefoundry.domainlayer.member.application.port.out.SocialIdentityRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.service.processor.CustomerPasswordResetAccountProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.MemberLoginProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.MemberSessionRevocationProcessor;
@@ -133,7 +135,8 @@ class MemberPersistenceAdapterTest {
         var transaction = new TransactionTemplate(transactions);
         Member authenticated = committedLockCustomer(transaction);
         var logins = new MemberLoginProcessor(memberRepositoryPort, new BCryptPasswordEncoder(4));
-        var resets = new CustomerPasswordResetAccountProcessor(memberRepositoryPort, mock(MemberSessionRevocationProcessor.class));
+        var resets = new CustomerPasswordResetAccountProcessor(
+            memberRepositoryPort, mock(SocialIdentityRepositoryPort.class), mock(MemberSessionRevocationProcessor.class));
         try (var executor = Executors.newSingleThreadExecutor()) {
             AtomicReference<Future<Member>> login = new AtomicReference<>();
             transaction.executeWithoutResult(status -> {
@@ -158,9 +161,10 @@ class MemberPersistenceAdapterTest {
         var transaction = new TransactionTemplate(transactions);
         Member authenticated = committedLockCustomer(transaction);
         var logins = new MemberLoginProcessor(memberRepositoryPort, new BCryptPasswordEncoder(4));
-        var resets = new CustomerPasswordResetAccountProcessor(memberRepositoryPort, mock(MemberSessionRevocationProcessor.class));
+        var resets = new CustomerPasswordResetAccountProcessor(
+            memberRepositoryPort, mock(SocialIdentityRepositoryPort.class), mock(MemberSessionRevocationProcessor.class));
         try (var executor = Executors.newSingleThreadExecutor()) {
-            AtomicReference<Future<Member>> reset = new AtomicReference<>();
+            AtomicReference<Future<CustomerPasswordResetInfo>> reset = new AtomicReference<>();
             transaction.executeWithoutResult(status -> {
                 logins.revalidateCustomer(authenticated);
                 reset.set(executor.submit(() -> transaction.execute(other -> resets.reset(CustomerPasswordResetGrant.of(authenticated), NEXT_HASH))));
@@ -168,7 +172,7 @@ class MemberPersistenceAdapterTest {
                 assertThat(reset.get().isDone()).isFalse();
             });
 
-            assertThat(reset.get().get(5, TimeUnit.SECONDS).passwordHash()).isEqualTo(NEXT_HASH);
+            assertThat(reset.get().get(5, TimeUnit.SECONDS).customer().passwordHash()).isEqualTo(NEXT_HASH);
         } finally {
             transaction.executeWithoutResult(status -> jdbc.update("delete from auth.member where id = ? and email = ?", LOCK_MEMBER_ID, LOCK_MEMBER_EMAIL));
         }

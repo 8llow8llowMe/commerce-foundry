@@ -162,6 +162,19 @@ public class InMemoryRefreshTokenStore implements RefreshTokenStorePort, AccessT
         return revokedAccessTokens.contains(tokenId);
     }
 
+    /** 세션과 폐기 기록을 모두 비운다 — 저장소 빈을 나눠 쓰는 시험이 앞 시험의 폐기 시각에 걸리지 않게. */
+    public void clear() {
+        tokens.clear();
+        families.clear();
+        memberCutoffs.clear();
+        revokedAccessTokens.clear();
+    }
+
+    /** 살아 있는 family 수 — 거절된 로그인이 세션을 남기지 않았는지 본다. */
+    public int familyCount() {
+        return families.size();
+    }
+
     public boolean familyAlive(String familyId) {
         return families.containsKey(familyId);
     }

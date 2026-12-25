@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
+import com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.SocialAccountsResponse;
 import com.commercefoundry.domainlayer.member.application.command.SocialLoginCommand;
 import com.commercefoundry.domainlayer.member.application.exception.*;
 import com.commercefoundry.domainlayer.member.application.port.out.*;
@@ -22,9 +23,11 @@ import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -38,7 +41,8 @@ class SocialAccountIntegrationTest {
     @Autowired MemberRepositoryPort members;
     @Autowired MemberRepository memberRows;
     @Autowired MemberAgreementRepository agreements;
-    @Autowired SocialIdentityRepositoryPort identities;
+    @Autowired CustomerPasswordResetAccountProcessor passwordResets;
+    @MockitoSpyBean SocialIdentityRepositoryPort identities;
     @Autowired PasswordEncoder encoder;
     @MockitoBean SocialProviderPort provider;
     @MockitoBean SocialStateStorePort states;
@@ -121,6 +125,54 @@ class SocialAccountIntegrationTest {
         assertThat(identities.findProviders(third.id())).containsExactly(SocialProvider.KAKAO);
     }
 
+    /** 연결 삭제가 실패하면(#1894) 이미 내보낸 비밀번호 변경 · 삭제가 함께 되돌아가고 세션 폐기는 시작하지 않는다. */
+    @Test
+    void unlinkFailureDuringPasswordResetRollsBackPasswordAndIdentities() {
+        Member member = customer();
+        accounts.link(member.id(), ISSUED_AT, profile(unique()));
+        clearInvocations(refresh);
+        doAnswer(call -> {
+            assertThat((int) call.callRealMethod()).isEqualTo(1);
+            throw new QueryTimeoutException("delete");
+        }).when(identities).deleteAllByMemberId(member.id());
+
+        assertThatThrownBy(() -> passwordResets.reset(CustomerPasswordResetGrant.of(member), encoder.encode("next-password-1"))).isInstanceOf(QueryTimeoutException.class);
+
+        assertThat(members.findById(member.id())).contains(member);
+        assertThat(identities.findProviders(member.id())).containsExactly(SocialProvider.KAKAO);
+        assertThat(passwordLogin.authenticate(passwordLogin.findByEmail(member.email()), "password123").id()).isEqualTo(member.id());
+        verifyNoInteractions(refresh);
+    }
+
+    /** 소셜 전용 계정(#1894)은 시작에서 계수 · 비교 전에, 완료에서 잠근 행으로 다시 거절된다. 가입한 소셜은 그대로다. */
+    @Test
+    void socialOnlyAccountCannotStartOrCompleteLink() {
+        String subject = unique();
+        Member member = socialOnly(subject);
+        assertThatThrownBy(() -> facade.authorize(member.id(), ISSUED_AT, "naver", "password123")).isInstanceOf(MemberException.class)
+            .extracting("errorCode").isEqualTo(MemberErrorCode.SOCIAL_ONLY_ACCOUNT);
+        verifyNoInteractions(attempts, states);
+
+        when(states.consumeLink(anyString(), eq(member.id()), any(), anyString())).thenReturn(true);
+        when(provider.authenticate(any(), eq("code"), anyString())).thenReturn(
+            new SocialProfile(SocialProvider.NAVER, unique(), null, false, null), profile(subject));
+        for (String name : List.of("naver", "kakao")) {
+            assertThatThrownBy(() -> facade.link(member.id(), ISSUED_AT, name, "code", "s".repeat(43), "v".repeat(43))).isInstanceOf(MemberException.class)
+                .extracting("errorCode").isEqualTo(MemberErrorCode.SOCIAL_ONLY_ACCOUNT);
+        }
+        assertThat(identities.findSubject(member.id(), SocialProvider.KAKAO)).contains(subject);
+        assertThat(identities.findProviders(member.id())).containsExactly(SocialProvider.KAKAO);
+    }
+
+    @Test
+    void listTellsWhetherAccountUsesPassword() {
+        Member customer = customer();
+        assertThat(facade.list(customer.id())).isEqualTo(new SocialAccountsResponse(true, List.of()));
+        accounts.link(customer.id(), ISSUED_AT, profile(unique()));
+        assertThat(facade.list(customer.id())).isEqualTo(new SocialAccountsResponse(true, List.of("kakao")));
+        assertThat(facade.list(socialOnly(unique()).id())).isEqualTo(new SocialAccountsResponse(false, List.of("kakao")));
+    }
+
     private List<Boolean> race(long firstId, SocialProfile first, long secondId, SocialProfile second) throws Exception {
         CountDownLatch start = new CountDownLatch(1);
         try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
@@ -152,6 +204,12 @@ class SocialAccountIntegrationTest {
 
     private Member customer() {
         return members.save(Member.signUp(System.nanoTime(), unique() + "@example.com", encoder.encode("password123"), "Customer", null));
+    }
+
+    private Member socialOnly(String subject) {
+        Member member = members.save(Member.socialSignUp(System.nanoTime(), unique() + "@example.com", encoder.encode("password123"), "Customer"));
+        identities.append(System.nanoTime(), member.id(), SocialProvider.KAKAO, subject);
+        return member;
     }
 
     private SocialProfile profile(String subject) {

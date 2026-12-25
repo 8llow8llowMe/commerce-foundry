@@ -30,6 +30,7 @@ class SocialMemberIntegrationTest {
         var member = processor.register(profile, new SignUpAgreements(true, true, false), processor.hashRandomPassword());
         assertThat(member.isCustomer()).isTrue();
         assertThat(member.passwordHash()).startsWith("$2");
+        assertThat(members.findById(member.id()).orElseThrow().isSocialOnly()).as("소셜 가입은 비밀번호를 쓰지 않는다 (#1894)").isTrue();
         assertThat(identities.findByProviderAndSubject(profile.provider(), profile.subject())).hasValueSatisfying(identity ->
             assertThat(identity.getMemberId()).isEqualTo(member.id()));
         assertThat(agreements.findAll()).filteredOn(agreement -> agreement.getMemberId().equals(member.id())).hasSize(3);

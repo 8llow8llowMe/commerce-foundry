@@ -37,7 +37,8 @@ public class SocialAuthWebController {
     }
 
     @Operation(summary = "소셜 로그인", description = "콜백 state를 저장한 값과 비교한 뒤 code · state · verifier를 보낸다. 신규 가입은 필수 약관 동의가 필요하다. "
-        + "state 소비 후 실패하면 인가 URL부터 다시 시작한다. 이메일이 같은 기존 계정과 연결하지 않으며 409로 거절한다.")
+        + "state 소비 후 실패하면 인가 URL부터 다시 시작한다. 이메일이 같은 기존 계정과 연결하지 않으며 409로 거절한다. "
+        + "로그인하는 동안 비밀번호 재설정으로 연결이 해제되면 409 AUTH_057 이고 토큰을 주지 않는다.")
     @PreAuthorize("permitAll()")
     @PostMapping("/login")
     public ResponseEntity<Response<AuthTokenResponse>> login(

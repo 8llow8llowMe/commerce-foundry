@@ -29,9 +29,12 @@ import java.util.regex.Pattern;
  * @param deactivatedAt 운영자 비활성화 시각 (#193). 고객은 null. null 이면 활성 운영자다
  * @param withdrawnAt 고객 탈퇴 시각 (#884). 탈퇴하지 않았으면 null. 운영자 비활성화({@code deactivatedAt})와 달리 되돌리지 않고, 고객에게만 있다
  *                    (DB {@code ck_member_withdrawn_at_customer})
+ * @param passwordEnabled 비밀번호를 인증 수단으로 쓰는 계정인가 (#1894, 정의 {@code security-guide.md} §13). false 는 소셜로 가입한 고객뿐이고
+ *                        ({@code ck_member_password_disabled_customer}), 그때 {@code passwordHash} 는 아무도 모르는 난수 해시 자리값이다
  */
 public record Member(
-    long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt, Instant withdrawnAt
+    long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt, Instant withdrawnAt,
+    boolean passwordEnabled
 ) {
 
     public static final int EMAIL_MAX_LENGTH = 254;
@@ -59,10 +62,17 @@ public record Member(
 
     /**
      * 탈퇴하지 않은 회원 — 탈퇴 칸(#884) 전의 여덟 칸 생성자다. {@link #restore} 의 칸 수별 오버로드와 같은 이유로 둔다.
-     * 저장된 회원을 옮겨 담을 때는 쓰지 않는다 — 탈퇴 시각을 잃는다. 도메인의 복사 메서드는 모두 캐노니컬 생성자를 쓴다.
+     * 저장된 회원을 옮겨 담을 때는 쓰지 않는다 — 탈퇴 시각과 비밀번호 사용 여부를 잃는다. 도메인의 복사 메서드는 모두 캐노니컬 생성자를 쓴다.
      */
     public Member(long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt) {
         this(id, email, passwordHash, name, phone, role, version, deactivatedAt, null);
+    }
+
+    /** 비밀번호를 쓰는 회원 — 비밀번호 사용 여부 칸(#1894) 전의 아홉 칸 생성자다. 저장된 회원을 옮겨 담을 때 쓰지 않는 것은 여덟 칸 생성자와 같다. */
+    public Member(
+        long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt, Instant withdrawnAt
+    ) {
+        this(id, email, passwordHash, name, phone, role, version, deactivatedAt, withdrawnAt, true);
     }
 
     /**
@@ -74,6 +84,15 @@ public record Member(
     public static Member signUp(long id, String email, String passwordHash, String name, String phone) {
         return new Member(id, normalizeNewAccountEmail(email), passwordHash, normalizeName(name), normalizePhone(phone),
             MemberRole.CUSTOMER, null, null, null);
+    }
+
+    /**
+     * 소셜로 처음 가입한 고객 (#1894). 값 규칙은 {@link #signUp} 과 같고 전화번호는 없다. 비밀번호를 쓰지 않는 계정이라 로그인 · 재설정 · 비밀번호 재확인이 모두 거절된다.
+     *
+     * @param passwordHash 아무도 모르는 난수의 BCrypt 해시 — 칸이 필수라 채우는 자리값이다
+     */
+    public static Member socialSignUp(long id, String email, String passwordHash, String name) {
+        return new Member(id, normalizeNewAccountEmail(email), passwordHash, normalizeName(name), null, MemberRole.CUSTOMER, null, null, null, false);
     }
 
     /**
@@ -108,7 +127,7 @@ public record Member(
         return normalized;
     }
 
-    /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼만 쓴다. 규칙 밖 값(이관 데이터)도 그대로 둔다. 비활성화 · 탈퇴 시각은 없다. */
+    /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼만 쓴다. 규칙 밖 값(이관 데이터)도 그대로 둔다. 비활성화 · 탈퇴 시각은 없고 비밀번호를 쓰는 계정이다. */
     public static Member restore(long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version) {
         return restore(id, email, passwordHash, name, phone, role, version, null, null);
     }
@@ -120,11 +139,19 @@ public record Member(
         return restore(id, email, passwordHash, name, phone, role, version, deactivatedAt, null);
     }
 
-    /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼가 쓴다. {@code withdrawnAt} 이 있으면 탈퇴한 고객이다 (#884). */
+    /** 저장된 행을 검증 없이 되살린다. {@code withdrawnAt} 이 있으면 탈퇴한 고객이다 (#884). 비밀번호를 쓰는 계정이다. */
     public static Member restore(
         long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt, Instant withdrawnAt
     ) {
-        return new Member(id, email, passwordHash, name, phone, role, version, deactivatedAt, withdrawnAt);
+        return restore(id, email, passwordHash, name, phone, role, version, deactivatedAt, withdrawnAt, true);
+    }
+
+    /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼가 쓴다. {@code passwordEnabled} 가 false 면 소셜 전용 계정이다 (#1894). */
+    public static Member restore(
+        long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt, Instant withdrawnAt,
+        boolean passwordEnabled
+    ) {
+        return new Member(id, email, passwordHash, name, phone, role, version, deactivatedAt, withdrawnAt, passwordEnabled);
     }
 
     /**
@@ -136,13 +163,13 @@ public record Member(
     public Member changeProfile(String newName, String newPhone) {
         String changedName = newName == null ? name : normalizeName(newName);
         String changedPhone = newPhone == null ? phone : normalizePhone(newPhone);
-        return new Member(id, email, passwordHash, changedName, changedPhone, role, version, deactivatedAt, withdrawnAt);
+        return new Member(id, email, passwordHash, changedName, changedPhone, role, version, deactivatedAt, withdrawnAt, passwordEnabled);
     }
 
     /** 비밀번호 해시를 바꾼 회원. 원문은 받지 않는다. */
     public Member changePassword(String newPasswordHash) {
         Objects.requireNonNull(newPasswordHash, "passwordHash");
-        return new Member(id, email, newPasswordHash, name, phone, role, version, deactivatedAt, withdrawnAt);
+        return new Member(id, email, newPasswordHash, name, phone, role, version, deactivatedAt, withdrawnAt, passwordEnabled);
     }
 
     /**
@@ -155,7 +182,7 @@ public record Member(
         if (!isOperator()) {
             throw new IllegalArgumentException("운영자 계정만 비활성화한다");
         }
-        return new Member(id, email, passwordHash, name, phone, role, version, at, withdrawnAt);
+        return new Member(id, email, passwordHash, name, phone, role, version, at, withdrawnAt, passwordEnabled);
     }
 
     /**
@@ -167,7 +194,7 @@ public record Member(
         if (!isOperator()) {
             throw new IllegalArgumentException("운영자 계정만 다시 켠다");
         }
-        return new Member(id, email, passwordHash, name, phone, role, version, null, withdrawnAt);
+        return new Member(id, email, passwordHash, name, phone, role, version, null, withdrawnAt, passwordEnabled);
     }
 
     /**
@@ -181,7 +208,7 @@ public record Member(
             throw new IllegalArgumentException("운영자 계정만 역할을 바꾼다");
         }
         requireAssignableRole(newRole);
-        return new Member(id, email, passwordHash, name, phone, newRole, version, deactivatedAt, withdrawnAt);
+        return new Member(id, email, passwordHash, name, phone, newRole, version, deactivatedAt, withdrawnAt, passwordEnabled);
     }
 
     /**
@@ -203,6 +230,11 @@ public record Member(
      */
     public boolean isActiveCustomer() {
         return isCustomer() && !isWithdrawn();
+    }
+
+    /** 소셜로 처음 가입해 비밀번호를 쓰지 않는 고객인가 (#1894). 소셜 연결이 있는 일반 계정은 아니다 — 연결이 있는지는 {@code social_identity} 가 답한다. */
+    public boolean isSocialOnly() {
+        return isCustomer() && !passwordEnabled;
     }
 
     /**
@@ -361,6 +393,7 @@ public record Member(
     /** 비밀번호 해시 · 개인정보(이메일 · 이름 · 전화)를 싣지 않는다 — 로그 · 예외 메시지로 새지 않게 ({@code coding-conventions.md} §8). */
     @Override
     public String toString() {
-        return "Member[id=" + id + ", role=" + role + ", version=" + version + ", deactivatedAt=" + deactivatedAt + ", withdrawnAt=" + withdrawnAt + "]";
+        return "Member[id=" + id + ", role=" + role + ", version=" + version + ", deactivatedAt=" + deactivatedAt + ", withdrawnAt=" + withdrawnAt
+            + ", passwordEnabled=" + passwordEnabled + "]";
     }
 }

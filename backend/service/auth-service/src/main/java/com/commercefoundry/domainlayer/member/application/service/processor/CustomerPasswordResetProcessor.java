@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.member.application.service.processor;
 import com.commercefoundry.domainlayer.member.application.exception.LoginAttemptLimitedException;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
+import com.commercefoundry.domainlayer.member.application.info.CustomerPasswordResetRecipient;
 import com.commercefoundry.domainlayer.member.application.port.out.CustomerPasswordResetMailPort;
 import com.commercefoundry.domainlayer.member.application.port.out.CustomerPasswordResetStorePort;
 import com.commercefoundry.domainlayer.member.domain.model.CustomerPasswordResetAttempt;
@@ -73,6 +74,11 @@ public class CustomerPasswordResetProcessor {
             storePort.discard(fingerprint);
             throw failure;
         }
+    }
+
+    /** 소셜 전용 계정에 링크 대신 간편 로그인 안내를 보낸다 (#1894). 토큰을 만들지 않아 실패해도 폐기할 것이 없다. */
+    public void sendSocialLoginNotice(CustomerPasswordResetRecipient recipient) {
+        mailPort.sendSocialLoginNotice(recipient.customer().email(), recipient.socialProviders());
     }
 
     /**

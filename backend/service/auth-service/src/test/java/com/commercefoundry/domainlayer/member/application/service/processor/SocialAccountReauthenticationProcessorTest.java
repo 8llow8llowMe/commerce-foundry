@@ -58,12 +58,25 @@ class SocialAccountReauthenticationProcessorTest {
         verify(attempts, never()).reset(any(), anyString());
     }
 
+    /** 소셜 전용 계정(#1894). LOGIN 창을 쓰지 않고 비밀번호도 비교하지 않는다. 재인증을 쓸 수 없는 환경에서도 같은 이유로 답한다. */
+    @Test
+    void socialOnlyAccountIsRejectedBeforeCountingAndComparing() {
+        when(login.findCustomer(10)).thenReturn(Optional.of(Member.socialSignUp(10, "customer@example.com", "hash", "Customer")));
+        for (boolean enabled : new boolean[]{true, false}) {
+            assertThatThrownBy(() -> processor(enabled).authenticate(10, "password")).isInstanceOf(MemberException.class)
+                .extracting("errorCode").isEqualTo(MemberErrorCode.SOCIAL_ONLY_ACCOUNT);
+        }
+        verifyNoInteractions(attempts);
+        verify(login, never()).authenticate(any(), any());
+    }
+
     @Test
     void disabledGuardAndStoreOutageFailClosed() {
+        when(login.findCustomer(10)).thenReturn(Optional.of(member));
         assertThatThrownBy(() -> processor(false).authenticate(10, "password")).isInstanceOf(MemberException.class)
             .extracting("errorCode").isEqualTo(MemberErrorCode.SOCIAL_REAUTH_UNAVAILABLE);
-        verifyNoInteractions(login, attempts);
-        when(login.findCustomer(10)).thenReturn(Optional.of(member));
+        verifyNoInteractions(attempts);
+        verify(login, never()).authenticate(any(), anyString());
         when(attempts.record(any(), anyString(), any())).thenThrow(new MemberException(MemberErrorCode.TOKEN_STORE_UNAVAILABLE));
         assertThatThrownBy(() -> processor(true).authenticate(10, "password")).isInstanceOf(MemberException.class)
             .extracting("errorCode").isEqualTo(MemberErrorCode.TOKEN_STORE_UNAVAILABLE);

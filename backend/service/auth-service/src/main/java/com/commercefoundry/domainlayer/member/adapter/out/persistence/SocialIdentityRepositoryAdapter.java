@@ -44,4 +44,9 @@ public class SocialIdentityRepositoryAdapter implements SocialIdentityRepository
             throw conflict;
         }
     }
+
+    @Override
+    public int deleteAllByMemberId(long memberId) {
+        return repository.deleteAllByMemberId(memberId);
+    }
 }

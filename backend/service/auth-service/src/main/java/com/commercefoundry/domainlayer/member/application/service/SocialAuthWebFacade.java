@@ -16,7 +16,10 @@ import com.commercefoundry.domainlayer.member.domain.model.Member;
 import java.time.Clock;
 import java.time.Instant;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionTimedOutException;
 
 @Service
 @RequiredArgsConstructor
@@ -36,13 +39,22 @@ public class SocialAuthWebFacade implements SocialAuthWebUseCase {
     /**
      * provider HTTP · Redis · BCrypt는 트랜잭션 밖, 조회와 등록만 Processor 트랜잭션으로 좁힌다.
      * 로그인 시각은 비밀번호 로그인과 같이 회원을 조회하기 전에 잰다 — 조회와 저장 사이에 끝난 비밀번호 재설정(#1879)이 이 로그인도 끊게.
+     * 토큰 발급 직전에 회원 행을 잠가 연결을 다시 본다 — 재설정이 지우는 중인 연결로는 로그인되지 않는다(#1894). 가입 · 경합 뒤 재조회도 같은 길을 지난다.
      */
     @Override
     public AuthTokenResponse login(String provider, SocialLoginCommand command) {
         SocialProfile profile = authorization.authenticate(provider, command.code(), command.state(), command.verifier());
         Instant loginStartedAt = clock.instant();
         Member member = members.find(profile).orElseGet(() -> register(profile, command));
-        return tokenPresenter.toTokenResponse(tokens.issueForLogin(member, loginStartedAt));
+        return tokenPresenter.toTokenResponse(tokens.issueForLogin(revalidate(member, profile), loginStartedAt));
+    }
+
+    private Member revalidate(Member member, SocialProfile profile) {
+        try {
+            return members.revalidate(member.id(), profile);
+        } catch (QueryTimeoutException | TransactionTimedOutException | PessimisticLockingFailureException contention) {
+            throw new MemberException(MemberErrorCode.SOCIAL_IDENTITY_CONFLICT, contention);
+        }
     }
 
     private Member register(SocialProfile profile, SocialLoginCommand command) {

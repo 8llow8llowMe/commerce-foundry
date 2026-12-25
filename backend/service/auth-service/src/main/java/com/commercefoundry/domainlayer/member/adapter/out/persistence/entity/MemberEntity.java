@@ -18,6 +18,7 @@ import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.ColumnDefault;
 
 /**
  * 고객과 관리자 계정이 한 테이블이다 (#4 결정 4). 역할 enum 은 security-core {@link MemberRole} 을 그대로 쓴다 — 저장한 값이 곧 access 토큰의
@@ -28,6 +29,10 @@ import lombok.NoArgsConstructor;
  *
  * <p>탈퇴 시각(#884)은 고객 행에만 있다 — 탈퇴는 고객 기능이고 운영자 계정은 비활성화({@code deactivated_at})로 끈다. {@code ck_member_withdrawn_at_customer} 가 강제한다.
  * 회원 목록 · 동의 조회는 기본 키로 좁힌 뒤 이 칸을 걸러 인덱스를 따로 두지 않는다.
+ *
+ * <p>{@code password_enabled}(#1894)는 DDL 기본값 {@code true} 를 둔다({@code @ColumnDefault}) — dev 는 {@code ddl-auto: update} 라 행이 있는 테이블에
+ * {@code add column ... not null} 을 보내는데 기본값이 없으면 PostgreSQL 이 거절해 기동이 실패한다. 이 칸을 모르는 옛 버전의 INSERT 도 이 기본값으로 들어간다.
+ * {@code ck_member_password_disabled_customer} 는 백필 · 수동 SQL 이 운영자의 비밀번호를 끄지 못하게 막는다.
  */
 @Entity
 @Table(
@@ -37,7 +42,8 @@ import lombok.NoArgsConstructor;
     uniqueConstraints = @UniqueConstraint(name = MemberEntity.UK_EMAIL, columnNames = "email"),
     check = {
         @CheckConstraint(name = "ck_member_email_normalized", constraint = "email = lower(email)"),
-        @CheckConstraint(name = MemberEntity.CK_WITHDRAWN_AT_CUSTOMER, constraint = "withdrawn_at is null or role = 'CUSTOMER'")
+        @CheckConstraint(name = MemberEntity.CK_WITHDRAWN_AT_CUSTOMER, constraint = "withdrawn_at is null or role = 'CUSTOMER'"),
+        @CheckConstraint(name = MemberEntity.CK_PASSWORD_DISABLED_CUSTOMER, constraint = "password_enabled or role = 'CUSTOMER'")
     }
 )
 @Getter
@@ -52,6 +58,9 @@ public class MemberEntity extends BaseEntity {
     /** 탈퇴 시각은 고객 행에만 (#884). */
     public static final String CK_WITHDRAWN_AT_CUSTOMER = "ck_member_withdrawn_at_customer";
 
+    /** 비밀번호를 쓰지 않는 계정은 고객 행에만 (#1894). */
+    public static final String CK_PASSWORD_DISABLED_CUSTOMER = "ck_member_password_disabled_customer";
+
     @Id
     @Column(name = "id", comment = "회원 아이디 (Snowflake)")
     private Long id;
@@ -61,6 +70,12 @@ public class MemberEntity extends BaseEntity {
 
     @Column(name = "password_hash", nullable = false, length = 100, comment = "비밀번호 BCrypt 해시. 원문은 저장하지 않는다")
     private String passwordHash;
+
+    /** 빌더에서 빠뜨려도 소셜 전용으로 저장되지 않게 DDL 과 같은 기본값을 둔다. */
+    @Builder.Default
+    @ColumnDefault("true")
+    @Column(name = "password_enabled", nullable = false, comment = "비밀번호를 인증 수단으로 쓰는 계정인지 (#1894). false 는 소셜로 가입한 고객이고 password_hash 는 난수 자리값이다")
+    private boolean passwordEnabled = true;
 
     @Column(name = "name", nullable = false, length = 50, comment = "이름")
     private String name;

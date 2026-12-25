@@ -16,11 +16,15 @@ public class SocialAccountReauthenticationProcessor {
     private final AuthLoginGuardProperties properties;
 
     // Count before BCrypt. Failed and over-limit attempts never reset or extend the fixed window.
+    // 소셜 전용 계정(#1894)은 계수 · 비교 전에 거절한다 — 맞을 수 없는 비밀번호로 LOGIN 창을 쓰지 않고, 화면이 이유를 안내할 수 있게.
     public void authenticate(long memberId, String password) {
+        Member member = login.findCustomer(memberId).orElseThrow(() -> new MemberException(MemberErrorCode.SOCIAL_REAUTH_FAILED));
+        if (member.isSocialOnly()) {
+            throw new MemberException(MemberErrorCode.SOCIAL_ONLY_ACCOUNT);
+        }
         if (!properties.enabled()) {
             throw new MemberException(MemberErrorCode.SOCIAL_REAUTH_UNAVAILABLE);
         }
-        Member member = login.findCustomer(memberId).orElseThrow(() -> new MemberException(MemberErrorCode.SOCIAL_REAUTH_FAILED));
         LoginAttemptOutcome outcome = attempts.record(AttemptKind.LOGIN, member.email(), policy.window());
         if (outcome.exceeds(policy.maxAttempts())) {
             throw new MemberException(MemberErrorCode.SOCIAL_REAUTH_LIMITED);

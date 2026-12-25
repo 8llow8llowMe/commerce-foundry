@@ -81,6 +81,7 @@ class AdminStaffAccountFlowIntegrationTest {
         assertThat(created).hasStatus(HttpStatus.CREATED);
         long staffId = Long.parseLong(JsonPath.read(body(created), "$.dataBody.memberId"));
         assertThat(roleClaim(login(email))).isEqualTo("MANAGER");
+        assertThat(List.of(owner, members.findById(staffId).orElseThrow())).extracting(Member::passwordEnabled).as("시드 · 추가한 운영자 (#1894)").containsOnly(true);
 
         MvcTestResult list = mvc.get().uri(ADMINS + "?active=true&size=100").header(HttpHeaders.AUTHORIZATION, ownerJwt).exchange();
         assertThat(list).hasStatusOk();

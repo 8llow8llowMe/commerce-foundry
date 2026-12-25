@@ -18,12 +18,14 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 import com.commercefoundry.domainlayer.member.application.exception.LoginAttemptLimitedException;
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
+import com.commercefoundry.domainlayer.member.application.info.CustomerPasswordResetRecipient;
 import com.commercefoundry.domainlayer.member.application.port.out.CustomerPasswordResetMailPort;
 import com.commercefoundry.domainlayer.member.application.port.out.CustomerPasswordResetStorePort;
 import com.commercefoundry.domainlayer.member.domain.model.CustomerPasswordResetAttempt;
 import com.commercefoundry.domainlayer.member.domain.model.CustomerPasswordResetGrant;
 import com.commercefoundry.domainlayer.member.domain.model.LoginAttemptOutcome;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
+import com.commercefoundry.domainlayer.member.domain.model.SocialProvider;
 import com.commercefoundry.global.properties.CustomerPasswordResetProperties;
 import com.commercefoundry.global.properties.CustomerPasswordResetPropertiesTest;
 import com.commercefoundry.security.issuer.OpaqueTokenGenerator;
@@ -31,6 +33,7 @@ import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.AdjustableClock;
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
@@ -154,6 +157,21 @@ class CustomerPasswordResetProcessorTest {
         ArgumentCaptor<String> saved = ArgumentCaptor.forClass(String.class);
         verify(store).save(saved.capture(), any(), any());
         verify(store).discard(saved.getValue());
+    }
+
+    @Test
+    @DisplayName("간편 로그인 안내는 저장된 회원 이메일로 보내고 링크를 만들지도 저장하지도 않는다 — 실패해도 폐기할 것이 없다 (#1894)")
+    void socialLoginNoticeCreatesNoGrant() {
+        Member socialOnly = Member.socialSignUp(7L, EMAIL, "$2a$10$hash", "홍길동");
+        CustomerPasswordResetRecipient recipient = new CustomerPasswordResetRecipient(socialOnly, List.of(SocialProvider.KAKAO));
+
+        processor.sendSocialLoginNotice(recipient);
+        verify(mail).sendSocialLoginNotice(EMAIL, List.of(SocialProvider.KAKAO));
+
+        willThrow(new MemberException(MemberErrorCode.CUSTOMER_PASSWORD_RESET_UNAVAILABLE)).given(mail).sendSocialLoginNotice(any(), any());
+        assertError(() -> processor.sendSocialLoginNotice(recipient), MemberErrorCode.CUSTOMER_PASSWORD_RESET_UNAVAILABLE);
+        verify(mail, never()).send(any(), any(), any());
+        verifyNoInteractions(store);
     }
 
     @Test

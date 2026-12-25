@@ -15,15 +15,20 @@ import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
+import com.commercefoundry.domainlayer.member.application.info.CustomerPasswordResetInfo;
+import com.commercefoundry.domainlayer.member.application.info.CustomerPasswordResetRecipient;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.application.port.out.RefreshTokenStorePort;
+import com.commercefoundry.domainlayer.member.application.port.out.SocialIdentityRepositoryPort;
 import com.commercefoundry.domainlayer.member.domain.model.CustomerPasswordResetGrant;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenRotationPolicy;
+import com.commercefoundry.domainlayer.member.domain.model.SocialProvider;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
@@ -31,18 +36,21 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.InOrder;
+import org.springframework.dao.QueryTimeoutException;
 
 class CustomerPasswordResetAccountProcessorTest {
 
     private static final String EMAIL = "customer@example.com";
     private static final Member CUSTOMER = Member.restore(7L, EMAIL, "$2a$10$old", "홍길동", null, MemberRole.CUSTOMER, 3L);
+    private static final Member SOCIAL_ONLY = Member.restore(7L, EMAIL, "$2a$10$old", "홍길동", null, MemberRole.CUSTOMER, 3L, null, null, false);
     private static final CustomerPasswordResetGrant GRANT = CustomerPasswordResetGrant.of(CUSTOMER);
     private static final RefreshTokenRotationPolicy POLICY = new RefreshTokenRotationPolicy(Duration.ofSeconds(30), 3, Duration.ofDays(14), Duration.ofDays(30));
 
     private final MemberRepositoryPort members = mock(MemberRepositoryPort.class);
+    private final SocialIdentityRepositoryPort identities = mock(SocialIdentityRepositoryPort.class);
     private final RefreshTokenStorePort refreshTokens = mock(RefreshTokenStorePort.class);
     private final CustomerPasswordResetAccountProcessor processor =
-        new CustomerPasswordResetAccountProcessor(members, new MemberSessionRevocationProcessor(refreshTokens, POLICY, TestTokens.FIXED_CLOCK));
+        new CustomerPasswordResetAccountProcessor(members, identities, new MemberSessionRevocationProcessor(refreshTokens, POLICY, TestTokens.FIXED_CLOCK));
 
     static Stream<Member> ineligible() {
         return Stream.of(
@@ -53,11 +61,27 @@ class CustomerPasswordResetAccountProcessorTest {
     }
 
     @Test
-    @DisplayName("링크 대상은 정규화한 이메일로 찾은 활성 고객이다")
+    @DisplayName("답할 대상은 정규화한 이메일로 찾은 활성 고객이다. 일반 계정이면 소셜 연결을 조회하지 않는다")
     void findsActiveCustomer() {
         given(members.findByEmail(EMAIL)).willReturn(Optional.of(CUSTOMER));
 
-        assertThat(processor.findRecipient("  Customer@Example.com ")).contains(CUSTOMER);
+        assertThat(processor.findRecipient("  Customer@Example.com ")).contains(new CustomerPasswordResetRecipient(CUSTOMER, List.of()));
+        verifyNoInteractions(identities);
+    }
+
+    @Test
+    @DisplayName("소셜 전용 계정은 가입한 제공자와 함께 돌려주고, 쓸 때는 링크가 맞아도 AUTH_066 이다 (#1894)")
+    void socialOnlyIsAnsweredButCannotReset() {
+        given(members.findByEmail(EMAIL)).willReturn(Optional.of(SOCIAL_ONLY));
+        given(members.findByIdForUpdate(7L)).willReturn(Optional.of(SOCIAL_ONLY));
+        given(identities.findProviders(7L)).willReturn(List.of(SocialProvider.KAKAO));
+
+        assertThat(GRANT.matches(SOCIAL_ONLY)).isTrue();
+        assertThat(processor.findRecipient(EMAIL)).contains(new CustomerPasswordResetRecipient(SOCIAL_ONLY, List.of(SocialProvider.KAKAO)));
+        assertInvalid();
+        verify(members, never()).save(any());
+        verify(identities, never()).deleteAllByMemberId(anyLong());
+        verifyNoInteractions(refreshTokens);
     }
 
     @ParameterizedTest
@@ -70,7 +94,7 @@ class CustomerPasswordResetAccountProcessorTest {
         assertThat(processor.findRecipient(EMAIL)).isEmpty();
         assertInvalid();
         verify(members, never()).save(any());
-        verifyNoInteractions(refreshTokens);
+        verifyNoInteractions(refreshTokens, identities);
     }
 
     @Test
@@ -92,7 +116,7 @@ class CustomerPasswordResetAccountProcessorTest {
         given(members.findByIdForUpdate(7L)).willReturn(Optional.of(renamed));
         given(members.save(any())).willAnswer(call -> call.getArgument(0));
 
-        assertThat(processor.reset(GRANT, "$2a$10$new")).isEqualTo(renamed.changePassword("$2a$10$new"));
+        assertThat(processor.reset(GRANT, "$2a$10$new")).isEqualTo(new CustomerPasswordResetInfo(renamed.changePassword("$2a$10$new"), false));
     }
 
     @Test
@@ -108,17 +132,31 @@ class CustomerPasswordResetAccountProcessorTest {
     }
 
     @Test
-    @DisplayName("비밀번호를 저장한 뒤 지금 시각으로 그 고객의 refresh 를 모두 폐기한다 — 기준은 절대 수명 + 시계 오차만큼 남기고, 끼어든 회전까지 덮게 두 번 쓴다")
-    void savesThenRevokesSessions() {
+    @DisplayName("비밀번호 저장 → 소셜 연결 삭제 → 지금 시각으로 refresh 전체 폐기 순서다 — 기준은 절대 수명 + 시계 오차만큼 남기고, 끼어든 회전까지 덮게 두 번 쓴다")
+    void savesThenUnlinksThenRevokesSessions() {
         Member saved = Member.restore(7L, EMAIL, "$2a$10$new", "홍길동", null, MemberRole.CUSTOMER, 4L);
         given(members.findByIdForUpdate(7L)).willReturn(Optional.of(CUSTOMER));
         given(members.save(CUSTOMER.changePassword("$2a$10$new"))).willReturn(saved);
+        given(identities.deleteAllByMemberId(7L)).willReturn(2);
 
-        assertThat(processor.reset(GRANT, "$2a$10$new")).isEqualTo(saved);
+        assertThat(processor.reset(GRANT, "$2a$10$new")).isEqualTo(new CustomerPasswordResetInfo(saved, true));
 
-        InOrder order = inOrder(members, refreshTokens);
+        InOrder order = inOrder(members, identities, refreshTokens);
+        order.verify(members).findByIdForUpdate(7L);
         order.verify(members).save(CUSTOMER.changePassword("$2a$10$new"));
+        order.verify(identities).deleteAllByMemberId(7L);
         order.verify(refreshTokens, times(2)).revokeMemberFamilies(7L, TestTokens.NOW, Duration.ofDays(30).plusSeconds(60));
+    }
+
+    @Test
+    @DisplayName("소셜 연결 삭제가 실패하면 예외를 그대로 올리고 세션을 폐기하지 않는다 — 트랜잭션이 비밀번호를 롤백하고 Redis 는 그대로다 (#1894)")
+    void unlinkFailureLeavesSessions() {
+        given(members.findByIdForUpdate(7L)).willReturn(Optional.of(CUSTOMER));
+        given(members.save(any())).willAnswer(call -> call.getArgument(0));
+        given(identities.deleteAllByMemberId(7L)).willThrow(new QueryTimeoutException("delete"));
+
+        assertThatThrownBy(() -> processor.reset(GRANT, "$2a$10$new")).isInstanceOf(QueryTimeoutException.class);
+        verifyNoInteractions(refreshTokens);
     }
 
     @Test
