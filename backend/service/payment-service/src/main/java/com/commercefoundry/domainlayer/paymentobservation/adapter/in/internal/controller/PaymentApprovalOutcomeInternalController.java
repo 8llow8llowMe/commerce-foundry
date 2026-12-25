@@ -1,0 +1,36 @@
+package com.commercefoundry.domainlayer.paymentobservation.adapter.in.internal.controller;
+
+import com.commercefoundry.common.dto.Response;
+import com.commercefoundry.domainlayer.paymentobservation.adapter.in.internal.dto.response.PaymentApprovalOutcomeResponse;
+import com.commercefoundry.domainlayer.paymentobservation.application.port.in.PaymentApprovalOutcomeInternalUseCase;
+import io.swagger.v3.oas.annotations.Hidden;
+import java.time.Instant;
+import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.CacheControl;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/** operations-service 가 기간 안 결제 승인 결과를 통화별로 센다 (#224, 읽기 전용). 급증 판정 · 알림은 호출자가 한다. */
+@Hidden
+@RestController
+@RequiredArgsConstructor
+@RequestMapping("/internal/v1/payment-observations")
+public class PaymentApprovalOutcomeInternalController {
+
+    private final PaymentApprovalOutcomeInternalUseCase useCase;
+
+    @GetMapping("/approval-outcomes")
+    @PreAuthorize("hasAuthority('SERVICE_operations-service')")
+    public ResponseEntity<Response<PaymentApprovalOutcomeResponse>> countApprovalOutcomes(
+        @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant fromInclusive,
+        @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant cutoffExclusive
+    ) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .body(Response.success(useCase.countApprovalOutcomes(fromInclusive, cutoffExclusive)));
+    }
+}
