@@ -1,8 +1,10 @@
 package com.commercefoundry.domainlayer.job.application.service.processor;
 
 import com.commercefoundry.domainlayer.job.application.port.out.JobSystemObservationRepositoryPort;
+import com.commercefoundry.domainlayer.job.domain.model.JobSystemCompletion;
 import com.commercefoundry.domainlayer.job.domain.model.JobSystemExecutionStatus;
 import com.commercefoundry.domainlayer.job.domain.model.JobSystemObservation;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -23,6 +25,11 @@ public class JobSystemObservationReadProcessor {
     /** 결과가 저장된 성공과 지정한 실패 코드가 남은 최근 작업을 ID 내림차순으로 읽는다. */
     public List<JobSystemObservation> findRecentOutcomes(String type, String failureCode) {
         return repository.findRecentOutcomes(type, failureCode);
+    }
+
+    /** 기준 시각보다 먼저 끝나고 결과가 저장된 최근 성공을 ID 내림차순으로 읽는다. */
+    public List<JobSystemCompletion> findRecentCompletions(String type, Instant finishedBefore) {
+        return repository.findRecentCompletions(type, finishedBefore);
     }
 
     public Optional<JobSystemObservation> findLatestByDedupKey(String type, String dedupKey) {

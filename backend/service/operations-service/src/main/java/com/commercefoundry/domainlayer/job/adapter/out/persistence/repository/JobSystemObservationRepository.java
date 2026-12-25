@@ -2,7 +2,9 @@ package com.commercefoundry.domainlayer.job.adapter.out.persistence.repository;
 
 import com.commercefoundry.domainlayer.job.adapter.out.persistence.entity.JobEntity;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
+import com.commercefoundry.domainlayer.job.domain.model.JobSystemCompletion;
 import com.commercefoundry.domainlayer.job.domain.model.JobSystemObservation;
+import java.time.Instant;
 import java.util.List;
 import java.util.Set;
 import org.springframework.data.domain.Limit;
@@ -20,6 +22,16 @@ public interface JobSystemObservationRepository extends Repository<JobEntity, Lo
         order by j.id desc
         """)
     List<JobSystemObservation> findRecentOutcomes(String type, JobStatus succeeded, Set<JobStatus> failureStates, String failureCode, Limit limit);
+
+    /** 기준 시각 전에 끝난 성공 결과만 읽는다. 상한은 기준 시각을 적용한 뒤에 센다. */
+    @Query("""
+        select new com.commercefoundry.domainlayer.job.domain.model.JobSystemCompletion(j.id, j.startedAt, j.finishedAt, j.resultJson)
+        from JobEntity j
+        where j.type = :type and j.requestedByMemberId is null
+          and j.status = :succeeded and j.resultJson is not null and j.finishedAt < :finishedBefore
+        order by j.id desc
+        """)
+    List<JobSystemCompletion> findRecentCompletions(String type, JobStatus succeeded, Instant finishedBefore, Limit limit);
 
     @Query("""
         select j.id as jobId, j.status as status

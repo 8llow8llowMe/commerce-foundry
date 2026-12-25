@@ -6,9 +6,9 @@ import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryFact;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryInput;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportAiSummaryPort;
 import com.commercefoundry.domainlayer.salesreport.application.service.SalesReportAiSummaryInputFacade;
-import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.time.Duration;
@@ -72,16 +72,16 @@ public class SalesReportAiSummaryJobProcessor implements JobHandler {
     }
 
     private Optional<JobOutcome> summarize(long parentJobId, long jobId) {
-        return input.findReport(parentJobId).flatMap(report -> summarizeReport(parentJobId, jobId, report));
+        return input.findInput(parentJobId).flatMap(source -> summarizeReport(parentJobId, jobId, source));
     }
 
-    private Optional<JobOutcome> summarizeReport(long parentJobId, long jobId, SalesReport report) {
-        List<SalesReportSummaryFact> facts = summaries.facts(report);
+    private Optional<JobOutcome> summarizeReport(long parentJobId, long jobId, SalesReportSummaryInput source) {
+        List<SalesReportSummaryFact> facts = summaries.facts(source.report(), source.zeroSales());
         if (facts.size() < SalesReportSummaryFact.MIN_SELECTED) {
             return Optional.empty();
         }
-        List<String> selection = ai.select(facts, jobId);
-        return summaries.writeResult(parentJobId, report.id(), facts, selection)
+        List<String> selection = ai.select(facts.stream().map(SalesReportSummaryFact::candidate).toList(), jobId);
+        return summaries.writeResult(parentJobId, source.report().id(), facts, selection, source.zeroSales())
             .filter(json -> Job.payloadBytes(json) <= jobs.result().maxJsonBytes()).map(JobOutcome::new);
     }
 }

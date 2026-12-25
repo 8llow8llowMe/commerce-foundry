@@ -32,6 +32,7 @@ import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZoneId;
@@ -40,6 +41,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -181,6 +183,22 @@ class SalesReportJobProcessorTest {
     @Nested
     @DisplayName("payload")
     class Payload {
+
+        @Test
+        @DisplayName("생성 시각은 일별 행을 읽기 직전이다 — 읽은 뒤 멈췄다 늦게 저장해도 언제의 행인지 알 수 있다")
+        void generatedAtIsTakenBeforeReading() {
+            AtomicReference<Instant> now = new AtomicReference<>(CLOCK.instant());
+            when(execution.payloadJson()).thenReturn("{\"period\":\"WEEKLY\"}");
+            when(store.readGenerationRows(any())).thenAnswer(invocation -> {
+                now.set(now.get().plusSeconds(600));
+                return new GenerationRows(empty(), List.of());
+            });
+
+            new SalesReportJobProcessor(new SalesReportProperties(true, SEOUL, 30, true), store, new SnowflakeIdGenerator(1, 1), mapper,
+                ((InstantSource) now::get).withZone(ZoneOffset.UTC)).execute(execution);
+
+            assertThat(savedReport().generatedAt()).isEqualTo(CLOCK.instant());
+        }
 
         @Test
         @DisplayName("date 가 없으면 정기 생성이고 매장 시간대 지난주를 만든다 — 저장과 작은 작업 결과")

@@ -10,6 +10,7 @@ import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.dto.response
 import com.commercefoundry.domainlayer.salesreport.adapter.in.admin.presenter.SalesReportAdminPresenter;
 import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportInfo;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportPeriodUnit;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportStoredSummary;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportAdminProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
@@ -19,6 +20,7 @@ import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPerio
 import com.commercefoundry.persistence.dto.PageResponse;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -82,17 +84,17 @@ public class SalesReportAdminFacade implements SalesReportAdminUseCase {
             return List.of();
         }
         try {
-            List<String> lines = jobs.findSucceededSystemResult(SalesReportSummaryProcessor.TYPE, SalesReportSummaryProcessor.dedupKey(jobId))
-                .map(result -> summaries.readResult(jobId, report.reportId(), result.resultJson()))
-                .orElseGet(List::of);
-            if (!summaries.matchesSnapshot(lines, report)) {
+            Optional<SalesReportStoredSummary> stored = jobs.findSucceededSystemResult(SalesReportSummaryProcessor.TYPE, SalesReportSummaryProcessor.dedupKey(jobId))
+                .flatMap(result -> summaries.readResult(jobId, report.reportId(), result.resultJson()))
+                .filter(summary -> summaries.matchesSnapshot(summary, report));
+            if (stored.isEmpty()) {
                 return List.of();
             }
             return jobs.findSucceededResult(jobId, SalesReportJobProcessor.TYPE)
                 .map(JobSucceededResult::resultJson)
                 .flatMap(store::parseJobResultReportId)
                 .filter(parentReportId -> parentReportId == report.reportId())
-                .map(parentReportId -> lines)
+                .map(parentReportId -> stored.get().lines())
                 .orElseGet(List::of);
         } catch (RuntimeException ignored) {
             log.warn("sales report ai summary lookup failed. reportId={}", report.reportId());

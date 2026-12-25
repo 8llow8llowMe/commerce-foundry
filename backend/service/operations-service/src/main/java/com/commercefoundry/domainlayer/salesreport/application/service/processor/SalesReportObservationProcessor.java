@@ -7,27 +7,21 @@ import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportO
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportRemoteFailure;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportObservationRepositoryPort;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
-import com.commercefoundry.global.properties.SalesReportProperties;
 import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
-import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
 @Component
 @RequiredArgsConstructor
 public class SalesReportObservationProcessor {
 
-    private static final Pattern DATE_FORMAT = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
     private static final String FAILURE_DATE_PREFIX = "salesDate=";
 
     private final SalesReportObservationRepositoryPort repository;
@@ -51,7 +45,8 @@ public class SalesReportObservationProcessor {
         Set<LocalDate> successfulDates = new HashSet<>();
         for (JobSystemObservation job : newestFirst) {
             if (job.status() == JobStatus.SUCCEEDED) {
-                addSuccessfulDates(job.resultJson(), successfulDates);
+                // 읽을 수 없는 결과로는 앞선 원천 실패를 해소하지 않는다.
+                SalesDailyAggregateResult.read(mapper, job.resultJson()).ifPresent(result -> result.dates().forEach(successfulDates::add));
                 continue;
             }
             LocalDate date = failureDate(job);
@@ -68,43 +63,6 @@ public class SalesReportObservationProcessor {
             || message == null || !message.startsWith(FAILURE_DATE_PREFIX)) {
             return null;
         }
-        return parseDate(message.substring(FAILURE_DATE_PREFIX.length()));
-    }
-
-    private void addSuccessfulDates(String resultJson, Set<LocalDate> successfulDates) {
-        if (resultJson == null) {
-            return;
-        }
-        try {
-            var result = mapper.readTree(resultJson);
-            if (result == null || !result.isObject()) {
-                return;
-            }
-
-            var count = result.path("processedDays");
-            LocalDate from = parseDate(result.path("fromDate").stringValue());
-            LocalDate to = parseDate(result.path("toDate").stringValue());
-            if (from == null || to == null || !count.isIntegralNumber() || !count.canConvertToInt()) {
-                return;
-            }
-            int processedDays = count.intValue();
-            if (processedDays >= 1 && processedDays <= SalesReportProperties.MAX_RECOMPUTE_DAYS
-                && ChronoUnit.DAYS.between(from, to) + 1 == processedDays) {
-                from.datesUntil(to.plusDays(1)).forEach(successfulDates::add);
-            }
-        } catch (JacksonException ignored) {
-            // 읽을 수 없는 결과로 앞선 원천 실패를 해소하지 않는다.
-        }
-    }
-
-    private static LocalDate parseDate(String value) {
-        if (value == null || !DATE_FORMAT.matcher(value).matches()) {
-            return null;
-        }
-        try {
-            return LocalDate.parse(value);
-        } catch (DateTimeParseException exception) {
-            return null;
-        }
+        return SalesDailyAggregateResult.parseDate(message.substring(FAILURE_DATE_PREFIX.length()));
     }
 }

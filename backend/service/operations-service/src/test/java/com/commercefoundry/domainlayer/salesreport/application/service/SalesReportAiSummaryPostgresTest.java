@@ -24,10 +24,13 @@ import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
 import com.commercefoundry.domainlayer.salesreport.adapter.out.ai.SalesReportAiSummaryAdapter;
 import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportPeriodUnit;
-import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryFact;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryCandidate;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportSummaryInput;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportZeroSales;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAdminUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.port.in.SalesReportAiSummaryEventUseCase;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportAiSummaryPort;
+import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesDailyAggregateJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportSummaryProcessor;
@@ -119,6 +122,9 @@ class SalesReportAiSummaryPostgresTest {
 
     @Autowired
     private SalesReportAdminUseCase admin;
+
+    @Autowired
+    private SalesReportAiSummaryInputFacade input;
 
     @Autowired
     private ObjectMapper mapper;
@@ -220,7 +226,7 @@ class SalesReportAiSummaryPostgresTest {
         long parentId = 82021L;
         SalesReport original = report(94021L, parentId, WEEK);
         Job child = registerSummary(original);
-        var requestedFacts = new CompletableFuture<List<SalesReportSummaryFact>>();
+        var requestedFacts = new CompletableFuture<List<SalesReportSummaryCandidate>>();
         var response = new CompletableFuture<List<String>>();
         when(ai.select(anyList(), eq(child.id()))).thenAnswer(call -> {
             requestedFacts.complete(call.getArgument(0));
@@ -232,9 +238,9 @@ class SalesReportAiSummaryPostgresTest {
         try {
             assertThat(worker.dispatch(child.id(), child.attempt(), SUMMARY_TYPE)).isEqualTo(JobDispatchResult.STARTED);
             assertThat(requestedFacts.get(SUMMARY_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
-                .contains(new SalesReportSummaryFact(FACT_IDS.get(0), FACT_LINES.get(0)),
-                    new SalesReportSummaryFact(FACT_IDS.get(1), FACT_LINES.get(1)),
-                    new SalesReportSummaryFact(FACT_IDS.get(2), FACT_LINES.get(2)));
+                .contains(new SalesReportSummaryCandidate(FACT_IDS.get(0), FACT_LINES.get(0)),
+                    new SalesReportSummaryCandidate(FACT_IDS.get(1), FACT_LINES.get(1)),
+                    new SalesReportSummaryCandidate(FACT_IDS.get(2), FACT_LINES.get(2)));
             store.save(another, false);
             assertThat(jobs.findById(child.id())).get().extracting(Job::status).isEqualTo(JobStatus.RUNNING);
             assertThat(admin.getReport(original.id()).aiSummary()).isNull();
@@ -320,6 +326,43 @@ class SalesReportAiSummaryPostgresTest {
         assertThat(admin.getReport(original.id())).isEqualTo(detail);
         assertThat(admin.getReports(SalesReportPeriodUnit.WEEKLY, 0, 20)).isEqualTo(list);
         assertThat(readyAlertIds(original.id())).containsExactlyElementsOf(alerts);
+    }
+
+    @Test
+    @DisplayName("집계가 끝난 매출 0인 날이 있는 주간 리포트를 요약하고 확인한 날짜를 결과에 남긴다")
+    void summarizesAWeekWithAConfirmedZeroSalesDay() {
+        String snapshot = """
+            {
+              "periodType":"WEEKLY","startDate":"%s","endDate":"%s","missingDates":["2026-11-25"],"previousMissingDateCount":7,"notices":[],
+              "currencies":[{"currency":"KRW","totals":{"orderCount":3,"grossAmount":21000,"refundedAmount":1000,"netAmount":20000}}]
+            }
+            """.formatted(WEEK.startDate(), WEEK.endDate());
+        SalesReport confirmed = new SalesReport(94051L, WEEK, SalesReport.Source.SCHEDULED, 82051L, SalesReport.DEFINITION_VERSION, snapshot, NOW);
+        Job child = registerSummary(confirmed);
+        List<String> selection = List.of("KRW_GROSS_AMOUNT", "KRW_REFUNDED_AMOUNT", "KRW_NET_AMOUNT");
+        when(ai.select(anyList(), eq(child.id()))).thenReturn(selection);
+        // 리포트 작업과 같은 시각에 끝난 집계는 근거가 아니다.
+        insertAggregate(82052L, NOW);
+        assertThat(input.findInput(confirmed.jobId())).get().extracting(SalesReportSummaryInput::zeroSales).isEqualTo(SalesReportZeroSales.NONE);
+
+        insertAggregate(82053L, NOW.minusMillis(1));
+        assertThat(worker.dispatch(child.id(), child.attempt(), SUMMARY_TYPE)).isEqualTo(JobDispatchResult.STARTED);
+
+        var saved = mapper.readTree(awaitSummary(child).resultJson());
+        assertThat(saved.path("version").stringValue()).isEqualTo("v2");
+        assertThat(saved.path("zeroSalesDates")).isEqualTo(mapper.valueToTree(List.of("2026-11-25")));
+        assertThat(saved.path("previousPeriodConfirmed").booleanValue()).isFalse();
+        assertThat(jdbcTemplate.update("delete from operations.job where id in (?, ?)", 82052L, 82053L)).isEqualTo(2);
+        assertThat(admin.getReport(confirmed.id()).aiSummary().lines()).containsExactly(FACT_LINES.get(0), FACT_LINES.get(1),
+            "저장 집계 기준 KRW 순매출은 20,000원입니다.");
+        assertStoredSnapshot(confirmed);
+    }
+
+    private void insertAggregate(long id, Instant finishedAt) {
+        Instant startedAt = NOW.minusSeconds(60);
+        String result = "{\"processedDays\":7,\"truncatedDays\":0,\"fromDate\":\"%s\",\"toDate\":\"%s\"}".formatted(WEEK.startDate(), WEEK.endDate());
+        transactions.executeWithoutResult(status -> jobs.insert(Job.register(id, SalesDailyAggregateJobProcessor.TYPE, "{}", null, null, 0, startedAt, 1)
+            .claim("aggregate-test-worker", startedAt, LEASE.multipliedBy(2)).succeed(result, finishedAt)));
     }
 
     private List<Long> readyAlertIds(long reportId) {
