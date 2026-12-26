@@ -13,6 +13,7 @@ import com.commercefoundry.domainlayer.category.application.service.processor.Ca
 import java.util.List;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.*;
@@ -20,21 +21,23 @@ import org.springframework.transaction.support.*;
 /** Completion certainty, rather than exception type, determines object compensation. */
 class ProductImagesTransactionTest {
     @ParameterizedTest
-    @ValueSource(strings = {"rollback", "begin", "unknown", "presenter", "preflight", "copy"})
+    @ValueSource(strings = {"rollback", "begin", "unknown", "commitResponseLost", "presenter", "preflight", "copy"})
     void compensatesOnlyConfirmedRollbackAndAuditsPreflightFailure(String mode) {
         var attachment = mock(ProductImageAttachmentProcessor.class);
         var prepare = mock(ProductImagesPrepareProcessor.class);
         var update = mock(ProductImagesUpdateProcessor.class);
         var audit = mock(ProductAdminAuditProcessor.class);
         var presenter = mock(ProductAdminPresenter.class);
-        var failure = new TransactionSystemException("injected failure");
+        // Spring reports ROLLED_BACK, not UNKNOWN, when commit fails with a non-transaction exception such as a lost connection (#1888).
+        RuntimeException failure = mode.equals("commitResponseLost")
+            ? new DataAccessResourceFailureException("injected failure") : new TransactionSystemException("injected failure");
         var manager = new AbstractPlatformTransactionManager() {
             @Override protected Object doGetTransaction() { return new Object(); }
             @Override protected void doBegin(Object transaction, TransactionDefinition definition) {
                 assertThat(definition.getTimeout()).isEqualTo(5);
                 if (mode.equals("begin")) throw failure;
             }
-            @Override protected void doCommit(DefaultTransactionStatus status) { if (mode.equals("unknown")) throw failure; }
+            @Override protected void doCommit(DefaultTransactionStatus status) { if (List.of("unknown", "commitResponseLost").contains(mode)) throw failure; }
             @Override protected void doRollback(DefaultTransactionStatus status) { }
         };
         var command = new ProductImagesUpdateCommand(7, 0, 99, List.of(new ProductImagesUpdateCommand.Image(null, "upload", ImageType.THUMBNAIL, null)));

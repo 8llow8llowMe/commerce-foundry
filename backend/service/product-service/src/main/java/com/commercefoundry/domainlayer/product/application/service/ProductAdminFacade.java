@@ -114,6 +114,7 @@ public class ProductAdminFacade implements ProductAdminUseCase {
     public ProductDetailAdminResponse updateImages(com.commercefoundry.domainlayer.product.application.command.ProductImagesUpdateCommand command) {
         List<com.commercefoundry.domainlayer.product.domain.model.ProductImage> copied = List.of();
         var rolledBack = new java.util.concurrent.atomic.AtomicBoolean();
+        var commitStarted = new java.util.concurrent.atomic.AtomicBoolean();
         var auditRegistered = new java.util.concurrent.atomic.AtomicBoolean();
         com.commercefoundry.domainlayer.product.application.info.ProductAdminDetailInfo info;
         try {
@@ -127,8 +128,14 @@ public class ProductAdminFacade implements ProductAdminUseCase {
             info = transaction.execute(status -> {
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                     @Override
+                    public void beforeCommit(boolean readOnly) {
+                        commitStarted.set(true);
+                    }
+
+                    // 커밋을 시작한 뒤의 실패는 연결이 끊겨도 ROLLED_BACK 으로 온다. 이미 커밋됐을 수 있어 확정 롤백으로 보지 않는다.
+                    @Override
                     public void afterCompletion(int completion) {
-                        if (completion == STATUS_ROLLED_BACK) rolledBack.set(true);
+                        if (completion == STATUS_ROLLED_BACK && !commitStarted.get()) rolledBack.set(true);
                     }
                 });
                 // Audit waits for actual completion and covers processor/commit failure once.
