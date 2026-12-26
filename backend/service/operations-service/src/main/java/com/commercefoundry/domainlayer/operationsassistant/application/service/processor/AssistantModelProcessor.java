@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.out.
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort.Task;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /** 모델에는 검증된 집계만 보내고, 결과에는 서버가 발급한 근거 ID만 남긴다. */
 public final class AssistantModelProcessor {
@@ -22,9 +23,9 @@ public final class AssistantModelProcessor {
     public List<String> selectSalesFacts(AssistantSalesQuestionEvidence evidence, JobExecution execution) {
         String currency = evidence.currency().name();
         List<Fact> facts = new ArrayList<>();
-        facts.add(new Fact("period-total", currency + " " + evidence.periodNetSales()));
+        facts.add(new Fact("period-total", amount(currency, evidence.periodNetSales())));
         for (var day : evidence.dailyNetSales()) {
-            facts.add(new Fact("day-" + day.date(), currency + " " + day.netAmount()));
+            facts.add(new Fact("day-" + day.date(), amount(currency, day.netAmount())));
         }
         return select(Task.NET_SALES, facts, execution);
     }
@@ -40,5 +41,10 @@ public final class AssistantModelProcessor {
         } catch (Failure failure) {
             throw new JobExecutionException("ASSISTANT_AI_" + failure.reason().name(), failure.retryable());
         }
+    }
+
+    /** 천 단위로 끊는다. 이어 쓴 숫자는 전송 전 개인정보 마스킹이 전화번호로 보고 가려 모델이 금액을 받지 못한다(예: 15000000). */
+    private static String amount(String currency, long minorUnits) {
+        return currency + " " + String.format(Locale.ROOT, "%,d", minorUnits);
     }
 }

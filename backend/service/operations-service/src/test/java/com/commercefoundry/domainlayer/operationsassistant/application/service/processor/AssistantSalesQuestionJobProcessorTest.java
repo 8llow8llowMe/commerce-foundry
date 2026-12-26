@@ -68,7 +68,7 @@ class AssistantSalesQuestionJobProcessorTest {
     @Test
     void verifiedEvidenceRunsAfterAccessAndOnlyStoresSelectedFactIds() {
         observed(new AssistantSalesQuestionEvidence(Status.AVAILABLE, CurrencyCode.KRW, Source.job(21), List.of(), 1200L));
-        var facts = List.of(new Fact("period-total", "KRW 1200"));
+        var facts = List.of(new Fact("period-total", "KRW 1,200"));
         when(model.classify(Task.NET_SALES, 13L)).thenReturn(Tier.FINANCIAL);
         when(model.selectFacts(Task.NET_SALES, Tier.FINANCIAL, facts, 13L)).thenReturn(List.of("period-total"));
 
@@ -100,7 +100,7 @@ class AssistantSalesQuestionJobProcessorTest {
     @Test
     void exceededFinancialBudgetFailsWithoutDowngradeOrRetry() {
         observed(new AssistantSalesQuestionEvidence(Status.AVAILABLE, CurrencyCode.KRW, Source.job(21), List.of(), 1200L));
-        var facts = List.of(new Fact("period-total", "KRW 1200"));
+        var facts = List.of(new Fact("period-total", "KRW 1,200"));
         when(model.classify(Task.NET_SALES, 13L)).thenReturn(Tier.FINANCIAL);
         when(model.selectFacts(Task.NET_SALES, Tier.FINANCIAL, facts, 13L)).thenThrow(new Failure(Failure.Reason.BUDGET_EXCEEDED, false));
 
