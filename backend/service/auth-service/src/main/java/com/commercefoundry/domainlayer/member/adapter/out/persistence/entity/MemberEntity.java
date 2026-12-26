@@ -31,7 +31,8 @@ import org.hibernate.annotations.ColumnDefault;
  * 회원 목록 · 동의 조회는 기본 키로 좁힌 뒤 이 칸을 걸러 인덱스를 따로 두지 않는다.
  *
  * <p>{@code password_enabled}(#1894)는 DDL 기본값 {@code true} 를 둔다({@code @ColumnDefault}) — dev 는 {@code ddl-auto: update} 라 행이 있는 테이블에
- * {@code add column ... not null} 을 보내는데 기본값이 없으면 PostgreSQL 이 거절해 기동이 실패한다. 이 칸을 모르는 옛 버전의 INSERT 도 이 기본값으로 들어간다.
+ * {@code add column ... not null} 을 보내는데 기본값이 없으면 PostgreSQL 이 그 문장을 거절한다. Hibernate 는 경고만 남기고 기동하므로({@code hibernate.hbm2ddl.halt_on_error}
+ * 기본값 false) 칸 없이 떠서 회원 조회가 모두 실패한다. 이 칸을 모르는 옛 버전의 INSERT 도 이 기본값으로 들어간다.
  * {@code ck_member_password_disabled_customer} 는 백필 · 수동 SQL 이 운영자의 비밀번호를 끄지 못하게 막는다.
  */
 @Entity

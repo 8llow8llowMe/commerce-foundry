@@ -61,21 +61,6 @@ public record Member(
     }
 
     /**
-     * 탈퇴하지 않은 회원 — 탈퇴 칸(#884) 전의 여덟 칸 생성자다. {@link #restore} 의 칸 수별 오버로드와 같은 이유로 둔다.
-     * 저장된 회원을 옮겨 담을 때는 쓰지 않는다 — 탈퇴 시각과 비밀번호 사용 여부를 잃는다. 도메인의 복사 메서드는 모두 캐노니컬 생성자를 쓴다.
-     */
-    public Member(long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt) {
-        this(id, email, passwordHash, name, phone, role, version, deactivatedAt, null);
-    }
-
-    /** 비밀번호를 쓰는 회원 — 비밀번호 사용 여부 칸(#1894) 전의 아홉 칸 생성자다. 저장된 회원을 옮겨 담을 때 쓰지 않는 것은 여덟 칸 생성자와 같다. */
-    public Member(
-        long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt, Instant withdrawnAt
-    ) {
-        this(id, email, passwordHash, name, phone, role, version, deactivatedAt, withdrawnAt, true);
-    }
-
-    /**
      * 고객 회원가입. 값을 정규화 · 검증한다. 역할은 언제나 {@link MemberRole#CUSTOMER} 다 — 요청으로 역할을 받지 않는다.
      *
      * @throws IllegalArgumentException 이메일 · 이름 · 전화가 규칙 밖이거나, 이메일이 묘비값 도메인이다({@link #isReservedEmail}).
@@ -83,7 +68,7 @@ public record Member(
      */
     public static Member signUp(long id, String email, String passwordHash, String name, String phone) {
         return new Member(id, normalizeNewAccountEmail(email), passwordHash, normalizeName(name), normalizePhone(phone),
-            MemberRole.CUSTOMER, null, null, null);
+            MemberRole.CUSTOMER, null, null, null, true);
     }
 
     /**
@@ -116,7 +101,7 @@ public record Member(
     }
 
     private static Member newOperator(long id, String email, String passwordHash, String name, MemberRole role) {
-        return new Member(id, normalizeNewAccountEmail(email), passwordHash, normalizeName(name), null, role, null, null, null);
+        return new Member(id, normalizeNewAccountEmail(email), passwordHash, normalizeName(name), null, role, null, null, null, true);
     }
 
     private static String normalizeNewAccountEmail(String email) {
@@ -127,26 +112,29 @@ public record Member(
         return normalized;
     }
 
-    /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼만 쓴다. 규칙 밖 값(이관 데이터)도 그대로 둔다. 비활성화 · 탈퇴 시각은 없고 비밀번호를 쓰는 계정이다. */
+    /**
+     * 시험 픽스처용이다. main 은 모든 칸을 넘기는 {@link #restore(long, String, String, String, String, MemberRole, Long, Instant, Instant, boolean)} 만 쓴다 —
+     * 칸 수를 줄인 오버로드는 소셜 전용 계정을 비밀번호를 쓰는 계정으로 조용히 바꾼다({@code AuthServiceArchitectureTest} 가 막는다).
+     */
     public static Member restore(long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version) {
         return restore(id, email, passwordHash, name, phone, role, version, null, null);
     }
 
-    /** 저장된 행을 검증 없이 되살린다. {@code deactivatedAt} 이 있으면 비활성 관리자다 (#193). 탈퇴 시각은 없다. */
+    /** 시험 픽스처용이다. {@code deactivatedAt} 이 있으면 비활성 관리자다 (#193). 탈퇴 시각은 없고 비밀번호를 쓰는 계정이다. */
     public static Member restore(
         long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt
     ) {
         return restore(id, email, passwordHash, name, phone, role, version, deactivatedAt, null);
     }
 
-    /** 저장된 행을 검증 없이 되살린다. {@code withdrawnAt} 이 있으면 탈퇴한 고객이다 (#884). 비밀번호를 쓰는 계정이다. */
+    /** 시험 픽스처용이다. {@code withdrawnAt} 이 있으면 탈퇴한 고객이다 (#884). 비밀번호를 쓰는 계정이다. */
     public static Member restore(
         long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt, Instant withdrawnAt
     ) {
         return restore(id, email, passwordHash, name, phone, role, version, deactivatedAt, withdrawnAt, true);
     }
 
-    /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼가 쓴다. {@code passwordEnabled} 가 false 면 소셜 전용 계정이다 (#1894). */
+    /** 저장된 행을 검증 없이 되살린다 — 영속성 매퍼가 쓴다. 규칙 밖 값(이관 데이터)도 그대로 둔다. {@code passwordEnabled} 가 false 면 소셜 전용 계정이다 (#1894). */
     public static Member restore(
         long id, String email, String passwordHash, String name, String phone, MemberRole role, Long version, Instant deactivatedAt, Instant withdrawnAt,
         boolean passwordEnabled

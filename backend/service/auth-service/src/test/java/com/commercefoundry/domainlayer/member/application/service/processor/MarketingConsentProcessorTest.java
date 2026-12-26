@@ -41,7 +41,7 @@ class MarketingConsentProcessorTest {
     private static final long MEMBER_ID = 7L;
     private static final Instant NOW = Instant.parse("2026-11-29T03:00:00Z");
     private static final Instant CUTOFF = Instant.parse("2024-11-29T03:00:00Z");
-    private static final Member MEMBER = new Member(MEMBER_ID, "customer@example.com", "$2a$10$hash", "홍길동", null, MemberRole.CUSTOMER, 2L, null);
+    private static final Member MEMBER = Member.restore(MEMBER_ID, "customer@example.com", "$2a$10$hash", "홍길동", null, MemberRole.CUSTOMER, 2L, null);
 
     private final MemberRepositoryPort members = mock(MemberRepositoryPort.class);
     private final MemberAgreementRepositoryPort agreements = mock(MemberAgreementRepositoryPort.class);
