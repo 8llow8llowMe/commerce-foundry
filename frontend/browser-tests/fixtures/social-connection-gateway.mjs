@@ -146,7 +146,7 @@ export async function startSocialConnectionGateway() {
         return envelope(
           response,
           status,
-          profile ? account : { providers: linkedProviders(member) },
+          profile ? account : { passwordEnabled: true, providers: linkedProviders(member) },
         );
       }
 
@@ -175,7 +175,10 @@ export async function startSocialConnectionGateway() {
         }
         owners.set(key, member);
         record('link', 200, provider);
-        return envelope(response, 200, { providers: linkedProviders(member) });
+        return envelope(response, 200, {
+          passwordEnabled: true,
+          providers: linkedProviders(member),
+        });
       }
 
       const oauth = /^\/api\/v1\/auth\/oauth\/(kakao|naver)\/(authorize-url|login)$/.exec(url);

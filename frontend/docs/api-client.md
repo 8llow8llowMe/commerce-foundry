@@ -72,8 +72,8 @@ auth 서비스도 로그인 · 회원가입 시도를 이메일 단위로 제한
 - 화면은 `message`(기본 "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.")를 보여 주고, 스토어프론트의
   `useRetryCooldown()`(`apps/storefront/src/lib/use-retry-cooldown.ts`)으로 **같은 버튼**을 `Retry-After` 동안 막는다.
   `Retry-After` 가 없으면 3초, 최소 1초 · 최대 60초다. 한도가 정책(장바구니 쓰기 · 주문 쓰기)마다 따로라서 훅도 버튼마다 하나다.
-- **로그인 · 가입 · 비밀번호 재설정 화면**은 범용 실패 문구 대신 이유 + 남은 시간 안내를 보인다(`rateLimitText`, `apps/storefront/src/lib/auth/rate-limit.ts`).
-  이유는 코드로 고르고(`AUTH_040` · `AUTH_041` · `AUTH_067`, 그 밖은 일반 요청 제한), 남은 시간은 `Retry-After` 를 1분 이상이면 분으로 올려 보인다.
+- **로그인 · 가입 · 비밀번호 재설정 · 간편 로그인 연결 화면**은 범용 실패 문구 대신 이유 + 남은 시간 안내를 보인다(`rateLimitText`, `apps/storefront/src/lib/auth/rate-limit.ts`).
+  이유는 코드로 고르고(`AUTH_040` · `AUTH_041` · `AUTH_059` · `AUTH_067`, 그 밖은 일반 요청 제한), 남은 시간은 `Retry-After` 를 1분 이상이면 분으로 올려 보인다.
   버튼 쿨다운은 위 상한(60초)을 그대로 쓴다 — 안내 시간보다 짧을 수 있고, 다시 누르면 서버가 남은 시간을 다시 알려 준다.
   가입 직후 자동 로그인이 429 면 로그인 화면이 `useRetryCooldown({ retryAfterSec })` 로 쿨다운을 이어받는다.
 - **어드민 로그인**은 `useLoginCooldown`(`apps/admin/src/lib/auth/use-login-cooldown.ts`)으로 `Retry-After` 창 전체(최대 1시간)를 막고
