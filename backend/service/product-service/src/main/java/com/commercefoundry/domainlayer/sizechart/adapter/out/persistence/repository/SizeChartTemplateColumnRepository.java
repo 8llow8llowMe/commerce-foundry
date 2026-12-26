@@ -22,7 +22,7 @@ public interface SizeChartTemplateColumnRepository extends JpaRepository<SizeCha
 
     /**
      * 템플릿 항목을 한 문장으로 지운다. 파생 delete 는 행마다 SELECT 한 뒤 같은 flush 에서 INSERT 가 DELETE 보다 먼저 나가 이름 유니크에 걸린다.
-     * 이 트랜잭션에서 항목을 읽어 두지 않는다.
+     * 이 트랜잭션에서 항목을 고쳐 두지 않는다.
      */
     @Modifying(flushAutomatically = true)
     @Query("delete from SizeChartTemplateColumnEntity column where column.templateId = :templateId")

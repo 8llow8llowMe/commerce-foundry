@@ -16,6 +16,8 @@ import com.commercefoundry.domainlayer.sizechart.application.info.SizeChartTempl
 import com.commercefoundry.domainlayer.sizechart.application.port.in.SizeChartAdminUseCase;
 import com.commercefoundry.domainlayer.sizechart.application.service.processor.ProductSizeChartProcessor;
 import com.commercefoundry.domainlayer.sizechart.application.service.processor.SizeChartTemplateProcessor;
+import com.commercefoundry.domainlayer.sizechart.domain.model.SizeChartTemplate;
+import com.commercefoundry.domainlayer.sizechart.domain.model.SizeChartTemplateUsage;
 import com.commercefoundry.persistence.dto.PageResponse;
 import java.util.List;
 import java.util.Map;
@@ -77,7 +79,10 @@ public class SizeChartAdminFacade implements SizeChartAdminUseCase {
     public SizeChartTemplateAdminResponse updateTemplate(long templateId, SizeChartTemplateUpsertCommand command, long actorMemberId) {
         SizeChartTemplateDetailInfo updated;
         try {
-            updated = runLocked(() -> sizeChartTemplateProcessor.update(templateId, command));
+            updated = runLocked(() -> {
+                SizeChartTemplate locked = sizeChartTemplateProcessor.lockForUpdate(templateId, command);
+                return sizeChartTemplateProcessor.update(locked, command, usageOf(templateId));
+            });
         } catch (RuntimeException exception) {
             productAdminAuditProcessor.sizeChartTemplateUpdated(actorMemberId, templateId, false);
             throw exception;
@@ -91,7 +96,8 @@ public class SizeChartAdminFacade implements SizeChartAdminUseCase {
     public void deleteTemplate(long templateId, long actorMemberId) {
         try {
             runLocked(() -> {
-                sizeChartTemplateProcessor.delete(templateId);
+                sizeChartTemplateProcessor.lock(templateId);
+                sizeChartTemplateProcessor.delete(templateId, usageOf(templateId));
                 return null;
             });
         } catch (RuntimeException exception) {
@@ -121,6 +127,15 @@ public class SizeChartAdminFacade implements SizeChartAdminUseCase {
         }
         productAdminAuditProcessor.productSizeChartReplaced(actorMemberId, productId, true);
         return sizeChartAdminPresenter.toChart(replaced);
+    }
+
+    /** 템플릿 행을 잠근 뒤에 부른다 — 잠그기 전에 보면 그 사이 커밋된 표를 놓친다. */
+    private SizeChartTemplateUsage usageOf(long templateId) {
+        List<Long> productIds = sizeChartTemplateProcessor.findChartProductIds(templateId);
+        if (productIds.isEmpty()) {
+            return SizeChartTemplateUsage.UNUSED;
+        }
+        return productLookupProcessor.existsLive(productIds) ? SizeChartTemplateUsage.IN_USE : SizeChartTemplateUsage.DELETED_PRODUCTS_ONLY;
     }
 
     private void requireProduct(long productId) {

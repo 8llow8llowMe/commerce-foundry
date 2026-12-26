@@ -12,7 +12,8 @@ public interface ProductSizeChartRepositoryPort {
 
     Optional<ProductSizeChart> findByProductId(long productId);
 
-    boolean existsByTemplateId(long templateId);
+    /** 이 템플릿으로 표를 만든 상품 아이디. 표는 삭제한 상품에도 남으므로 삭제 여부는 상품 컨텍스트가 본다. */
+    List<Long> findProductIdsByTemplateId(long templateId);
 
     /** 노출 순서 → 아이디 오름차순. */
     List<ProductSizeRow> findRowsByChartId(long sizeChartId);
@@ -30,5 +31,11 @@ public interface ProductSizeChartRepositoryPort {
     /** Template is already locked. Compare the locked chart baseline BEFORE deleting any children; null means captured absence. */
     ProductSizeChart replaceIfUnchanged(ProductSizeChart chart, List<ProductSizeRow> rows, List<ProductSizeCell> cells,
         Long expectedChartId, Long expectedRevision);
+
+    /**
+     * 이 템플릿을 쓰는 표를 칸 · 행까지 지우고 지운 표 수를 돌려준다. 호출 전에 템플릿 행을 같은 트랜잭션에서 잠가 둔다 — 새 표가 붙지 못한다.
+     * 표 행도 잠근 뒤 지운다. 다른 템플릿으로 옮기는 저장은 그 템플릿만 잠그므로, 잠그지 않으면 옮겨 간 표의 칸을 지울 수 있다.
+     */
+    int deleteByTemplateId(long templateId);
 
 }

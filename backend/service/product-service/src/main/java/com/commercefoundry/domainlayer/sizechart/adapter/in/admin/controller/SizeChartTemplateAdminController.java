@@ -88,8 +88,9 @@ public class SizeChartTemplateAdminController {
 
     @Operation(
         summary = "사이즈표 템플릿 수정 (전체 교체)",
-        description = "없으면 404(PRODUCT_059). 상품 사이즈표가 이 템플릿을 쓰면 단위 변경과 항목 추가 · 삭제는 409(PRODUCT_062)이고, "
-            + "기존 columnId 로 이름 · 설명 · 순서만 바꾼다. 아무도 안 쓰면 항목을 새 아이디로 다시 만든다."
+        description = "없으면 404(PRODUCT_059). 삭제하지 않은 상품의 사이즈표가 이 템플릿을 쓰면 단위 변경과 항목 추가 · 삭제는 409(PRODUCT_062)이고, "
+            + "기존 columnId 로 이름 · 설명 · 순서만 바꾼다. 아무도 안 쓰면 항목을 새 아이디로 다시 만든다. "
+            + "삭제한 상품의 사이즈표만 있으면 단위 · 항목을 바꿀 수 있고, 그때 남은 사이즈표를 함께 지운다."
     )
     @PreAuthorize(AdminAuthority.CATALOG_MANAGE)
     @AdminAudited(action = "SIZE_CHART_TEMPLATE_UPDATE")
@@ -102,7 +103,11 @@ public class SizeChartTemplateAdminController {
         return ResponseEntity.ok(Response.success(sizeChartAdminUseCase.updateTemplate(templateId, request.toCommand(), admin.memberId())));
     }
 
-    @Operation(summary = "사이즈표 템플릿 삭제", description = "항목까지 지운다. 없으면 404(PRODUCT_059), 상품 사이즈표가 쓰면 409(PRODUCT_063)다.")
+    @Operation(
+        summary = "사이즈표 템플릿 삭제",
+        description = "항목까지 지운다. 없으면 404(PRODUCT_059), 삭제하지 않은 상품(숨김 · 판매 종료 포함)의 사이즈표가 쓰면 409(PRODUCT_063)다. "
+            + "삭제한 상품의 사이즈표만 쓰면 그 사이즈표도 함께 지운다."
+    )
     @PreAuthorize(AdminAuthority.CATALOG_MANAGE)
     @AdminAudited(action = "SIZE_CHART_TEMPLATE_DELETE")
     @DeleteMapping("/{templateId}")

@@ -70,6 +70,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -387,6 +388,19 @@ class ProductPersistenceAdapterTest {
             .as("서비스 간 SKU 조회 · 재고 선점이 쓰는 조회는 삭제 상품을 거르지 않는다 — 판정은 isOpenForSale")
             .extracting(Product::id, Product::isDeleted, Product::deletedAt)
             .containsExactlyInAnyOrder(tuple(101L, false, null), tuple(108L, true, DELETED_AT));
+    }
+
+    @Test
+    @DisplayName("삭제되지 않은 상품 확인: 숨김 · 판매 종료는 세고 삭제 상품 · 없는 아이디는 세지 않으며, 많은 아이디는 나눠 끝까지 본다 (#1909)")
+    void existsLiveByIdsCountsHiddenButNotDeleted() {
+        assertThat(productRepositoryPort.existsLiveByIds(List.of(108L, 104L))).as("104 는 숨김").isTrue();
+        assertThat(productRepositoryPort.existsLiveByIds(List.of(102L))).as("102 는 판매 종료").isTrue();
+        assertThat(productRepositoryPort.existsLiveByIds(List.of(108L, 999_999L))).as("108 은 삭제").isFalse();
+        assertThat(productRepositoryPort.existsLiveByIds(List.of())).isFalse();
+
+        List<Long> manyMissing = LongStream.range(1_000_000L, 1_000_000L + 2L * ProductRepositoryAdapter.EXISTS_CHUNK).boxed().toList();
+        assertThat(productRepositoryPort.existsLiveByIds(manyMissing)).isFalse();
+        assertThat(productRepositoryPort.existsLiveByIds(Stream.concat(manyMissing.stream(), Stream.of(101L)).toList())).as("마지막 묶음").isTrue();
     }
 
     @Test

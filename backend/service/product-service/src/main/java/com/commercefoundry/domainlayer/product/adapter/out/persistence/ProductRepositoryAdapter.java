@@ -37,6 +37,9 @@ public class ProductRepositoryAdapter implements ProductRepositoryPort {
     /** SKU 조합 유니크 키 — 등록 판정({@code ProductWriteProcessor}) 의 2차 방어. */
     static final String UK_SKU_PRODUCT_ID_OPTION_VALUE_KEY = "uk_sku_product_id_option_value_key";
 
+    /** 삭제되지 않은 상품 확인 한 번에 싣는 아이디 수. */
+    static final int EXISTS_CHUNK = 1000;
+
     private final ProductRepository productRepository;
     private final ProductMapper productMapper;
 
@@ -92,6 +95,17 @@ public class ProductRepositoryAdapter implements ProductRepositoryPort {
             return List.of();
         }
         return productMapper.toDomains(productRepository.findAllById(productIds));
+    }
+
+    @Override
+    public boolean existsLiveByIds(Collection<Long> productIds) {
+        List<Long> ids = List.copyOf(productIds);
+        for (int start = 0; start < ids.size(); start += EXISTS_CHUNK) {
+            if (productRepository.existsLiveProductByIds(ids.subList(start, Math.min(ids.size(), start + EXISTS_CHUNK)))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

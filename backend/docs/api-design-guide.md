@@ -1392,15 +1392,19 @@ Idempotency-Key · 작성자 칸은 없다. 치수는 금액이 아니라 `numer
 | `GET /api/v1/admin/size-chart-templates/{templateId}` | `CATALOG_READ` | 200 항목 포함 | 404 `PRODUCT_059` |
 | `POST /api/v1/admin/size-chart-templates` | `CATALOG_MANAGE` | 201 생성한 템플릿 | 400 `PRODUCT_060` · `PRODUCT_061` · `PRODUCT_100` · `PRODUCT_170~182` |
 | `PUT /api/v1/admin/size-chart-templates/{templateId}` | `CATALOG_MANAGE` | 200 전체 교체 | 404 `PRODUCT_059` · 409 `PRODUCT_062` · `PRODUCT_072` · 400 `PRODUCT_060` · `PRODUCT_061` · `PRODUCT_071` |
-| `DELETE /api/v1/admin/size-chart-templates/{templateId}` | `CATALOG_MANAGE` | 200 `dataBody: null` — 항목까지 행 삭제 | 404 `PRODUCT_059` · 409 `PRODUCT_063` · `PRODUCT_072` |
+| `DELETE /api/v1/admin/size-chart-templates/{templateId}` | `CATALOG_MANAGE` | 200 `dataBody: null` — 항목과 삭제한 상품의 남은 사이즈표까지 행 삭제 | 404 `PRODUCT_059` · 409 `PRODUCT_063` · `PRODUCT_072` |
 | `GET /api/v1/admin/products/{productId}/size-chart` | `CATALOG_READ` | 200 저장 값. 숨긴 상품 포함. 표가 없으면 `dataBody: null` | 404 `PRODUCT_064` |
 | `PUT /api/v1/admin/products/{productId}/size-chart` | `CATALOG_MANAGE` | 200 전체 교체(없으면 생성). 값은 저장 단위 그대로 | 404 `PRODUCT_064` · 400 `PRODUCT_065~070` · `PRODUCT_183~197` · 409 `PRODUCT_072` · `PRODUCT_073` |
 | `GET /api/v1/products/{productId}/size-chart?unit=` | `permitAll()` | 200. `unit` 생략 시 저장 단위. `unit=CM\|INCH` 이면 그 단위로 바꾼 값. 표가 없으면 `dataBody: null` | 404 `PRODUCT_001`(없거나 숨긴 상품) · 400 `PRODUCT_198`(unit) |
 
 - **템플릿**: `{name, baseUnit, columns:[{name, description?, displayOrder}]}`. 항목 1~20. 이름 1~50, 항목 이름 1~30, 설명 200(nullable), `displayOrder` 0 이상.
   이름 · 순서가 템플릿 안에서 겹치면 400 `PRODUCT_060` · `PRODUCT_061`. `baseUnit` 은 `CM` · `INCH` 이고 치수를 저장하는 단위다.
-- **쓰는 중인 템플릿 수정**: 상품 사이즈표가 이 템플릿을 쓰면 `baseUnit` 변경과 항목 추가 · 삭제는 409 `PRODUCT_062` 다. 본문에 기존 `columnId` 를 실어 이름 · 설명 · 순서만 바꾼다.
-  아무도 안 쓰면 항목을 새 아이디로 통째로 다시 만든다(요청의 `columnId` 는 쓰지 않는다).
+- **쓰는 중**은 삭제하지 않은 상품(숨김 · 판매 종료 포함)의 사이즈표가 이 템플릿을 쓴다는 뜻이다. 상품은 soft delete 라 삭제한 상품의 사이즈표도 행이 남지만, 템플릿 삭제 · 수정을 막지 않는다(#1909).
+- **쓰는 중인 템플릿 수정**: 쓰는 중이면 `baseUnit` 변경과 항목 추가 · 삭제는 409 `PRODUCT_062` 다. 본문에 기존 `columnId` 를 실어 이름 · 설명 · 순서만 바꾼다. 사이즈표가 하나라도 있으면(삭제한 상품의 것 포함) 같은 `columnId` 를 두 번 보낸 입력은 400 `PRODUCT_071` 이다.
+  사이즈표가 하나도 없으면 항목을 새 아이디로 통째로 다시 만든다(요청의 `columnId` 는 쓰지 않는다).
+  삭제한 상품의 사이즈표만 있으면 구조가 같은 수정은 항목 아이디를 유지하고, 구조가 바뀌는 수정은 남은 사이즈표를 지운 뒤 항목을 다시 만든다.
+- **템플릿 삭제**: 쓰는 중이면 409 `PRODUCT_063` 이다. 아니면 삭제한 상품의 남은 사이즈표(칸 · 행 · 표)와 항목 · 템플릿을 한 트랜잭션에서 지운다.
+  그 뒤 삭제한 상품의 어드민 사이즈표 조회는 `dataBody: null` 이고, AI 초안은 적용할 때 409 로 끝난다 — 초안의 템플릿이 지워지거나 바뀌었으면 `SIZE_CHART_DRAFT_006`, 초안의 템플릿은 그대로인데 기준 사이즈표만 지워졌으면 `SIZE_CHART_DRAFT_007` 이다.
 - **상품 사이즈표**: `{templateId, note?, rows:[{sizeLabel, displayOrder, cells:[{columnId, value}]}]}`. 행 1~30. 사이즈 이름 1~20, note 500(nullable).
   각 행은 그 템플릿의 항목을 빠짐없이 한 번씩 담는다. 모르는 `columnId` · 누락 · 한 행 안의 중복은 400 `PRODUCT_066` · `PRODUCT_067` · `PRODUCT_068`.
   사이즈 이름 · 순서 중복은 400 `PRODUCT_069` · `PRODUCT_070`. 값은 0 초과 9999.99 이하, 소수 둘째 자리까지(400 `PRODUCT_197`).
@@ -1410,7 +1414,7 @@ Idempotency-Key · 작성자 칸은 없다. 치수는 금액이 아니라 `numer
   `unit=CM` 또는 `INCH` 이면 1 인치 = 2.54 센티미터, 소수 둘째 자리 반올림(`HALF_UP`)한 값을 `displayUnit` 기준으로 낸다. 어드민 응답은 항상 저장 값이고 `displayUnit` 을 내지 않는다.
   단위는 판매 상태와 같이 `{code, name, description}` 다. 잘못된 `unit` 은 400 `PRODUCT_198` 이고, 본문 enum 이 아니면 400 `PRODUCT_100` 이다.
 - **순서 번호는 응답에 넣는다.** 수정 본문이 `displayOrder` · `columnId` 를 다시 받아야 해서다(전시 §2-8 이 내부 순서를 숨기는 것과 다르다). 표 · 행 아이디는 저장마다 다시 매길 수 있어 내지 않는다.
-- **동시성**: 템플릿 행을 먼저 잠그고 그다음 상품 표 행을 잠근다(5초). 잠금을 못 얻으면 409 `PRODUCT_072`. 다른 템플릿 잠금을 잡은 저장이 같은 상품에 먼저 커밋되면 409 `PRODUCT_073` 이다. 마지막 쓰기가 이긴다.
+- **동시성**: 템플릿 행을 먼저 잠그고 그다음 상품 표 행을 잠근다(5초). 남은 사이즈표를 지울 때도 템플릿 → 표(아이디 순서)로 잠근 뒤 칸부터 지운다. 잠금을 못 얻으면 409 `PRODUCT_072`. 다른 템플릿 잠금을 잡은 저장이 같은 상품에 먼저 커밋되면 409 `PRODUCT_073` 이다. 마지막 쓰기가 이긴다.
 - 오류 코드: `PRODUCT_059`(템플릿 없음 404) · `060`(항목 이름 중복) · `061`(항목 순서 중복) · `062`(사용 중 구조 변경 409) · `063`(사용 중 삭제 409) ·
   `064`(어드민 상품 없음 404) · `065`(본문 템플릿 없음 400) · `066`(모르는 항목) · `067`(항목 누락) · `068`(행 안 항목 중복) · `069`(사이즈 이름 중복) ·
   `070`(사이즈 순서 중복) · `071`(항목 아이디 중복) · `072`(잠금 409) · `073`(상품 표 유니크 409).
@@ -1755,6 +1759,7 @@ weightGrams?, hsCode?, initialStock?{stockManaged, quantity}}]}` 를 받고 201 
 | 서비스 간 SKU 조회 `GET /internal/v1/skus` | **행을 그대로 낸다** — `purchasable=false`, `saleStatus=STOP_SELLING`. "없는 SKU" 로 빼지 않는다 — order-service 는 숨김 · 판매 종료와 같은 줄로 다룬다(`order-flow-guide.md` §2-1 · §2-3) |
 | 재고 선점 `POST /internal/v1/stock-reservations` | 409 `PRODUCT_022` (`order-flow-guide.md` §3) |
 | 어드민 카테고리 삭제의 연결 상품 판정 | 세지 않는다(§2-5) |
+| 사이즈표 템플릿 삭제 · 구조 변경의 사용 판정 | 세지 않는다. 남은 사이즈표를 함께 지운다 — 그 뒤 운영 SQL 로 상품을 되살려도 사이즈표는 돌아오지 않아 다시 저장한다(#1909) |
 | 고객 전시 · 룩 · 사이즈표 · 어드민 전시 미리보기의 상품 카드 · 상품 확인 | 뺀다 / 404 — 상품 컨텍스트의 고객 조회(`ProductListProcessor#summarizeVisible` · `ProductDetailProcessor#getVisibleProduct`)를 쓰므로 같은 노출 조건이 걸린다(§2-9 · §2-10 · §2-11) |
 | 어드민 룩 상품 확인(`ProductLookupProcessor#findAllIncludingHidden`) | 조회 결과에는 삭제 상품도 포함한다. 새 룩 구성에서는 `Product.isDeleted()` 로 거절(`LOOK_009`)하고, 기존 구성은 `deleted=true` 로 표시한다(§2-11) |
 | 어드민 전시 · 사이즈표 상품 확인(`ProductLookupProcessor#findAllIncludingHidden`) | 조회 결과에는 삭제 상품도 포함한다. 각 기능의 연결 정책은 해당 절을 따른다 |

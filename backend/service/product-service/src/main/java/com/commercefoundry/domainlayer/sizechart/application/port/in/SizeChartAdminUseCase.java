@@ -24,12 +24,13 @@ public interface SizeChartAdminUseCase {
     SizeChartTemplateAdminResponse createTemplate(SizeChartTemplateUpsertCommand command, long actorMemberId);
 
     /**
-     * 전체 교체. 없으면 {@code PRODUCT_059}(404). 상품 사이즈표가 쓰면 단위 변경 · 항목 추가 · 삭제는 {@code PRODUCT_062}(409)이고
+     * 전체 교체. 없으면 {@code PRODUCT_059}(404). 삭제하지 않은 상품의 사이즈표가 쓰면 단위 변경 · 항목 추가 · 삭제는 {@code PRODUCT_062}(409)이고
      * 기존 항목 아이디로 이름 · 설명 · 순서만 바꾼다. 아무도 안 쓰면 항목을 새 아이디로 다시 만든다.
+     * 삭제한 상품의 표만 있으면 구조가 같을 때는 항목 아이디를 유지하고, 구조가 바뀌면 그 표를 함께 지운다.
      */
     SizeChartTemplateAdminResponse updateTemplate(long templateId, SizeChartTemplateUpsertCommand command, long actorMemberId);
 
-    /** 없으면 {@code PRODUCT_059}(404), 쓰는 중이면 {@code PRODUCT_063}(409)다. 항목까지 지운다. */
+    /** 없으면 {@code PRODUCT_059}(404), 쓰는 중이면 {@code PRODUCT_063}(409)다. 항목과 삭제한 상품의 남은 표까지 지운다. */
     void deleteTemplate(long templateId, long actorMemberId);
 
     /**

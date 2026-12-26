@@ -30,6 +30,7 @@ import org.hibernate.type.SqlTypes;
  * 발송 예정일이 프리오더 상품에만 있게 하는 제약도 같은 이유다 — 도메인({@code Product})이 거절하는 조합이 저장되지 않게.
  *
  * <p>삭제는 soft delete 다 — {@code deleted_at} 을 채우고 숨김 · 판매 종료로 함께 바꾼다. SKU · 재고 · 옵션 · 이미지 행은 남긴다(주문 · 장바구니가 계속 읽는다).
+ * 사이즈표도 남기지만, 그 템플릿을 지우거나 구조를 바꿀 때 함께 지운다 ({@code SizeChartTemplateProcessor}).
  * {@code ck_product_deleted_hidden} 이 "삭제 ⇒ 숨김 + 판매 종료" 를 DB 에서 고정해, 삭제를 모르는 경로도 숨김 · 판매 종료로 막힌다.
  * 고객 조회 · 판매 가능 판정은 그래도 삭제 조건을 명시한다 ({@code ProductCustomRepositoryImpl#visibleToCustomer} · {@code SaleAvailability#isOpenForSale}).
  * v1 에는 복구 기능이 없다(운영 SQL).

@@ -42,8 +42,8 @@ public class ProductSizeChartRepositoryAdapter implements ProductSizeChartReposi
     }
 
     @Override
-    public boolean existsByTemplateId(long templateId) {
-        return productSizeChartRepository.existsByTemplateId(templateId);
+    public List<Long> findProductIdsByTemplateId(long templateId) {
+        return productSizeChartRepository.findProductIdsByTemplateId(templateId);
     }
 
     @Override
@@ -83,9 +83,17 @@ public class ProductSizeChartRepositoryAdapter implements ProductSizeChartReposi
         return replaceLocked(chart, rows, cells, locked);
     }
 
+    @Override
+    public int deleteByTemplateId(long templateId) {
+        productSizeChartRepository.findByTemplateIdForUpdate(templateId);
+        productSizeCellRepository.deleteByTemplateId(templateId);
+        productSizeRowRepository.deleteByTemplateId(templateId);
+        return productSizeChartRepository.deleteByTemplateId(templateId);
+    }
+
     private Optional<ProductSizeChartEntity> lockCurrent(long productId) {
         var locked = productSizeChartRepository.findByProductIdForUpdate(productId);
-        // A manual write may have preloaded this managed entity before waiting for the chart lock.
+        // A caller may have loaded this managed entity in the same transaction before waiting for the chart lock.
         // Lock queries reuse the first-level cache; refresh under the lock observes the winner's revision.
         locked.ifPresent(entity -> entityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE));
         return locked;

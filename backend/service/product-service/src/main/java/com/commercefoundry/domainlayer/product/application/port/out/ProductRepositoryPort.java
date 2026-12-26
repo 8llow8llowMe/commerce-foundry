@@ -59,6 +59,9 @@ public interface ProductRepositoryPort {
      */
     List<Product> findAllByIdsIncludingHidden(Collection<Long> productIds);
 
+    /** 이 아이디 중 삭제되지 않은 상품(숨김 · 판매 종료 포함)이 하나라도 있는가. 빈 컬렉션이면 쿼리 없이 false 다. 아이디가 많으면 나눠 읽는다. */
+    boolean existsLiveByIds(Collection<Long> productIds);
+
     /**
      * 대표 카테고리({@code product.category_id}) 쌍을 아이디 목록으로 읽는다 — 진열 카테고리가 아니다. 숨김 · 삭제 상품까지 읽고, 없는 아이디는 빠진다.
      * 순서는 정하지 않는다. 빈 컬렉션이면 쿼리 없이 빈 목록이다. <b>internal 전용</b> — 리포트용 대표 카테고리 벌크 조회(#220 PR2).

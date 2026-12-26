@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -19,11 +20,14 @@ import com.commercefoundry.domainlayer.sizechart.application.exception.SizeChart
 import com.commercefoundry.domainlayer.sizechart.application.info.SizeChartTemplateDetailInfo;
 import com.commercefoundry.domainlayer.sizechart.application.service.processor.ProductSizeChartProcessor;
 import com.commercefoundry.domainlayer.sizechart.application.service.processor.SizeChartTemplateProcessor;
+import com.commercefoundry.domainlayer.sizechart.domain.model.SizeChartTemplate;
+import com.commercefoundry.domainlayer.sizechart.domain.model.SizeChartTemplateUsage;
 import com.commercefoundry.domainlayer.sizechart.domain.model.SizeChartUnit;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -77,9 +81,12 @@ class SizeChartAdminFacadeTest {
     @Test
     @DisplayName("템플릿 수정은 경로 아이디로 성공 · 실패(없음 404)를 남긴다")
     void updateTemplate() {
-        given(sizeChartTemplateProcessor.update(9L, TEMPLATE)).willReturn(new SizeChartTemplateDetailInfo(9L, "상의", SizeChartUnit.CM, List.of()));
+        SizeChartTemplate locked = new SizeChartTemplate(9L, "상의", SizeChartUnit.CM);
+        given(sizeChartTemplateProcessor.lockForUpdate(9L, TEMPLATE)).willReturn(locked);
+        given(sizeChartTemplateProcessor.update(locked, TEMPLATE, SizeChartTemplateUsage.UNUSED))
+            .willReturn(new SizeChartTemplateDetailInfo(9L, "상의", SizeChartUnit.CM, List.of()));
         SizeChartException notFound = new SizeChartException(SizeChartErrorCode.NOT_FOUND_TEMPLATE);
-        given(sizeChartTemplateProcessor.update(10L, TEMPLATE)).willThrow(notFound);
+        given(sizeChartTemplateProcessor.lockForUpdate(10L, TEMPLATE)).willThrow(notFound);
 
         facade.updateTemplate(9L, TEMPLATE, ACTOR);
         assertThatThrownBy(() -> facade.updateTemplate(10L, TEMPLATE, ACTOR)).isSameAs(notFound);
@@ -95,11 +102,28 @@ class SizeChartAdminFacadeTest {
         SizeChartException inUse = new SizeChartException(SizeChartErrorCode.TEMPLATE_IN_USE);
 
         facade.deleteTemplate(9L, ACTOR);
-        willThrow(inUse).given(sizeChartTemplateProcessor).delete(10L);
+        given(sizeChartTemplateProcessor.findChartProductIds(10L)).willReturn(List.of(700L));
+        given(productLookupProcessor.existsLive(List.of(700L))).willReturn(true);
+        willThrow(inUse).given(sizeChartTemplateProcessor).delete(10L, SizeChartTemplateUsage.IN_USE);
         assertThatThrownBy(() -> facade.deleteTemplate(10L, ACTOR)).isSameAs(inUse);
 
         verify(productAdminAuditProcessor).sizeChartTemplateDeleted(ACTOR, 9L, true);
         verify(productAdminAuditProcessor).sizeChartTemplateDeleted(ACTOR, 10L, false);
+    }
+
+    @Test
+    @DisplayName("템플릿 행을 잠근 뒤에 상품을 읽고, 삭제하지 않은 상품이 없으면 삭제 상품 전용으로 판정한다")
+    void judgesUsageAfterLock() {
+        given(sizeChartTemplateProcessor.findChartProductIds(9L)).willReturn(List.of(700L, 701L));
+        given(productLookupProcessor.existsLive(List.of(700L, 701L))).willReturn(false);
+
+        facade.deleteTemplate(9L, ACTOR);
+
+        InOrder order = inOrder(sizeChartTemplateProcessor, productLookupProcessor);
+        order.verify(sizeChartTemplateProcessor).lock(9L);
+        order.verify(sizeChartTemplateProcessor).findChartProductIds(9L);
+        order.verify(productLookupProcessor).existsLive(List.of(700L, 701L));
+        order.verify(sizeChartTemplateProcessor).delete(9L, SizeChartTemplateUsage.DELETED_PRODUCTS_ONLY);
     }
 
     @Test

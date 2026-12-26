@@ -97,11 +97,9 @@ public class ProductSizeChartProcessor {
             throwIfInvalid(SizeChartCells.violation(columnIds, row.cells().stream().map(ProductSizeChartUpsertCommand.Cell::columnId).toList()));
         }
 
-        // Manual writes preserve the existing chart ID; apply uses the captured baseline ID.
-        // The adapter refreshes any managed chart under its write lock before comparing/incrementing revisions.
-        long chartId = baseline == null
-            ? productSizeChartRepositoryPort.findByProductId(productId).map(ProductSizeChart::id).orElseGet(snowflakeIdGenerator::generateId)
-            : baseline.id() == null ? snowflakeIdGenerator.generateId() : baseline.id();
+        // The adapter keeps the locked chart's ID and re-keys the rows; this ID is only used when no chart exists.
+        // Do not preload the chart: a template delete may remove it while we wait, and re-inserting a managed ID fails.
+        long chartId = baseline == null || baseline.id() == null ? snowflakeIdGenerator.generateId() : baseline.id();
         ProductSizeChart chart = new ProductSizeChart(chartId, productId, template.id(), command.note());
         List<ProductSizeRow> rows = new ArrayList<>(command.rows().size());
         List<ProductSizeCell> cells = new ArrayList<>();
