@@ -176,9 +176,9 @@ public class AuthTokenProcessor {
 
     /**
      * refresh 토큰이 모양이 맞고 · 저장소에 있고 · 이 회원의 것일 때만 그 family 를 지운다. 없는 값 · 모르는 토큰 · 남의 토큰은 건드리지 않는다 —
-     * 남의 refresh 토큰을 손에 넣은 사람이 자기 로그아웃으로 남의 세션을 끊지 못하게.
+     * 남의 refresh 토큰을 손에 넣은 사람이 자기 로그아웃으로 남의 세션을 끊지 못하게. 탈퇴(#884, {@link MemberWithdrawalProcessor})도 쓴다.
      */
-    private void revokeOwnFamily(long memberId, String refreshToken) {
+    void revokeOwnFamily(long memberId, String refreshToken) {
         if (!RefreshTokenFormat.isWellFormed(refreshToken)) {
             return;
         }

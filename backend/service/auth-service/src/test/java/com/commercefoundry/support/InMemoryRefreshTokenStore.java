@@ -63,6 +63,18 @@ public class InMemoryRefreshTokenStore implements RefreshTokenStorePort, AccessT
         return Optional.of(new RefreshTokenSession(fingerprint, token.memberId(), token.familyId()));
     }
 
+    /** 어댑터와 같다 — 회전한 토큰 · 세션과 다른 토큰 · 없는 family · 손상된 시각은 모두 빈 값이고, 읽기만 한다. */
+    @Override
+    public Optional<Instant> findLoginAt(RefreshTokenSession session) {
+        failIfUnavailable();
+        StoredToken token = tokens.get(session.fingerprint());
+        StoredFamily family = families.get(session.familyId());
+        if (token == null || token.memberId() != session.memberId() || !token.familyId().equals(session.familyId()) || token.rotatedAt() != null || family == null) {
+            return Optional.empty();
+        }
+        return Optional.of(family.loginAt()).filter(value -> value.matches("[0-9]{1,18}")).map(value -> Instant.ofEpochMilli(Long.parseLong(value)));
+    }
+
     @Override
     public synchronized RefreshTokenRotationResult rotate(RefreshTokenSession session, String newFingerprint, Instant now, RefreshTokenRotationPolicy policy) {
         failIfUnavailable();

@@ -8,6 +8,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.commercefoundry.domainlayer.shippingaddress.application.command.ShippingAddressCommand;
 import com.commercefoundry.domainlayer.shippingaddress.application.exception.ShippingAddressErrorCode;
@@ -271,6 +272,15 @@ class ShippingAddressProcessorTest {
 
         assertThatThrownBy(() -> processor.delete(MEMBER_ID, ADDRESS_ID)).isInstanceOf(ShippingAddressException.class);
         verify(shippingAddressRepositoryPort, never()).deleteByIdAndMemberId(anyLong(), anyLong());
+    }
+
+    @Test
+    @DisplayName("회원 탈퇴는 그 회원의 주소를 한 번에 지우고, 기본을 다시 정하지 않는다 (#884)")
+    void deleteAllOfMember() {
+        processor.deleteAllOf(MEMBER_ID);
+
+        verify(shippingAddressRepositoryPort).deleteAllByMemberId(MEMBER_ID);
+        verifyNoMoreInteractions(shippingAddressRepositoryPort);
     }
 
     @Test

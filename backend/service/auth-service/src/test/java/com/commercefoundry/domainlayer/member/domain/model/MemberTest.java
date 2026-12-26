@@ -15,6 +15,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 
 class MemberTest {
 
@@ -64,6 +65,44 @@ class MemberTest {
                 customer.changeProfile("다른 이름", "01012345678"), customer.changePassword("$2a$10$next"),
                 operator.deactivate(Instant.EPOCH), operator.deactivate(Instant.EPOCH).reactivate(), operator.changeRole(MemberRole.MANAGER)
             )).extracting(Member::passwordEnabled).containsOnly(passwordEnabled);
+        }
+    }
+
+    @Nested
+    @DisplayName("회원 탈퇴 (#884)")
+    class Withdraw {
+
+        private static final Instant AT = Instant.parse("2026-12-26T03:00:00Z");
+
+        @ParameterizedTest
+        @ValueSource(booleans = {true, false})
+        @DisplayName("아이디 · 역할 · 버전만 남기고 이메일 · 해시 · 이름 · 전화를 자리값으로 바꾼다 — 소셜 전용 계정도 비밀번호 사용으로 맞춘다")
+        void replacesPersonalData(boolean passwordEnabled) {
+            Member customer = Member.restore(Long.MAX_VALUE, "a@example.com", HASH, "홍길동", "01012345678", MemberRole.CUSTOMER, 3L, null, null, passwordEnabled);
+
+            Member withdrawn = customer.withdraw(AT);
+
+            assertThat(withdrawn).isEqualTo(new Member(
+                Long.MAX_VALUE, Member.withdrawnEmail(Long.MAX_VALUE), "!withdrawn", "탈퇴한 회원", null, MemberRole.CUSTOMER, 3L, null, AT, true));
+            assertThat(withdrawn.isActiveCustomer()).isFalse();
+            assertThat(withdrawn.isSocialOnly()).isFalse();
+            assertThat(withdrawn.email()).isEqualTo(Member.canonicalEmail(withdrawn.email())).endsWith("@withdrawn.invalid").hasSizeLessThanOrEqualTo(254);
+        }
+
+        @Test
+        @DisplayName("비밀번호 해시 자리값은 BCrypt 모양이 아니라 어떤 비밀번호와도 맞지 않는다")
+        void placeholderHashNeverMatches() {
+            assertThat(new BCryptPasswordEncoder(4).matches(Member.WITHDRAWN_PASSWORD_HASH, Member.WITHDRAWN_PASSWORD_HASH)).isFalse();
+        }
+
+        @Test
+        @DisplayName("운영자와 이미 탈퇴한 고객은 탈퇴하지 않는다 — 호출 코드의 오류다")
+        void onlyActiveCustomer() {
+            Member withdrawn = Member.signUp(1L, "a@example.com", HASH, "홍길동", null).withdraw(AT);
+            List<Member> rejected = List.of(withdrawn, Member.admin(2L, "admin@example.com", HASH, "운영자"),
+                Member.operator(3L, "staff@example.com", HASH, "운영자", MemberRole.STAFF));
+
+            assertThat(rejected).allSatisfy(member -> assertThatThrownBy(() -> member.withdraw(AT)).isInstanceOf(IllegalArgumentException.class));
         }
     }
 

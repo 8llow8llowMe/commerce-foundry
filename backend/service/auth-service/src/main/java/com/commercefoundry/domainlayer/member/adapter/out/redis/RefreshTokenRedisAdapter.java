@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenRotationR
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenSession;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
@@ -51,6 +52,21 @@ public class RefreshTokenRedisAdapter implements RefreshTokenStorePort {
         });
     }
 
+    /** 두 명령 사이에 회전 · 폐기돼도 괜찮다 — 읽은 시각은 회전으로 바뀌지 않고, 폐기는 회원 전체 폐기 시각이 따로 막는다. */
+    @Override
+    public Optional<Instant> findLoginAt(RefreshTokenSession session) {
+        String tokenKey = RefreshTokenRedisKeys.token(session.fingerprint()).value();
+        String familyKey = RefreshTokenRedisKeys.family(session.familyId()).value();
+        return tokenStore.execute(() -> {
+            List<Object> stored = redisTemplate.opsForHash().multiGet(
+                tokenKey, List.<Object>of(RefreshTokenRedisScripts.MEMBER_ID, RefreshTokenRedisScripts.FAMILY_ID, RefreshTokenRedisScripts.ROTATED_AT));
+            if (!Arrays.asList(String.valueOf(session.memberId()), session.familyId(), null).equals(stored)) {
+                return Optional.empty();
+            }
+            return epochMillis(redisTemplate.opsForValue().get(familyKey));
+        });
+    }
+
     @Override
     public RefreshTokenRotationResult rotate(RefreshTokenSession session, String newFingerprint, Instant now, RefreshTokenRotationPolicy policy) {
         List<String> keys = List.of(
@@ -88,10 +104,12 @@ public class RefreshTokenRedisAdapter implements RefreshTokenStorePort {
         if (value == null) {
             return Optional.empty();
         }
-        if (!value.matches("[0-9]{1,18}")) {
-            throw new MemberException(MemberErrorCode.TOKEN_STORE_UNAVAILABLE);
-        }
-        return Optional.of(Instant.ofEpochMilli(Long.parseLong(value)));
+        return Optional.of(epochMillis(value).orElseThrow(() -> new MemberException(MemberErrorCode.TOKEN_STORE_UNAVAILABLE)));
+    }
+
+    /** 없거나 정수 문자열이 아니면 빈 값. */
+    private static Optional<Instant> epochMillis(String value) {
+        return value != null && value.matches("[0-9]{1,18}") ? Optional.of(Instant.ofEpochMilli(Long.parseLong(value))) : Optional.empty();
     }
 
     /** 스크립트 반환 {@code {이름, TTL(ms)}} — 이름은 문자열, TTL 은 정수 응답(Long)이다. 모양이 다르면 스크립트와 코드가 어긋난 것이라 그대로 실패한다. */

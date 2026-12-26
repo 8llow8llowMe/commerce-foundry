@@ -451,6 +451,60 @@ class RefreshTokenRedisAdapterTest {
     }
 
     @Test
+    @DisplayName("로그인 시각은 여러 번 회전해도 처음 로그인한 시각 그대로다 — 새 토큰으로 읽고, 이미 회전한 토큰으로는 읽지 못한다 (#884)")
+    void loginAtSurvivesRotation() {
+        RefreshTokenSession first = login();
+        assertThat(adapter.findLoginAt(first)).contains(NOW);
+        RefreshTokenSession second = rotated(first, NOW.plus(Duration.ofMinutes(9)));
+        RefreshTokenSession third = rotated(second, NOW.plus(Duration.ofDays(3)));
+
+        assertThat(adapter.findLoginAt(third)).contains(NOW);
+        assertThat(adapter.findLoginAt(first)).as("유예 안이어도 이미 회전한 토큰이다").isEmpty();
+        assertThat(adapter.findLoginAt(second)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("로그인 시각은 읽기만 한다 — 회전한 토큰으로 읽어도 재사용으로 보지 않고 family · 해시 · TTL 이 그대로다 (#884)")
+    void loginAtDoesNotWrite() {
+        RefreshTokenSession session = login();
+        RefreshTokenSession next = rotated(session, NOW);
+        redisTemplate.expire(familyKey(session.familyId()), Duration.ofDays(1));
+        Map<Object, Object> before = redisTemplate.opsForHash().entries(tokenKey(session.fingerprint()));
+
+        adapter.findLoginAt(session);
+        adapter.findLoginAt(next);
+
+        assertThat(redisTemplate.opsForHash().entries(tokenKey(session.fingerprint()))).isEqualTo(before).doesNotContainKey("siblings");
+        assertThat(redisTemplate.opsForHash().hasKey(tokenKey(next.fingerprint()), "rotatedAt")).isFalse();
+        assertTtlAbout(familyKey(session.familyId()), Duration.ofDays(1));
+        assertThat(rotation(next, fingerprint(), NOW)).isEqualTo(RefreshTokenRotation.ROTATED);
+    }
+
+    @Test
+    @DisplayName("없는 토큰 · 저장된 값과 다른 memberId · familyId · 폐기한 family 는 로그인 시각이 없다 (#884)")
+    void loginAtOfUnknownSession() {
+        RefreshTokenSession session = login();
+        RefreshTokenSession other = login();
+
+        assertThat(adapter.findLoginAt(new RefreshTokenSession(fingerprint(), MEMBER_ID, session.familyId()))).isEmpty();
+        assertThat(adapter.findLoginAt(new RefreshTokenSession(session.fingerprint(), MEMBER_ID + 1, session.familyId()))).isEmpty();
+        assertThat(adapter.findLoginAt(new RefreshTokenSession(session.fingerprint(), MEMBER_ID, other.familyId()))).isEmpty();
+        adapter.revokeFamily(session.familyId());
+        assertThat(adapter.findLoginAt(session)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"nan", "inf", "1e3", "0x10", "-1", "", "1000000000000000000"})
+    @DisplayName("family 값이 18자리 이하 정수가 아니면 로그인 시각은 빈 값이다 — 지우는 것은 회전이 한다 (#884)")
+    void corruptedLoginAt(String value) {
+        RefreshTokenSession session = login();
+        corruptFamily(session, value);
+
+        assertThat(adapter.findLoginAt(session)).isEmpty();
+        assertThat(redisTemplate.opsForValue().get(familyKey(session.familyId()))).isEqualTo(value);
+    }
+
+    @Test
     @DisplayName("Lua 실행 오류(토큰 키가 HASH 가 아니다 — WRONGTYPE)는 AUTH_013 이다")
     void scriptErrorBecomesUnavailable() {
         String fingerprint = fingerprint();
@@ -506,6 +560,13 @@ class RefreshTokenRedisAdapterTest {
         String familyId = familyId();
         adapter.saveNewFamily(fingerprint, MEMBER_ID, familyId, NOW, TTL);
         return adapter.findSession(fingerprint).orElseThrow();
+    }
+
+    /** {@code at} 에 회전해 새로 받은 토큰의 세션. */
+    private RefreshTokenSession rotated(RefreshTokenSession session, Instant at) {
+        String next = fingerprint();
+        assertThat(rotation(session, next, at)).isEqualTo(RefreshTokenRotation.ROTATED);
+        return adapter.findSession(next).orElseThrow();
     }
 
     /** family 값을 바꾼다(손상 · 옛 값 흉내). TTL 은 1분 — 테스트 중에는 사라지지 않는다. */

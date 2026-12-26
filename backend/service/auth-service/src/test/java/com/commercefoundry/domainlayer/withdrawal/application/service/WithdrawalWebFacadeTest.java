@@ -10,8 +10,12 @@ import static org.mockito.Mockito.verify;
 
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
+import com.commercefoundry.domainlayer.member.application.port.out.AccessTokenRevocationPort;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
+import com.commercefoundry.domainlayer.member.application.port.out.MemberWithdrawnEventPort;
 import com.commercefoundry.domainlayer.member.application.port.out.SocialIdentityRepositoryPort;
+import com.commercefoundry.domainlayer.member.application.service.processor.AuthTokenProcessor;
+import com.commercefoundry.domainlayer.member.application.service.processor.MemberSessionRevocationProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.MemberWithdrawalProcessor;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.SocialProvider;
@@ -30,6 +34,7 @@ import com.commercefoundry.domainlayer.withdrawal.domain.model.WithdrawalBlocker
 import com.commercefoundry.global.properties.WithdrawalProperties;
 import com.commercefoundry.security.principal.MemberRole;
 import java.lang.reflect.Method;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
@@ -54,7 +59,8 @@ class WithdrawalWebFacadeTest {
     @BeforeEach
     void setUp() {
         facade = new WithdrawalWebFacade(
-            new MemberWithdrawalProcessor(memberRepositoryPort, socialIdentityRepositoryPort),
+            new MemberWithdrawalProcessor(memberRepositoryPort, socialIdentityRepositoryPort, mock(MemberWithdrawnEventPort.class),
+                mock(MemberSessionRevocationProcessor.class), mock(AuthTokenProcessor.class), mock(AccessTokenRevocationPort.class), Clock.systemUTC()),
             new WithdrawalPreviewProcessor(memberOrderObservationPort, new WithdrawalProperties(true)),
             new WithdrawalWebPresenter());
     }

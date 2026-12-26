@@ -45,6 +45,12 @@ public record Member(
      */
     public static final String WITHDRAWN_EMAIL_DOMAIN = "withdrawn.invalid";
 
+    /** 탈퇴 회원의 비밀번호 해시 자리값 (#884). BCrypt 모양이 아니라 어떤 비밀번호와도 맞지 않는다. */
+    public static final String WITHDRAWN_PASSWORD_HASH = "!withdrawn";
+
+    /** 탈퇴 회원의 이름 자리값 (#884). 이름 칸은 비울 수 없다. */
+    public static final String WITHDRAWN_NAME = "탈퇴한 회원";
+
     /** 운영자 추가 · 역할 변경으로 줄 수 있는 역할 (#236). 기존 ADMIN 은 이행용이라 {@link #admin} 으로만 만들고, 새로 주거나 되돌리지 않는다. */
     public static final Set<MemberRole> ASSIGNABLE_ROLES = Collections.unmodifiableSet(EnumSet.of(MemberRole.OWNER, MemberRole.MANAGER, MemberRole.STAFF));
     public static final int NAME_MAX_LENGTH = 50;
@@ -158,6 +164,22 @@ public record Member(
     public Member changePassword(String newPasswordHash) {
         Objects.requireNonNull(newPasswordHash, "passwordHash");
         return new Member(id, email, newPasswordHash, name, phone, role, version, deactivatedAt, withdrawnAt, passwordEnabled);
+    }
+
+    /**
+     * 탈퇴한 고객 (#884). 행은 주문이 가리키므로 남기고 이메일 · 비밀번호 · 이름 · 전화번호를 자리값으로 바꾼다. 되돌리는 메서드는 없다.
+     *
+     * <p>소셜 전용 계정도 {@code passwordEnabled} 를 true 로 맞춘다 — 탈퇴하면 소셜 연결이 지워져, false 로 두면 "연결 없는 소셜 전용 계정" 을 찾는
+     * #1894 점검에 영구히 걸린다. 로그인 · 재설정 · 재확인은 모두 탈퇴 여부를 먼저 봐 이 값이 권한을 주지 않는다.
+     *
+     * @throws IllegalArgumentException 활성 고객이 아니다(운영자 · 이미 탈퇴). 요청의 거절은 부르는 쪽이 먼저 한다
+     */
+    public Member withdraw(Instant at) {
+        Objects.requireNonNull(at, "withdrawnAt");
+        if (!isActiveCustomer()) {
+            throw new IllegalArgumentException("탈퇴하지 않은 고객만 탈퇴한다");
+        }
+        return new Member(id, withdrawnEmail(id), WITHDRAWN_PASSWORD_HASH, WITHDRAWN_NAME, null, role, version, null, at, true);
     }
 
     /**

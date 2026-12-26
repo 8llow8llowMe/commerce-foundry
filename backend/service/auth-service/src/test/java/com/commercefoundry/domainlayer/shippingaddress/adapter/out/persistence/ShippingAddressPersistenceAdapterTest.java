@@ -303,6 +303,20 @@ class ShippingAddressPersistenceAdapterTest {
         assertThat(shippingAddressRepositoryPort.markDefault(10L, MEMBER_ID)).as("지운 행은 바뀌지 않는다").isFalse();
     }
 
+    @Test
+    @DisplayName("회원의 주소를 모두 지우면 방금 넣은 행까지 사라지고 다른 회원의 주소는 그대로다 — 없으면 0 이다 (#884)")
+    void deleteAllByMember() {
+        shippingAddressRepositoryPort.save(ShippingAddress.create(10L, MEMBER_ID, DOMESTIC, true));
+        shippingAddressRepositoryPort.save(ShippingAddress.create(11L, MEMBER_ID, INTERNATIONAL, false));
+        shippingAddressRepositoryPort.save(ShippingAddress.create(20L, OTHER_MEMBER_ID, DOMESTIC, true));
+
+        assertThat(shippingAddressRepositoryPort.deleteAllByMemberId(MEMBER_ID)).isEqualTo(2);
+        assertThat(shippingAddressRepositoryPort.deleteAllByMemberId(MEMBER_ID)).isZero();
+
+        assertThat(shippingAddressRepositoryPort.findAllByMemberId(MEMBER_ID)).isEmpty();
+        assertThat(shippingAddressRepositoryPort.findAllByMemberId(OTHER_MEMBER_ID)).extracting(ShippingAddress::id).containsExactly(20L);
+    }
+
     private static ShippingAddressEntity entity(long id, long memberId, Long defaultMemberId, String countryCode) {
         return ShippingAddressEntity.builder()
             .id(id).memberId(memberId).recipientName("홍길동").recipientPhone("01012345678").countryCode(countryCode).postalCode("06236")

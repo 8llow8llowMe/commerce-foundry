@@ -26,6 +26,15 @@ public interface RefreshTokenStorePort {
     Optional<RefreshTokenSession> findSession(String fingerprint);
 
     /**
+     * 세션이 속한 family 의 최초 로그인 시각 — 회전해도 바뀌지 않는다. 탈퇴(#884)가 소셜 전용 회원의 최근 로그인을 확인할 때 쓴다.
+     * 읽기만 한다. 회전도 재사용 감지도 하지 않아 family 를 지우지 않는다.
+     *
+     * <p>토큰이 이미 회전했거나, 저장된 주인 · family 가 세션과 다르거나, family 가 없거나, 저장된 시각이 손상됐으면 빈 값이다.
+     * 얼마나 오래됐는지 · 미래인지 · 회원 전체 폐기 전인지는 부르는 쪽이 판정한다.
+     */
+    Optional<Instant> findLoginAt(RefreshTokenSession session);
+
+    /**
      * 읽은 세션을 원자적으로 다시 확인하고 회전한다. 성공(회전 · 유예 안 형제 발급)이면 새 토큰을 같은 family 로 저장하고 family TTL 도 다시 건다 —
      * TTL 은 {@code min(정책 TTL, family 상한까지 남은 시간)} 이고 결과에 담는다. family 가 절대 수명을 다 썼거나 · family 값(로그인 시각)이 손상됐거나
      * (지금 + {@link RefreshTokenRotationPolicy#CLOCK_SKEW} 보다 미래 포함) · 유예 밖 재사용 · 형제 상한 초과면 family 를 지운다.

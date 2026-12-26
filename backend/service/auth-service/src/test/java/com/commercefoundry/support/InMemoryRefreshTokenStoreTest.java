@@ -219,6 +219,34 @@ class InMemoryRefreshTokenStoreTest {
             .isEqualTo(RefreshTokenRotation.MEMBER_REVOKED);
     }
 
+    @Test
+    @DisplayName("로그인 시각 읽기(#884) — 회전해도 새 토큰으로 같은 시각을 읽고, 회전한 토큰 · 세션과 다른 토큰 · 폐기한 family 는 빈 값이며 family 를 지우지 않는다")
+    void loginAt() {
+        RefreshTokenSession session = login("la");
+        assertThat(store.findLoginAt(session)).contains(NOW);
+        store.rotate(session, "la-next", NOW.plusSeconds(60), POLICY);
+        RefreshTokenSession next = store.findSession("la-next").orElseThrow();
+
+        assertThat(store.findLoginAt(next)).contains(NOW);
+        assertThat(store.findLoginAt(session)).isEmpty();
+        assertThat(store.findLoginAt(new RefreshTokenSession("la-next", 2L, session.familyId()))).isEmpty();
+        assertThat(store.familyAlive(session.familyId())).isTrue();
+
+        store.revokeFamily(session.familyId());
+        assertThat(store.findLoginAt(next)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"nan", "1e3", "-1", "", "1000000000000000000"})
+    @DisplayName("family 값이 18자리 이하 정수가 아니면 로그인 시각은 빈 값이고 family 는 그대로다 — 어댑터와 같다 (#884)")
+    void corruptedLoginAt(String value) {
+        RefreshTokenSession session = login("lc" + value);
+        store.corruptFamilyValue(session.familyId(), value);
+
+        assertThat(store.findLoginAt(session)).isEmpty();
+        assertThat(store.familyAlive(session.familyId())).isTrue();
+    }
+
     /** NOW 에 로그인한 토큰의 세션. */
     private RefreshTokenSession login(String name) {
         store.saveNewFamily(name, 1L, "family-" + name, NOW, TTL);

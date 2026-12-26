@@ -112,6 +112,11 @@ public class ShippingAddressProcessor {
         }
     }
 
+    /** 회원 탈퇴(#884)가 그 회원의 주소를 모두 지운다. 남는 주소가 없어 기본을 올리지 않는다. 회원 행을 잠근 트랜잭션에서 부른다. */
+    public void deleteAllOf(long memberId) {
+        shippingAddressRepositoryPort.deleteAllByMemberId(memberId);
+    }
+
     /**
      * 도메인 규칙 위반({@link IllegalArgumentException})을 배송지 예외(400 · AUTH_100)로 바꾼다 — 요청 검증을 거치지 않는 진입로가 생겨도 500 이 되지 않게.
      * 원인 메시지(어느 칸인지)는 원인 예외로만 남기고 응답에 싣지 않는다. 값은 원래 어디에도 싣지 않는다(개인정보).
