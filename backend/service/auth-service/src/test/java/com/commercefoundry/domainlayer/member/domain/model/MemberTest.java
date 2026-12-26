@@ -33,9 +33,7 @@ class MemberTest {
                 Member.operator(3L, "staff@example.com", HASH, "운영자", MemberRole.STAFF),
                 Member.restore(4L, "b@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L),
                 Member.restore(5L, "c@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L, null),
-                Member.restore(6L, "d@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L, null, null),
-                new Member(7L, "e@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L, null),
-                new Member(8L, "f@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L, null, null)
+                Member.restore(6L, "d@example.com", HASH, "이관", null, MemberRole.CUSTOMER, 0L, null, null)
             );
             assertThat(passwordMembers).allSatisfy(member -> {
                 assertThat(member.passwordEnabled()).isTrue();
@@ -191,7 +189,7 @@ class MemberTest {
     @DisplayName("내 정보 변경")
     class ChangeProfile {
 
-        private final Member member = new Member(1L, "a@example.com", HASH, "홍길동", "01012345678", MemberRole.CUSTOMER, 3L, null);
+        private final Member member = Member.restore(1L, "a@example.com", HASH, "홍길동", "01012345678", MemberRole.CUSTOMER, 3L, null);
 
         @Test
         @DisplayName("null 인 칸은 그대로다 — 둘 다 null 이면 같은 값(equals)이다")
@@ -257,7 +255,7 @@ class MemberTest {
     @Test
     @DisplayName("toString 에 비밀번호 해시 · 이메일 · 이름 · 전화번호를 싣지 않는다")
     void toStringHidesSecretsAndPersonalData() {
-        Member member = new Member(7L, "secret@example.com", HASH, "홍길동", "01012345678", MemberRole.CUSTOMER, 0L, null);
+        Member member = Member.restore(7L, "secret@example.com", HASH, "홍길동", "01012345678", MemberRole.CUSTOMER, 0L, null);
 
         assertThat(member.toString()).contains("7").doesNotContain(HASH, "secret@example.com", "홍길동", "01012345678");
     }
