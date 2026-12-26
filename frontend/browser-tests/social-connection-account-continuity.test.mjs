@@ -327,7 +327,12 @@ async function signInWithEmail(page, origin, labels) {
 
 async function expectProviderList(page, origin, labels, expected, action) {
   const response = await expectApi(page, origin, 'GET', LINKS_API, 200, action);
-  assert.ok(isDeepStrictEqual((await response.json()).dataBody, { providers: expected }));
+  assert.ok(
+    isDeepStrictEqual((await response.json()).dataBody, {
+      passwordEnabled: true,
+      providers: expected,
+    }),
+  );
   for (const [provider, name] of Object.entries(labels.names)) {
     const main = page.getByRole('main');
     const row = main.getByRole('listitem').filter({ has: text(page, name) });
@@ -432,7 +437,12 @@ async function checkContinuity(t, browser, origin, gateway, provider) {
       'Callback sent a Referer',
     );
     assert.ok((await completion.headerValue('set-cookie')) === null);
-    assert.ok(isDeepStrictEqual((await completion.json()).dataBody, { providers: [provider] }));
+    assert.ok(
+      isDeepStrictEqual((await completion.json()).dataBody, {
+        passwordEnabled: true,
+        providers: [provider],
+      }),
+    );
   });
   await text(page.getByRole('status'), labels.done).waitFor();
   assert.ok(page.url() === origin + labels.prefix + LINKS_PAGE + '?linked=' + provider);

@@ -315,18 +315,20 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
 - **버튼 색** — 제공자 브랜드 색 토큰이 없어 중립 보조 버튼(`secondary`)이다. 제공자 디자인 가이드(색 · 로고)를 맞추려면 `tokens.css` 에 제공자 토큰을 더하는 결정이 먼저다(`styling-theme.md` §1).
 - 비로그인 장바구니 병합은 로그인 뒤 레이아웃의 `CartMerge` 가 그대로 맡는다(§6). 마이페이지 계정 연결은 §3-2.
 
-### 3-2. 간편 로그인 계정 연결 (`/mypage/social`, #356 · BE #355)
+### 3-2. 간편 로그인 계정 연결 · 해제 (`/mypage/social`, #356 · #1896 · BE #355 · #1895)
 
 일반(이메일) 계정에 카카오 · 네이버 로그인을 더한다. 이메일이 같아도 자동으로 연결하지 않고, 현재 비밀번호 재인증 → 제공자 인가를 거친다.
-제공자별 1개 연결이며 연결 해제 · 회원 병합 · 소셜 전용 회원의 비밀번호 설정은 범위 밖이다(소셜 전용 회원은 재인증이 `AUTH_058` 로 막힌다 — 화면은 안내 문구만).
+연결한 제공자는 현재 비밀번호를 확인하고 해제한다. 제공자별 1개 연결이며 회원 병합 · 간편 로그인 전용 계정의 비밀번호 설정은 범위 밖이다.
+간편 로그인으로 가입한 계정(목록의 `passwordEnabled` 가 정확히 `false`)은 가입에 쓴 소셜과 안내만 보이고 버튼 · 폼이 없다.
 
 | 단계 | 어디서 | 하는 일 |
 |------|--------|---------|
-| 목록 | `SocialAccounts` | `GET /api/v1/members/me/social-accounts` → `{ providers }` 의 아는 코드만(`readLinkedProviders`). 이름은 사전 `dict.auth.socialLink.providers` |
-| 시작 | 같은 화면의 비밀번호 확인 폼 | `POST …/{provider}/authorize-url` `{ currentPassword }` → 흐름을 sessionStorage 키 **`cf-social-link`** 에 두고 `authorizeUrl` 로 이동(`startSocialLink`) |
+| 목록 | `SocialAccounts` | `GET /api/v1/members/me/social-accounts` → `{ passwordEnabled, providers }`, 제공자는 아는 코드만(`readSocialAccounts`). 이름은 사전 `dict.auth.socialLink.providers` |
+| 연결 시작 | 같은 화면의 비밀번호 확인 폼(`SocialPasswordForm`) | `POST …/{provider}/authorize-url` `{ currentPassword }` → 흐름을 sessionStorage 키 **`cf-social-link`** 에 두고 `authorizeUrl` 로 이동(`startSocialLink`) |
 | 콜백 | `/login/oauth/{provider}` `SocialCallback` | 목적 판정(`callbackPurpose`) → 연결이면 state 대조 후 `POST …/{provider}` `{ code, state, verifier }` 1회 → `/mypage/social?linked=<provider>` |
+| 해제 | 같은 화면의 비밀번호 확인 폼 | `POST …/{provider}/disconnection` `{ currentPassword }` → 결과별 처리는 아래 "해제" (`lib/auth/social-unlink.ts`) |
 
-- **세 API 모두 고객 access JWT 가 필요하고 응답에 토큰이 없다** — 전용 핸들러 없이 일반 BFF 프록시가 access 쿠키를 Bearer 로 붙여 중계한다(만료면 재발급 · 재시도도 프록시가 한다).
+- **네 API 모두 고객 access JWT 가 필요하고 응답에 토큰이 없다** — 전용 핸들러 없이 일반 BFF 프록시가 access 쿠키를 Bearer 로 붙여 중계한다(만료면 재발급 · 재시도도 프록시가 한다).
   새 로그인 토큰을 발급하지 않으므로 쿠키는 바뀌지 않는다. 일반 프록시의 토큰 경로 차단(§3 끝)은 그대로다.
 - **비밀번호** — 컴포넌트 상태에만 잠깐 두고 요청 본문으로만 보낸다. 보내는 순간 상태를 비운다(실패해도 다시 입력). 입력 칸에 `name` 을 주지 않고 폼은 `method="post"` 라
   스크립트 전에 제출돼도 주소에 실리지 않는다. 흐름 · 로그에 담지 않는다.
@@ -340,6 +342,19 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
 - **오류** — 코드별 사전 `dict.auth.socialLink.errors`: 재인증 실패 `AUTH_058`(원인 구분 없음), 연결 꺼짐 `AUTH_060` · 저장소 장애 `AUTH_013`, 충돌 `AUTH_057`(다른 회원 · 같은 제공자의 다른 계정),
   경합 `AUTH_004`, state 만료 · 재사용 `AUTH_052`, 제공자 `AUTH_050 ~ 054`, 검증 `AUTH_104 · 150 ~ 152`. 시도 제한 429 `AUTH_059` 는 `Retry-After` 가 없어
   "잠시 후" 문구 + 버튼 기본 쿨다운이다(`rateLimitTextOf`). 사용자 취소(`error=access_denied`)는 BE 를 부르지 않는다.
+- **해제** — 연결을 지우면 BE 가 이 기기를 포함한 모든 로그인을 끊는다. 폼은 제출 전에 그 사실, 제공자의 "연결된 서비스" 목록에는 남는다는 것, 그 소셜로 바로 로그인하면 별도 계정이 생길 수 있다는 것을 알린다.
+  해제 문구는 연결과 다른 사전 `dict.auth.socialLink.unlink` 다.
+
+  | 응답 | 화면 |
+  |------|------|
+  | 200 `sessionsRevoked: true` | 바로 BFF 로그아웃을 부르고(실패해도) `/login?next=/mypage/social&unlinked=<provider>` 로 replace. 로그인 화면이 해제 안내를 보인다 |
+  | 200 `sessionsRevoked: false` | 이미 연결돼 있지 않았다. 로그인을 유지하고 응답의 목록으로 바꾼다 |
+  | 401 · `AUTH_013` · 그 밖의 5xx(`BFF_002` 포함) · 연결 끊김 · 모양이 다른 200 | **결과를 모른다.** 해제됐다고 하지 않고 다시 보내지도 않는다. "다시 로그인하고 확인하기" 가 로그아웃한 뒤 `/login?next=/mypage/social` 로 보낸다 |
+  | 409 `AUTH_070`(연결 시작도 같다) | 목록을 다시 읽어 간편 로그인 전용 계정 화면으로 바꾼다 |
+  | 503 `AUTH_060` · 429 `AUTH_059` · 그 밖의 4xx | 폼에 남는다. `AUTH_060` 은 5xx 지만 연결도 로그인도 그대로다. 요청 제한 창은 연결 시작과 같다 |
+
+  401 을 해제됨으로 보지 않는 이유: 프록시는 401 이면 재발급한 토큰으로 한 번만 다시 보내고, 재발급이 거절되면 처음 401 을 넘기며 쿠키를 지운다.
+  다른 곳의 해제 · 비밀번호 변경으로 끊긴 로그인도 같은 401 이라 이 요청의 결과인지 알 수 없다.
 
 ### 3-3. 고객 비밀번호 재설정 (#1880 · BE #1879)
 
@@ -576,7 +591,7 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 | `/mypage/orders/[orderId]` | 주문 상세 · 결제 이어하기 · 전체 및 일부 취소 · 구매 확정 · 반품 접수 · 배송 조회 · 취소 · 반품 내역 | `GET /api/v1/orders/{orderId}` · `POST .../cancellation` (BE #16 PR-1) · `POST .../partial-cancellations/quotes` · `POST .../partial-cancellations` (BE #895) · `GET /api/v1/deliveries?orderId=` (BE #18 PR-B2) · `GET .../claims` (BE #609) |
 | `/mypage/profile` | 회원 정보 수정 — 이메일은 읽기만 | `GET` · `PATCH /api/v1/members/me` |
 | `/mypage/addresses` | 배송지 목록 · 추가 · 수정 · 삭제 · 기본 지정 | `/api/v1/members/me/shipping-addresses/**` (BE #7) |
-| `/mypage/social` | 카카오 · 네이버 간편 로그인 연결 — 연결 여부 · 비밀번호 재인증 후 연결(§3-2) | `/api/v1/members/me/social-accounts/**` (BE #355) |
+| `/mypage/social` | 카카오 · 네이버 간편 로그인 연결 — 연결 여부 · 비밀번호 재인증 후 연결 · 해제(§3-2) | `/api/v1/members/me/social-accounts/**` (BE #355 · #1895) |
 
 - **진입** — 인증 쿠키가 없으면 서버에서 `/login?next=<경로>` 로 보낸다(`requireSession`, `lib/auth/require-session.ts`).
   쿠키가 있어도 세션이 끝났을 수 있어, 화면의 API 가 401 이면 다시 로그인 안내(`SignedOutNotice`)로 멈춘다.
