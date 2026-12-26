@@ -307,7 +307,7 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
   호스트 방식 언어(`LOCALE_HOSTS`)는 origin 이 달라 sessionStorage 가 갈리므로 그 호스트에서 시작한 소셜 로그인은 콜백에서 흐름을 찾지 못한다 — 호스트 방식을 켜면 언어 호스트별 redirect URI 가 필요하다(BE 과제).
 - **신규 가입 약관 동의** — 로그인 화면은 동의 없이 시작한다. AUTH_056 이면 콜백이 가입 폼과 같은 동의 칸(`AgreementsFieldset`)을 보이고, 필수 두 칸에 동의하면 동의를 흐름에 담아
   **인가부터 다시 시작**한다(두 번째 콜백이 `agreements` 를 함께 보낸다). 동의 칸보다 앞에 "기존 회원이면 비밀번호로 먼저 로그인해 주세요" 와 `/login?next=/mypage/social` 링크를 누구에게나 보인다 —
-  재설정으로 연결이 풀린 회원이 여기서 동의하면 별도 계정이 생긴다(§3-3). 가입 화면의 간편 가입 버튼은 그 화면의 필수 동의를 먼저 요구하고 동의를 담아 시작한다(기존 회원이면 BE 가 무시).
+  재설정으로 연결이 풀린 회원이 여기서 동의하면 별도 계정이 생긴다(§3-3). 가입 화면의 간편 가입 버튼은 그 화면의 필수 동의를 먼저 요구하고 동의를 담아 시작한다(기존 회원이면 BE 가 무시). 동의 화면을 거치지 않으므로 버튼 위에 같은 안내를 둔다(`MemberLoginNotice`).
 - **오류** — 코드별 사전 문구 `dict.auth.social.errors`(AUTH_050 ~ 057, AUTH_150 ~ 152 검증, 같은 이메일의 기존 계정 409 AUTH_002 — 비밀번호로 로그인한 뒤 다시 연결하라는 안내), 429 는 `rateLimitTextOf`, 그 밖은 한 문구.
   콜백 오류 화면의 "로그인 화면으로" 는 돌아갈 경로를 이은 `/login?next=` 다. AUTH_002 만 주 버튼이 "비밀번호로 로그인하고 연결하기"(`/login?next=/mypage/social`)이고 "로그인 화면으로" 는 보조 링크다. AUTH_055 는 제공자 화면에서 이메일 제공에 동의하라는 안내다.
 - **버튼 색** — 제공자 브랜드 색 토큰이 없어 중립 보조 버튼(`secondary`)이다. 제공자 디자인 가이드(색 · 로고)를 맞추려면 `tokens.css` 에 제공자 토큰을 더하는 결정이 먼저다(`styling-theme.md` §1).
@@ -348,24 +348,25 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
 | `/password-reset/request` | 이메일을 받아 `POST /api/v1/auth/password-reset-requests`(일반 프록시). 성공하면 응답 내용과 관계없이 같은 안내다 |
 | `/password-reset` | 메일 링크가 여는 새 비밀번호 화면. BE `AUTH_CUSTOMER_PASSWORD_RESET_URL` = 스토어프론트 origin + `/password-reset`, 메일이 `#token=` 을 붙인다 |
 
-- 둘 다 noindex 이고 사이트맵에 없다. 새 비밀번호 화면은 `referrer: no-referrer` 다. 로그인 뒤 돌아갈 경로로 쓰지 않는다(`safeReturnPath`).
-- **계정을 드러내지 않는다** — 가입 여부 · 계정 종류에 따른 분기가 없다. 간편 로그인 안내와 소셜 연결 해제 안내는 모든 사람에게 같은 문구로 요청 전부터 보인다. 이관 회원 안내(로그인 화면)도 같고 `MIGRATED_MEMBER_NOTICE_ENABLED` 로 켠다(`deploy.md` §2).
+- 둘 다 noindex 이고 사이트맵에 없다. fragment 는 Referer 에 실리지 않으므로 `referrer` metadata 는 두지 않는다 — `no-referrer` 를 두면 클라이언트 이동으로 떠난 뒤의 화면에도 남는다(Chromium 확인). 로그인 뒤 돌아갈 경로로 쓰지 않는다(`safeReturnPath`).
+- **계정을 드러내지 않는다** — 가입 여부 · 계정 종류에 따른 분기가 없다. 간편 로그인 안내와 소셜 연결 해제 안내는 모든 사람에게 같은 문구로 요청 전부터 보인다. 이관 회원 안내(로그인 화면)도 같고 `MIGRATED_MEMBER_NOTICE_ENABLED` 로 켠다(`deploy.md` §2). 막 재설정한 고객일 수 있는 `next=/mypage/social` 에서는 숨긴다.
 - **토큰** — fragment 만 받고(query 는 무시) 컴포넌트 ref 에만 둔 채 JSON 본문으로만 보낸다. 성공하거나 폼을 거두면 비운다. 열린 탭에서 다른 메일 링크를 열면 `hashchange` 로 다시 읽는다.
   - App Router 는 시작할 때의 주소를 hash 까지 내부에 보관했다가 `router.refresh()` · 같은 경로로의 이동 때 주소에 되살린다. 그래서 화면의 인라인 스크립트(`RESET_HASH_SCRIPT`)가 하이드레이션 전에 주소에서 떼어 `window.__cfResetHash` 에 잠시 두고, 마운트가 읽으며 지운다.
   - 스크립트가 돌지 못한 진입과 `hashchange` 는 `syncRouterAddress` 가 `replaceState(null, …)` 로 라우터의 내부 주소까지 맞춘다.
 - **BFF** — `createPasswordResetHandler` 는 쿠키 · Bearer 를 싣지 않고 재발급하지 않는다(오래된 access 때문에 401 로 막히지 않게). 같은 origin · 클라이언트 IP · no-store · `Retry-After` 는 로그인 핸들러와 같다.
-  성공하면 이 브라우저의 인증 쿠키를 지운다 — BE 가 그 고객의 refresh 를 모두 폐기한다. 실패하면 쿠키를 건드리지 않는다.
+  성공하면 이 브라우저의 인증 쿠키를 지우고 실패하면 건드리지 않는다. BE 가 폐기하는 것은 재설정한 고객의 refresh 다 — 다른 계정으로 로그인한 브라우저도 쿠키는 지워지지만 그 계정의 refresh 는 서버에 만료까지 남는다.
+  성공 `dataBody` 는 `{ socialAccountsUnlinked }` 만 새로 만들어 준다(모르는 칸은 버린다).
 
 | 화면 상태 | 조건 | 다음 길 |
 |-----------|------|---------|
 | 폼 | 토큰을 읽음. 429 `AUTH_067` · 503 `AUTH_013` · 칸 오류 `AUTH_104 ~ 106` 도 폼에 남는다 | 다시 제출 |
 | 토큰 없음 | 새로 고침, 잘린 주소 | 재설정 메일 다시 요청 |
 | 링크를 쓸 수 없음 | `AUTH_066` · `AUTH_069` · `AUTH_166`(원인을 나누지 않는다) | 재설정 메일 다시 요청 |
-| 결과를 모름 | 연결 끊김 · `BFF_002` · 그 밖의 5xx | 새 비밀번호로 로그인해 보고, 안 되면 다시 요청 |
+| 결과를 모름 | 연결 끊김 · `BFF_002` · 그 밖의 5xx | 새 비밀번호로 로그인해 보고, 안 되면 다시 요청. 소셜 연결도 해제됐을 수 있다고 알린다 |
 | 기능 꺼짐 | 503 `AUTH_068` | 고객센터(열 수 있을 때만 링크) |
 | 완료 | 200 | 새 비밀번호로 로그인 |
 
-- **완료 응답** — `dataBody.socialAccountsUnlinked === true` 일 때만(#1894, 배포 전에는 `dataBody` 가 null) 먼저 비밀번호로 로그인하고 마이페이지에서 다시 연결하는 순서를 안내하고, 로그인 버튼이 `/login?next=/mypage/social` 로 간다.
+- **완료 응답** — `{"socialAccountsUnlinked": true|false}`(#1894). 정확히 `true` 일 때만 먼저 새 비밀번호로 로그인하고 마이페이지에서 다시 연결하는 순서를 안내하고, 로그인 버튼이 `/login?next=/mypage/social` 로 간다.
   이메일이 다른 소셜로 먼저 로그인하면 별도의 소셜 전용 계정이 생기고, 그 소셜은 원래 계정에 다시 연결할 수 없기 때문이다(409 `AUTH_057`).
 - **언어** — 메일 링크는 기본 언어 주소 하나다. 헤더의 언어 전환은 토큰을 잃으므로 폼 안에 다른 언어로 여는 버튼을 둔다. 같은 화면 주소에 토큰을 fragment 로만 붙여 `location.replace` 한다.
 - **분석** — `visitPageFor` 가 `/password-reset` 을 null 로 두어 이벤트를 보내지 않는다. 요청 화면은 `OTHER` 다.

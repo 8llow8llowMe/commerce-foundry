@@ -4,7 +4,7 @@ import { apiFetch } from '@cf/api-client';
 import { Button, FieldError, TextField, type Locale } from '@cf/ui';
 import { useRouter } from 'next/navigation';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-import { useDictionary, useLocale, useLocalePrefix } from '@/components/i18n/LocaleProvider';
+import { useDictionary, useLocale } from '@/components/i18n/LocaleProvider';
 import {
   openResetInLocale,
   PASSWORD_RESET_API,
@@ -53,7 +53,6 @@ export function PasswordResetForm({
 }) {
   const t = useDictionary().auth;
   const locale = useLocale();
-  const prefix = useLocalePrefix();
   const router = useRouter();
   const token = useRef<string | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: 'reading' });
@@ -125,7 +124,7 @@ export function PasswordResetForm({
   };
 
   const openIn = (target: LocaleTarget) => {
-    if (token.current) openResetInLocale(window.location, prefix, target, token.current);
+    if (token.current) openResetInLocale(window.location, target, token.current);
   };
 
   const text = t.passwordReset;
@@ -155,7 +154,17 @@ export function PasswordResetForm({
       );
     case 'unknown':
       return (
-        <ResetPanel role="alert" title={text.unknownTitle} focus message={<p>{text.unknown}</p>}>
+        <ResetPanel
+          role="alert"
+          title={text.unknownTitle}
+          focus
+          message={
+            <>
+              <p>{text.unknown}</p>
+              <p>{text.unknownSocial}</p>
+            </>
+          }
+        >
           <PanelLink href="/login" primary>
             {text.login}
           </PanelLink>

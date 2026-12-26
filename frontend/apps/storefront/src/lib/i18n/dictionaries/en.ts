@@ -180,6 +180,8 @@ export const en: Dictionary = {
       consentTitle: 'Agreements',
       consentMemberNotice:
         'If you already have an account, please sign in with your password first. Agreeing here creates a new account.',
+      signUpMemberNotice:
+        'If you already have an account, please sign in with your password first. Signing up with a quick sign-in that is not linked creates a new account.',
       consentMemberLogin: 'Sign in with password',
       consentDescription: 'To create a new account, please accept the agreements.',
       consentCancel: 'Go back without signing up',
@@ -295,6 +297,8 @@ export const en: Dictionary = {
       unknownTitle: 'We could not confirm the result',
       unknown:
         'Your password may have been changed. Try signing in with the new password, and request a new link if that does not work.',
+      unknownSocial:
+        'Your quick sign-ins may also have been unlinked, so please sign in with your password first.',
       disabledTitle: 'Password reset is unavailable right now',
       disabledCare: 'Please contact customer care if you need to reset your password.',
       disabled: 'Please try again later.',
@@ -303,13 +307,14 @@ export const en: Dictionary = {
       doneTitle: 'Your password has been changed',
       done: 'Please sign in with your new password.',
       login: 'Sign in with new password',
-      relinkIntro: 'Your quick sign-ins have been unlinked. Link them again in this order.',
+      relinkIntro:
+        'Your quick sign-ins have been unlinked. Please sign in with your new password first, then link Kakao or Naver again.',
       relinkSteps: [
         'First, sign in with your new password.',
-        'Then link them again under Quick sign-in in My account.',
+        'Then link Kakao or Naver again under Quick sign-in in My account.',
       ],
       relinkWarning:
-        'If you use quick sign-in first, a separate account may be created and you may not be able to link it to this account again.',
+        'If you use Kakao or Naver sign-in first, a separate account may be created and you may not be able to link it to this account again.',
       viewInThisLanguage: 'View this page in English',
       loginBeforeLink: 'To link quick sign-in, please sign in with your email and password first.',
     },

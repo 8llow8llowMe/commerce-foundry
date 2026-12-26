@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // 비밀번호 재설정 두 화면(#1880)의 연결부 — 주소 · 기록 · 저장소 · 요청에 토큰과 이메일이 남지 않는지, 상태마다 무엇이 보이는지.
 import type { Locale } from '@cf/ui';
-import { act, StrictMode, type ReactNode } from 'react';
+import { act, StrictMode, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
@@ -190,7 +190,15 @@ describe.each(LOCALES)('새 비밀번호 화면 (%s)', (locale) => {
     fetchSpy.mockResolvedValue(envelope(200, null, { socialAccountsUnlinked: true }));
     await submitPassword();
     const status = container.querySelector('[role="status"]')!;
-    expect(status.textContent).toContain(text.relinkIntro);
+    // 필수 문구 — 새 비밀번호 로그인이 먼저, 제공자 이름을 든 재연결이 그다음이다
+    const required =
+      locale === 'ko'
+        ? '새 비밀번호로 먼저 로그인한 뒤 카카오 · 네이버를 다시 연결해 주세요.'
+        : 'Please sign in with your new password first, then link Kakao or Naver again.';
+    expect(status.querySelector('p')!.textContent).toContain(required);
+    const [first, second] = [...status.querySelectorAll('ol li')].map((li) => li.textContent);
+    expect(first).toMatch(locale === 'ko' ? /새 비밀번호로 먼저 로그인/ : /First, sign in with/);
+    expect(second).toMatch(locale === 'ko' ? /카카오 · 네이버를 다시 연결/ : /link Kakao or Naver/);
     expect(status.textContent).toContain(text.relinkWarning);
     expect([...status.querySelectorAll('ol li')].map((li) => li.textContent)).toEqual(
       text.relinkSteps,
@@ -217,7 +225,10 @@ describe.each(LOCALES)('새 비밀번호 화면 (%s)', (locale) => {
     await submitPassword();
     expect(container.querySelector('form')).toBeNull();
     expect(document.activeElement?.textContent).toBe(text[title]);
-    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    const alert = container.querySelector('[role="alert"]')!;
+    // 초점이 간 제목에서 본문까지 이어 읽힌다
+    expect(document.activeElement?.getAttribute('aria-describedby')).toBe(alert.id);
+    expect(alert.id).not.toBe('');
     expect(links()).toEqual(expected);
     expect(container.textContent).not.toContain(SERVER_TEXT);
     expect(router.refresh).not.toHaveBeenCalled();
@@ -229,6 +240,9 @@ describe.each(LOCALES)('새 비밀번호 화면 (%s)', (locale) => {
     fetchSpy.mockRejectedValue(new TypeError('fetch failed'));
     await submitPassword();
     expect(container.textContent).toContain(text.unknown);
+    // 소셜 해제도 확정하지 않는다
+    expect(container.textContent).toContain(text.unknownSocial);
+    expect(text.unknownSocial).toMatch(locale === 'ko' ? /해제됐을 수 있으니/ : /may also/);
   });
 
   it('꺼짐은 고객센터를 열 수 있을 때만 그리로 안내한다', async () => {
@@ -267,6 +281,56 @@ describe.each(LOCALES)('새 비밀번호 화면 (%s)', (locale) => {
       act(() => root.unmount());
       root = createRoot(container);
     }
+  });
+});
+
+describe('라우터 주소 맞추기', () => {
+  /** Next 라우터처럼 폼보다 늦은 부모 effect 에서 `replaceState` 를 감싼다. 라우터 상태가 아닌 값(null)일 때만 내부 주소를 바꾼다 */
+  function FakeRouter({
+    onSync,
+    children,
+  }: {
+    onSync: (url: string) => void;
+    children: ReactNode;
+  }) {
+    useEffect(() => {
+      const original = window.history.replaceState;
+      window.history.replaceState = function (state, unused, url) {
+        if (state === null) onSync(String(url));
+        original.call(window.history, state ?? { __NA: true }, unused, url);
+      };
+      return () => {
+        window.history.replaceState = original;
+      };
+    }, [onSync]);
+    return children;
+  }
+
+  it('마운트와 hashchange 뒤에 감싸진 replaceState 를 null 로 불러 지운 주소로 맞춘다', async () => {
+    const onSync = vi.fn<(url: string) => void>();
+    const arrive = (token: string) =>
+      History.prototype.replaceState.call(
+        window.history,
+        { __NA: true },
+        '',
+        `/password-reset?a=1#token=${token}`,
+      );
+    arrive(TOKEN);
+    await mount(
+      'ko',
+      <FakeRouter onSync={onSync}>
+        <PasswordResetForm languages={[]} />
+      </FakeRouter>,
+    );
+    expect(onSync).toHaveBeenCalled();
+    expect(new Set(onSync.mock.calls.flat())).toEqual(new Set(['/password-reset?a=1']));
+
+    onSync.mockClear();
+    await act(async () => {
+      arrive('other-token_'.padEnd(43, 'B'));
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    expect(onSync.mock.calls).toEqual([['/password-reset?a=1']]);
   });
 });
 
@@ -333,7 +397,9 @@ describe.each(LOCALES)('이메일 요청 화면 (%s)', (locale) => {
         text.sent + text.sentRetry,
       );
       expectNoTrace(EMAIL);
-      seen.add(container.innerHTML);
+      // useId 값만 그릴 때마다 다르다
+      const { id } = container.querySelector('[role="status"]')!;
+      seen.add(container.innerHTML.replaceAll(id, 'id'));
       act(() => root.unmount());
       root = createRoot(container);
     }

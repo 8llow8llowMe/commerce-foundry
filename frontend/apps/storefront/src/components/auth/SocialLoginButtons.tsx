@@ -2,7 +2,7 @@
 
 import { apiFetch } from '@cf/api-client';
 import { Button, FieldError } from '@cf/ui';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useDictionary, useLocalePrefix } from '@/components/i18n/LocaleProvider';
 import { hasRequiredAgreements, type SignUpAgreements } from '@/lib/auth/agreements';
 import {
@@ -33,11 +33,14 @@ export function navigateToProvider(url: string): void {
 export function SocialLoginButtons({
   returnPath,
   heading,
+  notice,
   agreements,
   onAgreementsMissing,
 }: {
   returnPath: string;
   heading: string;
+  /** 버튼 바로 위에 둘 안내 */
+  notice?: ReactNode;
   agreements?: SignUpAgreements;
   onAgreementsMissing?: () => void;
 }) {
@@ -85,6 +88,7 @@ export function SocialLoginButtons({
   return (
     <section aria-label={heading} className="flex flex-col gap-3">
       <p className="text-center text-sm text-muted-fg">{heading}</p>
+      {notice}
       {SOCIAL_PROVIDERS.map((provider) => (
         <Button
           key={provider}

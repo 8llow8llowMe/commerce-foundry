@@ -2,7 +2,7 @@ import { ApiError } from '@cf/api-client';
 import type { Locale } from '@cf/ui';
 import { rateLimitTextOf } from '@/lib/auth/rate-limit';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
-import { switchLocaleHref, type LocaleTarget } from '@/lib/i18n/routing';
+import { withLocalePrefix, type LocaleTarget } from '@/lib/i18n/routing';
 
 /**
  * 고객 비밀번호 재설정(#1880 · BE #1879 — `service/auth-service/docs/customer-password-reset.md`).
@@ -71,15 +71,15 @@ export function syncRouterAddress({
  * 기록을 늘리지 않게 replace 만 쓴다. 링크의 href 로는 만들지 않는다(주소 복사 · 새 탭으로 토큰이 나가지 않게).
  */
 export function openResetInLocale(
-  location: Pick<Location, 'pathname' | 'search' | 'replace'>,
-  currentPrefix: string,
+  location: Pick<Location, 'search' | 'replace'>,
   target: LocaleTarget,
   token: string,
 ): void {
-  location.replace(`${switchLocaleHref(location, currentPrefix, target)}#token=${token}`);
+  const path = withLocalePrefix(target.prefix, PASSWORD_RESET_PAGE);
+  location.replace(`${target.origin}${path}${location.search}#token=${token}`);
 }
 
-/** 완료 응답의 소셜 연결 해제 여부(BE #1894). 정확히 true 일 때만 해제됐다고 본다 — 배포 전 null · 다른 타입은 false */
+/** 완료 응답 `{ socialAccountsUnlinked: true | false }`(BE #1894)의 소셜 연결 해제 여부. 정확히 true 일 때만 해제됐다고 본다 */
 export function socialAccountsUnlinked(dataBody: unknown): boolean {
   return (
     typeof dataBody === 'object' &&

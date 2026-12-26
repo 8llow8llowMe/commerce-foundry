@@ -22,7 +22,7 @@ export async function generateMetadata(): Promise<Metadata> {
  * 고객 로그인(#25). `?next=` 는 로그인 뒤 돌아갈 앱 경로다(언어 접두어 없이). `?signedUp=1` 은 가입 뒤 자동 로그인을 못 했을 때다.
  * `?limited=<초>&reason=<코드>` 는 그 자동 로그인이 요청 제한(429)이었을 때다 — 같은 안내를 보이고 버튼 쿨다운을 잇는다(#184).
  * 이관 회원 안내(#1880)는 플래그가 켜져 있으면 모든 방문자에게 같은 문구다. 간편 로그인 연결 화면으로 돌아갈 때(`next`)는
- * 비밀번호 로그인을 먼저 하라는 한 줄을 더한다 — 재설정으로 연결이 해제된 소셜을 먼저 누르면 별도 계정이 생긴다.
+ * 그 안내를 숨기고(막 재설정하고 온 고객일 수 있다) 비밀번호 로그인을 먼저 하라는 한 줄을 보인다 — 재설정으로 연결이 해제된 소셜을 먼저 누르면 별도 계정이 생긴다.
  */
 export default async function LoginPage({ searchParams }: PageProps<'/[locale]/login'>) {
   const { dict } = await getI18n();
@@ -30,6 +30,7 @@ export default async function LoginPage({ searchParams }: PageProps<'/[locale]/l
   const { next, signedUp } = params;
   const rateLimit = readLoginRateLimit(params, dict.auth);
   const returnPath = safeReturnPath(next);
+  const relinking = returnPath === SOCIAL_LINK_PAGE;
 
   return (
     <main className="mx-auto flex w-full max-w-sm flex-col gap-10 px-4 py-16 lg:py-24">
@@ -42,7 +43,7 @@ export default async function LoginPage({ searchParams }: PageProps<'/[locale]/l
           {rateLimit && ` ${rateLimitText(rateLimit.code, rateLimit.retryAfterSec, dict.auth)}`}
         </p>
       )}
-      {migratedMemberNoticeEnabled() && (
+      {migratedMemberNoticeEnabled() && !relinking && (
         <p className="rounded-md bg-muted px-4 py-3 text-sm">
           {dict.auth.passwordReset.migratedNotice}{' '}
           <Link
@@ -53,7 +54,7 @@ export default async function LoginPage({ searchParams }: PageProps<'/[locale]/l
           </Link>
         </p>
       )}
-      {returnPath === SOCIAL_LINK_PAGE && (
+      {relinking && (
         <p className="-mt-4 text-center text-sm text-muted-fg">
           {dict.auth.passwordReset.loginBeforeLink}
         </p>
