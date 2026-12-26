@@ -1,5 +1,6 @@
 import type { PageResponse } from '@cf/api-client';
 import { accessDeniedOf } from '@/lib/api-errors';
+import { DEFAULT_FINDING_QUERY, findingsHref } from '@/lib/assistant/findings/query';
 import { canAccessPath, permissionsOf, type OperatorRole } from '@/lib/auth/permissions';
 import { isJobId } from '@/lib/job/detail';
 import { consolePathOf } from '@/lib/notification/link';
@@ -26,9 +27,14 @@ const LIST_ROUTES = new Set([
 ]);
 /**
  * 조건까지 그대로 여는 링크. 홈은 알림이 준 쿼리 · 해시를 떼고 여는데, 여기 적은 주소와 글자까지 같을 때만 남긴다.
- * 결제 실패 급증 알림(BE `PaymentFailureSpikeFindingProcessor.LINK_PATH`)은 실패한 결제만 거른 목록이 확인 화면이다.
+ * 셋 다 대상을 거른 목록이 확인 화면이다 — BE `PaymentFailureSpikeFindingProcessor` · `HighValueOrderFindingProcessor` ·
+ * `SharedShippingAddressFindingProcessor` 의 `LINK_PATH` 에서 `/admin` 을 뗀 값과 같다.
  */
-const FILTERED_LINKS = new Set([paymentsHref({ ...DEFAULT_PAYMENT_QUERY, status: 'FAILED' })]);
+const FILTERED_LINKS = new Set([
+  paymentsHref({ ...DEFAULT_PAYMENT_QUERY, status: 'FAILED' }),
+  findingsHref({ ...DEFAULT_FINDING_QUERY, type: 'HIGH_VALUE_ORDER' }),
+  findingsHref({ ...DEFAULT_FINDING_QUERY, type: 'SHARED_SHIPPING_ADDRESS' }),
+]);
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 type Label = { code: string; name: string };

@@ -87,6 +87,41 @@ describe('HomeAlertList', () => {
     expect(html).not.toContain('href=');
   });
 
+  it.each(['HIGH_VALUE_ORDER', 'SHARED_SHIPPING_ADDRESS'])(
+    '새 탐지 알림은 탐지 목록으로 연결하고 확인 화면이 없다고 안내하지 않는다 (%s)',
+    async (type) => {
+      const load = async () => ({
+        contents: [
+          {
+            notificationId: '43',
+            kind: { code: 'ANOMALY', name: '이상 징후', description: '' },
+            severity: { code: 'WARNING', name: '주의', description: '' },
+            title: '합성 탐지 알림',
+            linkPath: `/admin/assistant/findings?type=${type}`,
+            read: false,
+            createdAt: '2026-12-02T10:00:00Z',
+          },
+        ],
+        page: 0,
+        size: 10,
+        totalElements: 1,
+        totalPages: 1,
+      });
+      const owner = renderToStaticMarkup(
+        <HomeAlertList snapshot={await loadHomeAlerts('OWNER', load)} />,
+      );
+      expect(owner).toContain(`href="/assistant/findings?type=${type}"`);
+      expect(owner).toContain('합성 탐지 알림');
+      expect(owner).not.toContain('연결된 확인 화면이 없습니다');
+
+      const staff = renderToStaticMarkup(
+        <HomeAlertList snapshot={await loadHomeAlerts('STAFF', load)} />,
+      );
+      expect(staff).not.toContain('합성 탐지 알림');
+      expect(staff).not.toContain('href=');
+    },
+  );
+
   it('빈 알림, 권한 부족, 로그인 만료, 조회 실패를 각각 안내한다', () => {
     expect(
       renderToStaticMarkup(

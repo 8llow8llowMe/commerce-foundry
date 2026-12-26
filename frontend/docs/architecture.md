@@ -724,7 +724,8 @@ BE 장바구니(`/api/v1/carts/me/**`, `backend/docs/order-flow-guide.md` §2-1)
 
 - **최근 알림** — 홈에서 로그인한 운영자의 수신함 첫 페이지 10건을 서버에서 별도로 읽는다. 응답 순서대로 종류·심각도·시각·제목을 표시하고, 이상 알림은 목록 안에서 이름으로 구분한다.
   시스템 이상·품절 임박·상담 이관·리포트 준비는 현재 대표 관리자(ADMIN·OWNER)에게 표시한다. 현재 조회 권한이 있는 콘솔 화면만 링크로 사용한다.
-  알림이 준 쿼리 · 해시는 떼고 연다. 결제 실패 급증 알림의 `/payments?status=FAILED`만 글자까지 같을 때 조건을 남긴다(`FILTERED_LINKS`).
+  알림이 준 쿼리 · 해시는 떼고 연다. 결제 실패 급증의 `/payments?status=FAILED`, 고액 주문의 `/assistant/findings?type=HIGH_VALUE_ORDER`,
+  같은 배송지의 `/assistant/findings?type=SHARED_SHIPPING_ADDRESS`만 글자까지 같을 때 조건을 남긴다(`FILTERED_LINKS`).
   종류별 권한을 확인해야 하는 작업 상세는 대표 관리자에게 연결하고, 작업 목록 권한이 있는 다른 운영자는 목록으로 연결한다.
   미구현 매출 리포트 화면의 알림은 제목으로 표시한다. 상단 알림 센터(#214)는 실시간 수신과 읽음 관리를 맡는다.
 

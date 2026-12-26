@@ -146,14 +146,32 @@ describe('loadHomeAlerts', () => {
     },
   );
 
-  it.each(['ADMIN', 'OWNER'] as const)(
-    '%s의 결제 실패 급증 알림은 실패한 결제만 거른 목록을 연다',
-    async (role) => {
-      const alerts = [
-        item('25', { kind: meta('ANOMALY'), linkPath: '/admin/payments?status=FAILED' }),
-      ];
-      const snapshot = await loadHomeAlerts(role, vi.fn().mockResolvedValue(page(alerts)));
-      expect(snapshot).toMatchObject({ alerts: [{ href: '/payments?status=FAILED' }] });
+  // 왼쪽은 BE 세 탐지기의 `LINK_PATH` 글자 그대로다
+  it.each([
+    ['/admin/payments?status=FAILED', '/payments?status=FAILED'],
+    [
+      '/admin/assistant/findings?type=HIGH_VALUE_ORDER',
+      '/assistant/findings?type=HIGH_VALUE_ORDER',
+    ],
+    [
+      '/admin/assistant/findings?type=SHARED_SHIPPING_ADDRESS',
+      '/assistant/findings?type=SHARED_SHIPPING_ADDRESS',
+    ],
+  ])(
+    '새 탐지 알림은 대상만 거른 목록을 열고, 대표가 아니면 보이지 않는다 (%s)',
+    async (linkPath, href) => {
+      const load = vi
+        .fn()
+        .mockResolvedValue(page([item('25', { kind: meta('ANOMALY'), linkPath })]));
+      for (const role of ['ADMIN', 'OWNER'] as const) {
+        await expect(loadHomeAlerts(role, load)).resolves.toMatchObject({ alerts: [{ href }] });
+      }
+      for (const role of ['MANAGER', 'STAFF'] as const) {
+        await expect(loadHomeAlerts(role, load)).resolves.toMatchObject({
+          kind: 'ready',
+          alerts: [],
+        });
+      }
     },
   );
 
@@ -166,7 +184,13 @@ describe('loadHomeAlerts', () => {
     ['/admin/payments?status=FAILED#details', '/payments'],
     ['/admin/claims?status=FAILED', '/claims'],
     ['/admin/jobs?status=FAILED', '/jobs'],
-    ['/admin/assistant/findings?type=HIGH_VALUE_ORDER', null],
+    ['/admin/assistant/findings', null],
+    ['/admin/assistant/findings?type=OVERDUE_FULFILLMENT', null],
+    ['/admin/assistant/findings?type=high_value_order', null],
+    ['/admin/assistant/findings?type=HIGH_VALUE_ORDER&page=2', null],
+    ['/admin/assistant/findings?status=OPEN&type=HIGH_VALUE_ORDER', null],
+    ['/admin/assistant/findings?type=SHARED_SHIPPING_ADDRESS#details', null],
+    ['/admin/orders?type=HIGH_VALUE_ORDER', null],
     ['https://example.test/admin/payments?status=FAILED', null],
   ])('허용한 주소와 글자까지 같지 않으면 조건을 떼고 연다 (%s)', async (linkPath, href) => {
     const alerts = [item('25', { kind: meta('ANOMALY'), linkPath })];
