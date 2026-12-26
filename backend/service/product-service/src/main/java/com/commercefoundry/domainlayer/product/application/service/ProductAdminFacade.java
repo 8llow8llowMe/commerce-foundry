@@ -28,7 +28,6 @@ import com.commercefoundry.persistence.dto.PageResponse;
 import java.util.List;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.stereotype.Service;
@@ -50,7 +49,6 @@ import org.springframework.transaction.support.TransactionTemplate;
  * DB FK 가 없어 카테고리 삭제와 엇갈리면 지워진 카테고리를 가리키는 상품이 생기기 때문이다. 잠금을 시간 안에 얻지 못하면 409 · {@code PRODUCT_045} 다
  * (선례: {@code CategoryAdminFacade}).
  */
-@Slf4j
 @Service
 @RequiredArgsConstructor
 public class ProductAdminFacade implements ProductAdminUseCase {
@@ -147,13 +145,8 @@ public class ProductAdminFacade implements ProductAdminUseCase {
             if (rolledBack.get()) productImageAttachmentProcessor.cleanup(copied.stream()
                 .map(com.commercefoundry.domainlayer.product.domain.model.ProductImage::storageKey).toList());
             if (!auditRegistered.get()) productAdminAuditProcessor.productImagesReplaced(command.actorMemberId(), command.productId(), false);
-            // 대개 다른 트랜잭션이 상품 행을 오래 잡은 경우다. 롤백이 확정됐으니 500 이 아니라 다시 조회하고 시도하라는 충돌로 답한다.
-            if (rolledBack.get() && (exception instanceof QueryTimeoutException || exception instanceof TransactionTimedOutException
-                || exception instanceof PessimisticLockingFailureException)) {
-                log.warn("product images update rolled back by lock or timeout. productId={}, exception={}",
-                    command.productId(), exception.getClass().getSimpleName());
-                throw new ProductException(ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT, exception);
-            }
+            // 롤백이 확정된 때만 바꾼다. 커밋 결과를 모르는 실패는 원래 예외로 둔다.
+            if (rolledBack.get()) throw ProductWriteConflicts.translate(command.productId(), exception);
             throw exception;
         }
         // Response failure after commit must never trigger object compensation.

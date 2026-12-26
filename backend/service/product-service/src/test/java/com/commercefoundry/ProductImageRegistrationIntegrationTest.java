@@ -20,6 +20,7 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -81,6 +82,11 @@ class ProductImageRegistrationIntegrationTest {
                 }
             });
         }
+    }
+
+    @AfterEach
+    void clearLostCommitResponse() {
+        LOSE_NEXT_COMMIT_RESPONSE.set(null);
     }
 
     private ProductCreateCommand command(long category) {

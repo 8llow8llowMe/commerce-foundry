@@ -129,7 +129,7 @@ class ProductWriteConflictIntegrationTest {
     @Test
     void productRowLockWaitTimeoutIsVersionConflictForEveryWriter() throws Exception {
         Map<String, LongConsumer> writers = new LinkedHashMap<>();
-        writers.put("header", id -> products.updateHeader(new ProductHeaderUpdateCommand(id, 0, ACTOR, "after", null, null, SaleStatus.ON_SALE, false)));
+        writers.put("header", this::updateHeader);
         writers.put("pricing", id -> products.updatePricing(new ProductPricingUpdateCommand(id, 0, ACTOR, Money.of(9000, KRW), Money.of(10000, KRW))));
         writers.put("options", id -> products.updateOptions(new ProductOptionsUpdateCommand(id, 0, ACTOR, List.of(
             new ProductOptionsUpdateCommand.Group(id + 200, "after", List.of(new ProductOptionsUpdateCommand.Value(id + 300, "M")))))));
@@ -172,6 +172,23 @@ class ProductWriteConflictIntegrationTest {
         for (long id = ID; id < ID + PRODUCTS; id++) {
             assertThat(versionOf(id)).isZero();
         }
+    }
+
+    /** 상한(5초)이 문장을 기다리는 동안이 아니라 문장과 문장 사이에 지나도 같은 충돌이다. Hibernate 가 다음 문장을 보내지 않고 끝낸다. */
+    @Test
+    void transactionDeadlinePassedBetweenStatementsIsVersionConflict() {
+        doAnswer(call -> {
+            Object read = call.callRealMethod();
+            Thread.sleep(5_200);
+            return read;
+        }).when(repository).findAllByIdsIncludingHidden(List.of(ID));
+
+        assertThat(outcome(ID, this::updateHeader)).isEqualTo("PRODUCT_010");
+        assertThat(versionOf(ID)).isZero();
+    }
+
+    private void updateHeader(long id) {
+        products.updateHeader(new ProductHeaderUpdateCommand(id, 0, ACTOR, "after", null, null, SaleStatus.ON_SALE, false));
     }
 
     private void replaceContentBlocks(long id) {
