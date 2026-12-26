@@ -353,6 +353,7 @@ BFF 가 브라우저가 자동으로 싣는 쿠키를 Bearer 로 바꿔 주므�
 - **토큰** — fragment 만 받고(query 는 무시) 컴포넌트 ref 에만 둔 채 JSON 본문으로만 보낸다. 성공하거나 폼을 거두면 비운다. 열린 탭에서 다른 메일 링크를 열면 `hashchange` 로 다시 읽는다.
   - App Router 는 시작할 때의 주소를 hash 까지 내부에 보관했다가 `router.refresh()` · 같은 경로로의 이동 때 주소에 되살린다. 그래서 화면의 인라인 스크립트(`RESET_HASH_SCRIPT`)가 하이드레이션 전에 주소에서 떼어 `window.__cfResetHash` 에 잠시 두고, 마운트가 읽으며 지운다.
   - 스크립트가 돌지 못한 진입과 `hashchange` 는 `syncRouterAddress` 가 `replaceState(null, …)` 로 라우터의 내부 주소까지 맞춘다.
+  - 읽고 지우는 함수는 `packages/api-client/src/reset-token.ts`(`@cf/api-client`)에 하나만 있고, 어드민의 운영자 재설정 화면(`/password-reset`)도 같은 방식으로 쓴다(#1914).
 - **BFF** — `createPasswordResetHandler` 는 쿠키 · Bearer 를 싣지 않고 재발급하지 않는다(오래된 access 때문에 401 로 막히지 않게). 같은 origin · 클라이언트 IP · no-store · `Retry-After` 는 로그인 핸들러와 같다.
   성공하면 이 브라우저의 인증 쿠키를 지우고 실패하면 건드리지 않는다. BE 가 폐기하는 것은 재설정한 고객의 refresh 다 — 다른 계정으로 로그인한 브라우저도 쿠키는 지워지지만 그 계정의 refresh 는 서버에 만료까지 남는다.
   성공 `dataBody` 는 `{ socialAccountsUnlinked }` 만 새로 만들어 준다(모르는 칸은 버린다).

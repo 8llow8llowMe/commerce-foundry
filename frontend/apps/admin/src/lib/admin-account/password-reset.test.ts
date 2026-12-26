@@ -10,7 +10,6 @@ import {
   resetFailure,
   resetLinkFailure,
   resetLinkRequested,
-  tokenFromHash,
 } from './password-reset';
 
 const apiError = (
@@ -21,32 +20,12 @@ const apiError = (
   fieldErrors: FieldErrorItem[] = [],
 ) => new ApiError(kind, status, code, message, fieldErrors);
 
-// 서버 토큰과 같은 모양(base64url 43자)의 자리 값
-const TOKEN = 'A'.repeat(20) + '_-' + 'b9'.repeat(10) + 'z';
-
 describe('passwordResetLinkPath', () => {
   it('아이디를 문자열 그대로 경로에 넣는다(Snowflake 자릿수 보존)', () => {
     expect(passwordResetLinkPath('900719925474099312')).toBe(
       '/api/v1/admin/admins/900719925474099312/password-reset-link',
     );
     expect(passwordResetLinkPath('1/2')).toBe('/api/v1/admin/admins/1%2F2/password-reset-link');
-  });
-});
-
-describe('tokenFromHash', () => {
-  it('#token= 의 base64url 43자만 받는다', () => {
-    expect(TOKEN).toHaveLength(43);
-    expect(tokenFromHash(`#token=${TOKEN}`)).toBe(TOKEN);
-    expect(tokenFromHash(`token=${TOKEN}`)).toBe(TOKEN);
-  });
-
-  it('없거나 모양이 다르면 null 이다', () => {
-    expect(tokenFromHash('')).toBeNull();
-    expect(tokenFromHash('#')).toBeNull();
-    expect(tokenFromHash('#token=')).toBeNull();
-    expect(tokenFromHash(`#token=${TOKEN}x`)).toBeNull();
-    expect(tokenFromHash(`#token=${TOKEN.slice(1)}=`)).toBeNull();
-    expect(tokenFromHash(`#other=${TOKEN}`)).toBeNull();
   });
 });
 
