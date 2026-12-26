@@ -142,7 +142,8 @@ const ROUTE_PERMISSIONS: readonly (readonly [prefix: string, permission: RoutePe
   ['/reports/contribution-margins', 'COST_READ'],
   ['/assistant/questions', 'REPORT_READ'],
   // 탐지 결과 목록(#224) — BE `AssistantFindingAdminController.READ_AUTHORITY` 가 종류별 조회 권한을 or 로 묶는다
-  // (출고 지연 FULFILLMENT_READ · 미처리 반품 · 반복 취소 ORDER_READ · 결제 결과 미확정 SETTLEMENT_READ). 볼 종류는 서버가 다시 거른다.
+  // (출고 지연 FULFILLMENT_READ · 미처리 반품 · 반복 취소 · 고액 주문 · 같은 배송지 ORDER_READ ·
+  // 결제 결과 미확정 · 결제 실패 급증 SETTLEMENT_READ). 볼 종류는 서버가 다시 거른다.
   ['/assistant/findings', ['FULFILLMENT_READ', 'ORDER_READ', 'SETTLEMENT_READ']],
   ['/admins', 'STAFF_READ'],
   ['/audit-logs', 'SECURITY_READ'],

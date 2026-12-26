@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import type { FindingItem } from '@/lib/assistant/findings/types';
+import { findingTypeName, type FindingItem } from '@/lib/assistant/findings/types';
 import type { CodeName } from '@/lib/product/detail';
 
 const dateTime = new Intl.DateTimeFormat('ko-KR', {
@@ -15,8 +15,8 @@ export function formatFindingTime(value: string | null): string {
   return Number.isNaN(date.getTime()) ? '-' : dateTime.format(date);
 }
 
-/** 서버 `{code, name, description}` 의 표시 이름. 모르는 코드여도 name 을 그대로, name 이 비면 code 를 보인다 */
-const labelOf = (value: CodeName | null | undefined) => value?.name || value?.code || '-';
+/** 심각도 표시 이름 — 서버 name 그대로. 비면 코드 값 대신 "-" 를 보인다 */
+const severityName = (severity: CodeName | null | undefined) => severity?.name || '-';
 
 /** 심각도 강조 — 긴급(CRITICAL)만 위험 색이다. 모르는 코드는 기본 글자색 */
 const severityClass = (severity: CodeName | null | undefined) =>
@@ -25,9 +25,10 @@ const severityClass = (severity: CodeName | null | undefined) =>
 export type FindingRow = { item: FindingItem; sourceHref: string | null };
 
 /**
- * 탐지 결과 표 — 종류 · 심각도 · 발생 시각 · 이번 회차 첫 탐지 · 마지막 확인 · (닫힌 상태면) 닫힌 시각 · 원천 링크.
- * 종류 · 심각도는 서버 `name`(설명은 `title`)이다. 원천 아이디(`sourceId`)는 보이지 않는다.
- * 원천 링크 이름에는 발생 시각(표시 문자열)을 붙여 같은 종류의 행끼리도 구분한다.
+ * 탐지 결과 표 — 종류 · 심각도 · 발생 시각 · 이번 회차 첫 탐지 · 마지막 확인 · (닫힌 상태면) 닫힌 시각 · 업무 화면 링크.
+ * 종류 · 심각도는 서버 `name`(설명은 `title`)이다. 원천 아이디(`sourceId`)는 보이지 않는다 —
+ * 결제 실패 급증만 통화 이름으로 바꿔 종류 옆에 붙인다(`findingTypeName`).
+ * 링크 이름에는 발생 시각(표시 문자열)을 붙여 같은 종류의 행끼리도 구분한다.
  */
 export function FindingTable({ rows, closed }: { rows: FindingRow[]; closed: boolean }) {
   return (
@@ -57,7 +58,7 @@ export function FindingTable({ rows, closed }: { rows: FindingRow[]; closed: boo
               </th>
             )}
             <th scope="col" className="py-2 font-medium">
-              원천
+              업무 화면
             </th>
           </tr>
         </thead>
@@ -69,13 +70,13 @@ export function FindingTable({ rows, closed }: { rows: FindingRow[]; closed: boo
                 className="py-3 pr-4 font-normal whitespace-nowrap"
                 title={item.type?.description}
               >
-                {labelOf(item.type)}
+                {findingTypeName(item)}
               </th>
               <td
                 className={`py-3 pr-4 whitespace-nowrap ${severityClass(item.severity)}`}
                 title={item.severity?.description}
               >
-                {labelOf(item.severity)}
+                {severityName(item.severity)}
               </td>
               <td className="py-3 pr-4 whitespace-nowrap text-muted-fg">
                 {formatFindingTime(item.occurredAt)}
@@ -96,7 +97,7 @@ export function FindingTable({ rows, closed }: { rows: FindingRow[]; closed: boo
                   <Link
                     href={sourceHref}
                     prefetch={false}
-                    aria-label={`${labelOf(item.type)} (발생 ${formatFindingTime(item.occurredAt)}) 원천 화면 열기`}
+                    aria-label={`${findingTypeName(item)} (발생 ${formatFindingTime(item.occurredAt)}) 업무 화면 열기`}
                     className="underline underline-offset-4"
                   >
                     열기

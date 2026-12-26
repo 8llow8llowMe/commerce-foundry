@@ -38,6 +38,17 @@ describe('업무별 가이드', () => {
     expect(searchGuides(guides, '주문 목록 송장 상담')).toEqual([]);
   });
 
+  it('결제 실패를 찾으면 결제 화면과 탐지 결과를 함께 보이고, 권한이 없으면 결제 화면을 뺀다', () => {
+    const items = [
+      { href: '/payments', label: '결제 확인' },
+      { href: '/assistant/findings', label: '탐지 결과' },
+    ];
+    const hrefs = (role: 'OWNER' | 'STAFF') =>
+      searchGuides(guideIndexOf(items, role, disabled), '결제 실패').map(({ href }) => href);
+    expect(hrefs('OWNER')).toEqual(['/payments', '/assistant/findings']);
+    expect(hrefs('STAFF')).toEqual(['/assistant/findings']);
+  });
+
   it('역할과 기존 기능 플래그로 노출을 제한하고 기본 메뉴는 유지한다', () => {
     expect(searchGuides(guideIndexOf(menu, 'STAFF', enabled), '수동 환불 대사')).toEqual([]);
     expect(searchGuides(guideIndexOf(menu, 'MANAGER', enabled), '방문 분석')).toEqual([]);

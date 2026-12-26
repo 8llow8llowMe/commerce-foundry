@@ -72,7 +72,7 @@ export function FindingList({
         <h1 className="text-xl font-semibold">탐지 결과</h1>
         <p className="mt-1 text-sm text-muted-fg">
           AI 운영 비서가 찾은 확인이 필요한 업무입니다. 조회 권한이 있는 종류만 보입니다. 처리는
-          원천 화면에서 합니다.
+          열기를 눌러 해당 업무 화면에서 합니다.
         </p>
         <p className="mt-1 text-sm text-muted-fg">
           탐지 결과가 처음 만들어진 순서(최근 먼저)로 보여 줍니다. 닫혔다 다시 열린 결과는 원래
