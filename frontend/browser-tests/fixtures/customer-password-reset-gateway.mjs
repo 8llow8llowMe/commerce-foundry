@@ -118,7 +118,7 @@ export async function startPasswordResetGateway() {
     origin: 'http://127.0.0.1:' + server.address().port,
     received,
     /** 메일에 실렸을 토큰. `dataBody` 는 이 링크를 쓴 성공 응답의 본문이다 */
-    issueLink(dataBody = null) {
+    issueLink(dataBody = { socialAccountsUnlinked: false }) {
       const token = randomBytes(32).toString('base64url');
       links.set(token, { used: false, dataBody });
       return token;

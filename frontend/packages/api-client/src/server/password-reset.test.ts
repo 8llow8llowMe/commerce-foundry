@@ -75,9 +75,17 @@ describe('createPasswordResetHandler', () => {
     });
   });
 
-  it.each([null, { socialAccountsUnlinked: true }])(
-    '성공하면 인증 쿠키를 지우고 dataBody(%j)를 넘긴다',
-    async (dataBody) => {
+  it.each([
+    [{ socialAccountsUnlinked: true }, true],
+    [{ socialAccountsUnlinked: false }, false],
+    [{ socialAccountsUnlinked: 'true' }, false],
+    [{ socialAccountsUnlinked: true, accessToken: 'fake-access', memberId: '1' }, true],
+    [{}, false],
+    ['true', false],
+    [null, false],
+  ])(
+    '성공하면 인증 쿠키를 지우고 dataBody(%j)에서 소셜 해제 여부(%s)만 준다',
+    async (dataBody, unlinked) => {
       const fetchImpl = vi
         .fn<typeof fetch>()
         .mockResolvedValue(envelope(200, null, dataBody, { 'set-cookie': 'upstream=1' }));
@@ -86,7 +94,7 @@ describe('createPasswordResetHandler', () => {
       expect(res.status).toBe(200);
       expect(res.headers.get('cache-control')).toBe('no-store');
       expect(res.headers.getSetCookie()).toEqual(CLEARED);
-      expect((await res.json()).dataBody).toEqual(dataBody);
+      expect((await res.json()).dataBody).toEqual({ socialAccountsUnlinked: unlinked });
     },
   );
 

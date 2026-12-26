@@ -28,6 +28,8 @@ import {
 import type { Dictionary } from '@/lib/i18n/dictionaries';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 import { AgreementsFieldset, type AgreementErrors } from './AgreementsFieldset';
+import { MemberLoginNotice } from './MemberLoginNotice';
+import { PanelLink } from './PasswordResetPanels';
 import { SocialLinkFailureView } from './SocialLinkFailureView';
 import { navigateToProvider, requestAuthorizeUrl } from './SocialLoginButtons';
 
@@ -131,9 +133,6 @@ export function SocialCallback({ provider }: { provider: SocialProvider }) {
   );
 }
 
-const PRIMARY_LINK =
-  'inline-flex h-12 w-full items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-fg';
-
 /**
  * 로그인 콜백 실패. 같은 이메일의 계정이 있으면(AUTH_002, `passwordLogin`) 비밀번호로 로그인해 연결 화면으로 가는 것이 주 버튼이고,
  * 원래 돌아갈 경로를 이은 로그인 화면은 보조 링크다. 그 밖은 로그인 화면으로만 보낸다.
@@ -155,20 +154,15 @@ export function SocialLoginError({
       </p>
       {passwordLogin ? (
         <div className="flex flex-col items-center gap-5">
-          <Link href={RELINK_LOGIN_PATH} className={PRIMARY_LINK}>
+          <PanelLink href={RELINK_LOGIN_PATH} primary>
             {t.social.passwordLogin}
-          </Link>
-          <Link
-            href={restartHref(returnPath)}
-            className="text-sm text-muted-fg underline underline-offset-4"
-          >
-            {t.social.restart}
-          </Link>
+          </PanelLink>
+          <PanelLink href={restartHref(returnPath)}>{t.social.restart}</PanelLink>
         </div>
       ) : (
-        <Link href={restartHref(returnPath)} className={PRIMARY_LINK}>
+        <PanelLink href={restartHref(returnPath)} primary>
           {t.social.restart}
-        </Link>
+        </PanelLink>
       )}
     </div>
   );
@@ -239,15 +233,7 @@ export function SocialAgreements({ flow }: { flow: SocialFlow }) {
     <div className="flex flex-col gap-8">
       <form onSubmit={onSubmit} className="flex flex-col gap-5">
         <h2 className="text-lg font-medium">{t.social.consentTitle}</h2>
-        <p className="rounded-md bg-muted px-4 py-3 text-sm">
-          {t.social.consentMemberNotice}{' '}
-          <Link
-            href={RELINK_LOGIN_PATH}
-            className="inline-block font-medium underline underline-offset-4"
-          >
-            {t.social.consentMemberLogin}
-          </Link>
-        </p>
+        <MemberLoginNotice message={t.social.consentMemberNotice} />
         <p className="text-sm text-muted-fg">{t.social.consentDescription}</p>
         <AgreementsFieldset value={agreements} onChange={setAgreements} errors={errors} />
         <FieldError messages={formError ? [formError] : []} />

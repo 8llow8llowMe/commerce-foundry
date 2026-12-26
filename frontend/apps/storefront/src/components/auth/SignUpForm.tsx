@@ -12,6 +12,7 @@ import type { Dictionary } from '@/lib/i18n/dictionaries';
 import { withSessionChange } from '@/lib/auth/session-change';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 import { AgreementsFieldset } from './AgreementsFieldset';
+import { MemberLoginNotice } from './MemberLoginNotice';
 import { SocialLoginButtons } from './SocialLoginButtons';
 
 type Field =
@@ -178,10 +179,12 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
         </Button>
       </form>
 
-      {/* 간편 가입은 위 약관 동의를 먼저 받고 그 동의를 담아 시작한다(신규 가입이면 BE 가 쓴다) */}
+      {/* 간편 가입은 위 약관 동의를 먼저 받고 그 동의를 담아 시작한다(신규 가입이면 BE 가 쓴다).
+          동의 화면(AUTH_056)을 거치지 않고 바로 계정이 생기므로 기존 회원 안내를 여기에도 둔다(#1880) */}
       <SocialLoginButtons
         returnPath={returnPath}
         heading={t.social.signUpHeading}
+        notice={<MemberLoginNotice message={t.social.signUpMemberNotice} />}
         agreements={agreements}
         onAgreementsMissing={() =>
           setErrors({ ...NO_ERRORS, agreements: [t.social.agreementsRequired] })

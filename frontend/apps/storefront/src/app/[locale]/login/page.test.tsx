@@ -46,6 +46,14 @@ describe.each([
     expect(html).toMatch(new RegExp(`<a[^>]*href="${requestHref}"[^>]*>${t.migratedLink}</a>`));
   });
 
+  it('간편 로그인 연결 화면으로 돌아갈 때는 플래그가 켜져 있어도 이관 회원 안내를 숨긴다', async () => {
+    vi.stubEnv('MIGRATED_MEMBER_NOTICE_ENABLED', 'true');
+    const relinking = await draw(locale, { next: '/mypage/social' });
+    expect(relinking).not.toContain(t.migratedNotice);
+    expect(relinking).toContain(t.loginBeforeLink);
+    expect(await draw(locale, { next: '/mypage/profile' })).toContain(t.migratedNotice);
+  });
+
   it('간편 로그인 연결 화면으로 돌아갈 때만 비밀번호 로그인을 먼저 하라고 알린다', async () => {
     expect(await draw(locale, { next: '/mypage/social' })).toContain(t.loginBeforeLink);
     expect(await draw(locale, { next: '/mypage/profile' })).not.toContain(t.loginBeforeLink);

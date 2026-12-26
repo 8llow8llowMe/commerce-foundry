@@ -16,8 +16,6 @@ export async function generateMetadata(): Promise<Metadata> {
     title: dict.auth.passwordReset.title,
     alternates: await localeAlternates(PASSWORD_RESET_PAGE),
     robots: { index: false },
-    // 메일 링크로 여는 화면이다 — 어디로 나가든 이 주소를 알리지 않는다
-    referrer: 'no-referrer',
   };
 }
 

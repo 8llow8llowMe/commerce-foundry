@@ -55,22 +55,26 @@ const copy = {
     missing: '링크를 확인할 수 없습니다',
     spent: '이 링크는 쓸 수 없습니다',
     unknown: '결과를 확인하지 못했습니다',
+    unknownSocial: '간편 로그인 연결도 해제됐을 수 있으니 비밀번호로 먼저 로그인해 주세요.',
     disabled: '지금은 비밀번호를 재설정할 수 없습니다',
     care: '고객센터로 가기',
     requestNew: '재설정 메일 다시 요청하기',
     done: '비밀번호를 바꿨습니다',
     doneLogin: '새 비밀번호로 로그인',
-    relink: '간편 로그인 연결이 해제됐습니다. 아래 순서로 다시 연결해 주세요.',
+    relink:
+      '간편 로그인 연결이 해제됐습니다. 새 비밀번호로 먼저 로그인한 뒤 카카오 · 네이버를 다시 연결해 주세요.',
     relinkSteps: [
-      '먼저 새 비밀번호로 로그인합니다.',
-      '마이페이지의 간편 로그인 연결에서 다시 연결합니다.',
+      '새 비밀번호로 먼저 로그인합니다.',
+      '마이페이지의 간편 로그인 연결에서 카카오 · 네이버를 다시 연결합니다.',
     ],
     relinkWarning:
-      '간편 로그인을 먼저 누르면 별도 계정이 만들어져 이 계정에 다시 연결하지 못할 수 있습니다.',
+      '카카오 · 네이버 로그인을 먼저 누르면 별도 계정이 만들어져 이 계정에 다시 연결하지 못할 수 있습니다.',
     loginBeforeLink: '간편 로그인을 연결하려면 먼저 이메일과 비밀번호로 로그인해 주세요.',
     socialButtons: ['카카오로 계속하기', '네이버로 계속하기'],
     consentNotice:
       '기존 회원이면 비밀번호로 먼저 로그인해 주세요. 여기서 동의하면 새 계정이 만들어집니다.',
+    signUpNotice:
+      '기존 회원이면 비밀번호로 먼저 로그인해 주세요. 연결되지 않은 간편 로그인으로 가입하면 새 계정이 만들어집니다.',
     consentLogin: '비밀번호로 로그인하기',
     consentCancel: '가입하지 않고 돌아가기',
     consentSubmit: '동의하고 계속하기',
@@ -101,22 +105,27 @@ const copy = {
     missing: 'We could not read your link',
     spent: 'This link cannot be used',
     unknown: 'We could not confirm the result',
+    unknownSocial:
+      'Your quick sign-ins may also have been unlinked, so please sign in with your password first.',
     disabled: 'Password reset is unavailable right now',
     care: 'Go to customer care',
     requestNew: 'Request a new reset email',
     done: 'Your password has been changed',
     doneLogin: 'Sign in with new password',
-    relink: 'Your quick sign-ins have been unlinked. Link them again in this order.',
+    relink:
+      'Your quick sign-ins have been unlinked. Please sign in with your new password first, then link Kakao or Naver again.',
     relinkSteps: [
       'First, sign in with your new password.',
-      'Then link them again under Quick sign-in in My account.',
+      'Then link Kakao or Naver again under Quick sign-in in My account.',
     ],
     relinkWarning:
-      'If you use quick sign-in first, a separate account may be created and you may not be able to link it to this account again.',
+      'If you use Kakao or Naver sign-in first, a separate account may be created and you may not be able to link it to this account again.',
     loginBeforeLink: 'To link quick sign-in, please sign in with your email and password first.',
     socialButtons: ['Continue with Kakao', 'Continue with Naver'],
     consentNotice:
       'If you already have an account, please sign in with your password first. Agreeing here creates a new account.',
+    signUpNotice:
+      'If you already have an account, please sign in with your password first. Signing up with a quick sign-in that is not linked creates a new account.',
     consentLogin: 'Sign in with password',
     consentCancel: 'Go back without signing up',
     consentSubmit: 'Agree and continue',
@@ -322,13 +331,13 @@ test('customer password reset in a real browser', { timeout: 300_000 }, async (t
   t.after(() => browser.close());
 
   for (const locale of ['ko', 'en']) {
-    for (const unlinked of [true, null]) {
+    for (const unlinked of [true, false]) {
       await t.test(
         `${locale} 요청 → 메일 링크 → 완료 → 로그인, 소셜 해제 ${unlinked}`,
         async (subtest) => {
           gateway.reset();
           const labels = copy[locale];
-          const token = gateway.issueLink(unlinked && { socialAccountsUnlinked: true });
+          const token = gateway.issueLink({ socialAccountsUnlinked: unlinked });
           const { page } = await openBrowser(subtest, browser, storefront, gateway, [
             token,
             NEW_PASSWORD,
@@ -409,7 +418,18 @@ test('customer password reset in a real browser', { timeout: 300_000 }, async (t
           await next.click();
           await page.waitForURL(origin + labels.prefix + (unlinked ? RELINK_LOGIN : '/login'));
           assert.equal(await text(page, labels.loginBeforeLink).count(), unlinked ? 1 : 0);
+          // 막 재설정하고 온 고객에게 비밀번호를 다시 정하라고 하지 않는다
+          assert.equal(
+            await link(page.getByRole('main'), labels.migrated).count(),
+            unlinked ? 0 : 1,
+          );
           if (unlinked) await shoot(page, locale + '-login-relink');
+          // 재설정 화면의 문서에서 이어진 화면도 평소처럼 Referer 를 보낸다(토큰은 없다 — 끝에서 모두 본다)
+          const [probe] = await Promise.all([
+            page.waitForRequest((request) => request.url().endsWith('/api/health?referer')),
+            page.evaluate(() => fetch('/api/health?referer').then(() => null)),
+          ]);
+          assert.equal((await probe.allHeaders()).referer, page.url());
           await page.getByLabel(labels.email, { exact: true }).fill(EMAIL);
           await page.getByLabel(labels.loginPassword, { exact: true }).fill(NEW_PASSWORD);
           const [login] = await Promise.all([
@@ -483,6 +503,7 @@ test('customer password reset in a real browser', { timeout: 300_000 }, async (t
       const dropped = await submitPassword(page, labels);
       assert.equal(dropped.status(), 503);
       await expectState(labels.unknown, labels.requestNew);
+      await text(main, labels.unknownSocial).waitFor();
       await shoot(page, locale + '-unknown');
 
       await open();
@@ -539,11 +560,21 @@ test('customer password reset in a real browser', { timeout: 300_000 }, async (t
           );
         };
 
+        // 가입 화면의 간편 가입은 동의 화면을 거치지 않는다 — 버튼 위에 같은 안내가 있다
+        const top = async (target) => (await target.boundingBox()).y;
+        await page.goto(origin + labels.prefix + '/signup');
+        const signUpNotice = main.locator('p').filter({ hasText: labels.signUpNotice });
+        assert.ok((await top(signUpNotice)) < (await top(button(main, labels.socialButtons[0]))));
+        assert.equal(
+          await link(signUpNotice, labels.consentLogin).getAttribute('href'),
+          labels.prefix + RELINK_LOGIN,
+        );
+        await shoot(page, locale + '-signup');
+
         // 신규 가입 동의 화면 — 동의 칸 · 제출 버튼보다 앞에 보인다
         await callback('AUTH_056');
         await button(main, labels.consentSubmit).waitFor();
         const notice = page.locator('form p').filter({ hasText: labels.consentNotice });
-        const top = async (target) => (await target.boundingBox()).y;
         assert.ok((await top(notice)) < (await top(main.getByRole('checkbox').first())));
         assert.equal(
           await link(main, labels.consentLogin).getAttribute('href'),

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ReactNode } from 'react';
 import { useDictionary } from '@/components/i18n/LocaleProvider';
 import { Link } from '@/components/i18n/Link';
 import { PASSWORD_RESET_REQUEST_PAGE } from '@/lib/auth/password-reset';
@@ -12,6 +12,7 @@ const PRIMARY_LINK =
 /**
  * 비밀번호 재설정(#1880)의 폼이 아닌 상태 하나. 문구는 role 로 읽히고(완료 · 접수는 status, 실패는 alert),
  * 버튼을 누른 결과로 폼이 사라졌으면(`focus`) 제목으로 초점을 옮긴다 — 초점이 문서 맨 위로 떨어지지 않게.
+ * 초점이 간 제목과 함께 읽히도록 본문을 제목의 설명으로 잇는다.
  */
 export function ResetPanel({
   role,
@@ -27,16 +28,22 @@ export function ResetPanel({
   children: ReactNode;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const messageId = useId();
   useEffect(() => {
     if (focus) heading.current?.focus();
   }, [focus]);
   return (
     <div className="flex flex-col gap-8">
       <div className="flex flex-col gap-3">
-        <h2 ref={heading} tabIndex={-1} className="scroll-mt-32 text-lg font-medium outline-none">
+        <h2
+          ref={heading}
+          tabIndex={-1}
+          aria-describedby={messageId}
+          className="scroll-mt-32 text-lg font-medium outline-none"
+        >
           {title}
         </h2>
-        <div role={role} className="flex flex-col gap-3 text-sm">
+        <div id={messageId} role={role} className="flex flex-col gap-3 text-sm">
           {message}
         </div>
       </div>

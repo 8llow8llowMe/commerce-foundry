@@ -99,17 +99,13 @@ describe('토큰 읽기', () => {
 });
 
 describe('언어 전환', () => {
-  it('토큰을 fragment 로만 붙여 replace 한다', () => {
+  it('지금 경로와 상관없이 재설정 화면 주소에 토큰을 fragment 로만 붙여 replace 한다', () => {
     const replace = vi.fn();
-    const at = (pathname: string, search = '') => ({ pathname, search, replace });
-    openResetInLocale(at('/password-reset', '?a=1'), '', { origin: '', prefix: '/en' }, TOKEN);
-    openResetInLocale(at('/en/password-reset'), '/en', { origin: '', prefix: '' }, TOKEN);
-    openResetInLocale(
-      at('/password-reset'),
-      '',
-      { origin: 'https://en.example.com', prefix: '' },
-      TOKEN,
-    );
+    const open = (origin: string, prefix: string, search = '') =>
+      openResetInLocale({ search, replace }, { origin, prefix }, TOKEN);
+    open('', '/en', '?a=1');
+    open('', '');
+    open('https://en.example.com', '');
     expect(replace.mock.calls).toEqual([
       [`/en/password-reset?a=1#token=${TOKEN}`],
       [`/password-reset#token=${TOKEN}`],

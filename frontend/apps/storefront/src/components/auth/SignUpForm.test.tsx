@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { en } from '@/lib/i18n/dictionaries/en';
 import { ko } from '@/lib/i18n/dictionaries/ko';
+import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import { SignUpForm, signUpErrors, signedUpLoginPath } from './SignUpForm';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }) }));
@@ -38,6 +39,34 @@ describe('SignUpForm', () => {
     expect(html.indexOf(t.social.providers.kakao)).toBeGreaterThan(formEnd);
     expect(html.match(/<button type="button"/g)).toHaveLength(2);
   });
+
+  // 가입 화면의 간편 가입은 동의를 담아 가서 동의 화면(AUTH_056)을 거치지 않는다
+  it.each([
+    ['ko', '', ko],
+    ['en', '/en', en],
+  ] as const)(
+    '간편 가입 버튼 앞에 비밀번호로 먼저 로그인하라는 안내를 누구에게나 둔다 (#1880, %s)',
+    (locale, prefix, dict) => {
+      const html = renderToStaticMarkup(
+        <LocaleProvider locale={locale} prefix={prefix} dict={dict}>
+          <SignUpForm returnPath="/cart" />
+        </LocaleProvider>,
+      );
+      const { social } = dict.auth;
+      const notice = html.indexOf(social.signUpMemberNotice);
+      const login = html.indexOf(`>${social.consentMemberLogin}</a>`);
+      expect(notice).toBeGreaterThan(html.indexOf('</form>'));
+      expect(login).toBeGreaterThan(notice);
+      expect(html).toMatch(
+        new RegExp(
+          `<a[^>]*href="${prefix}/login\\?next=%2Fmypage%2Fsocial"[^>]*>${social.consentMemberLogin}</a>`,
+        ),
+      );
+      for (const label of Object.values(social.providers)) {
+        expect(html.indexOf(label)).toBeGreaterThan(login);
+      }
+    },
+  );
 });
 
 describe('signUpErrors', () => {
