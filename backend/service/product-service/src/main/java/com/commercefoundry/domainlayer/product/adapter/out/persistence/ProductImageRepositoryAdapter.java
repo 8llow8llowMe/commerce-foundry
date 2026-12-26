@@ -39,12 +39,13 @@ public class ProductImageRepositoryAdapter implements ProductImageRepositoryPort
             }
         }
         insertAll(requested.stream().filter(i -> !retainedIds.contains(i.id())).toList());
-        productImageRepository.flush();
     }
 
     @Override
     public void insertAll(List<ProductImage> images) {
         productImageRepository.saveAll(images.stream().map(productImageMapper::toEntity).toList());
+        // 저장 실패가 커밋 중에 나면 결과를 모르는 실패로 보고 복사한 파일을 남긴다. 확정 롤백으로 드러나게 여기서 내보낸다.
+        productImageRepository.flush();
     }
 
     @Override
