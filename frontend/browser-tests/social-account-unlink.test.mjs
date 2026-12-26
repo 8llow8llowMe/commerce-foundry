@@ -40,20 +40,26 @@ const copy = {
     link: '카카오 연결하기',
     title: '카카오 연결 해제 — 비밀번호 확인',
     warnings: [
-      '해제하면 이 기기를 포함한 모든 기기에서 로그아웃됩니다.',
+      '해제하면 이 기기를 포함한 모든 기기에서 로그아웃됩니다. 다른 기기는 조금 늦게 로그아웃될 수 있습니다.',
       '카카오의 "연결된 서비스" 목록에서는 지워지지 않습니다. 필요하면 카카오에서 직접 연결을 끊어 주세요.',
       '해제한 뒤 바로 카카오로 로그인하면 별도 계정이 만들어져 이 계정에 다시 연결하지 못할 수 있습니다. 다시 쓰려면 비밀번호로 먼저 로그인한 뒤 연결해 주세요.',
     ],
     currentPassword: '현재 비밀번호',
     submit: '확인하고 해제',
-    loginNotice: '카카오 연결을 해제했고 모든 기기에서 로그아웃됐습니다.',
+    loginNotice:
+      '카카오 연결을 해제했고 모든 기기에서 로그아웃됩니다. 다른 기기는 조금 늦을 수 있습니다.',
+    logoutFailedTitle: '로그아웃을 마치지 못했습니다',
+    logoutFailed:
+      '카카오 연결은 해제했지만 이 기기의 로그아웃을 마치지 못했습니다. 다시 시도해 주세요.',
+    logoutRetry: '다시 로그아웃',
+    support: '고객 상담',
     loginBeforeLink: '간편 로그인을 연결하려면 먼저 이메일과 비밀번호로 로그인해 주세요.',
     notLinked: '카카오 연결은 이미 해제되어 있습니다. 로그인은 그대로 유지됩니다.',
     wrongPassword: '현재 비밀번호를 확인할 수 없습니다. 다시 입력해 주세요.',
     disabled: '지금은 연결을 해제할 수 없습니다. 연결은 그대로입니다. 잠시 후 다시 시도해 주세요.',
     unknownTitle: '해제 결과를 확인하지 못했습니다',
     unknown:
-      '연결이 해제됐는지 아직 알 수 없고, 로그인이 끊겼을 수 있습니다. 다시 로그인해 연결 상태를 확인해 주세요.',
+      '연결이 해제됐는지 아직 알 수 없고, 로그인이 끊겼을 수 있습니다. 이메일과 비밀번호로 다시 로그인해 연결 상태를 확인해 주세요.',
     checkAgain: '다시 로그인하고 확인하기',
     email: '이메일',
     password: '비밀번호',
@@ -69,13 +75,19 @@ const copy = {
     link: 'Link Kakao',
     title: 'Unlink Kakao — confirm your password',
     warnings: [
-      'Unlinking signs you out on every device, including this one.',
+      'Unlinking signs you out on every device, including this one. Other devices may take a little longer.',
       'It does not remove this store from the connected services list in your Kakao account. To remove it there, disconnect it in Kakao.',
       'If you sign in with Kakao right after unlinking, a separate account may be created and you may not be able to link Kakao to this account again. To use it again, sign in with your password first, then link it.',
     ],
     currentPassword: 'Current password',
     submit: 'Confirm and unlink',
-    loginNotice: 'Your Kakao account is unlinked and you were signed out on every device.',
+    loginNotice:
+      'Your Kakao account is unlinked and you are being signed out on every device. Other devices may take a little longer.',
+    logoutFailedTitle: 'We could not finish signing you out',
+    logoutFailed:
+      'Your Kakao account is unlinked, but we could not finish signing you out on this device. Please try again.',
+    logoutRetry: 'Sign out again',
+    support: 'Customer support',
     loginBeforeLink: 'To link quick sign-in, please sign in with your email and password first.',
     notLinked: 'Your Kakao account was already unlinked. You are still signed in.',
     wrongPassword: 'We could not confirm your current password. Please try again.',
@@ -83,7 +95,7 @@ const copy = {
       'Unlinking is unavailable right now. Your account is still linked. Please try again in a moment.',
     unknownTitle: 'We could not confirm the result',
     unknown:
-      'We do not know yet whether the account was unlinked, and you may have been signed out. Please sign in again to check.',
+      'We do not know yet whether the account was unlinked, and you may have been signed out. Please sign in again with your email and password to check.',
     checkAgain: 'Sign in again and check',
     email: 'Email',
     password: 'Password',
@@ -134,6 +146,8 @@ async function startStorefront(t, gatewayOrigin) {
       LOCALE_HOSTS: '',
       NEXT_TELEMETRY_DISABLED: '1',
       VISIT_ANALYTICS_ENABLED: 'false',
+      // 세션 변경 알림을 받아 다시 그리는 화면이 함께 있어도 이동이 밀리지 않는지 본다
+      STOREFRONT_SUPPORT_WIDGET_ENABLED: 'true',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -209,7 +223,7 @@ async function openBrowser(t, { browser, storefront, gateway }, member) {
     requests
       .filter((request) => request.method() === 'POST')
       .map((request) => new URL(request.url()).pathname);
-  return { page, context, origin, posts };
+  return { page, context, origin, posts, accessToken };
 }
 
 const authCookies = async ({ context, origin }) =>
@@ -314,9 +328,10 @@ const scenarios = {
 
   '해제 → 로그아웃 → 로그인 화면 → 다시 로그인해 목록 확인': {
     member: { providers: ['kakao'] },
-    async run(session, labels, member, _, locale) {
-      const { page, origin, posts } = session;
+    async run(session, labels, member, gateway, locale) {
+      const { page, origin, posts, accessToken } = session;
       await button(main(page), labels.unlink).waitFor();
+      await button(page, labels.support).waitFor();
       await shoot(page, locale + '-list');
       await openForm(page, labels);
       await shoot(page, locale + '-form');
@@ -325,26 +340,49 @@ const scenarios = {
       await page.waitForURL(origin + labels.prefix + LOGIN + '&unlinked=kakao');
       await text(page.getByRole('status'), labels.loginNotice).waitFor();
       await text(page, labels.loginBeforeLink).waitFor();
+      // 상담 위젯이 세션 변경을 받아 다시 그린 뒤에도 안내가 남는다
+      await page.waitForLoadState('networkidle');
+      assert.equal(page.url(), origin + labels.prefix + LOGIN + '&unlinked=kakao');
+      assert.ok(await text(page.getByRole('status'), labels.loginNotice).isVisible());
       assert.deepEqual(posts(), [UNLINK_API, LOGOUT_API]);
       assert.deepEqual(await authCookies(session), []);
+      assert.ok(!gateway.accepts(accessToken));
       await expectNoTrace(page);
       await shoot(page, locale + '-login-notice');
       await signInAndCheck(page, labels, member, labels.link);
     },
   },
 
-  '로그아웃 요청이 실패해도 로그인 화면으로 가고, 뒤로 가도 해제 화면이 아니다': {
+  '로그아웃이 실패하면 옮기지 않고, 다시 로그아웃하면 로그인 화면으로 간다': {
     member: { providers: ['kakao'] },
-    async run({ page, context, origin }, labels, member) {
-      await context.route('**' + LOGOUT_API, (route) => route.abort());
+    async run(session, labels, member, gateway, locale) {
+      const { page, context, origin, accessToken } = session;
+      const block = (route) => route.abort();
+      await context.route('**' + LOGOUT_API, block);
       await page.goto(origin + labels.prefix + '/mypage');
       await page.goto(origin + labels.prefix + PAGE);
+      const before = await authCookies(session);
       await openForm(page, labels);
       await submitUnlink(page, labels);
+      await heading(page, labels.logoutFailedTitle).waitFor();
+      await text(page.getByRole('alert'), labels.logoutFailed).waitFor();
+      assert.equal(await focusedText(page), labels.logoutFailedTitle);
+      await page.waitForLoadState('networkidle');
+      // 이 기기는 아직 로그인된 채다 — 로그아웃됐다고 하지 않는다
+      assert.equal(page.url(), origin + labels.prefix + PAGE);
+      assert.deepEqual(await authCookies(session), before);
+      assert.ok(gateway.accepts(accessToken));
+      await expectNoTrace(page);
+      await shoot(page, locale + '-logout-failed');
+
+      await context.unroute('**' + LOGOUT_API, block);
+      await button(main(page), labels.logoutRetry).click();
       await page.waitForURL(origin + labels.prefix + LOGIN + '&unlinked=kakao');
       await text(page.getByRole('status'), labels.loginNotice).waitFor();
+      assert.deepEqual(await authCookies(session), []);
+      assert.ok(!gateway.accepts(accessToken));
       await page.goBack();
-      assert.equal(new URL(page.url()).pathname, labels.prefix + '/mypage');
+      assert.notEqual(new URL(page.url()).pathname, labels.prefix + PAGE);
       await page.goForward();
       await text(page.getByRole('status'), labels.loginNotice).waitFor();
       await signInAndCheck(page, labels, member, labels.link);

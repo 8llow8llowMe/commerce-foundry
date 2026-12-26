@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { ResetPanel } from '@/components/auth/PasswordResetPanels';
 import { navigateToProvider } from '@/components/auth/SocialLoginButtons';
 import { useDictionary, useLocalePrefix, useLocalizedHref } from '@/components/i18n/LocaleProvider';
-import { withSessionChange } from '@/lib/auth/session-change';
+import { announceSessionChange } from '@/lib/auth/session-change';
 import { SOCIAL_PROVIDERS, sessionFlowStorage, type SocialProvider } from '@/lib/auth/social';
 import {
   RELINK_LOGIN_PATH,
@@ -32,8 +32,23 @@ type Load =
   | { status: 'loaded'; accounts: SocialAccountList }
   /** 해제됐다 — 로그아웃하고 로그인 화면으로 가는 중 */
   | { status: 'leaving'; provider: SocialProvider }
+  /** 해제됐지만 이 기기의 로그아웃을 마치지 못했다 */
+  | { status: 'logoutFailed'; provider: SocialProvider }
   /** 해제됐는지 모른다 */
   | { status: 'unknown' };
+
+/** 로그아웃 응답을 기다리는 한도 — 넘으면 실패로 본다 */
+export const LOGOUT_TIMEOUT_MS = 10_000;
+
+async function requestLogout(): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOGOUT_TIMEOUT_MS);
+  try {
+    await apiFetch<null>('/api/v1/auth/logout', { method: 'POST', signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** 재인증 + 연결용 인가 URL 발급. 비밀번호는 이 요청 본문에만 싣는다(일반 BFF 프록시, 응답에 토큰 없음) */
 export function requestLinkAuthorizeUrl(
@@ -75,7 +90,7 @@ function StatusNotice({ focus = false, children }: { focus?: boolean; children: 
 /**
  * 간편 로그인 연결 · 해제(#356 · #1896 · BE #355 · #1895). 연결 안 된 제공자는 현재 비밀번호 확인 → 제공자 인가 화면(`startSocialLink`),
  * 연결된 제공자는 현재 비밀번호 확인 → 해제다. 간편 로그인으로 가입한 계정(`passwordEnabled: false`)은 가입에 쓴 소셜만 보인다.
- * 해제하면 모든 로그인이 끊기므로 바로 로그아웃하고 로그인 화면으로 보낸다. 결과를 모르면 해제됐다고 하지 않고 다시 로그인해 확인하게 한다.
+ * 해제하면 바로 로그아웃하고 로그인 화면으로 보낸다. 로그아웃하지 못하면 보내지 않고 다시 시도하게 한다. 결과를 모르면 해제됐다고 하지 않고 다시 로그인해 확인하게 한다.
  * `linked` 는 연결 콜백이 성공 뒤 넘긴 제공자다(완료 안내).
  */
 export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
@@ -96,6 +111,7 @@ export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cooldown = useRetryCooldown();
+  const loggingOut = useRef(false);
 
   const reload = useCallback(
     () =>
@@ -127,15 +143,35 @@ export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
     return () => window.removeEventListener('pageshow', onShow);
   }, []);
 
-  /** 로그아웃하고 로그인 화면으로. 로그아웃 요청이 실패해도 간다 — 서버의 로그인은 이미 끊겼거나 새 로그인이 쿠키를 바꾼다 */
-  const leaveToLogin = async (path: string) => {
-    try {
-      await withSessionChange(() => apiFetch<null>('/api/v1/auth/logout', { method: 'POST' }));
-    } catch {
-      // 다시 로그인하는 길을 막지 않는다
+  /**
+   * 로그아웃하고 로그인 화면으로. 로그아웃하지 못하면 `onFailed` 를 부르고, 없으면 그래도 보낸다.
+   * BE 의 해제는 refresh 만 끊는다 — 이미 받은 access 는 만료까지 일반 API 에서 쓰이므로, 이 기기는 BFF 로그아웃이 쿠키를 지워야 끝난다.
+   * 다른 화면에는 주소를 바꾼 뒤에 알린다. 먼저 알리면 상담 위젯이 옛 주소에서 다시 그리기를 시작한다.
+   */
+  const leaveToLogin = async (path: string, onFailed?: () => void) => {
+    if (loggingOut.current) return;
+    loggingOut.current = true;
+    announceSessionChange('changing');
+    const loggedOut = await requestLogout().then(
+      () => true,
+      () => false,
+    );
+    loggingOut.current = false;
+    if (!loggedOut && onFailed) {
+      onFailed();
+      announceSessionChange();
+      return;
     }
     router.replace(localize(path));
+    announceSessionChange();
     router.refresh();
+  };
+  /** 연결은 이미 해제됐다. 로그아웃까지 마쳐야 로그인 화면이 "로그아웃됐다" 고 말할 수 있다 */
+  const leaveUnlinked = (provider: SocialProvider) => {
+    setLoad({ status: 'leaving', provider });
+    return leaveToLogin(unlinkedLoginPath(provider), () =>
+      setLoad({ status: 'logoutFailed', provider }),
+    );
   };
 
   if (load.status === 'signedOut') return <SignedOutNotice returnPath={SOCIAL_LINK_PAGE} />;
@@ -174,6 +210,25 @@ export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
           className="h-12 w-full"
         >
           {pending ? texts.starting : texts.unlink.checkAgain}
+        </Button>
+      </ResetPanel>
+    );
+  }
+  if (load.status === 'logoutFailed') {
+    const { provider } = load;
+    return (
+      <ResetPanel
+        role="alert"
+        title={texts.unlink.logoutFailedTitle}
+        focus
+        message={
+          <p className="break-keep">
+            {fill(texts.unlink.logoutFailed, { provider: texts.providers[provider] })}
+          </p>
+        }
+      >
+        <Button onClick={() => void leaveUnlinked(provider)} className="h-12 w-full">
+          {texts.unlink.logoutRetry}
         </Button>
       </ResetPanel>
     );
@@ -260,8 +315,7 @@ export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
     try {
       const result = unlinkResult(provider, await requestUnlink(provider, currentPassword));
       if (result.kind === 'revoked') {
-        setLoad({ status: 'leaving', provider });
-        return leaveToLogin(unlinkedLoginPath(provider));
+        return leaveUnlinked(provider);
       }
       setPending(false);
       if (result.kind === 'unknown') return setLoad({ status: 'unknown' });

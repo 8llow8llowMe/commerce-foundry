@@ -4,13 +4,13 @@ import type { Locale } from '@cf/ui';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import { watchSessionChanges } from '@/lib/auth/session-change';
 import { getDictionary } from '@/lib/i18n/dictionaries';
 import { ko } from '@/lib/i18n/dictionaries/ko';
 import { fill } from '@/lib/i18n/format';
-import { SocialAccounts } from './SocialAccounts';
+import { LOGOUT_TIMEOUT_MS, SocialAccounts } from './SocialAccounts';
 
 const router = vi.hoisted(() => ({ replace: vi.fn(), refresh: vi.fn() }));
 const navigateToProvider = vi.hoisted(() => vi.fn());
@@ -128,7 +128,14 @@ beforeEach(() => {
     const reply = replies[path]?.shift();
     if (!reply) throw new Error(`답이 없는 요청: ${path}`);
     if (reply instanceof Error) throw reply;
-    return reply;
+    const signal = init?.signal;
+    if (!signal) return reply;
+    return Promise.race([
+      reply,
+      new Promise<never>((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason));
+      }),
+    ]);
   });
   container = document.body.appendChild(document.createElement('div'));
   root = createRoot(container);
@@ -206,6 +213,10 @@ describe.each(['ko', 'en'] as const)('SocialAccounts (%s)', (locale) => {
       texts.unlink.warnings.map((warning) => fill(warning, kakao)),
     );
     expect(texts.unlink.warnings).toHaveLength(3);
+    // 두 안내는 문구를 다듬어도 빠지면 안 된다
+    const required =
+      locale === 'ko' ? ['모든 기기', '연결된 서비스'] : ['every device', 'connected services'];
+    for (const phrase of required) expect(notes.textContent).toContain(phrase);
     const form = container.querySelector('form')!;
     expect(form.getAttribute('method')).toBe('post');
     expect(passwordInput().hasAttribute('name')).toBe(false);
@@ -224,32 +235,76 @@ describe.each(['ko', 'en'] as const)('SocialAccounts (%s)', (locale) => {
     expect(paths()).toEqual([LIST]);
   });
 
-  it.each([
-    ['로그아웃 성공', () => envelope(200)],
-    ['로그아웃 요청 실패', () => new TypeError('offline')],
-  ])('해제되면 바로 로그아웃을 부르고 로그인 화면으로 바꾼다 — %s', async (_, logout) => {
-    const changes: string[] = [];
-    const stop = watchSessionChanges((change) => changes.push(change));
-    replies = {
-      [LIST]: [list(true, 'kakao', 'naver')],
-      [UNLINK]: [unlinked(true, 'naver')],
-      [LOGOUT]: [logout()],
-    };
-    await mount(locale);
-    await openUnlink();
-    await type(PASSWORD);
-    await submit();
-    stop();
+  /** 세션 알림 · 이동 · 다시 그리기를 일어난 순서대로 적는다 */
+  function recordOrder() {
+    const order: string[] = [];
+    const stop = watchSessionChanges((change) => order.push(change));
+    router.replace.mockImplementation((path: string) => void order.push(`replace ${path}`));
+    router.refresh.mockImplementation(() => void order.push('refresh'));
+    onTestFinished(stop);
+    return order;
+  }
+
+  it('해제되면 바로 로그아웃하고, 로그인 화면으로 바꾼 뒤에 세션 변경을 알린다', async () => {
+    const order = recordOrder();
+    await unlinkWith(unlinked(true));
     expect(requests).toEqual([
       { path: LIST, body: null },
       { path: UNLINK, body: JSON.stringify({ currentPassword: PASSWORD }) },
       { path: LOGOUT, body: null },
     ]);
-    expect(router.replace.mock.calls).toEqual([[`${relink}&unlinked=kakao`]]);
-    expect(router.refresh).toHaveBeenCalledTimes(1);
-    expect(changes).toEqual(['changing', 'changed']);
+    expect(order).toEqual(['changing', `replace ${relink}&unlinked=kakao`, 'changed', 'refresh']);
     expect(container.textContent).toBe(fill(texts.unlink.revoked, kakao));
     expectNoPassword();
+  });
+
+  const hangs = () => new Promise<Response>(() => {});
+  it.each([
+    ['실패', () => new TypeError('offline')],
+    ['시간 초과', hangs],
+  ])('해제 뒤 로그아웃이 %s 면 옮기지 않고 다시 로그아웃하게 한다', async (_, logout) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const order = recordOrder();
+    replies = {
+      [LIST]: [list(true, 'kakao')],
+      [UNLINK]: [unlinked(true)],
+      [LOGOUT]: [logout(), envelope(200)],
+    };
+    await mount(locale);
+    await openUnlink();
+    await type(PASSWORD);
+    await submit();
+    await act(async () => vi.advanceTimersByTime(LOGOUT_TIMEOUT_MS));
+    expect(order).toEqual(['changing', 'changed']);
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe(
+      fill(texts.unlink.logoutFailed, kakao),
+    );
+    expect(document.activeElement?.textContent).toBe(texts.unlink.logoutFailedTitle);
+    expect(container.textContent).not.toContain(unlinkedNotice);
+    expectNoPassword();
+
+    order.length = 0;
+    await act(async () => {
+      const [retry] = buttons();
+      expect(retry!.textContent).toBe(texts.unlink.logoutRetry);
+      retry!.click();
+      retry!.click();
+    });
+    expect(paths()).toEqual([LIST, UNLINK, LOGOUT, LOGOUT]);
+    expect(order).toEqual(['changing', `replace ${relink}&unlinked=kakao`, 'changed', 'refresh']);
+  });
+
+  it.each([
+    ['실패', () => new TypeError('offline')],
+    ['시간 초과', hangs],
+  ])("'결과를 모름' 의 버튼은 로그아웃이 %s 여도 로그인 화면으로 간다", async (_, logout) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    await unlinkWith(envelope(503, 'AUTH_013'));
+    replies[LOGOUT] = [logout()];
+    const order = recordOrder();
+    await press(texts.unlink.checkAgain);
+    await act(async () => vi.advanceTimersByTime(LOGOUT_TIMEOUT_MS));
+    expect(order).toEqual(['changing', `replace ${relink}`, 'changed', 'refresh']);
   });
 
   it('이미 연결돼 있지 않았으면 로그아웃하지 않고 목록만 바꾼다', async () => {

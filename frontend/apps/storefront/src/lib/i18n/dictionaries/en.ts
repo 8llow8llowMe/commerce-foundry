@@ -265,7 +265,7 @@ export const en: Dictionary = {
         openItem: 'Unlink {provider}',
         title: 'Unlink {provider} — confirm your password',
         warnings: [
-          'Unlinking signs you out on every device, including this one.',
+          'Unlinking signs you out on every device, including this one. Other devices may take a little longer.',
           'It does not remove this store from the connected services list in your {provider} account. To remove it there, disconnect it in {provider}.',
           'If you sign in with {provider} right after unlinking, a separate account may be created and you may not be able to link {provider} to this account again. To use it again, sign in with your password first, then link it.',
         ],
@@ -273,11 +273,16 @@ export const en: Dictionary = {
         submitting: 'Unlinking…',
         revoked: 'Your {provider} account is unlinked. Taking you to sign in.',
         notLinked: 'Your {provider} account was already unlinked. You are still signed in.',
+        logoutFailedTitle: 'We could not finish signing you out',
+        logoutFailed:
+          'Your {provider} account is unlinked, but we could not finish signing you out on this device. Please try again.',
+        logoutRetry: 'Sign out again',
         unknownTitle: 'We could not confirm the result',
         unknown:
-          'We do not know yet whether the account was unlinked, and you may have been signed out. Please sign in again to check.',
+          'We do not know yet whether the account was unlinked, and you may have been signed out. Please sign in again with your email and password to check.',
         checkAgain: 'Sign in again and check',
-        loginNotice: 'Your {provider} account is unlinked and you were signed out on every device.',
+        loginNotice:
+          'Your {provider} account is unlinked and you are being signed out on every device. Other devices may take a little longer.',
         failed: 'We could not unlink your account. Please try again in a moment.',
         errors: {
           AUTH_003: 'We could not find your account. Please sign in again.',

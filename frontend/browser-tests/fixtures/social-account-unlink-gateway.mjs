@@ -27,7 +27,8 @@ function envelope(response, status, dataBody = null, resultCode = null) {
 }
 
 /**
- * 소셜 계정 목록 · 해제 계약(BE #1895)을 흉내 내는 게이트웨이. 해제하면 실제처럼 그 회원의 access · refresh 가 모두 거절된다.
+ * 소셜 계정 목록 · 해제 계약(BE #1895)을 흉내 내는 게이트웨이. 해제하면 실제처럼 그 회원의 refresh 는 모두 거절되고,
+ * 그 전에 받은 access 는 해제 API 에서만 거절된다 — 목록 같은 일반 API 에서는 로그아웃하거나 만료될 때까지 된다.
  * 시나리오마다 `addMember` 로 회원을 따로 만들어 동시에 돌린다.
  */
 export async function startUnlinkGateway() {
@@ -37,6 +38,8 @@ export async function startUnlinkGateway() {
   const members = new Map();
   const access = new Map();
   const refresh = new Map();
+  /** 해제 전에 받은 access */
+  const outdated = new Set();
 
   function issue(member) {
     const pair = {
@@ -53,7 +56,7 @@ export async function startUnlinkGateway() {
   }
 
   function revoke(member) {
-    forget(access, member);
+    for (const [token, owner] of access) if (owner === member) outdated.add(token);
     forget(refresh, member);
   }
 
@@ -122,7 +125,7 @@ export async function startUnlinkGateway() {
         url,
       );
       if (method === 'POST' && unlink) {
-        if (!member) return envelope(response, 401, null, 'AUTH_011');
+        if (!member || outdated.has(token)) return envelope(response, 401, null, 'AUTH_011');
         return disconnect(request, response, member, unlink[1], JSON.parse(raw));
       }
 
@@ -149,6 +152,8 @@ export async function startUnlinkGateway() {
       return member;
     },
     signIn: issue,
+    /** 일반 API 에서 아직 통하는 access 인지 */
+    accepts: (token) => access.has(token),
     /** access 만 끊는다 — refresh 로 다시 받을 수 있다 */
     expireAccess: (member) => forget(access, member),
     /** 다른 기기에서 해제해 모든 로그인이 끊겼다 */
