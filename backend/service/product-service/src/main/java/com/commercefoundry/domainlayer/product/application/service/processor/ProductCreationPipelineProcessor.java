@@ -60,6 +60,7 @@ public class ProductCreationPipelineProcessor {
         List<Long> categoryIds = productWriteProcessor.displayCategoryIdsOf(command);
         long productId = snowflakeIdGenerator.generateId();
         List<ProductImage> images = productImageAttachmentProcessor.attach(productId, command);
+        var commitStarted = new AtomicBoolean();
         var rolledBack = new AtomicBoolean();
         // 외부 I/O 전후를 제외한 DB 구간만 프로그램 방식으로 한정한다.
         TransactionTemplate registrationTransaction = new TransactionTemplate(transactionManager);
@@ -69,8 +70,14 @@ public class ProductCreationPipelineProcessor {
                 // 카테고리 잠금 자체가 실패해도 확정 롤백 후 보상할 수 있게 첫 동작으로 등록한다.
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                     @Override
+                    public void beforeCommit(boolean readOnly) {
+                        commitStarted.set(true);
+                    }
+
+                    // 커밋을 시작한 뒤의 실패는 연결이 끊겨도 ROLLED_BACK 으로 온다. 이미 커밋됐을 수 있어 확정 롤백으로 보지 않는다.
+                    @Override
                     public void afterCompletion(int completion) {
-                        if (completion == STATUS_ROLLED_BACK) {
+                        if (completion == STATUS_ROLLED_BACK && !commitStarted.get()) {
                             rolledBack.set(true);
                         }
                     }
@@ -84,6 +91,10 @@ public class ProductCreationPipelineProcessor {
             // execute 가 트랜잭션 · connection 자원을 정리한 뒤 외부 삭제한다. 커밋 결과 불명에서는 표시가 없으므로 보존한다.
             if (rolledBack.get()) {
                 productImageAttachmentProcessor.cleanup(images.stream().map(ProductImage::storageKey).toList());
+            }
+            // 등록됐을 수도 있는 실패를 "다시 시도"로 답하면 같은 상품이 두 번 등록된다. 결과를 모르는 실패는 원래 예외로 둔다.
+            if (commitStarted.get()) {
+                throw exception;
             }
             if (exception instanceof QueryTimeoutException || exception instanceof TransactionTimedOutException
                 || exception instanceof PessimisticLockingFailureException) {
