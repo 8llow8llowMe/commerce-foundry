@@ -639,6 +639,29 @@ class AssistantSalesQuestionFacadeTest {
     }
 
     @Test
+    void neverReturnsTheStoredModelSelectionToTheRequester() {
+        var prepared = facade.prepare(REQUESTER, question(DAILY, SUN));
+        var request = facade.toJobRequest(REQUESTER, prepared);
+        var question = running(activeSubmission(request.type(), request.dedupKey(), request.payloadJson(), REQUESTER.memberId()));
+        when(jobs.findById(JOB_ID)).thenReturn(Optional.of(running(queued(JOB_ID, "SALES_REPORT")).succeed(POINTER, BEFORE_MIDNIGHT)));
+        when(jobs.findSucceededResult(JOB_ID, "SALES_REPORT")).thenReturn(Optional.of(new JobSucceededResult("SALES_REPORT", POINTER)));
+        when(reports.findForJobResult(JOB_ID, POINTER)).thenReturn(Optional.of(new SalesReport(REPORT_ID, prepared.period(),
+            SalesReport.Source.SCHEDULED, JOB_ID, "v2", """
+                {"periodType":"DAILY","startDate":"2026-11-29","endDate":"2026-11-29","zone":"Asia/Seoul","currencies":[
+                  {"currency":"KRW","totals":{"netAmount":10000},"dailyNetSales":[{"date":"2026-11-29","netAmount":10000}]}]}
+                """, BEFORE_MIDNIGHT)));
+
+        when(jobs.findById(QUESTION_ID)).thenReturn(Optional.of(question.succeed(null, BEFORE_MIDNIGHT)));
+        var withoutModel = facade.get(REQUESTER, Long.toString(QUESTION_ID));
+        when(jobs.findById(QUESTION_ID)).thenReturn(Optional.of(question.succeed("[\"period-total\",\"synthetic-model-output\"]", BEFORE_MIDNIGHT)));
+        var withModel = facade.get(REQUESTER, Long.toString(QUESTION_ID));
+
+        assertThat(withModel.source().evidence().periodNetSales()).isNotNull();
+        assertThat(mapper.writeValueAsString(withModel)).isEqualTo(mapper.writeValueAsString(withoutModel))
+            .doesNotContain("period-total", "synthetic-model-output");
+    }
+
+    @Test
     void doesNotReadAnUnverifiedStoredScope() {
         var request = facade.toJobRequest(REQUESTER, facade.prepare(REQUESTER, question(WEEKLY, SUN)));
         String payload = request.payloadJson();
