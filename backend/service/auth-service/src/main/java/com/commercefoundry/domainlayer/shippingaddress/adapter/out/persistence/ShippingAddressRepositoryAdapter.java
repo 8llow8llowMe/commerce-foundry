@@ -78,6 +78,11 @@ public class ShippingAddressRepositoryAdapter implements ShippingAddressReposito
         return shippingAddressRepository.deleteByIdAndMemberIdInBulk(addressId, memberId) > 0;
     }
 
+    @Override
+    public int deleteAllByMemberId(long memberId) {
+        return shippingAddressRepository.deleteAllByMemberIdInBulk(memberId);
+    }
+
     /**
      * 기본 배송지 유니크 키 위반은 수정 충돌(AUTH_022)이다. 그 밖의 제약 위반은 호출 코드의 오류라 그대로 올린다.
      * 제약은 이름의 정확 일치로 가린다({@link ConstraintViolations} — PostgreSQL 서버 오류 필드 우선, 메시지 문구로 가리지 않는다).

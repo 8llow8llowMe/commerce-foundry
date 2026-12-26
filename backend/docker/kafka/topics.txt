@@ -38,3 +38,7 @@ support.conversation-handoff-requested 604800000
 # 광고성 정보 수신 동의 · 거부 · 철회 → 처리 결과 통지 (#230 C3a) — 컨슈머 그룹 <ns>.operations.marketing-consent-notice(#230 C3b).
 # 발행은 auth-service(동의 이력과 같은 트랜잭션), 키는 회원 아이디. 페이로드에 연락처 없음
 auth.marketing-consent-changed 604800000
+
+# 고객 탈퇴 → 다른 서비스의 회원 연결 데이터 정리 (#884) — 컨슈머 그룹은 받는 서비스의 PR 이 정한다(아직 없음).
+# 발행은 auth-service(회원 행 익명화와 같은 트랜잭션), 키는 회원 아이디. 페이로드는 회원 아이디 · 탈퇴 시각뿐
+auth.member-withdrawn 604800000

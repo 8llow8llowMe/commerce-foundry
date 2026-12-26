@@ -46,4 +46,11 @@ public interface ShippingAddressRepositoryPort {
 
     /** @return 지웠으면 true, 그 회원의 주소가 아니거나 없으면 false */
     boolean deleteByIdAndMemberId(long addressId, long memberId);
+
+    /**
+     * 그 회원의 배송지를 모두 지운다 (#884 탈퇴). DELETE 한 문장이다.
+     *
+     * @return 지운 수
+     */
+    int deleteAllByMemberId(long memberId);
 }

@@ -173,6 +173,18 @@ class RefreshTokenRedisAdapterArgumentsTest {
     }
 
     @Test
+    @DisplayName("로그인 시각 읽기 — Redis 오류는 빈 값(최근 로그인 아님)이 아니라 AUTH_013 이다 (#884)")
+    void loginAtRedisFailure() {
+        RedisConnectionFailureException failure = new RedisConnectionFailureException("connection refused");
+        given(redisTemplate.opsForHash()).willThrow(failure);
+
+        assertThatThrownBy(() -> adapter.findLoginAt(new RefreshTokenSession(FINGERPRINT, 42L, FAMILY_ID)))
+            .hasCause(failure)
+            .isInstanceOfSatisfying(MemberException.class,
+                exception -> assertThat(exception.getErrorCode()).isEqualTo(MemberErrorCode.TOKEN_STORE_UNAVAILABLE));
+    }
+
+    @Test
     @DisplayName("Redis 오류(연결 실패 등)는 AUTH_013 이고 원인을 잇는다")
     void redisFailureBecomesUnavailable() {
         RedisConnectionFailureException failure = new RedisConnectionFailureException("connection refused");

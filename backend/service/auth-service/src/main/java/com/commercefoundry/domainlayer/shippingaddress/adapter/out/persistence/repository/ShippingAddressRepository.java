@@ -52,4 +52,8 @@ public interface ShippingAddressRepository extends JpaRepository<ShippingAddress
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("delete from ShippingAddressEntity a where a.id = :id and a.memberId = :memberId")
     int deleteByIdAndMemberIdInBulk(Long id, Long memberId);
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("delete from ShippingAddressEntity a where a.memberId = :memberId")
+    int deleteAllByMemberIdInBulk(Long memberId);
 }
