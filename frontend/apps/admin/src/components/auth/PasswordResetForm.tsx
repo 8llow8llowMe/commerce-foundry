@@ -1,6 +1,6 @@
 'use client';
 
-import { apiFetch } from '@cf/api-client';
+import { apiFetch, syncRouterAddress, takeResetToken } from '@cf/api-client';
 import { Button, FieldError, TextField } from '@cf/ui';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -15,7 +15,6 @@ import {
   PASSWORD_RESET_API,
   RESET_LINK_SPENT,
   resetFailure,
-  tokenFromHash,
 } from '@/lib/admin-account/password-reset';
 import type { FormErrors } from '@/lib/api-errors';
 import { PASSWORD_RESET_LOGIN } from '@/lib/auth/login-notice';
@@ -26,7 +25,8 @@ type Phase = { kind: 'reading' } | { kind: 'ready' } | { kind: 'spent'; message:
 
 /**
  * 메일 링크로 운영자 비밀번호를 새로 정한다(#237, BE #589). 로그인 밖 화면이다.
- * 토큰은 주소의 `#token=` 에서 한 번 읽어 ref 에만 두고 바로 주소에서 지운다 — 새로 고침 · 뒤로 가기 · 화면 공유에 남지 않게.
+ * 토큰은 주소의 `#token=` 에서 읽어 ref 에만 두고 바로 주소에서 지운다 — 새로 고침 · 뒤로 가기 · 화면 공유에 남지 않게.
+ * 라우터가 든 주소까지 지우는 까닭은 `syncRouterAddress`(#1914). 열린 탭에서 다른 메일 링크를 열면 문서 이동 없이 hash 만 바뀌므로 `hashchange` 때도 같다.
  * 비밀번호 칸은 제어하지 않는다(비밀번호를 React 상태 · 주소 · 로그에 두지 않는다).
  * 성공하면 서버가 그 계정의 기존 로그인을 끊는다. 이 브라우저의 다른 계정 로그인은 건드리지 않고 로그인 화면으로 보낸다.
  */
@@ -38,19 +38,33 @@ export function PasswordResetForm() {
   const [errors, setErrors] = useState<FormErrors>({});
 
   useEffect(() => {
-    const { hash, pathname, search } = window.location;
-    // 한 번만 읽는다 — effect 가 다시 돌면(개발 모드 StrictMode 등) 이미 지운 주소를 읽어 토큰을 잃는다. ref 는 그대로 남는다
-    if (hash) {
-      token.current ??= tokenFromHash(hash);
-      window.history.replaceState(window.history.state, '', pathname + search);
-    }
+    const read = () => {
+      const found = takeResetToken(window);
+      if (!found) return false;
+      token.current = found.token;
+      // 라우터의 replaceState 감싸기는 이 effect 와 같은 묶음의 뒤쪽(부모 effect)에서 설치된다 — 묶음이 끝난 뒤 맞춘다
+      queueMicrotask(() => syncRouterAddress(window));
+      return true;
+    };
     // 주소(외부 값)를 읽은 결과를 그린다 — 서버 렌더에는 fragment 가 없어 마운트 뒤에만 알 수 있다
-    setPhase(token.current ? { kind: 'ready' } : { kind: 'spent', message: RESET_LINK_SPENT });
+    const show = () => {
+      setErrors({});
+      setPhase(token.current ? { kind: 'ready' } : { kind: 'spent', message: RESET_LINK_SPENT });
+    };
+    // effect 가 다시 돌면(개발 모드 StrictMode) 주소는 이미 비었고 ref 에 남은 토큰을 쓴다
+    read();
+    show();
+    const onHashChange = () => {
+      if (read()) show();
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting || !token.current) return;
+    const sent = token.current;
+    if (submitting || !sent) return;
     const data = new FormData(event.currentTarget);
     const newPassword = String(data.get('newPassword') ?? '');
     const problem = passwordProblem(newPassword);
@@ -67,10 +81,12 @@ export function PasswordResetForm() {
     try {
       await apiFetch<null>(PASSWORD_RESET_API, {
         method: 'POST',
-        json: { token: token.current, newPassword },
+        json: { token: sent, newPassword },
       });
     } catch (cause) {
       setSubmitting(false);
+      // 기다리는 사이 다른 링크를 열었으면 이 실패는 앞 링크의 것이다 — 새 링크의 화면을 그대로 둔다
+      if (token.current !== sent) return;
       const failure = resetFailure(cause);
       if (failure.kind === 'spent') {
         token.current = null;

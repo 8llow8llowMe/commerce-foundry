@@ -5,7 +5,7 @@ import { ADMIN_ACCOUNTS_PATH } from './query';
 /**
  * 운영자 비밀번호 재설정(#237, BE #589 — `service/auth-service/docs/admin-password-reset.md`).
  * 대표 관리자가 관리자 계정 화면에서 링크 발송을 요청하면, 서버가 설정 URL(이 앱의 `/password-reset`)에 `#token=…` 을 붙여 메일로 보낸다.
- * 토큰은 fragment 로만 오가고(서버 로그 · Referer 에 실리지 않는다) 화면은 읽은 즉시 주소에서 지운다.
+ * 토큰은 fragment 로만 오가고(서버 로그 · Referer 에 실리지 않는다) 화면은 읽은 즉시 주소에서 지운다(`@cf/api-client` 의 `takeResetToken`).
  */
 export const PASSWORD_RESET_PAGE = '/password-reset';
 /** 공개 API(`permitAll`). 토큰을 본문으로 주지 않아 일반 BFF 프록시로 중계한다 */
@@ -14,15 +14,6 @@ export const PASSWORD_RESET_API = '/api/v1/auth/admin/password-reset';
 /** 링크 발송 경로. 아이디는 서버가 준 문자열 그대로다(Snowflake) */
 export function passwordResetLinkPath(memberId: string): string {
   return `${ADMIN_ACCOUNTS_PATH}/${encodeURIComponent(memberId)}/password-reset-link`;
-}
-
-// 서버가 만드는 토큰은 256비트 난수의 base64url 43자다. 모양이 다르면 보내지 않고 "링크가 올바르지 않다" 로 둔다
-const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
-
-/** `#token=…` → 토큰. 없거나 모양이 다르면 null */
-export function tokenFromHash(hash: string): string | null {
-  const token = new URLSearchParams(hash.replace(/^#/, '')).get('token');
-  return token !== null && TOKEN_PATTERN.test(token) ? token : null;
 }
 
 /**
