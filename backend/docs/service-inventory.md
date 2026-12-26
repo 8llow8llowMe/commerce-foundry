@@ -25,7 +25,7 @@ payment-service #591은 기본 OFF 재대조와 DB 거절 재시도를 제공한
 |------|------|------|------|
 | `cloud/service-discovery` | 8761 | 구성됨 (#3) | Eureka 서버 |
 | `cloud/api-gateway` | 8000 | 라우팅·CORS 구성됨 (#3), local·dev 헬스·Swagger 통합 (#36), JWT 검증·ADMIN 확인·로그아웃 차단 목록 조회 (#4), 방문 국가 판정 (#226, 기본 꺼짐) | 라우팅(`api-design-guide.md` §1-2), JWT 검증(전역 보안 체인 — `security-guide.md` §7), 로그아웃 차단 목록 조회(Redis, 어드민 경로만 fail-closed), `/api/v1/admin/**` ADMIN 확인, CORS, 동의한 유입의 방문 국가 판정(메모리의 GeoIP 파일 → 하류 `X-Visit-Country`, `security-guide.md` §7-3), local·dev 헬스 체크·Swagger UI |
-| `service/auth-service` | 8081 | 골격 (#36) · Resource Server (#41) · 서비스 간 인증 (#51) · 회원가입 · 내 정보 · 로그인 · 토큰 재발급 · 로그아웃 (#4) · 배송지 주소록 (#7) · 관리자 계정 (#6) · 로그인 · 가입 시도 제한 (#66) · 회원 탈퇴 가능 여부 미리보기 (#884 BE-3a) | 회원가입·로그인, JWT 발급·재발급·로그아웃, 카카오·네이버 소셜, 관리자 계정, 배송지 주소록, 회원 탈퇴 |
+| `service/auth-service` | 8081 | 골격 (#36) · Resource Server (#41) · 서비스 간 인증 (#51) · 회원가입 · 내 정보 · 로그인 · 토큰 재발급 · 로그아웃 (#4) · 배송지 주소록 (#7) · 관리자 계정 (#6) · 로그인 · 가입 시도 제한 (#66) · 회원 탈퇴 가능 여부 미리보기 (#884 BE-3a) | 회원가입·로그인, JWT 발급·재발급·로그아웃, 카카오·네이버 소셜 로그인·연결·해제, 관리자 계정, 배송지 주소록, 회원 탈퇴 |
 | `service/product-service` | 8082 | 골격 (#36) · Resource Server (#41) · 서비스 간 인증 (#51) · 카탈로그 조회 (#8) · 재고 (#10) · 어드민 카테고리 관리 (#9) · 어드민 상품 목록 · 상세 (#9) · 메인 전시 (#63) · 상품 사이즈표 (#216) · 룩 — 어드민 관리 · 고객 조회 (#62) · 주문 만료 · 취소 이벤트 → 선점 해제 컨슈머 (#309) · SKU 원가 이력 어드민 (#361 PR-A) · 시점 원가 internal 조회 (#361 PR-B) · 운영자 온보딩 상품 사실 (#402) · AI 상품 초안 — 저장 · 조회 · 거절 (#359 PR-1) · 이미지 키 · ETag 고정과 operations 전용 생성 입력 internal (#359 PR-2a, 플래그 닫힘 — 생성은 operations 작업 후속) · 어드민 쓰기 감사 — 카테고리 · 사이즈표 (#163 PR-B) · 본문 관리 이미지 교체 internal (#678, 플래그 닫힘 — 부르는 operations 작업은 후속) | 카테고리, 상품, 옵션·SKU, 재고(선점/확정/해제/결제 후 복원 · 주문 만료 · 취소 이벤트 소비), 상품 이미지, 다국어 상품정보, 통화별 가격, 메인 전시 섹션, 사이즈표(템플릿 · 상품별 치수), 룩(Shop the Look), SKU 원가 이력(매입 · 제작 원가 · 포장 변동비, append-only · 어드민 전용, 서비스 간에는 operations-service 의 시점 원가 조회 `POST /internal/v1/sku-costs/query` 만), 운영자 온보딩 상품 사실(`GET /internal/v1/onboarding-facts/product-registration`, 허용 호출자 operations-service), AI 상품 초안 생성 입력(`GET /internal/v1/product-drafts/{draftId}/generation-input` · `generation-images/{index}`, 허용 호출자 operations-service, 플래그 `product-draft.generation-enabled`) |
 | `service/order-service` | 8083 | 골격 (#36) · Resource Server (#41) · 서비스 간 인증 (#51) · 장바구니 (#12) · 주문 스냅숏 기반 (#13 C1) · 멱등 요청 기반 (#13 C2a) · 재고 선점 (#13 C2b) · CUSTOMER 주문 생성/멱등 재생 API (#13 C3) · 미결제 만료 스윕/transactional outbox (#96) · 출고 · 배송 완료 반영 internal (#18 PR-A) · 고객 부분 반품 접수/멱등/수량 예약 (#16) · 어드민 클레임 목록/상세 조회 · 결제 후 취소 다시 시도 · 수동 환불 확정 · 복원 생략 종결 (#17) · 정리 불가 취소 · 반품 주문 정리 (#695) | 장바구니, 주문서 금액 계산, 주문, 주문 상태, 클레임(취소/반품) |
 | `service/payment-service` | 8084 | 골격 (#36) · Resource Server (#41) · 서비스 간 인증 (#51) · 결제 준비 · 승인 · 조회(#14) · 결제 승인 이벤트 `payment-approved` transactional outbox (#308 PR-A1) · 회신 도메인·inbox 저장소 기반 (#308 C3a-1, 생산 소비 후속) · 어드민 결제 목록 조회 (#15 읽기 범위) | 결제 준비·승인·취소, 웹훅, UNKNOWN 재조회, 결제 승인 → 주문 반영 이벤트 · 주문 회신 수신(#308) |
@@ -400,13 +400,14 @@ auth.social_identity 테이블과 auth:oauth-state:{SHA-256 지문} Redis 키를
 회원/identity/약관 신규 저장은 원자적이며 이메일 자동 연결은 제공하지 않는다.
 전체 및 제공자 플래그는 기본 false이며 활성화·Vault 키·배포 compose 규칙은 deploy-guide.md 소셜 로그인 절을 따른다.
 
-기존 고객 계정의 소셜 연결·목록도 auth-service가 소유한다 (#355):
-`GET /api/v1/members/me/social-accounts`, `POST .../{provider}/authorize-url`, `POST .../{provider}`.
+기존 고객 계정의 소셜 연결·목록·해제도 auth-service가 소유한다 (#355 · #1895):
+`GET /api/v1/members/me/social-accounts`, `POST .../{provider}/authorize-url`, `POST .../{provider}`, `POST .../{provider}/disconnection`.
 CUSTOMER JWT와 기존 비밀번호 재인증으로 기존 member_id에만 연결한다. 회원·프로필·약관 변경이나 토큰 발급은 없다.
 목록은 제공자 제어 코드와 비밀번호 사용 여부(`passwordEnabled`, #1894)를 반환하고 FE #356이 표시 이름·아이콘과 목적별 콜백 분기를 맡는다.
-기존 LOGIN 시도 정책·HMAC 카운터를 재사용하며 guard가 꺼졌거나 Redis가 실패하면 연결 시작을 차단한다.
+기존 LOGIN 시도 정책·HMAC 카운터를 재사용하며 guard가 꺼졌거나 Redis가 실패하면 연결 시작과 해제를 차단한다.
 `auth:oauth-link-state:{SHA-256 지문}`과 LINK/member/provider/verifier 바인딩을 소유한다. 로그인 state 형식은 유지한다.
 회원별 잠금·5초 DB 상한과 identity의 두 유니크 키로 제공자별 단일 연결과 경합을 보장한다.
+해제는 같은 잠금 안에서 연결을 지우고 그 회원의 refresh를 모두 폐기한다. 지운 연결이 없으면 폐기하지 않는다 (`security-guide.md` §13-1).
 운영 제약 추가 SQL·중복 사전 점검과 FE 계약은 `api-design-guide.md`의 #355 절을 따른다.
 
 ### 결제 outbox 운영 관측 (#477 A3b)

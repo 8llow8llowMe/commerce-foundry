@@ -12,7 +12,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * 고객 세션을 한꺼번에 끊는 시각의 쓰기와 확인 (#1879, {@code security-guide.md} §13-2). refresh 는 회전할 때 저장소가 이 시각을 보고 거절한다.
- * access 는 게이트웨이가 보지 않아 만료까지 유효하고, 인증 수단을 바꾸는 일(소셜 연결)만 {@link #requireIssuedAfterRevocation} 으로 막는다.
+ * access 는 게이트웨이가 보지 않아 만료까지 유효하고, 인증 수단을 바꾸는 일(소셜 연결 · 해제)만 {@link #requireIssuedAfterRevocation} 으로 막는다.
  */
 @Component
 @RequiredArgsConstructor
@@ -30,7 +30,7 @@ public class MemberSessionRevocationProcessor {
      *
      * <p>폐기한 family 는 다시 회전하지 못해 refresh TTL(절대 수명 이하) 안에 사라진다. 그때까지 기준 시각을 남긴다.
      *
-     * @throws MemberException {@link MemberErrorCode#TOKEN_STORE_UNAVAILABLE} — 부르는 쪽은 비밀번호 변경도 롤백한다
+     * @throws MemberException {@link MemberErrorCode#TOKEN_STORE_UNAVAILABLE} — 부르는 쪽은 비밀번호 변경 · 연결 삭제도 롤백한다
      */
     public void revokeAll(long memberId) {
         Duration ttl = rotationPolicy.familyMaxLifetime().plus(RefreshTokenRotationPolicy.CLOCK_SKEW);

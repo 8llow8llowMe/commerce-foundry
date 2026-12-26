@@ -16,4 +16,8 @@ public interface SocialIdentityRepository extends JpaRepository<SocialIdentityEn
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("delete from SocialIdentityEntity s where s.memberId = :memberId")
     int deleteAllByMemberId(long memberId);
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("delete from SocialIdentityEntity s where s.memberId = :memberId and s.provider = :provider")
+    int deleteByMemberIdAndProvider(long memberId, SocialProvider provider);
 }

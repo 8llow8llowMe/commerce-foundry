@@ -36,8 +36,8 @@ class SocialAccountWebControllerTest {
     void anonymousAndAdminCannotUseAnyLinkEndpoint() {
         assertThat(mvc.get().uri(BASE).exchange()).hasStatus(HttpStatus.UNAUTHORIZED);
         assertThat(mvc.get().uri(BASE).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN)).exchange()).hasStatus(HttpStatus.FORBIDDEN);
-        for (String path : List.of("/kakao", "/kakao/authorize-url")) {
-            String body = path.endsWith("authorize-url") ? "{\"currentPassword\":\"password\"}" : body();
+        for (String path : List.of("/kakao", "/kakao/authorize-url", "/kakao/disconnection")) {
+            String body = path.equals("/kakao") ? body() : "{\"currentPassword\":\"password\"}";
             assertThat(mvc.post().uri(BASE + path).contentType(MediaType.APPLICATION_JSON).content(body).exchange()).hasStatus(HttpStatus.UNAUTHORIZED);
             assertThat(mvc.post().uri(BASE + path).header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.ADMIN))
                 .contentType(MediaType.APPLICATION_JSON).content(body).exchange()).hasStatus(HttpStatus.FORBIDDEN);
@@ -67,6 +67,13 @@ class SocialAccountWebControllerTest {
         assertThat(linked).hasStatusOk();
         assertThat(linked.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
         verify(useCase).link(10, issuedAt, "kakao", "code", "s".repeat(43), "v".repeat(43));
+        when(useCase.disconnect(10, issuedAt, "kakao", "password")).thenReturn(new SocialAccountDisconnectionResponse(true, List.of("naver"), true));
+        var disconnected = mvc.post().uri(BASE + "/kakao/disconnection").header(HttpHeaders.AUTHORIZATION, bearer)
+            .contentType(MediaType.APPLICATION_JSON).content("{\"currentPassword\":\"password\"}").exchange();
+        assertThat(disconnected).hasStatusOk();
+        assertThat(disconnected.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).isEqualTo("no-store");
+        assertThat(disconnected).bodyJson().extractingPath("$.dataBody")
+            .isEqualTo(Map.of("passwordEnabled", true, "providers", List.of("naver"), "sessionsRevoked", true));
     }
 
     @Test
@@ -75,8 +82,12 @@ class SocialAccountWebControllerTest {
             .contentType(MediaType.APPLICATION_JSON).content("{\"code\":\"code\",\"state\":\"bad\",\"verifier\":\"bad\"}").exchange()).hasStatus(HttpStatus.BAD_REQUEST);
         assertThat(mvc.post().uri(BASE + "/kakao/authorize-url").header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.CUSTOMER))
             .contentType(MediaType.APPLICATION_JSON).content("{\"currentPassword\":\"\"}").exchange()).hasStatus(HttpStatus.BAD_REQUEST);
+        var blankPassword = mvc.post().uri(BASE + "/kakao/disconnection").header(HttpHeaders.AUTHORIZATION, bearer(MemberRole.CUSTOMER))
+            .contentType(MediaType.APPLICATION_JSON).content("{\"currentPassword\":\" \"}").exchange();
+        assertThat(blankPassword).hasStatus(HttpStatus.BAD_REQUEST).bodyText().contains("AUTH_104");
         verifyNoInteractions(useCase);
         assertThat(new SocialAccountAuthorizationRequest("secret").toString()).doesNotContain("secret");
+        assertThat(new SocialAccountDisconnectionRequest("secret").toString()).doesNotContain("secret");
         assertThat(new SocialAccountLinkRequest("code", "state", "verifier").toString()).doesNotContain("code", "state", "verifier");
     }
 

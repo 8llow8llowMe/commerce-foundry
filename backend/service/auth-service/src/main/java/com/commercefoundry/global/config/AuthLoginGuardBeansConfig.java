@@ -23,7 +23,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class AuthLoginGuardBeansConfig {
 
-    /** 기존 소셜 계정 연결 재인증(#355)이 사용하는 로그인 정책 계약을 보존한다. */
+    /** 소셜 계정 연결 · 해제 재인증(#355 · #1895)이 사용하는 로그인 정책 계약을 보존한다. */
     @Bean
     public LoginAttemptPolicy loginAttemptPolicy(LoginGuardPolicy policy) {
         return policy.login();
