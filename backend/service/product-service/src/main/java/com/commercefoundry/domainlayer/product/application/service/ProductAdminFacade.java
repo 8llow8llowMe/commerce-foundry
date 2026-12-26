@@ -91,7 +91,7 @@ public class ProductAdminFacade implements ProductAdminUseCase {
             return productAdminPresenter.toDetailResponse(info);
         } catch (RuntimeException exception) {
             productAdminAuditProcessor.productOptionsReplaced(command.actorMemberId(), command.productId(), false);
-            throw exception;
+            throw ProductWriteConflicts.translate(command.productId(), exception);
         }
     }
 
@@ -104,7 +104,7 @@ public class ProductAdminFacade implements ProductAdminUseCase {
             return productAdminPresenter.toDetailResponse(info);
         } catch (RuntimeException exception) {
             productAdminAuditProcessor.productCustomOrderReplaced(command.actorMemberId(), command.productId(), false);
-            throw exception;
+            throw ProductWriteConflicts.translate(command.productId(), exception);
         }
     }
 
@@ -169,7 +169,7 @@ public class ProductAdminFacade implements ProductAdminUseCase {
             return productAdminPresenter.toDetailResponse(info);
         } catch (RuntimeException exception) {
             productAdminAuditProcessor.productPricingReplaced(command.actorMemberId(), command.productId(), false);
-            throw exception;
+            throw ProductWriteConflicts.translate(command.productId(), exception);
         }
     }
 
@@ -202,7 +202,7 @@ public class ProductAdminFacade implements ProductAdminUseCase {
             return new ProductHeaderUpdateAdminResponse(productAdminPresenter.toDetailResponse(info), description.changed() || descriptionEn.changed());
         } catch (RuntimeException exception) {
             productAdminAuditProcessor.productUpdated(command.actorMemberId(), command.productId(), false);
-            throw exception;
+            throw ProductWriteConflicts.translate(command.productId(), exception);
         }
     }
 
@@ -214,7 +214,7 @@ public class ProductAdminFacade implements ProductAdminUseCase {
             productDeleteProcessor.delete(productId);
         } catch (RuntimeException exception) {
             productAdminAuditProcessor.productDeleted(actorMemberId, productId, false);
-            throw exception;
+            throw ProductWriteConflicts.translate(productId, exception);
         }
         productAdminAuditProcessor.productDeleted(actorMemberId, productId, true);
     }
@@ -343,7 +343,11 @@ public class ProductAdminFacade implements ProductAdminUseCase {
         try {
             var info = transaction.execute(status -> {
                 productDraftApplyProcessor.markApplied(command.draftId(), command.productId(), command.actorMemberId(), requestHash);
-                return productHeaderUpdateProcessor.replaceText(command.productId(), command.version(), command.name(), command.summary(), description.html());
+                try {
+                    return productHeaderUpdateProcessor.replaceText(command.productId(), command.version(), command.name(), command.summary(), description.html());
+                } catch (RuntimeException exception) {
+                    throw ProductWriteConflicts.translate(command.productId(), exception);
+                }
             });
             return new com.commercefoundry.domainlayer.product.adapter.in.admin.dto.response.ProductHeaderUpdateAdminResponse(
                 productAdminPresenter.toDetailResponse(info), description.changed());

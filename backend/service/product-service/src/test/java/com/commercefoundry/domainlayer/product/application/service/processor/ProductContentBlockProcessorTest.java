@@ -137,16 +137,15 @@ class ProductContentBlockProcessorTest {
     }
 
     @Test
-    @DisplayName("버전이 다르면 409 PRODUCT_010 이고 버전 CAS · 저장 · 이미지 판정 어느 것도 하지 않는다")
+    @DisplayName("버전이 다르면 고른 이미지가 없어도 409 PRODUCT_010 이 먼저고 버전 CAS · 저장을 하지 않는다")
     void staleVersionIsRejectedBeforeAnyWrite() {
         givenProductWithMedia();
 
-        assertCode(() -> processor.replace(command(5, craft(null, GALLERY_A))), ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT);
+        assertCode(() -> processor.replace(command(5, craft(null, FOREIGN))), ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT);
 
         assertThat(ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT.getCode()).isEqualTo("PRODUCT_010");
         verify(products, never()).bumpVersion(anyLong(), anyLong());
         verify(blocks, never()).replaceAll(anyLong(), anyList());
-        verifyNoInteractions(images);
     }
 
     @Test

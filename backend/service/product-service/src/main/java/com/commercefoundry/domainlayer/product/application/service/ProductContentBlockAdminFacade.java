@@ -32,7 +32,7 @@ public class ProductContentBlockAdminFacade implements ProductContentBlockAdminU
             return productAdminPresenter.toContentBlocksResponse(info);
         } catch (RuntimeException exception) {
             productAdminAuditProcessor.productContentBlocksReplaced(command.actorMemberId(), command.productId(), false);
-            throw exception;
+            throw ProductWriteConflicts.translate(command.productId(), exception);
         }
     }
 }
