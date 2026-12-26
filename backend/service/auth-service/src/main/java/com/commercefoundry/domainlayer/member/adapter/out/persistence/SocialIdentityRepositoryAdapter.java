@@ -49,4 +49,9 @@ public class SocialIdentityRepositoryAdapter implements SocialIdentityRepository
     public int deleteAllByMemberId(long memberId) {
         return repository.deleteAllByMemberId(memberId);
     }
+
+    @Override
+    public int deleteByMemberIdAndProvider(long memberId, SocialProvider provider) {
+        return repository.deleteByMemberIdAndProvider(memberId, provider);
+    }
 }

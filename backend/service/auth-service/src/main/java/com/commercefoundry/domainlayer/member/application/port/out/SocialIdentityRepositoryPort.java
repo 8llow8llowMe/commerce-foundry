@@ -15,4 +15,11 @@ public interface SocialIdentityRepositoryPort {
      * @return 지운 연결 수
      */
     int deleteAllByMemberId(long memberId);
+
+    /**
+     * 그 회원의 한 제공자 연결만 지운다 (#1895). 잠금 규칙은 {@link #deleteAllByMemberId} 와 같다.
+     *
+     * @return 지운 연결 수 — 0 이면 연결돼 있지 않았다
+     */
+    int deleteByMemberIdAndProvider(long memberId, SocialProvider provider);
 }

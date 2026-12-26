@@ -713,7 +713,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `AUTH_049` | 409 | 역할 나누기(새 역할 발급 · 역할 변경)가 꺼져 있다 — `auth.operator-roles.issuance-enabled=false`(되돌리기 상태 — 기본은 `true`, #236 PR-2). 문구 "역할 나누기는 아직 준비 중입니다." |
 | `AUTH_065` | 503 | 탈퇴 가능 여부를 확인할 수 없다 (#884 BE-3a) — order-service 주문 · 클레임 관측의 타임아웃 · 연결 실패 · 서킷 오픈 · 5xx · 모든 4xx(401 · 403 · 400 · 404 포함) · 실패 봉투 · 응답 계약 위반을 구분하지 않는다(서버 warn 로그로만 나눈다). 관측 불가를 0 건 · `withdrawable=true` 로 바꾸지 않는다. 문구 "지금은 탈퇴 가능 여부를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요." |
 | `AUTH_066~069` | 400 · 429 + `Retry-After` · 503 · 409 | 고객 비밀번호 재설정 (#1879) — 066 링크를 쓸 수 없음(만료 · 위조 · 재사용 · 운영자 링크 · 회원 상태나 비밀번호 변경을 구분하지 않는다) · 067 요청 또는 사용 횟수 초과 · 068 기능 꺼짐 · 069 같은 회원의 다른 변경을 5초 넘게 기다림(링크는 소진됐으므로 새 링크를 요청한다). 소셜 전용 계정(#1894)의 링크도 066 이다 |
-| `AUTH_070` | 409 | 간편 로그인 전용 계정에서는 쓸 수 없는 기능이다 (#1894) — 지금은 소셜 연결의 시작 · 완료다. 로그인한 본인에게만 답하고, 재설정 · 비밀번호 로그인은 이 코드로 계정 종류를 드러내지 않는다. 문구 "간편 로그인 전용 계정에서는 사용할 수 없습니다." |
+| `AUTH_070` | 409 | 간편 로그인 전용 계정에서는 쓸 수 없는 기능이다 (#1894) — 지금은 소셜 연결의 시작 · 완료 · 해제다. 로그인한 본인에게만 답하고, 재설정 · 비밀번호 로그인은 이 코드로 계정 종류를 드러내지 않는다. 문구 "간편 로그인 전용 계정에서는 사용할 수 없습니다." |
 | `AUTH_100` | 400 | 깨진 JSON · 본문 없음 · 타입 불일치 (필드는 `fieldErrors` 로 밝힌다) |
 | `AUTH_101~115` | 400 | 필드별 검증 — 이메일 101~103 · 비밀번호 104~106 · 이름 107 · 108 · 114 · 전화 109 · 동의 110~113 · 수정 칸 없음 115. 로그인은 같은 뜻의 101 · 102 · 104 만 본다(비밀번호 형식은 보지 않는다 — 틀리면 `AUTH_001`) |
 | `AUTH_116~119` | — | 예약 없음 (비워 둔다) |
@@ -725,7 +725,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `AUTH_198` · `AUTH_199` | 400 | 파라미터 타입 불일치(`page=x` · 없는 `role`) · 필수 파라미터 누락 |
 
 코드 대역 — 회원 `001~009` · 토큰 `010~019` · 배송지 `020~029` · 관리자(#6) `030~033` · 관리자 OTP(#238) `034~039` · 시도 제한(#66) `040~049`(OTP 시도 `043` · OTP 잠금 대기 `044` — `045` 동료 OTP 본인 대상 · `046~049` 운영자 계정 관리(#236)는 관리자 대역이 차서 이 대역 끝을 빌려 쓴다), 검증은 회원 `101~115` · 배송지 `120~129` · 관리자(#6) `130~` 이다.
-`050~057` 은 소셜 로그인, `058~060` 은 소셜 계정 연결(#355), `061~064` 는 운영자 비밀번호 재설정, `065` 는 회원 탈퇴(#884 — 정본은 `MemberErrorCode` 가 아니라 `WithdrawalErrorCode`), `066~069` 는 고객 비밀번호 재설정(#1879), `070` 은 소셜 전용 계정(#1894)이다.
+`050~057` 은 소셜 로그인, `058~060` 은 소셜 계정 연결 · 해제(#355 · #1895), `061~064` 는 운영자 비밀번호 재설정, `065` 는 회원 탈퇴(#884 — 정본은 `MemberErrorCode` 가 아니라 `WithdrawalErrorCode`), `066~069` 는 고객 비밀번호 재설정(#1879), `070` 은 소셜 전용 계정(#1894)이다.
 `AUTH_042` 는 BCrypt 동시 실행 상한(bulkhead, 503)용으로 남겨 둔다(아직 없다).
 시도 제한 429 는 `Retry-After`(초, `max(1, ceil(남은 ms / 1000))`)를 싣는다 — 게이트웨이 `GATEWAY_006` 과 같은 모양이다. BFF 는 이 헤더를 클라이언트로 중계한다.
 요청 검증 예외(본문 · 파라미터 · 타입)는 컨텍스트와 무관하게 `MemberExceptionHandler` 하나가 서비스 공용으로 봉투를 만든다 — 메시지가 코드를 싣고 오므로 컨텍스트를 몰라도 된다.
@@ -833,7 +833,7 @@ FE는 메일 링크 `#token=...`을 읽은 뒤 URL에서 제거하고 JSON 본�
 | `POST /api/v1/auth/password-reset` | `{token, newPassword}`. 비밀번호 규칙은 회원가입과 같다 | 200 후 다시 로그인. `socialAccountsUnlinked` 는 이번 재설정으로 해제한 소셜 연결이 있었는지다. 400 `AUTH_066` · `AUTH_166` · 비밀번호 검증 오류, 409 `AUTH_069`, 429 `AUTH_067`, 503 `AUTH_013` |
 
 FE 는 메일 링크 `#token=...` 을 읽은 뒤 URL 에서 지우고 JSON 본문으로만 보낸다. 요청 성공을 "메일을 보냈다" 로 단정하지 않는다.
-성공하면 그 회원의 소셜 연결이 모두 해제되고 refresh 가 모두 끊겨 다음 재발급이 401 `AUTH_011` 이다. `socialAccountsUnlinked` 가 `true` 면 로그인한 뒤 소셜을 다시 연결할 수 있다고 안내한다. 이미 발급된 access 는 만료까지 유효하지만 소셜 연결의 시작 · 완료에는 401 `AUTH_011` 로 쓸 수 없다.
+성공하면 그 회원의 소셜 연결이 모두 해제되고 refresh 가 모두 끊겨 다음 재발급이 401 `AUTH_011` 이다. `socialAccountsUnlinked` 가 `true` 면 로그인한 뒤 소셜을 다시 연결할 수 있다고 안내한다. 이미 발급된 access 는 만료까지 유효하지만 소셜 연결의 시작 · 완료 · 해제에는 401 `AUTH_011` 로 쓸 수 없다.
 횟수 한도와 근거 · 설정 · 켜는 순서는 [고객 재설정 문서](../service/auth-service/docs/customer-password-reset.md)를 따른다.
 
 #### 배송지 주소록 (#7)
@@ -3219,9 +3219,9 @@ Naver는 공식 email_verified 필드가 없으며 id로 식별하고 신규 가
 | AUTH_150/151/152 | 400 | code/state/verifier 요청 필드 검증 |
 | AUTH_111/112/113 | 400 | 기존 약관 동의 요청 검증 |
 
-## 기존 계정의 소셜 연결 계약 (#355, FE #356)
+## 기존 계정의 소셜 연결 · 해제 계약 (#355 · #1895, FE #356 · #1896)
 
-세 API 모두 CUSTOMER access JWT가 필요하다. memberId는 JWT에서만 얻는다. ADMIN은 403, 미인증은 401이며 응답은 공통 봉투다.
+네 API 모두 CUSTOMER access JWT가 필요하다. memberId는 JWT에서만 얻는다. ADMIN은 403, 미인증은 401이며 응답은 공통 봉투다.
 성공 응답은 모두 `Cache-Control: no-store`다. provider는 `kakao` 또는 `naver`다.
 
 | 메서드 · 경로 | JSON 입력 | 응답 dataBody |
@@ -3229,8 +3229,9 @@ Naver는 공식 email_verified 필드가 없으며 id로 식별하고 신규 가
 | GET /api/v1/members/me/social-accounts | 없음 | `{"passwordEnabled":true,"providers":["kakao","naver"]}` (미연결은 빈 배열) |
 | POST /api/v1/members/me/social-accounts/{provider}/authorize-url | `{"currentPassword":"현재 비밀번호"}` | authorizeUrl · state · verifier |
 | POST /api/v1/members/me/social-accounts/{provider} | code · state · verifier | 목록 조회와 같은 모양(연결 후 상태) |
+| POST /api/v1/members/me/social-accounts/{provider}/disconnection | `{"currentPassword":"현재 비밀번호"}` | `{"passwordEnabled":true,"providers":["naver"],"sessionsRevoked":true}` (해제한 뒤 남은 연결) |
 
-`passwordEnabled` 는 비밀번호를 쓰는 계정인지다(#1894). `false` 면 간편 로그인 전용 계정이라 연결 시작 · 완료가 409 `AUTH_070` 이다. FE는 이 값으로 연결 · 해제 버튼을 가린다.
+`passwordEnabled` 는 비밀번호를 쓰는 계정인지다(#1894). `false` 면 간편 로그인 전용 계정이라 연결 시작 · 완료 · 해제가 409 `AUTH_070` 이다. FE는 이 값으로 연결 · 해제 버튼을 가린다.
 providers는 화면 제어용 코드 목록으로 enum 메타데이터 응답의 예외다. FE가 고정 제공자 이름·아이콘을 매핑한다.
 subject · 이메일 · provider 토큰 · memberId를 반환하지 않으며 새 로그인 토큰도 발급하지 않는다.
 code는 공백 불가·2048자 이하, state/verifier는 base64url 43자다. currentPassword는 공백 불가이고 64자 초과도 같은 재인증 실패로 처리한다.
@@ -3242,24 +3243,33 @@ FE #356은 마이페이지에서 현재 비밀번호를 받아 연결용 authori
 state 소비 뒤 provider 실패·충돌·DB 타임아웃이 나면 비밀번호 재인증과 새 인가부터 다시 시작한다.
 같은 회원의 같은 provider+subject 재연결은 **새 인가 증명**으로 보내면 200이고 중복 행을 만들지 않는다. 소비된 state의 재전송은 400이다.
 같은 provider의 다른 subject 또는 다른 회원의 identity는 409이며 자동 이전·회원 병합·이메일 기반 연결은 제공하지 않는다.
-연결은 기존 회원의 이메일·프로필·비밀번호·약관·주문 및 배송지 참조를 변경하지 않는다. 고객이 직접 하는 연결 해제는 #1895이고, 비밀번호 재설정은 연결을 모두 해제한다(#1894).
+연결은 기존 회원의 이메일·프로필·비밀번호·약관·주문 및 배송지 참조를 변경하지 않는다. 비밀번호 재설정은 연결을 모두 해제한다(#1894).
+
+**해제 (#1895)** — 재인증 본문이 있어 DELETE 가 아니라 POST 다. `sessionsRevoked` 는 이번 요청이 연결을 지워 **현재 기기를 포함한 모든 로그인**을 끊었는지다.
+
+- `true` — 모든 refresh 가 끊기고 새 토큰은 주지 않는다. 이미 받은 access 는 일반 API 에서 만료(기본 30분)까지 유효하지만 소셜 연결 · 해제에는 쓸 수 없다. FE 는 바로 로그아웃을 부르고 로그인 화면으로 보낸다. 그대로 두면 access 가 만료될 때 갑자기 로그아웃된다.
+- `false` — 연결돼 있지 않던 제공자다. 바뀐 로그인 수단이 없어 로그인을 그대로 둔다.
+- 응답을 받지 못해 다시 보내면, 첫 요청이 성공한 경우 그 access 가 이미 폐기돼 401 `AUTH_011` 이다. 재발급도 실패하므로 로그인으로 보내고, 로그인한 뒤 목록 조회로 결과를 확인한다.
+- 소셜 로그인 기능이 꺼져 있어도 해제된다. `AUTH_051` 을 쓰지 않는다.
+- 해제한 소셜로 바로 로그인하면 새 가입으로 다룬다. 소셜 계정의 이메일이 회원 이메일과 같으면 409 `AUTH_002` 이고, 다르면 별개의 소셜 전용 계정이 생겨 그 소셜을 원래 계정에 다시 연결할 수 없다(409 `AUTH_057`). 다시 쓰려면 비밀번호로 로그인한 뒤 연결하도록 안내한다.
+- 카카오 · 네이버 쪽 "연결된 서비스" 목록에서는 지워지지 않는다.
 
 | 오류 | HTTP | 의미 · FE 동작 |
 |---|---|---|
 | AUTH_058 | 400 | 현재 비밀번호 확인 실패. 원인을 구분하지 않는다 |
 | AUTH_059 | 429 | 고정 창의 재인증 시도 한도 초과. 창 만료 후 재시도 (Retry-After는 제공하지 않음) |
-| AUTH_060 | 503 | `auth.login-guard.enabled=false`여서 연결 시작 차단 |
-| AUTH_013 | 503 | 재인증 계수·state·세션 폐기 시각 저장소 장애. 연결을 진행하지 않는다 |
-| AUTH_011 | 401 | 비밀번호 재설정(#1879) 전에 받은 access다. 시작·완료 모두 거절하고 완료는 대개 state 소비 전에 거절한다. 재발급 뒤 한 번 다시 보내고, 재발급도 401이면 로그인부터 다시 한다. 재시도가 AUTH_052면 새 인가부터 시작한다 |
+| AUTH_060 | 503 | `auth.login-guard.enabled=false`여서 연결 시작 · 해제 차단. 서버 문구는 연결 시작 기준이라 해제 화면은 코드로 문구를 따로 둔다 |
+| AUTH_013 | 503 | 재인증 계수·state·세션 폐기 시각 저장소 장애. 연결을 진행하지 않고, 해제는 연결을 그대로 둔다. 해제가 이 코드나 5xx 로 끝났어도 로그인은 이미 끊겼을 수 있다 |
+| AUTH_011 | 401 | 비밀번호 재설정(#1879)이나 연결 해제(#1895) 전에 받은 access다. 시작·완료·해제 모두 거절하고 완료는 대개 state 소비 전에 거절한다. 재발급 뒤 한 번 다시 보내고, 재발급도 401이면 로그인부터 다시 한다. 재시도가 AUTH_052면 새 인가부터 시작한다. 해제의 재시도에서 받은 이 코드는 해제에 성공했다는 증거가 아니다. 다시 로그인해 목록으로 확인한다 |
 | AUTH_070 | 409 | 간편 로그인 전용 계정(#1894). 비밀번호 비교와 시도 계수 전에 거절한다. 다시 시도해도 같으므로 버튼을 가린다 |
 | AUTH_057 | 409 | 다른 회원 identity 또는 같은 회원·제공자의 다른 subject 충돌 |
-| AUTH_004 | 409 | 회원 잠금 경합·DB 처리 5초 상한. 새 인가부터 재시도 |
+| AUTH_004 | 409 | 회원 잠금 경합·DB 처리 5초 상한. 연결은 새 인가부터, 해제는 같은 요청을 다시 보낸다 |
 | AUTH_003 | 404 | JWT의 고객 회원이 현재 존재하지 않음 |
-| AUTH_050/051/052/053/054 | 기존 소셜 계약과 동일 | 미지원·비활성·state 오류·인가 거절·제공자 장애 |
+| AUTH_050/051/052/053/054 | 기존 소셜 계약과 동일 | 미지원·비활성·state 오류·인가 거절·제공자 장애. 해제는 AUTH_050만 쓴다 |
 | AUTH_104/150/151/152 | 400 | currentPassword/code/state/verifier 필드 검증 |
 
-운영에서는 연결 사용 전에 기존 `AUTH_LOGIN_GUARD_ENABLED=true`와 Vault의 `AUTH_LOGIN_GUARD_HASH_KEY`를 설정해야 한다.
-기존 일반 로그인·가입 제한 흐름의 활성화 방식은 이 변경에서 바꾸지 않는다. 연결 재인증만 기존 LOGIN 카운터·정책을 사용한다.
+운영에서는 연결 · 해제 사용 전에 기존 `AUTH_LOGIN_GUARD_ENABLED=true`와 Vault의 `AUTH_LOGIN_GUARD_HASH_KEY`를 설정해야 한다.
+기존 일반 로그인·가입 제한 흐름의 활성화 방식은 이 변경에서 바꾸지 않는다. 연결 · 해제 재인증만 기존 LOGIN 카운터·정책을 사용한다.
 
 ### #355 운영 DDL
 
@@ -3293,13 +3303,28 @@ FE 영향: 로그인 시작/콜백과 sessionStorage verifier 처리를 추가�
 set client_encoding = 'UTF8';
 begin;
 set local lock_timeout = '3s';
-alter table auth.member add column password_enabled boolean default true not null;
+alter table auth.member add column if not exists password_enabled boolean default true not null;
 comment on column auth.member.password_enabled is '비밀번호를 인증 수단으로 쓰는 계정인지 (#1894). false 는 소셜로 가입한 고객이고 password_hash 는 난수 자리값이다';
+alter table auth.member drop constraint if exists ck_member_password_disabled_customer;
 alter table auth.member add constraint ck_member_password_disabled_customer check (password_enabled or role = 'CUSTOMER');
 commit;
 ```
 
 상수 기본값이라 표를 다시 쓰지 않고, 있던 행은 모두 `true` 로 읽힌다. 제약 추가는 기존 행을 한 번 훑는다. 잠금을 3초 안에 얻지 못하면 실패하므로 다시 실행한다 — 기다리는 동안 로그인이 멈추지 않게.
+
+이미 적용한 곳에 다시 실행해도 결과가 같다. 제약은 이름이 있는지만 보고 건너뛰지 않고 지운 뒤 다시 만든다 — 건너뛰면 이름만 같고 조건이 다른 제약이 그대로 남는다. 칸은 이미 있으면 건너뛰므로 기본값과 `not null` 은 아래로 확인한다.
+`begin` 과 `commit` 사이의 SQL 은 `service/auth-service/src/test/resources/ddl/1894-password-enabled-ddl.sql` 과 같아야 하고 시험이 확인한다.
+
+```sql
+select c.column_default, c.is_nullable, pg_get_constraintdef(k.oid) as ck_definition
+from information_schema.columns c
+left join pg_constraint k on k.conrelid = 'auth.member'::regclass and k.conname = 'ck_member_password_disabled_customer'
+where c.table_schema = 'auth' and c.table_name = 'member' and c.column_name = 'password_enabled';
+```
+
+한 행이고 값이 차례로 `true`, `NO`, `CHECK ((password_enabled OR ((role)::text = 'CUSTOMER'::text)))` 여야 한다. 다르면 새 버전을 배포하지 않는다.
+이미 있던 칸은 블록이 건너뛰므로 기본값이나 `not null` 이 다르면 블록을 다시 실행해도 그대로다. 값이 null 인 행이 없는지 본 뒤 `alter column password_enabled set default true` 와 `set not null` 로 맞춘다.
+제약 추가가 `violated by some row` 로 실패하면 전체가 롤백된다. 값이 false 인 운영자 행을 먼저 바로잡는다.
 
 **2) 사전 점검.** 첫 질의가 0 이면 백필할 회원이 없다. 이메일은 출력하지 않는다.
 
@@ -3352,6 +3377,14 @@ update auth.member m
 -- 행 수를 확인한 뒤 commit; 또는 rollback; 을 따로 실행한다
 ```
 
+`commit;` 앞에 같은 트랜잭션에서 아래 질의도 실행한다. 0 이 아니면 `rollback;` 하고 다시 한다 — 연결 해제(#1895)와 겹치면 백필이 방금 연결을 지운 회원까지 소셜 전용으로 바꿔 로그인 수단이 하나도 남지 않는다.
+
+```sql
+select count(*) from auth.member m
+ where not m.password_enabled
+   and not exists (select 1 from auth.social_identity s where s.member_id = m.id);
+```
+
 **4) 배포 순서.** DDL → 사전 점검 · 백필 → auth 모든 인스턴스 교체 → 사전 점검을 다시 돌려 섞여 있던 동안의 소셜 가입을 백필 → 그 뒤에만 `AUTH_SOCIAL_ENABLED` 와 고객 재설정 플래그를 켤 수 있다.
 
 | 옛 버전과 함께 떠 있을 때 | 결과 |
@@ -3361,14 +3394,15 @@ update auth.member m
 | 옛 버전의 회원 수정 | 이 칸을 건드리지 않아 값이 남는다 |
 | 옛 버전의 재설정 · 소셜 로그인 | 소셜 전용도 재설정하고 연결을 남기며, 발급 직전 재확인이 없다. 섞여 있는 동안 두 플래그를 켜지 않는다 |
 
-**dev · local** 은 `ddl-auto: update` 라 기동할 때 칸이 생긴다. 엔티티의 기본값(`@ColumnDefault("true")`)이 DDL 에 실려 회원이 있는 표에서도 `not null` 칸 추가가 성공한다. check 제약은 저절로 생기지 않으므로 dev 에는 손으로 더하고, 소셜 가입 회원이 있으면 같은 점검 · 백필을 한다.
+**dev · local** 은 `ddl-auto: update` 라 기동할 때 칸이 생긴다. 엔티티의 기본값(`@ColumnDefault("true")`)이 DDL 에 실려 회원이 있는 표에서도 `not null` 칸 추가가 성공한다. check 제약은 저절로 생기지 않으므로 dev 에는 1) 의 블록을 그대로 실행하고(칸이 이미 있어도 된다), 소셜 가입 회원이 있으면 같은 점검 · 백필을 한다.
 
 **되돌리기.** 두 플래그가 꺼져 있는지 확인하고 앱만 옛 버전으로 되돌린다. **칸은 남긴다** — 지우면 소셜 전용 구분이 사라지고 위 기준으로 다시 추정해야 한다. 꼭 지워야 하면 새 버전 인스턴스가 하나도 없을 때 실행한다.
 
 ```sql
 begin;
-alter table auth.member drop constraint ck_member_password_disabled_customer;
-alter table auth.member drop column password_enabled;
+set local lock_timeout = '3s';
+alter table auth.member drop constraint if exists ck_member_password_disabled_customer;
+alter table auth.member drop column if exists password_enabled;
 commit;
 ```
 

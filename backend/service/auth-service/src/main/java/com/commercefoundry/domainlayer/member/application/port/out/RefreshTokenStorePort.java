@@ -38,7 +38,7 @@ public interface RefreshTokenStorePort {
     void revokeFamily(String familyId);
 
     /**
-     * 회원의 family 를 모두 폐기한다 (#1879 비밀번호 재설정) — 로그인 시각이 {@code revokedAt} 이하인 family 는 다음 {@link #rotate} 에서 {@code MEMBER_REVOKED} 로 거절하고 지운다.
+     * 회원의 family 를 모두 폐기한다 (#1879 비밀번호 재설정 · #1895 소셜 연결 해제) — 로그인 시각이 {@code revokedAt} 이하인 family 는 다음 {@link #rotate} 에서 {@code MEMBER_REVOKED} 로 거절하고 지운다.
      * 회원별 family 목록을 두지 않으므로 기준 시각 하나로 끊는다 — 이 기능 전에 만든 family 도 함께 끊긴다. 더 늦은 기준이 이미 있으면 그대로 둔다.
      *
      * @param ttl 기준 시각을 남길 기간 — 폐기한 family 가 모두 사라질 때까지여야 한다

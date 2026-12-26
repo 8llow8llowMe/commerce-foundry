@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
+import com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.SocialAccountDisconnectionResponse;
 import com.commercefoundry.domainlayer.member.adapter.in.web.dto.response.SocialAccountsResponse;
 import com.commercefoundry.domainlayer.member.application.command.SocialLoginCommand;
 import com.commercefoundry.domainlayer.member.application.exception.*;
@@ -171,6 +172,108 @@ class SocialAccountIntegrationTest {
         accounts.link(customer.id(), ISSUED_AT, profile(unique()));
         assertThat(facade.list(customer.id())).isEqualTo(new SocialAccountsResponse(true, List.of("kakao")));
         assertThat(facade.list(socialOnly(unique()).id())).isEqualTo(new SocialAccountsResponse(false, List.of("kakao")));
+    }
+
+    /** 연결 해제(#1895). 그 제공자만 지우고 모든 세션을 폐기한다. 그 소셜은 원래 회원으로 로그인하지 못하고 새 가입 절차로 가며, 같은 제공자의 다른 계정을 연결할 수 있다. */
+    @Test
+    void disconnectRemovesOnlyThatProviderAndAllowsAnotherAccountOfIt() {
+        Member member = customer();
+        SocialProfile former = profile(unique()), naver = new SocialProfile(SocialProvider.NAVER, unique(), null, false, null);
+        accounts.link(member.id(), ISSUED_AT, former);
+        accounts.link(member.id(), ISSUED_AT, naver);
+        allowAttempts(member);
+
+        assertThat(facade.disconnect(member.id(), ISSUED_AT, "kakao", "password123")).isEqualTo(new SocialAccountDisconnectionResponse(true, List.of("naver"), true));
+
+        verify(attempts).reset(AttemptKind.LOGIN, member.email());
+        verify(refresh, times(2)).revokeMemberFamilies(eq(member.id()), any(), any());
+        assertThat(identities.findMemberId(former.provider(), former.subject())).isEmpty();
+        when(states.consume(anyString(), eq(SocialProvider.KAKAO), anyString())).thenReturn(true);
+        when(provider.authenticate(SocialProvider.KAKAO, "code", "s".repeat(43))).thenReturn(former);
+        assertThatThrownBy(() -> socialLogin.login("kakao", new SocialLoginCommand("code", "s".repeat(43), "v".repeat(43), null))).isInstanceOf(MemberException.class)
+            .extracting("errorCode").isEqualTo(MemberErrorCode.SOCIAL_AGREEMENTS_REQUIRED);
+        verify(refresh, never()).saveNewFamily(anyString(), anyLong(), anyString(), any(), any());
+
+        String another = unique();
+        assertThat(accounts.link(member.id(), ISSUED_AT, profile(another)).providers()).containsExactly(SocialProvider.KAKAO, SocialProvider.NAVER);
+        assertThat(identities.findSubject(member.id(), SocialProvider.KAKAO)).contains(another);
+        assertThat(members.findById(member.id())).contains(member);
+    }
+
+    @Test
+    void disconnectWithWrongOrOverLimitPasswordKeepsIdentityAndSessions() {
+        Member member = customer();
+        accounts.link(member.id(), ISSUED_AT, profile(unique()));
+        when(attempts.record(eq(AttemptKind.LOGIN), eq(member.email()), any()))
+            .thenReturn(new LoginAttemptOutcome(1, Duration.ofMinutes(15)), new LoginAttemptOutcome(1_000, Duration.ofMinutes(15)));
+
+        assertDisconnectRejected(member, "wrong", MemberErrorCode.SOCIAL_REAUTH_FAILED);
+        assertDisconnectRejected(member, "password123", MemberErrorCode.SOCIAL_REAUTH_LIMITED);
+
+        verify(attempts, never()).reset(any(), anyString());
+    }
+
+    /** 자리값 해시와 맞는 비밀번호를 보내도 비교 · 계수 전에 거절한다. 유일한 로그인 수단은 그대로다. */
+    @Test
+    void socialOnlyAccountCannotDisconnectItsOnlyLogin() {
+        assertDisconnectRejected(socialOnly(unique()), "password123", MemberErrorCode.SOCIAL_ONLY_ACCOUNT);
+        verifyNoInteractions(attempts);
+    }
+
+    /** 재인증한 뒤 회원 행을 잠그기 전에 끝난 비밀번호 변경 · 세션 폐기는 잠근 뒤의 재확인이 잡는다. */
+    @Test
+    void changesBetweenReauthenticationAndRowLockAreCaught() {
+        Member revoked = customer();
+        accounts.link(revoked.id(), ISSUED_AT, profile(unique()));
+        allowAttempts(revoked);
+        when(refresh.findMemberRevokedAt(revoked.id())).thenReturn(Optional.empty(), Optional.of(ISSUED_AT));
+        assertDisconnectRejected(revoked, "password123", MemberErrorCode.REFRESH_TOKEN_INVALID);
+
+        Member changed = customer();
+        accounts.link(changed.id(), ISSUED_AT, profile(unique()));
+        allowAttempts(changed);
+        doAnswer(call -> members.save(changed.changePassword(encoder.encode("next-password-1")))).when(attempts).reset(AttemptKind.LOGIN, changed.email());
+        assertDisconnectRejected(changed, "password123", MemberErrorCode.SOCIAL_REAUTH_FAILED);
+    }
+
+    /** 폐기의 첫 쓰기든 둘째 쓰기든 실패하면 이미 내보낸 삭제를 되돌린다 — 연결만 지워지고 세션이 남은 성공을 만들지 않는다. */
+    @Test
+    void revocationFailureRollsBackDisconnection() {
+        Member member = customer();
+        accounts.link(member.id(), ISSUED_AT, profile(unique()));
+        allowAttempts(member);
+        doThrow(new MemberException(MemberErrorCode.TOKEN_STORE_UNAVAILABLE)).doNothing().doThrow(new MemberException(MemberErrorCode.TOKEN_STORE_UNAVAILABLE))
+            .when(refresh).revokeMemberFamilies(eq(member.id()), any(), any());
+
+        for (int writes : new int[]{1, 3}) {
+            assertThatThrownBy(() -> facade.disconnect(member.id(), ISSUED_AT, "kakao", "password123")).isInstanceOf(MemberException.class)
+                .extracting("errorCode").isEqualTo(MemberErrorCode.TOKEN_STORE_UNAVAILABLE);
+            verify(refresh, times(writes)).revokeMemberFamilies(eq(member.id()), any(), any());
+            assertThat(identities.findProviders(member.id())).containsExactly(SocialProvider.KAKAO);
+        }
+        verify(identities, times(2)).deleteByMemberIdAndProvider(member.id(), SocialProvider.KAKAO);
+    }
+
+    @Test
+    void disconnectingUnlinkedProviderSucceedsWithoutRevokingSessions() {
+        Member member = customer();
+        accounts.link(member.id(), ISSUED_AT, profile(unique()));
+        allowAttempts(member);
+
+        assertThat(facade.disconnect(member.id(), ISSUED_AT, "naver", "password123")).isEqualTo(new SocialAccountDisconnectionResponse(true, List.of("kakao"), false));
+
+        verify(refresh, never()).revokeMemberFamilies(anyLong(), any(), any());
+    }
+
+    private void allowAttempts(Member member) {
+        when(attempts.record(eq(AttemptKind.LOGIN), eq(member.email()), any())).thenReturn(new LoginAttemptOutcome(1, Duration.ofMinutes(15)));
+    }
+
+    private void assertDisconnectRejected(Member member, String password, MemberErrorCode code) {
+        assertThatThrownBy(() -> facade.disconnect(member.id(), ISSUED_AT, "kakao", password)).isInstanceOf(MemberException.class)
+            .extracting("errorCode").isEqualTo(code);
+        assertThat(identities.findProviders(member.id())).containsExactly(SocialProvider.KAKAO);
+        verify(refresh, never()).revokeMemberFamilies(eq(member.id()), any(), any());
     }
 
     private List<Boolean> race(long firstId, SocialProfile first, long secondId, SocialProfile second) throws Exception {

@@ -28,7 +28,7 @@ class SocialAccountReauthenticationProcessorTest {
         when(login.findCustomer(10)).thenReturn(Optional.of(member));
         when(attempts.record(AttemptKind.LOGIN, member.email(), policy.window())).thenReturn(new LoginAttemptOutcome(5, Duration.ofSeconds(30)));
         when(login.authenticate(Optional.of(member), "password")).thenReturn(member);
-        processor(true).authenticate(10, "password");
+        assertThat(processor(true).authenticate(10, "password")).isSameAs(member);
         var order = inOrder(login, attempts);
         order.verify(attempts).record(AttemptKind.LOGIN, member.email(), policy.window());
         order.verify(login).authenticate(Optional.of(member), "password");

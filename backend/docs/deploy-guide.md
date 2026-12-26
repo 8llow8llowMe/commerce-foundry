@@ -1015,10 +1015,12 @@ Kakao는 콘솔에서 Client Secret 사용을 활성화해야 한다. 클라이�
 4. 사전 점검을 다시 돌리고, 섞여 있던 동안 옛 버전으로 소셜 가입한 회원이 있으면 백필을 한 번 더 실행.
 5. 1~4가 끝난 뒤에만 `AUTH_SOCIAL_ENABLED` 와 `AUTH_CUSTOMER_PASSWORD_RESET_ENABLED` 를 함께 켤 수 있다. 먼저 하나만 켤 때도 조건은 같다.
 
-기존 일반 계정 연결(#355)은 추가로 `AUTH_LOGIN_GUARD_ENABLED=true`와 Vault의 `AUTH_LOGIN_GUARD_HASH_KEY`(base64 32바이트 이상)가 필요하다.
-compose는 기본 false를 유지한다. 끄면 기존 로그인은 유지되지만 연결 시작은 503 `AUTH_060`으로 차단한다.
-켜면 동일 이메일의 LOGIN 카운터를 비밀번호 재인증 전 기록하며 저장소 장애 시 연결을 차단한다. 기존 일반 로그인·가입 제한 흐름 연결은 #66 범위다.
+기존 일반 계정의 연결(#355)과 해제(#1895)는 추가로 `AUTH_LOGIN_GUARD_ENABLED=true`와 Vault의 `AUTH_LOGIN_GUARD_HASH_KEY`(base64 32바이트 이상)가 필요하다.
+compose는 기본 false를 유지한다. 끄면 기존 로그인은 유지되지만 연결 시작과 해제는 503 `AUTH_060`으로 차단한다.
+켜면 동일 이메일의 LOGIN 카운터를 비밀번호 재인증 전 기록하며 저장소 장애 시 연결과 해제를 차단한다. 기존 일반 로그인·가입 제한 흐름 연결은 #66 범위다.
 기존 데이터의 회원·제공자 중복 사전 점검 후 `uk_social_identity_member_id_provider`도 추가한다 (`api-design-guide.md` #355 운영 DDL).
+연결 해제는 `AUTH_SOCIAL_ENABLED` 와 무관하게 동작한다. 해제만을 위한 새 플래그 · Vault 비밀 · DDL 은 없다. 다만 이 버전도 #1894 DDL(`api-design-guide.md`)이 먼저 적용돼 있어야 한다.
+**auth 인스턴스를 모두 교체한 뒤** 화면(#1896)을 배포한다. 회원 폐기 시각을 모르는 옛 인스턴스가 남아 있으면 해제한 뒤에도 그 인스턴스에서 기존 refresh 가 계속 갱신된다.
 
 ### 고객 비밀번호 재설정 활성화 (#1879)
 

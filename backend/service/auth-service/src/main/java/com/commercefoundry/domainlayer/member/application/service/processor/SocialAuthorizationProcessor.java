@@ -25,7 +25,7 @@ public class SocialAuthorizationProcessor {
     private final SocialLoginProperties properties;
 
     public SocialAuthorizationInfo authorize(String providerName) {
-        SocialProvider provider = provider(providerName);
+        SocialProvider provider = resolve(providerName);
         providerPort.requireEnabled(provider);
         for (int attempt = 0; attempt < 3; attempt++) {
             String state = randomToken();
@@ -38,7 +38,7 @@ public class SocialAuthorizationProcessor {
     }
 
     public SocialProfile authenticate(String providerName, String code, String state, String verifier) {
-        SocialProvider provider = provider(providerName);
+        SocialProvider provider = resolve(providerName);
         providerPort.requireEnabled(provider);
         if (!tokenShape(state) || !tokenShape(verifier) || !stateStore.consume(hash(state), provider, hash(verifier))) {
             throw new MemberException(MemberErrorCode.SOCIAL_STATE_INVALID);
@@ -47,7 +47,7 @@ public class SocialAuthorizationProcessor {
     }
 
     public SocialAuthorizationInfo authorizeLink(long memberId, String providerName) {
-        SocialProvider provider = provider(providerName);
+        SocialProvider provider = resolve(providerName);
         providerPort.requireEnabled(provider);
         for (int attempt = 0; attempt < 3; attempt++) {
             String state = randomToken();
@@ -60,7 +60,7 @@ public class SocialAuthorizationProcessor {
     }
 
     public SocialProfile authenticateLink(long memberId, String providerName, String code, String state, String verifier) {
-        SocialProvider provider = provider(providerName);
+        SocialProvider provider = resolve(providerName);
         providerPort.requireEnabled(provider);
         if (!tokenShape(state) || !tokenShape(verifier) || !stateStore.consumeLink(hash(state), memberId, provider, hash(verifier))) {
             throw new MemberException(MemberErrorCode.SOCIAL_STATE_INVALID);
@@ -68,7 +68,12 @@ public class SocialAuthorizationProcessor {
         return providerPort.authenticate(provider, code, state);
     }
 
-    private SocialProvider provider(String value) {
+    /**
+     * 요청의 제공자 이름을 해석하기만 한다 — 소셜 로그인 기능이 켜져 있는지는 보지 않는다. 연결 해제(#1895)는 기능을 꺼도 돼야 한다.
+     *
+     * @throws MemberException {@link MemberErrorCode#SOCIAL_PROVIDER_UNSUPPORTED} — 모르는 제공자다
+     */
+    public SocialProvider resolve(String value) {
         try {
             return SocialProvider.parse(value);
         } catch (IllegalArgumentException invalid) {

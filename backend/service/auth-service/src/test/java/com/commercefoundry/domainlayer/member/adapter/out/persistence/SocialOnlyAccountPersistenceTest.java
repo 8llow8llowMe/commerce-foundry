@@ -13,6 +13,8 @@ import com.commercefoundry.domainlayer.member.application.command.SocialLoginCom
 import com.commercefoundry.domainlayer.member.application.exception.MemberErrorCode;
 import com.commercefoundry.domainlayer.member.application.exception.MemberException;
 import com.commercefoundry.domainlayer.member.application.info.CustomerPasswordResetInfo;
+import com.commercefoundry.domainlayer.member.application.info.SocialAccountDisconnectionInfo;
+import com.commercefoundry.domainlayer.member.application.info.SocialAccountsInfo;
 import com.commercefoundry.domainlayer.member.application.mapper.MemberAgreementMapperImpl;
 import com.commercefoundry.domainlayer.member.application.mapper.MemberMapperImpl;
 import com.commercefoundry.domainlayer.member.application.port.out.MarketingConsentEventPort;
@@ -50,6 +52,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -82,7 +87,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * 소셜 전용 계정 구분과 재설정의 연결 해제를 PostgreSQL 에서 본다 (#1894). Processor 는 실제 빈이라 선언한 트랜잭션이 그대로 걸린다.
+ * 소셜 전용 계정 구분, 재설정의 연결 해제(#1894)와 고객이 직접 하는 연결 해제(#1895)를 PostgreSQL 에서 본다. Processor 는 실제 빈이라 선언한 트랜잭션이 그대로 걸린다.
  * 겹치는 순서는 잠들지 않고 {@code pg_locks} 의 대기로 고정한다.
  */
 @DataJpaTest
@@ -235,6 +240,195 @@ class SocialOnlyAccountPersistenceTest {
     }
 
     @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("연결 해제가 커밋되기 전에 시작한 소셜 로그인은 커밋을 기다렸다가 AUTH_057 로 끝나고 세션을 만들지 않는다 (#1895)")
+    void socialLoginDuringDisconnectionGetsNoSession() {
+        race((executor, transaction, customer) -> {
+            AtomicReference<Future<AuthTokenResponse>> login = new AtomicReference<>();
+            transaction.executeWithoutResult(status -> {
+                assertThat(disconnect(customer, SocialProvider.KAKAO).sessionsRevoked()).isTrue();
+                login.set(loginStartedAfterRevocation(executor));
+            });
+
+            assertRejected(() -> join(login.get()), MemberErrorCode.SOCIAL_IDENTITY_CONFLICT);
+            assertThat(store.familyCount()).isZero();
+            assertThat(identities.findProviders(customer.id())).isEmpty();
+        });
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("연결 해제가 롤백되면 기다리던 소셜 로그인은 통과하고 연결은 그대로다 (#1895)")
+    void socialLoginPassesWhenDisconnectionRollsBack() {
+        race((executor, transaction, customer) -> {
+            AtomicReference<Future<AuthTokenResponse>> login = new AtomicReference<>();
+            transaction.executeWithoutResult(status -> {
+                disconnect(customer, SocialProvider.KAKAO);
+                login.set(loginStartedAfterRevocation(executor));
+                status.setRollbackOnly();
+            });
+
+            String refresh = join(login.get()).refreshToken();
+            assertThat(tokens.reissue(tokens.findSession(refresh), customer)).isNotNull();
+            assertThat(identities.findProviders(customer.id())).containsExactly(SocialProvider.KAKAO);
+        });
+    }
+
+    /** {@link #resetAfterRevalidationRevokesThatLogin} 과 같이 기다리는 동안 시계를 옮긴다. */
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("연결 재확인이 먼저 끝난 소셜 로그인은 토큰을 받아도 뒤이은 연결 해제의 폐기 시각에 걸린다 — 같은 시각에 시작했어도 (#1895)")
+    void disconnectionAfterRevalidationRevokesThatLogin() {
+        race((executor, transaction, customer) -> {
+            AtomicReference<Future<SocialAccountDisconnectionInfo>> disconnection = new AtomicReference<>();
+            transaction.executeWithoutResult(status -> {
+                assertThat(socialMembers.revalidate(customer.id(), RACE_PROFILE)).isEqualTo(customer);
+                disconnection.set(waiting(executor, () -> disconnect(customer, SocialProvider.KAKAO)));
+                clock.advance(Duration.ofSeconds(1));
+            });
+            assertThat(join(disconnection.get()).sessionsRevoked()).isTrue();
+
+            Instant revokedAt = clock.instant();
+            for (Instant loginStartedAt : List.of(revokedAt, revokedAt.minusSeconds(1))) {
+                String refresh = tokens.issueForLogin(customer, loginStartedAt).refreshToken();
+                assertRevoked(() -> tokens.reissue(tokens.findSession(refresh), customer));
+            }
+            assertThat(identities.findProviders(customer.id())).isEmpty();
+        });
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("연결 해제를 기다린 같은 제공자의 다른 연결은 폐기 전 access 면 AUTH_011 로 남지 않고, 폐기 뒤 access 면 하나만 남는다 (#1895)")
+    void linkWaitingForDisconnection() {
+        var another = new SocialProfile(SocialProvider.KAKAO, "disconnection-link-race-subject", RACE_PROFILE.email(), true, "홍길동");
+        for (boolean accessAfterRevocation : new boolean[]{false, true}) {
+            race((executor, transaction, customer) -> {
+                Instant issuedAt = accessAfterRevocation ? clock.instant().plusSeconds(1) : clock.instant();
+                AtomicReference<Future<SocialAccountsInfo>> link = new AtomicReference<>();
+                transaction.executeWithoutResult(status -> {
+                    disconnect(customer, SocialProvider.KAKAO);
+                    link.set(waiting(executor, () -> socialAccounts.link(customer.id(), issuedAt, another)));
+                });
+
+                if (accessAfterRevocation) {
+                    assertThat(join(link.get()).providers()).containsExactly(SocialProvider.KAKAO);
+                    assertThat(identities.findSubject(customer.id(), SocialProvider.KAKAO)).contains(another.subject());
+                } else {
+                    assertRejected(() -> join(link.get()), MemberErrorCode.REFRESH_TOKEN_INVALID);
+                }
+                assertThat(jdbc.queryForObject("select count(*) from auth.social_identity where member_id = ?", Long.class, customer.id()))
+                    .isEqualTo(accessAfterRevocation ? 1 : 0);
+            });
+        }
+    }
+
+    /** 해제가 잠금 전에 읽은 상태로 판단하면 "연결돼 있지 않다" 로 끝나고 방금 커밋된 연결이 남는다. */
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("소셜 연결이 먼저 회원을 잠갔으면 기다리던 해제가 방금 커밋된 연결까지 지운다 (#1895)")
+    void disconnectionWaitingForLinkRemovesTheNewLink() {
+        race((executor, transaction, customer) -> {
+            AtomicReference<Future<SocialAccountDisconnectionInfo>> disconnection = new AtomicReference<>();
+            transaction.executeWithoutResult(status -> {
+                linkNaver(customer);
+                disconnection.set(waiting(executor, () -> disconnect(customer, SocialProvider.NAVER)));
+            });
+
+            assertThat(join(disconnection.get()))
+                .isEqualTo(new SocialAccountDisconnectionInfo(new SocialAccountsInfo(true, List.of(SocialProvider.KAKAO)), true));
+            assertThat(identities.findProviders(customer.id())).containsExactly(SocialProvider.KAKAO);
+        });
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("재설정이 먼저면 기다리던 해제는 AUTH_011 이고, 해제가 먼저면 기다리던 재설정이 성공해 남은 연결까지 지운다 (#1895)")
+    void disconnectionAndResetDoNotUndoEachOther() {
+        race((executor, transaction, customer) -> {
+            AtomicReference<Future<SocialAccountDisconnectionInfo>> disconnection = new AtomicReference<>();
+            transaction.executeWithoutResult(status -> {
+                resets.reset(CustomerPasswordResetGrant.of(customer), NEXT_HASH);
+                disconnection.set(waiting(executor, () -> disconnect(customer, SocialProvider.KAKAO)));
+            });
+            assertRejected(() -> join(disconnection.get()), MemberErrorCode.REFRESH_TOKEN_INVALID);
+            assertThat(identities.findProviders(customer.id())).isEmpty();
+        });
+        race((executor, transaction, customer) -> {
+            linkNaver(customer);
+            AtomicReference<Future<CustomerPasswordResetInfo>> reset = new AtomicReference<>();
+            transaction.executeWithoutResult(status -> {
+                assertThat(disconnect(customer, SocialProvider.KAKAO).accounts().providers()).containsExactly(SocialProvider.NAVER);
+                reset.set(waiting(executor, () -> resets.reset(CustomerPasswordResetGrant.of(customer), NEXT_HASH)));
+            });
+            assertThat(join(reset.get()).socialAccountsUnlinked()).isTrue();
+            assertThat(identities.findProviders(customer.id())).isEmpty();
+        });
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("같은 access 로 겹친 해제 둘은 하나만 성공하고 다른 하나는 AUTH_011 이다 (#1895)")
+    void onlyOneOfTwoDisconnectionsSucceeds() {
+        race((executor, transaction, customer) -> {
+            AtomicReference<Future<SocialAccountDisconnectionInfo>> second = new AtomicReference<>();
+            transaction.executeWithoutResult(status -> {
+                assertThat(disconnect(customer, SocialProvider.KAKAO).sessionsRevoked()).isTrue();
+                second.set(waiting(executor, () -> disconnect(customer, SocialProvider.KAKAO)));
+            });
+            assertRejected(() -> join(second.get()), MemberErrorCode.REFRESH_TOKEN_INVALID);
+        });
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("연결돼 있지 않은 제공자의 해제는 폐기 시각을 남기지 않아 기존 refresh 를 그대로 회전할 수 있다 (#1895)")
+    void disconnectingUnlinkedProviderKeepsSessions() {
+        race((executor, transaction, customer) -> {
+            String refresh = tokens.issueForLogin(customer, clock.instant()).refreshToken();
+
+            assertThat(disconnect(customer, SocialProvider.NAVER))
+                .isEqualTo(new SocialAccountDisconnectionInfo(new SocialAccountsInfo(true, List.of(SocialProvider.KAKAO)), false));
+
+            assertThat(store.findMemberRevokedAt(customer.id())).isEmpty();
+            assertThat(tokens.reissue(tokens.findSession(refresh), customer)).isNotNull();
+        });
+    }
+
+    /** 컨테이너를 나눠 쓰는 다른 시험이 바뀐 표를 보지 않게, 롤백되는 시험 트랜잭션 안에서만 돌린다. */
+    @Test
+    @DisplayName("#1894 DDL 은 칸이 없던 표에 다시 실행해도 성공하고, 이름만 같은 잘못된 제약을 바로잡는다")
+    void passwordEnabledDdlCanBeRerun() throws Exception {
+        String ddl = new ClassPathResource("ddl/1894-password-enabled-ddl.sql").getContentAsString(StandardCharsets.UTF_8);
+        insertWithoutColumn(9_000_203L, MemberRole.STAFF);
+        jdbc.execute("set local lock_timeout = '3s'");
+        var expected = passwordEnabledSchema();
+        jdbc.execute("alter table auth.member drop column password_enabled");
+
+        jdbc.execute(ddl);
+        jdbc.execute(ddl);
+        jdbc.execute("alter table auth.member drop constraint ck_member_password_disabled_customer");
+        jdbc.execute("alter table auth.member add constraint ck_member_password_disabled_customer check (true)");
+        jdbc.execute(ddl);
+
+        assertThat(jdbc.queryForObject("select password_enabled from auth.member where id = 9000203", Boolean.class)).isTrue();
+        assertThat(passwordEnabledSchema()).isEqualTo(expected);
+        assertThatThrownBy(() -> jdbc.update("update auth.member set password_enabled = false where id = 9000203"))
+            .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_member_password_disabled_customer");
+    }
+
+    /** 스키마 스냅숏(엔티티)과 운영 DDL 이 만든 칸 · 설명 · 제약을 견준다. */
+    private Map<String, Object> passwordEnabledSchema() {
+        return jdbc.queryForMap("""
+            select c.column_default, c.is_nullable, c.data_type, pg_get_constraintdef(k.oid) as ck_definition,
+                   col_description('auth.member'::regclass, c.ordinal_position::int) as description
+            from information_schema.columns c
+            join pg_constraint k on k.conrelid = 'auth.member'::regclass and k.conname = 'ck_member_password_disabled_customer'
+            where c.table_schema = 'auth' and c.table_name = 'member' and c.column_name = 'password_enabled'
+            """);
+    }
+
+    @Test
     @DisplayName("password_enabled 를 모르는 옛 버전의 INSERT 는 true 로 들어가고, 운영자 행의 false 는 제약이 거절한다")
     void defaultsToPasswordAndRejectsPasswordlessOperator() {
         insertWithoutColumn(9_000_201L, MemberRole.CUSTOMER);
@@ -343,9 +537,37 @@ class SocialOnlyAccountPersistenceTest {
         }
     }
 
+    /** 겹침을 시작한 시각에 받은 access 로 해제한다. 재인증은 {@code customer} 를 읽은 때 끝난 것으로 본다. */
+    private SocialAccountDisconnectionInfo disconnect(Member customer, SocialProvider provider) {
+        return socialAccounts.disconnect(customer, TestTokens.NOW, provider);
+    }
+
+    private void linkNaver(Member customer) {
+        socialAccounts.link(customer.id(), clock.instant(), new SocialProfile(SocialProvider.NAVER, "disconnection-race-naver-subject", null, false, null));
+    }
+
+    /** 다른 스레드에서 돌려 회원 행 잠금을 기다리게 된 뒤에 돌려준다. */
+    private <T> Future<T> waiting(ExecutorService executor, Callable<T> call) {
+        Future<T> future = executor.submit(call);
+        awaitLockWaiter();
+        assertThat(future.isDone()).isFalse();
+        return future;
+    }
+
+    private static <T> T join(Future<T> future) throws Exception {
+        try {
+            return future.get(5, TimeUnit.SECONDS);
+        } catch (ExecutionException failed) {
+            throw failed.getCause() instanceof Exception cause ? cause : failed;
+        }
+    }
+
+    private static void assertRejected(ThrowingCallable call, MemberErrorCode code) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(MemberException.class, failure -> assertThat(failure.getErrorCode()).isEqualTo(code));
+    }
+
     private static void assertRevoked(ThrowingCallable call) {
-        assertThatThrownBy(call).isInstanceOfSatisfying(MemberException.class,
-            failure -> assertThat(failure.getErrorCode()).isEqualTo(MemberErrorCode.REFRESH_TOKEN_INVALID));
+        assertRejected(call, MemberErrorCode.REFRESH_TOKEN_INVALID);
     }
 
     private void insertWithoutColumn(long id, MemberRole role) {
