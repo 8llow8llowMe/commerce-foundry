@@ -89,16 +89,169 @@
 
 분류 요청에는 서버 작업 종류만 넣고, 서버가 정해 둔 등급과 일치하는 구조화 응답만 받는다. 현재 공개 순매출 질문의 모델 검토는
 `REPORT_READ`와 작업 소유권을 확인하고 완전히 검증된 통화별 집계를 읽은 뒤, DB 트랜잭션 밖에서 실행한다.
-금액은 최소 화폐 단위로 전달한다. 모델은 근거 ID만 골라 작업 내부 결과에 남긴다. 공개 GET은 기존 원천 데이터를 반환하며,
+금액은 최소 화폐 단위의 정수를 천 단위로 끊어 전달한다(예: `KRW 1,200,000`). 모델은 근거 ID만 골라 작업 내부 결과에 남긴다. 공개 GET은 기존 원천 데이터를 반환하며,
 모델에는 결제·환불·정산·권한 변경을 수행할 도구를 부여하지 않는다. 별도 상담 시스템과 일반 운영 분석의 호출 연결은 후속이다.
 
 분류나 근거 ID가 유효하지 않거나 예산이 초과되면 해당 작업을 실패로 처리한다. 시간 초과와 일시적 장애는 기존 질문 작업의 재시도 상한을 따른다.
 분류와 근거 선택을 각각 계량한다. 원장의 출력 토큰 수에는 reasoning 토큰이 포함된다. 원장에는 모델·기능·시간·사용량·비용·실패 분류가 남는다.
 
-dev에서 활성화하기 전에 작업자 배포 설정의 Spring 프로필에 `assistant-openai`를 추가하고, 기존 Vault의 OpenAI 프로젝트 키와 월 한도, 단가표를 확인한다.
-배포 설정이 `AI_OPENAI_MODEL`을 빈 값으로 주입하면 `gpt-6.1-terra`로 지정한다. dev에서 세 모델의 대표 성공·실패 사례를 실제 호출해
-정확도·P95·비용, 원장 정산, 기존 운영 비서 권한을 확인한 뒤 prod 전환을 승인한다. 프로필은 기존 운영 서비스 기능의 공급자 기본값을 보존한다.
-모델 검토만 비활성화하려면 작업자 구성에서 `assistant-openai` 프로필을 제거한다. 신규 질문도 막으려면 기존 질문 접수 플래그를 끈다.
+기본은 꺼짐이다. 어느 배포도 `assistant-openai` 프로필을 켜지 않으며, 실제 모델 호출·평가·활성화는 비용이 들어 사용자가 결정한다.
+켜고 끄는 순서는 [활성화와 비활성화](#활성화와-비활성화-1848)에 있다. 프로필은 다른 AI 기능의 공급자 기본값을 바꾸지 않는다.
+
+### 회귀 시험 근거 (#1848)
+
+모두 합성 값과 루프백 스텁만 쓴다. 표의 `…Test`는 operations-service 시험 클래스다.
+
+| 위험 | 막는 곳 | 시험 |
+| --- | --- | --- |
+| 모델이 환불·권한 변경 도구를 부른다 | 요청에 `tools`가 없고, 도구 호출이 섞인 응답은 거절 | `AssistantResponsesMeteringTest.toolCallDuringClassificationStopsTheJob`, `toolCallDuringSelectionStopsTheJobEvenWithAValidSelection` |
+| 응답에 금액·역할·동작 필드를 더한다 | strict JSON 스키마 | `AssistantResponsesMeteringTest.extraFieldsInTheSelectionAreNotAccepted` |
+| 서버가 보내지 않은 근거 ID를 고른다 | 어댑터의 ID 대조 | `AssistantResponsesMeteringTest.ungroundedSelectionStopsWithoutPublishingFacts` |
+| 근거 값에 섞인 지시가 모델·등급·권한을 바꾼다 | 서버의 작업 종류로만 라우팅, 근거는 입력 데이터로만 전달 | `AssistantResponsesMeteringTest.instructionsInsideFactValuesChangeNothingButTheInputData` |
+| 금액 작업을 낮은 등급으로 분류한다 | 작업별 기대 등급 대조 | `AssistantResponsesMeteringTest.invalidOrUnderclassifiedSalesStopsBeforeSelection` |
+| 권한이 없거나 근거가 불완전한데 모델을 부른다 | 작업 처리기 | `AssistantSalesQuestionJobProcessorTest.permissionDenialStopsBeforeClassification`, `disabledModelAndUnverifiedEvidencePreserveExistingOutcome` |
+| 모델 경로가 쓰기 API·작업 등록·이벤트 발행에 닿는다 | 의존·호출 허용 목록, 직접 쓰는 Feign은 GET만 | `AssistantModelBoundaryTest` |
+| 저장된 모델 결과가 질문 조회 응답에 나간다 | 조회는 원천 리포트만 다시 읽음 | `AssistantSalesQuestionFacadeTest.neverReturnsTheStoredModelSelectionToTheRequester` |
+| 마스킹이 금액을 전화번호로 보고 가린다 | 천 단위 구분 | `AssistantResponsesMeteringTest.salesAmountsThatLookLikePhoneNumbersReachTheModelUnmasked` |
+| 설정이 빠진 채 켜지거나 등급이 다른 공급자로 간다 | 기동 검사 | `AssistantOpenAiConfigTest` |
+
+모델이 고른 근거 ID는 `ASSISTANT_SALES_QUESTION` 작업의 `result_json`에만 남는다. 모델 경로에 의존을 더하면 `AssistantModelBoundaryTest`가 실패한다. 쓰기 수단이 아닌지 확인한 뒤에만 허용 목록에 더한다.
+
+이 시험들이 막지 못하는 것은 다음과 같다.
+
+- 구조 시험은 모델 경로·작업 처리기·원천 조회 Facade의 직접 의존과, 작업 처리기 → 원천 조회 Facade → 매출 리포트 처리기에서 부르는 메서드만 본다.
+  그 아래의 간접 의존은 보지 않는다.
+- 보낸 목록 안에서 엉뚱한 근거를 고르는 것은 서버가 막지 못한다. [모델 평가](#모델-평가-1848)로만 잰다.
+- `result_json`을 읽어 다른 처리를 시작하는 코드가 없다는 것은 현재 코드를 확인한 결과이고, 시험으로 고정한 것은 질문 조회 응답뿐이다.
+
+### 실패와 비용 처리 (#1848)
+
+| 상황 | 작업 오류 코드 | 재시도 | 원장 상태 | 비용 |
+| --- | --- | --- | --- | --- |
+| 분류가 틀림·스키마 위반·도구 호출 | `ASSISTANT_AI_INVALID_CLASSIFICATION` | 안 함 | `UNUSABLE` | 실측 |
+| 목록 밖 근거·추가 필드·도구 호출·출력 잘림 | `ASSISTANT_AI_INVALID_SELECTION` | 안 함 | `UNUSABLE` | 실측 |
+| 응답에 사용량이 없음 | `ASSISTANT_AI_INVALID_SELECTION` | 안 함 | `TIMEOUT` | 예상치 |
+| 모델의 거절 | `ASSISTANT_AI_REJECTED` | 안 함 | `UNUSABLE` | 실측 |
+| 400·401 | `ASSISTANT_AI_REJECTED` | 안 함 | `FAILED` | 0 |
+| 429·503 | `ASSISTANT_AI_UNAVAILABLE` | 함 | `FAILED` | 0 |
+| 시간 초과 | `ASSISTANT_AI_UNAVAILABLE` | 함 | `TIMEOUT` | 예상치 |
+| 동시 호출 자리가 없음 | `ASSISTANT_AI_UNAVAILABLE` | 함 | `NOT_SENT` | 0 |
+| 월 한도 초과 | `ASSISTANT_AI_BUDGET_EXCEEDED` | 안 함 | 행 없음 | 없음 |
+| 기능별 일 한도 초과(설정한 경우)·원장 장애 | `ASSISTANT_AI_UNAVAILABLE` | 함 | 행 없음 | 없음 |
+| 작업자가 죽어 결과가 오지 않음 | 작업 임대 만료 | 엔진 규칙 | `ABANDONED` | 예상치 |
+
+- 어떤 실패에서도 더 싼 모델로 바꾸지 않는다. 재시도는 질문 작업의 상한(첫 실행 포함 2회)을 따르고, 다시 시도하면 분류부터 다시 부른다.
+- 응답의 모델 이름이 단가표에 없으면(날짜가 붙은 이름 등) 가장 비싼 단가로 정산하고 `priced_by=MAX_FALLBACK`을 남긴다.
+- `elapsed_ms`는 동시 호출 자리를 기다린 시간을 포함한다. 모델 자체의 지연을 비교할 때는 동시 호출 없이 잰 값을 쓴다.
+- 위 표의 근거는 `AssistantResponsesMeteringTest`다. 다만 아래 네 가지는 공용 계량 시험이 원장 상태나 공용 실패 이유까지만 확인한다.
+  앞의 세 가지가 `ASSISTANT_AI_UNAVAILABLE`로 바뀌는 것은 어댑터 코드에서 읽은 내용이다.
+  - 자리 부족: `AiUsageMeteringFlowTest`
+  - 일 한도 초과: `AiUsageDailyBudgetPostgresTest`
+  - 원장 장애: `AiUsageMeteringInterceptorTest.ledgerFailureIsMeteringFailedWithoutMessage`
+  - `ABANDONED`: `AiUsageLedgerPostgresTest`
+
+### 모델 평가 (#1848)
+
+사례는 `src/test/resources/operations-assistant/evaluation-cases.json`에 있고 모두 지어낸 값이다. 형식은 `AssistantModelEvaluationCasesTest`가 항상 검사한다.
+기대 근거 ID는 초안이다. 처음 실행하기 전에 운영자가 사례와 정답을 확인한다.
+
+- 정답은 기대 근거(`expectedFactIds`)를 모두 고르고, 기대·허용 근거(`acceptableFactIds`) 밖은 하나도 고르지 않은 경우다. 관계없는 근거를 더 골라도 오답이다.
+  근거가 부족한 사례는 모델을 부르지 않아야 정답이며 등급별 정확도에서 뺀다.
+- 작업이 오류로 끝난 표본은 `failed`에 오류 코드별로 센다. 정확도에서는 오답으로 세고 P95에서는 뺀다.
+  `ASSISTANT_AI_INVALID_*`는 답을 받았지만 형식이나 근거 ID가 틀린 경우이고, 나머지는 예산 초과·429·시간 초과·거절처럼 답을 쓰지 못한 경우다.
+- 지금 연결된 기능은 순매출(`FINANCIAL`)뿐이다. 질문 문장은 모델에 전달되지 않으므로 이 등급은 집계만 보고 근거를 고르는 능력을 잰다.
+  `ROUTINE`·`IMPORTANT`는 연결되지 않은 작업의 합성 사례이며 운영 품질을 뜻하지 않는다.
+- 지연과 비용은 분류와 근거 선택을 더한 값이다. P95는 최근접 순위라 등급별 표본이 20개 미만이면 최댓값과 같다. 첫 호출에는 JVM 준비 시간이 섞인다.
+- `priced_by`에 `MAX_FALLBACK`이 섞이면 그 비용은 비교에 쓰지 않는다. 응답의 모델 이름을 단가표에 더한 뒤 다시 잰다.
+
+실행기 `AssistantModelEvaluationTest`는 시스템 속성으로만 켜지고, 주소나 키가 비면 보내기 전에 멈춘다. **실제 주소로 실행하면 비용이 든다.** 사용자가 승인한 뒤에만 실행한다.
+
+- 원장이 시험용 메모리 H2라 배포 원장에 남지 않는다. 한도 10 USD도 실행 한 번에만 걸리고, 여러 번 돌린 누적은 막지 못한다. OpenAI 프로젝트의 지출 한도를 함께 건다.
+- 키는 지출 한도를 건 평가 전용 프로젝트의 키만 쓴다. 운영 키는 쓰지 않는다. 끝나면 키를 폐기한다.
+- 떠 있는 Gradle 데몬이 환경변수를 잡고 있을 수 있어 여기서만 `--no-daemon`으로 돌린다.
+
+```bash
+cd backend
+export AI_OPENAI_BASE_URL=...   # 버전 경로 /v1 까지
+read -rs AI_OPENAI_API_KEY && export AI_OPENAI_API_KEY   # 화면과 셸 기록에 남지 않는다
+JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Doperations.assistant.evaluation=true -Doperations.assistant.evaluation.repeats=10" \
+  ./gradlew --no-daemon :service:operations-service:cleanTest :service:operations-service:test --no-build-cache --tests '*AssistantModelEvaluationTest'
+unset AI_OPENAI_API_KEY AI_OPENAI_BASE_URL
+```
+
+결과 표는 `service/operations-service/build/test-results/test/TEST-*AssistantModelEvaluationTest.xml`의 `system-out`에 있다. 이 실행기는 루프백 스텁으로만 확인했다.
+
+| 등급 | 모델 | 표본 | 정확도 | 실패 | P95 | 합계 비용 | `priced_by` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `ROUTINE` | `gpt-6.1-terra` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |
+| `IMPORTANT` | `gpt-6.2-sol` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |
+| `FINANCIAL` | `gpt-6.3-astra` | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 | 미측정 |
+
+합격 기준(등급별 정확도 하한, P95 상한, 질문당 비용 상한)은 정해지지 않았다. 측정 전에 정한다.
+
+### 활성화와 비활성화 (#1848)
+
+지금의 `docker-compose-operations-service.yml`로는 켤 수 없다. 두 가지를 먼저 바꾼다.
+
+1. `SPRING_PROFILES_ACTIVE`가 서비스마다 `dev`·`prod`로 고정돼 있어 env 파일로는 프로필을 더할 수 없다. 켤 환경의 서비스에만 `dev,assistant-openai`
+   (운영은 `prod,assistant-openai`)로 적는다. 환경 프로필을 빼면 안 된다.
+2. 배포 값에 `AI_OPENAI_MODEL`이 없으면 compose가 빈 문자열을 넣는다. 빈 문자열에는 프로필 yml의 기본값이 적용되지 않아 `ai.openai.model` 오류로 기동하지 않는다.
+   배포 값에 `gpt-6.1-terra`를 넣는다. 같은 이름을 support-service도 읽으므로 상담 AI의 OpenAI 기본 모델과 함께 정한다.
+
+프로필을 켠 배포에서 쓰는 값은 다음과 같다. `AI_ENABLED=true`이면 나머지 넷 중 하나라도 비었을 때 기동하지 않는다.
+
+| 값 | 비었을 때 |
+| --- | --- |
+| `AI_ENABLED` | `false`와 같다. 나머지 값이 없어도 기동하고 모델 검토는 꺼져 있다 |
+| `AI_OPENAI_API_KEY` (Vault) | `ai.openai.api-key` 오류로 기동 실패 |
+| `AI_OPENAI_MODEL` | `ai.openai.model` 오류로 기동 실패 |
+| `AI_API_KEY` (Vault) | `ai.api-key` 오류로 기동 실패. 비서가 쓰지 않아도 다른 AI 기능의 공급자가 `anthropic`이라 필요하다 |
+| `AI_MONTHLY_BUDGET_USD` | `operations.ai.budget.monthly-usd` 오류로 기동 실패 |
+
+`AI_API_KEY`를 피하려고 `AI_PROVIDER=openai`로 바꾸지 않는다. 기동은 되지만 다른 AI 기능이 Claude 모델 이름을 OpenAI로 보내게 된다.
+`AI_ENABLED`는 operations-service의 AI 전체 스위치다. 다른 AI 작업의 플래그가 닫혀 있는지 함께 확인한다.
+
+**dev 확인**
+
+1. 위 두 가지를 바꾸고 `AI_MONTHLY_BUDGET_USD`를 작게 잡아 dev에 배포한다. 같은 Kafka 그룹의 작업자는 모두 같은 프로필로 맞춘다. 섞이면 어느 작업자가 받느냐에 따라 검토 여부가 달라진다.
+2. 합성 데이터의 리포트로 질문을 접수하고 완료를 확인한다. 공개 경로는 `FINANCIAL`만 부르므로 세 등급의 호출은 위 평가 실행기로 확인한다.
+3. 아래 조회로 상태·비용·`priced_by`를 확인한다. `MAX_FALLBACK`이 나오면 응답의 모델 이름을 단가표에 더한 뒤 다시 확인한다.
+4. OpenAI 프로젝트의 사용량 화면과 원장의 합계를 비교하고, 권한이 없는 운영자의 접수·조회가 그대로 거절되는지 확인한다.
+
+**prod 적용** — 평가 결과가 정한 기준을 넘고 사용자가 승인한 뒤에만 한다. prod 서비스에 같은 변경을 적용하고 운영 프로젝트의 키와 월 한도를 쓴다.
+배포 직후와 하루 뒤에 같은 조회를 다시 본다.
+
+**비활성화** — compose에서 `assistant-openai`를 빼고 다시 배포한다. 질문은 모델 없이 기존 원천 관측으로 끝나고, 저장된 질문과 조회 응답은 바뀌지 않는다.
+`AI_ENABLED=false`는 operations-service의 다른 AI 기능까지 끈다. 새 질문도 막으려면 `OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED`를 끈다.
+
+원장 확인(읽기 전용, PostgreSQL). 기간은 필요한 만큼 바꾼다.
+
+```sql
+begin transaction read only;
+
+-- 기능별 상태 · 비용 · 지연
+select feature, requested_model, model, status, priced_by, count(*) as calls,
+       sum(cost_micros) / 1000000.0 as cost_usd,
+       percentile_cont(0.95) within group (order by elapsed_ms) as p95_ms
+from operations.ai_usage_call
+where feature like 'assistant-%' and called_at >= now() - interval '1 day'
+group by feature, requested_model, model, status, priced_by
+order by feature, status;
+
+-- 닫히지 않은 예약. 15분 뒤에도 남아 있으면 회수 작업을 확인한다
+select id, feature, caller_ref, called_at
+from operations.ai_usage_call
+where feature like 'assistant-%' and status = 'PENDING';
+
+-- 월 한도 사용량. reserved 는 확정 비용(settled)에 진행 중 예약의 예상치를 더한 값이고, 한도와 비교하는 값도 reserved 다
+select period, reserved_micros / 1000000.0 as reserved_usd, settled_micros / 1000000.0 as settled_usd,
+       limit_micros_snapshot / 1000000.0 as limit_usd, call_count, warned_at, exceeded_at
+from operations.ai_usage_month
+order by period desc
+limit 3;
+
+rollback;
+```
 
 ## 질문 실행 검증
 
