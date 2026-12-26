@@ -17,9 +17,12 @@ import com.commercefoundry.shared.commerce.Money;
 import jakarta.persistence.EntityManager;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.*;
+import org.mockito.stubbing.Answer;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessException;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -254,6 +257,52 @@ class ProductImagesUpdateIntegrationTest {
             assertThat(List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS))).containsExactlyInAnyOrder("success", "PRODUCT_010");
         }
         assertThat(currentVersion()).isEqualTo(1);
+    }
+
+    /** The winner removes the loser's image between the two reads of the pre-copy snapshot (#1888). */
+    @Test
+    void winnerCommittedBetweenPrepareReadsIsReportedAsVersionConflict() {
+        var pending = new AtomicBoolean(true);
+        Answer<Object> commitWinnerAfterFirstRead = call -> {
+            Object read = call.callRealMethod();
+            if (pending.compareAndSet(true, false)) {
+                try (var pool = Executors.newSingleThreadExecutor()) {
+                    pool.submit(() -> products.updateImages(command(0, existing(FIRST, ImageType.GALLERY)))).get(20, TimeUnit.SECONDS);
+                }
+            }
+            return read;
+        };
+        doAnswer(commitWinnerAfterFirstRead).when(repository).findAllByIdsIncludingHidden(List.of(ID));
+        doAnswer(commitWinnerAfterFirstRead).when(images).findAllByProductId(ID);
+        assertThat(outcome(() -> products.updateImages(command(0, existing(SECOND, ImageType.GALLERY))))).isEqualTo("PRODUCT_010");
+        assertThat(pending).isFalse();
+        assertThat(currentVersion()).isEqualTo(1);
+        assertThat(snapshot()).extracting(ProductImageEntity::getId).containsExactly(FIRST, VIDEO);
+    }
+
+    /** Another transaction keeps the product row locked past the limit: the loser rolls back as a conflict, not a 500 (#1888). */
+    @Test
+    void productRowLockWaitTimeoutIsVersionConflictAndCompensatesNewCopy() throws Exception {
+        uploaded();
+        var before = snapshot();
+        var held = new CountDownLatch(1); var release = new CountDownLatch(1);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var holder = pool.submit(() -> tx.executeWithoutResult(s -> {
+                em.createQuery("update ProductEntity set name = name where id = :id").setParameter("id", ID).executeUpdate();
+                held.countDown();
+                try { await(release); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+            }));
+            try {
+                await(held);
+                assertThatThrownBy(() -> products.updateImages(command(0, added(upload(99), ImageType.GALLERY))))
+                    .isInstanceOfSatisfying(ProductException.class, e -> assertThat(e.getErrorCode()).isEqualTo(ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT))
+                    .hasCauseInstanceOf(DataAccessException.class);
+            } finally { release.countDown(); }
+            holder.get(20, TimeUnit.SECONDS);
+        }
+        assertThat(currentVersion()).isZero();
+        assertThat(snapshot()).usingRecursiveComparison().isEqualTo(before);
+        verify(storage).delete(startsWith("products/" + ID + "/"));
     }
 
     @Test

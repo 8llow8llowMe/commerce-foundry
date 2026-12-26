@@ -96,7 +96,7 @@ public class ProductAdminController {
     }
 
     @Operation(summary = "상품 정지 이미지 전체 교체", description = "기존 imageId 또는 신규 uploadKey로 최대 8장(대표 한 장)을 교체한다. "
-        + "빈 배열은 정지 이미지 연결 삭제, VIDEO는 보존한다. 동일 요청도 버전이 증가하며 오래된 버전은 409 PRODUCT_010이다.")
+        + "빈 배열은 정지 이미지 연결 삭제, VIDEO는 보존한다. 동일 요청도 버전이 증가하며 오래된 버전과 잠금 시간 초과 · 교착은 409 PRODUCT_010이다.")
     @PreAuthorize(AdminAuthority.CATALOG_MANAGE)
     @AdminAudited(action = "PRODUCT_IMAGES_REPLACE")
     @PutMapping("/{productId}/images")
