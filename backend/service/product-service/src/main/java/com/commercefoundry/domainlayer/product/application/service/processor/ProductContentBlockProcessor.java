@@ -28,7 +28,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 상품 상세 콘텐츠 블록 전체 교체 (#810).
  *
- * <p>순서 — 구성(유형과 착용 정보) 판정 → 상품 · 버전 확인 → 상품 미디어 한 번 읽어 블록 이미지 소속 판정 → 본문 정제 → 버전 CAS → 블록 교체.
+ * <p>순서 — 구성(유형과 착용 정보) 판정 → 상품 미디어 한 번 읽기 → 상품 · 버전 확인 → 블록 이미지 소속 판정 → 본문 정제 → 버전 CAS → 블록 교체.
  * 버전 CAS({@code bumpVersion})가 상품 행을 잠가 같은 상품의 옵션 · 이미지 · 맞춤 제작 · 블록 편집과 직렬화한다 — 늦은 쪽은 0행이라 409 {@code PRODUCT_010} 이다.
  * 블록은 같은 내용이어도 아이디를 새로 발급하고 버전을 올린다(계약 §2-21 — 비교 없이 단순한 전체 교체).
  */
@@ -49,13 +49,14 @@ public class ProductContentBlockProcessor {
     public ProductContentBlocksReplaceInfo replace(ProductContentBlocksUpdateCommand command) {
         validateComposition(command.blocks());
         long productId = command.productId();
+        // 이미지를 먼저, 버전을 나중에 읽는다. 사이에 이미지 수정이 커밋되면 없는 이미지(400)가 아니라 버전 충돌(409)로 드러난다.
+        List<ProductImage> images = productImageRepositoryPort.findAllByProductId(productId);
         Product current = productRepositoryPort.findAllByIdsIncludingHidden(List.of(productId)).stream().findFirst()
             .filter(product -> !product.isDeleted())
             .orElseThrow(() -> new ProductException(ProductErrorCode.NOT_FOUND_PRODUCT));
         if (current.version() == null || current.version() != command.version()) {
             throw new ProductException(ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT);
         }
-        List<ProductImage> images = productImageRepositoryPort.findAllByProductId(productId);
         validateImages(productId, command.blocks(), images);
 
         boolean sanitized = false;

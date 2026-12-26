@@ -174,6 +174,23 @@ class ProductAdminFacadeTest {
     }
 
     @Test
+    @DisplayName("기존 상품 적용 — 상품 행을 오래 기다리다 롤백되면 500 이 아니라 PRODUCT_010(409)이고, 초안 적용 표시 쪽 실패는 바꾸지 않는다")
+    void applyDraftToProductLockTimeoutIsVersionConflict() {
+        var ready = draft(com.commercefoundry.domainlayer.productdraft.domain.model.ProductDraftStatus.READY, null);
+        given(draftApply.prepareForProduct(5L, java.util.Set.of())).willReturn(ready);
+        given(draftApply.current(5L)).willReturn(ready);
+        var timeout = new org.springframework.dao.QueryTimeoutException("product row lock timeout");
+        given(headerUpdate.replaceText(7L, 2L, "새 저고리", null, "<p>본문</p>")).willThrow(timeout);
+
+        assertThatThrownBy(() -> facade.applyDraftToProduct(toProductCommand(7L, 2L))).isInstanceOfSatisfying(ProductException.class,
+            e -> assertThat(e.getErrorCode()).isEqualTo(ProductErrorCode.PRODUCT_MODIFICATION_CONFLICT)).hasCause(timeout);
+
+        org.mockito.Mockito.doThrow(timeout).when(draftApply).markApplied(org.mockito.ArgumentMatchers.eq(5L), org.mockito.ArgumentMatchers.eq(7L),
+            org.mockito.ArgumentMatchers.anyLong(), any());
+        assertThatThrownBy(() -> facade.applyDraftToProduct(toProductCommand(7L, 2L))).isSameAs(timeout);
+    }
+
+    @Test
     @DisplayName("기존 상품 적용 hash — 대상 상품 · 버전 · 문구 · 확인 속성이 다르면 다른 요청이고, 새 상품 적용 hash 와도 다르다. 명령 문자열에 상세설명을 싣지 않는다")
     void applyToProductHashSeparatesTargets() {
         var hashes = new com.commercefoundry.domainlayer.product.application.service.processor.ProductFromDraftProcessor();

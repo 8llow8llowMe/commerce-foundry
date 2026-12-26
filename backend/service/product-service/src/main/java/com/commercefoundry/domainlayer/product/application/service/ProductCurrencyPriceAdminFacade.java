@@ -45,7 +45,7 @@ public class ProductCurrencyPriceAdminFacade implements ProductCurrencyPriceAdmi
             info = productCurrencyPriceUpdateProcessor.update(command);
         } catch (RuntimeException exception) {
             productAdminAuditProcessor.productCurrencyPricesUpdated(command.actorMemberId(), command.productId(), false);
-            throw exception;
+            throw ProductWriteConflicts.translate(command.productId(), exception);
         }
         productAdminAuditProcessor.productCurrencyPricesUpdated(command.actorMemberId(), command.productId(), true);
         return productCurrencyPriceAdminPresenter.toResponse(info);
