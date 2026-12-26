@@ -30,6 +30,8 @@ public interface ProductCustomRepository {
 
     boolean existsLiveProductInCategory(long categoryId);
 
+    boolean existsLiveProductByIds(Collection<Long> productIds);
+
     boolean existsPurchasableProduct();
 
     List<DirectCategoryAvailability> findDirectCategoryAvailability(Collection<Long> categoryIds, CurrencyCode currency);

@@ -30,7 +30,7 @@ DB 내부의 쓰기 잠금을 사용하므로, 이 개선을 DB 락이 전혀 �
 | product `stock_reservation` / `StockReservationRepositoryAdapter` | 확정·해제·만료 버전 검사, 활성 주문 유니크 키 | 유지. 헤더 승자 판정 뒤 수량 복원을 같은 트랜잭션에서 수행한다 | #10, #309, PR #431 |
 | product 선점별 복원 / `StockRestorationProcessor` | 선점 헤더 비관적 잠금 뒤 복원 합계와 상한 판정 | 유지. 헤더 상태를 바꾸지 않는 복원은 버전 검사만으로 합계 경합을 막지 못한다 | #85 |
 | product SKU 원가 / `SkuRepository` | SKU 부모 잠금 뒤 최신 원가 이력의 단조 규칙 판정 | 유지. 서로 다른 이력 INSERT의 공통 판정 지점을 보호한다 | #361 |
-| product 카테고리·전시·룩·사이즈표 / 각 `*Repository#findByIdForUpdate` | 부모 잠금 뒤 자식 교체·순서 변경 | 유지. 자식 DELETE/INSERT가 섞여 결과가 유실되는 것을 막는다 | #9, #62, #70, PR #463 |
+| product 카테고리·전시·룩·사이즈표 / 각 `*Repository#findByIdForUpdate` | 부모 잠금 뒤 자식 교체·순서 변경 | 유지. 자식 DELETE/INSERT가 섞여 결과가 유실되는 것을 막는다. 사이즈표 템플릿 삭제·구조 변경은 삭제한 상품의 남은 표도 아이디 순서로 잠근 뒤 지운다 | #9, #62, #70, #1909, PR #463 |
 | product `product_draft` / `ProductDraftEntity` | 검수 상태 변경 버전 검사 | 유지. 조건부 상태 전이도 가능하지만 현재 충돌 문제 증거가 없다 | #359, PR #434 |
 | order `cart_item` / `CartItemRepositoryAdapter` | 행 유니크 키 + 수량 편집 버전 검사 | 유지. 증감 요청과 수량 지정 요청의 의미를 먼저 분리해야 한다. Redis 직렬화만으로 오래된 사용자 편집까지 판별하지 못한다 | #11 |
 | order `orders` / `OrderRepository` | 고객 취소·어드민·결제·출고·만료·자동 확정이 같은 헤더 버전 검사 | 유지. 이력·outbox·결제 반영의 선행 승자 판정이다. 동시성 검증 없이 제거하지 않는다 | #13/#16/#17/#18/#308, PR #449/#454/#459/#483/#498 |

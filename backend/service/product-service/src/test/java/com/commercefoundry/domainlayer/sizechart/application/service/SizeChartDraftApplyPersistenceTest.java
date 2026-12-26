@@ -212,6 +212,22 @@ class SizeChartDraftApplyPersistenceTest {
         assertReady(ready);
     }
 
+    /** The draft's own template (20) was removed together with the captured chart (#1909). */
+    @Test
+    void draftTemplateRemovedWithItsChartConflicts() {
+        manual("50");
+        var ready = ready(true, CANDIDATE);
+        tx(() -> {
+            templates.lockById(20).orElseThrow();
+            charts.deleteByTemplateId(20);
+            templates.delete(20);
+            return null;
+        });
+        rejects(() -> applyWithProducts(request(ready, command("51", null), Set.of())), SizeChartDraftTransportErrorCode.TEMPLATE_CHANGED);
+        assertThat(charts.findByProductId(10)).isEmpty();
+        assertReady(ready);
+    }
+
     @Test
     void capturedColumnIdsMustMatchEvenIfRevisionWasNotAdvanced() {
         var ready = ready(false, CANDIDATE);
@@ -222,6 +238,27 @@ class SizeChartDraftApplyPersistenceTest {
             return null;
         });
         rejects(() -> applyWithProducts(request(ready, command("51", null), Set.of())), SizeChartDraftTransportErrorCode.TEMPLATE_CHANGED);
+        assertReady(ready);
+    }
+
+    /** The captured chart used another template (21) and was removed together with it (#1909). */
+    @Test
+    void capturedChartRemovedWithItsTemplateConflicts() {
+        tx(() -> {
+            templates.insert(new SizeChartTemplate(21, "Old", SizeChartUnit.CM), List.of(new SizeChartTemplateColumn(31, 21, "Chest", null, 0)));
+            charts.replace(new ProductSizeChart(50, 10, 21, null), List.of(new ProductSizeRow(60, 50, "S", 0)),
+                List.of(new ProductSizeCell(70, 60, 31, new BigDecimal("50"))));
+            return null;
+        });
+        var ready = ready(true, CANDIDATE);
+        tx(() -> {
+            templates.lockById(21).orElseThrow();
+            assertThat(charts.deleteByTemplateId(21)).isEqualTo(1);
+            templates.delete(21);
+            return null;
+        });
+        rejects(() -> applyWithProducts(request(ready, command("51", null), Set.of())), SizeChartDraftTransportErrorCode.CHART_CHANGED);
+        assertThat(charts.findByProductId(10)).isEmpty();
         assertReady(ready);
     }
 

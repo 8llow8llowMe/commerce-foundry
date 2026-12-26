@@ -31,4 +31,9 @@ public class ProductLookupProcessor {
         return productRepositoryPort.findAllByIdsIncludingHidden(productIds).stream()
             .collect(Collectors.toMap(Product::id, Function.identity(), (left, right) -> left));
     }
+
+    /** 이 아이디 중 삭제되지 않은 상품(숨김 · 판매 종료 포함)이 하나라도 있는가. 행이 없는 아이디는 없는 것으로 본다. */
+    public boolean existsLive(Collection<Long> productIds) {
+        return productRepositoryPort.existsLiveByIds(productIds);
+    }
 }

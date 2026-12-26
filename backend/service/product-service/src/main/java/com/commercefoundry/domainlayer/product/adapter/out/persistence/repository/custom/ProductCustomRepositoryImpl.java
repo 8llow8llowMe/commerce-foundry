@@ -354,6 +354,16 @@ public class ProductCustomRepositoryImpl implements ProductCustomRepository {
             .fetchFirst() != null;
     }
 
+    /** 이 아이디 중 삭제되지 않은 상품이 있는가 — 숨김 · 판매 종료 상품은 센다. */
+    @Override
+    public boolean existsLiveProductByIds(Collection<Long> productIds) {
+        return queryFactory
+            .selectOne()
+            .from(productEntity)
+            .where(productEntity.id.in(productIds), notDeleted())
+            .fetchFirst() != null;
+    }
+
     /**
      * 고객에게 보이는 상품 조건 — 노출 중이고 삭제되지 않았다. <b>모든 고객 쿼리가 이것을 쓴다</b> — 노출 조건이 늘면 여기만 고친다.
      * 삭제 상품은 DB check({@code ck_product_deleted_hidden})로 숨김이지만, 고객 경로는 그 check 에 기대지 않고 삭제 조건을 명시한다.
