@@ -7,10 +7,13 @@
 // 서버가 만드는 토큰은 256비트 난수의 base64url 43자다. 모양이 다르면 보내지 않는다
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
-/** `#token=…` 을 읽는다. token 이 아예 없으면 null, 있는데 모양이 다르면(잘린 주소) `{ token: null }` */
+/**
+ * `#token=…` 을 읽는다. token 이 아예 없으면 null, 있는데 모양이 다르면(잘린 주소) `{ token: null }`.
+ * 메일 도구가 링크를 고쳐 써서 이름으로 읽히지 않아도(`#token%3D…`) 토큰이 들어 있을 수 있으므로 모양이 다른 것으로 보고 지우게 한다.
+ */
 export function readResetHash(hash: string): { token: string | null } | null {
   const token = new URLSearchParams(hash.replace(/^#/, '')).get('token');
-  if (token === null) return null;
+  if (token === null) return /token/i.test(hash) ? { token: null } : null;
   return { token: TOKEN_PATTERN.test(token) ? token : null };
 }
 
@@ -28,7 +31,7 @@ type ResetWindow = {
  * 값은 화면이 마운트될 때까지만 window 에 두고 `takeResetToken` 이 읽으며 지운다.
  */
 export const RESET_HASH_SCRIPT =
-  "if(/[#&]token=/.test(location.hash)){window.__cfResetHash=location.hash;history.replaceState(null,'',location.pathname+location.search)}";
+  "if(/token/i.test(location.hash)){window.__cfResetHash=location.hash;history.replaceState(null,'',location.pathname+location.search)}";
 
 /** 토큰을 읽고 그 자리에서 지운다 — 주소의 fragment(기록을 늘리지 않는다)가 먼저고, 없으면 스크립트가 떼어 둔 값. 둘 다 없으면 null */
 export function takeResetToken(target: ResetWindow): { token: string | null } | null {

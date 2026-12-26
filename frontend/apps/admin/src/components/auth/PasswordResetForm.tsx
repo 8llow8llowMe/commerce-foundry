@@ -33,6 +33,7 @@ type Phase = { kind: 'reading' } | { kind: 'ready' } | { kind: 'spent'; message:
 export function PasswordResetForm() {
   const router = useRouter();
   const token = useRef<string | null>(null);
+  const form = useRef<HTMLFormElement>(null);
   const [phase, setPhase] = useState<Phase>({ kind: 'reading' });
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<FormErrors>({});
@@ -55,7 +56,10 @@ export function PasswordResetForm() {
     read();
     show();
     const onHashChange = () => {
-      if (read()) show();
+      if (!read()) return;
+      // 앞 링크에서 치던 비밀번호가 새 링크의 계정에 쓰이지 않게 비운다
+      form.current?.reset();
+      show();
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
@@ -121,7 +125,12 @@ export function PasswordResetForm() {
   const fieldOnly = !errors.form?.length && Object.values(errors).some((list) => list.length > 0);
 
   return (
-    <form onSubmit={onSubmit} aria-label="비밀번호 재설정" className="flex flex-col gap-5">
+    <form
+      ref={form}
+      onSubmit={onSubmit}
+      aria-label="비밀번호 재설정"
+      className="flex flex-col gap-5"
+    >
       <p className="text-sm text-muted-fg">
         새 비밀번호를 정하면 이 계정의 기존 로그인은 모두 끊기고, 새 비밀번호로 다시 로그인합니다.
       </p>

@@ -146,11 +146,12 @@ describe('메일 링크로 열기', () => {
     expectNoTrace();
   });
 
-  it.each(['', '#main', '#token=cut-off'])(
+  it.each(['', '#main', '#token=cut-off', `#token%3D${TOKEN}`])(
     '토큰이 없거나 모양이 다르면(%s) 쓸 수 없는 링크로 안내한다',
     async (hash) => {
       await mount(hash);
       expectSpent();
+      expect(window.location.href).not.toContain(TOKEN);
     },
   );
 
@@ -215,6 +216,37 @@ describe('열린 탭의 다른 메일 링크', () => {
       expect(sentBodies()[1]).toEqual({ token: OTHER, newPassword: PASSWORD });
     },
   );
+
+  it('새 링크가 열리면 앞 링크에서 치던 비밀번호를 비운다', async () => {
+    await mount();
+    const input = container.querySelector<HTMLInputElement>('input[name="newPassword"]')!;
+    input.value = PASSWORD;
+    await openLink(OTHER);
+    expect(container.querySelector<HTMLInputElement>('input[name="newPassword"]')!.value).toBe('');
+  });
+
+  it('기다리는 사이 새 링크가 열려도 앞 링크가 성공하면 로그인 화면으로 간다', async () => {
+    await mount();
+    let respond!: (response: Response) => void;
+    fetchSpy.mockReturnValueOnce(new Promise((resolve) => (respond = resolve)));
+    await submitPassword();
+    await openLink(OTHER);
+    await act(async () => respond(envelope(200)));
+    expect(router.replace).toHaveBeenCalledExactlyOnceWith(PASSWORD_RESET_LOGIN);
+    expect(fetchSpy).toHaveBeenCalledOnce();
+    expectNoTrace();
+  });
+
+  it('기다리는 사이 잘린 링크가 열리면 앞 링크가 실패해도 안내를 유지한다', async () => {
+    await mount();
+    let respond!: (response: Response) => void;
+    fetchSpy.mockReturnValueOnce(new Promise((resolve) => (respond = resolve)));
+    await submitPassword();
+    await openLink('cut-off');
+    await act(async () => respond(envelope(429, 'AUTH_062', LIMITED)));
+    expectSpent();
+    expectNoTrace();
+  });
 
   it('화면을 떠나면 더 듣지 않는다', async () => {
     await mount();

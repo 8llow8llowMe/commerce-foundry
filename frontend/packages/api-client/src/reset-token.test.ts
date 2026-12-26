@@ -17,6 +17,10 @@ describe('토큰 읽기', () => {
     ]) {
       expect(readResetHash(`#token=${value}`)).toEqual({ token: null });
     }
+    // 메일 도구가 고쳐 쓴 링크 — 토큰으로 쓰지는 않지만 주소에서 지울 대상이다
+    for (const hash of [`#token%3D${TOKEN}`, `#Token=${TOKEN}`, `#/token=${TOKEN}`]) {
+      expect(readResetHash(hash)).toEqual({ token: null });
+    }
   });
 
   const windowAt = (hash: string, search = '') => ({
