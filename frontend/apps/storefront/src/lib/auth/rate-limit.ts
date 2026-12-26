@@ -3,7 +3,7 @@ import { fill } from '@/lib/i18n/format';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
 
 /**
- * 429 요청 제한 안내 문구. 이유는 서버 코드로 고르고(AUTH_040 로그인 · AUTH_041 가입 · AUTH_067 비밀번호 재설정, 그 밖은 일반 문구),
+ * 429 요청 제한 안내 문구. 이유는 서버 코드로 고르고(AUTH_040 로그인 · AUTH_041 가입 · AUTH_059 비밀번호 확인 · AUTH_067 비밀번호 재설정, 그 밖은 일반 문구),
  * 남은 시간은 `Retry-After` 초로 붙인다 — 1분 이상이면 분 단위로 올려 보인다(15분 창이 "840초"로 보이지 않게).
  * 버튼 쿨다운(`useRetryCooldown`)은 최대 60초라 이 시간보다 짧을 수 있다. 다시 누르면 서버가 남은 시간을 다시 알려 준다.
  */

@@ -97,12 +97,26 @@ export function callbackPurpose(storage: FlowStorage | null, search: string): 'l
   return login && state !== null && login.state === state ? 'login' : 'link';
 }
 
-/** 목록 응답 `{ providers: [...] }` — 모르는 코드는 버린다. 모양이 다르면 null */
-export function readLinkedProviders(value: unknown): SocialProvider[] | null {
+export type SocialAccountList = {
+  /** false = 간편 로그인으로 가입해 비밀번호가 없는 계정 — 연결도 해제도 할 수 없다 */
+  passwordEnabled: boolean;
+  providers: SocialProvider[];
+};
+
+/** 목록 응답 `{ passwordEnabled, providers: [...] }`(BE #1895). 정확히 false 일 때만 전용 계정이다. 모르는 제공자는 버리고, 모양이 다르면 null */
+export function readSocialAccounts(value: unknown): SocialAccountList | null {
   if (typeof value !== 'object' || value === null) return null;
-  const { providers } = value as Record<string, unknown>;
+  const { passwordEnabled, providers } = value as Record<string, unknown>;
   if (!Array.isArray(providers)) return null;
-  return SOCIAL_PROVIDERS.filter((provider) => providers.includes(provider));
+  return {
+    passwordEnabled: passwordEnabled !== false,
+    providers: SOCIAL_PROVIDERS.filter((provider) => providers.includes(provider)),
+  };
+}
+
+/** 간편 로그인 전용 계정이라 거절됐다(연결 시작 · 해제 공통) — 화면이 들고 있는 목록이 낡았다 */
+export function isSocialOnlyAccount(cause: unknown): boolean {
+  return cause instanceof ApiError && cause.code === 'AUTH_070';
 }
 
 export type StartSocialLink = {
