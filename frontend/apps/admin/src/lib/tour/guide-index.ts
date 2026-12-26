@@ -78,6 +78,7 @@ const SCREEN_GUIDES: Readonly<Partial<Record<string, ScreenGuide>>> = {
     result: '주문 상세의 배송과 변경 이력을 확인하세요.',
   },
   '/claims': { keywords: ['취소', '반품', '교환', '환불'] },
+  '/payments': { keywords: ['결제 실패'] },
   '/payments/refund-reconciliations': { keywords: ['환불 불일치', '결제 대사'] },
   '/shipping-policies/domestic': {
     keywords: ['배송비', '무료배송', '도서산간'],
@@ -100,11 +101,19 @@ const SCREEN_GUIDES: Readonly<Partial<Record<string, ScreenGuide>>> = {
   '/store/legal-documents': { keywords: ['약관', '개인정보 처리방침'] },
   '/jobs': { keywords: ['알림', '작업 결과', '실패 작업'] },
   '/assistant/findings': {
-    keywords: ['운영 비서', '탐지', '출고 지연', '미처리 반품'],
+    keywords: [
+      '운영 비서',
+      '탐지',
+      '출고 지연',
+      '미처리 반품',
+      '고액 주문',
+      '같은 배송지',
+      '결제 실패',
+    ],
     summary: 'AI 운영 비서가 찾은 확인이 필요한 업무를 상태와 종류로 골라 봅니다.',
     actions: [
       '상태와 종류를 고른 뒤 검색을 누릅니다.',
-      '원천 열기로 해당 업무 화면에 가서 처리합니다.',
+      '열기를 눌러 해당 업무 화면에서 처리합니다.',
     ],
   },
 };

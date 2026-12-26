@@ -21,6 +21,9 @@ describe('parseFindingQuery', () => {
     expect(parseFindingQuery({ status: 'open', type: 'UNKNOWN_KIND', page: '-1' })).toEqual(
       DEFAULT_FINDING_QUERY,
     );
+    for (const type of ['HIGH_VALUE_ORDER', 'SHARED_SHIPPING_ADDRESS', 'PAYMENT_FAILURE_SPIKE']) {
+      expect(parseFindingQuery({ type })).toEqual({ ...DEFAULT_FINDING_QUERY, type });
+    }
     expect(parseFindingQuery({ page: '1234567' }).page).toBe(0);
     expect(parseFindingQuery({ page: '1e3' }).page).toBe(0);
   });
@@ -54,6 +57,9 @@ describe('findingSourceHref', () => {
     expect(findingSourceHref('/admin/orders/101', owner, 'OWNER')).toBe('/orders/101');
     expect(findingSourceHref('/admin/payments?status=UNKNOWN', owner, 'OWNER')).toBe(
       '/payments?status=UNKNOWN',
+    );
+    expect(findingSourceHref('/admin/payments?status=FAILED', owner, 'OWNER')).toBe(
+      '/payments?status=FAILED',
     );
     expect(findingSourceHref('/admin/claims?type=CANCELLATION', owner, 'OWNER')).toBe(
       '/claims?type=CANCELLATION',

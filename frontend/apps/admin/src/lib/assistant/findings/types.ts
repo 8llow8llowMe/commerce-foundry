@@ -23,6 +23,9 @@ export const FINDING_TYPES = [
   'UNRESOLVED_RETURN',
   'PAYMENT_UNKNOWN_STUCK',
   'REPEATED_CANCELLATION',
+  'HIGH_VALUE_ORDER',
+  'SHARED_SHIPPING_ADDRESS',
+  'PAYMENT_FAILURE_SPIKE',
 ] as const;
 export type FindingTypeCode = (typeof FINDING_TYPES)[number];
 
@@ -37,15 +40,35 @@ export const FINDING_TYPE_LABELS: Record<FindingTypeCode, string> = {
   UNRESOLVED_RETURN: '미처리 반품',
   PAYMENT_UNKNOWN_STUCK: '결제 결과 미확정',
   REPEATED_CANCELLATION: '반복 취소 회원',
+  HIGH_VALUE_ORDER: '고액 주문',
+  SHARED_SHIPPING_ADDRESS: '같은 배송지 여러 계정',
+  PAYMENT_FAILURE_SPIKE: '결제 실패 급증',
 };
 
 /**
+ * 결제 실패 급증의 `sourceId` — 결제 · 주문 아이디가 아니라 통화의 고정 값이다(서버 `PaymentFailureSpikeFindingProcessor.sourceId`).
+ * 통화마다 행이 따로 나와 이름만으로는 구분되지 않으므로 통화 이름으로 바꿔 보인다. 모르는 값은 번호를 보이지 않고 뺀다.
+ */
+const SPIKE_CURRENCY_NAMES: Readonly<Record<string, string>> = { '1': '원화', '2': '달러' };
+
+/** 종류 이름 — 서버 `name`, 비면 아는 종류의 이름. 둘 다 없으면 코드 값 대신 "기타 탐지"로 보인다 */
+export function findingTypeName({
+  type,
+  sourceId,
+}: Pick<FindingItem, 'type' | 'sourceId'>): string {
+  const code = FINDING_TYPES.find((item) => item === type?.code);
+  const name = type?.name || (code ? FINDING_TYPE_LABELS[code] : '기타 탐지');
+  const currency = code === 'PAYMENT_FAILURE_SPIKE' ? SPIKE_CURRENCY_NAMES[sourceId] : undefined;
+  return currency ? `${name} · ${currency}` : name;
+}
+
+/**
  * `AssistantFindingAdminItem`. 시각은 UTC ISO 다. 주문번호 · 고객 정보 · 금액은 없다 — 원천 화면(`linkPath`)에서 본다.
- * `sourceId` 는 화면에 보이지 않는다 — 결제 결과 미확정의 원천 아이디는 PG 주문번호와 같은 값이라 로그 · 분석 이벤트에도 싣지 않는다.
+ * `sourceId` 는 번호 그대로 화면에 보이지 않는다 — 결제 결과 미확정의 원천 아이디는 PG 주문번호와 같은 값이라 로그 · 분석 이벤트에도 싣지 않는다.
  */
 export type FindingItem = {
   findingId: string;
-  /** OVERDUE_FULFILLMENT · UNRESOLVED_RETURN · PAYMENT_UNKNOWN_STUCK · REPEATED_CANCELLATION (모르는 값도 name 으로 보인다) */
+  /** `FINDING_TYPES` 중 하나(모르는 값도 name 으로 보인다) */
   type: CodeName;
   /** OPEN · RESOLVED · EXPIRED */
   status: CodeName;
@@ -54,7 +77,7 @@ export type FindingItem = {
   sourceId: string;
   /** 원천 콘솔 경로(`/admin/...`, 쿼리 허용). null 이면 링크 없음 */
   linkPath: string | null;
-  /** 원천 기준 시각 — 종류마다 결제 승인 · 반품 접수 · 승인 요청 시작 · 마지막 취소 접수 */
+  /** 원천 기준 시각 — 종류마다 결제 승인 · 반품 접수 · 승인 요청 시작 · 마지막 취소 접수 · 주문 생성 · 마지막 실패한 승인 요청 */
   occurredAt: string;
   /** 이번 회차를 처음 탐지한 시각 */
   firstDetectedAt: string;

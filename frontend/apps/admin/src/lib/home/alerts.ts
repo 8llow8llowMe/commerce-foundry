@@ -8,6 +8,7 @@ import {
   isNotificationItem,
   type NotificationItem,
 } from '@/lib/notification/types';
+import { DEFAULT_QUERY as DEFAULT_PAYMENT_QUERY, paymentsHref } from '@/lib/payment/query';
 import { REFUND_RECONCILIATIONS_ROUTE } from '@/lib/payment/refund-reconciliation';
 import { isLongId } from '@/lib/product/query';
 
@@ -23,6 +24,11 @@ const LIST_ROUTES = new Set([
   '/stocks',
   '/support/conversations',
 ]);
+/**
+ * 조건까지 그대로 여는 링크. 홈은 알림이 준 쿼리 · 해시를 떼고 여는데, 여기 적은 주소와 글자까지 같을 때만 남긴다.
+ * 결제 실패 급증 알림(BE `PaymentFailureSpikeFindingProcessor.LINK_PATH`)은 실패한 결제만 거른 목록이 확인 화면이다.
+ */
+const FILTERED_LINKS = new Set([paymentsHref({ ...DEFAULT_PAYMENT_QUERY, status: 'FAILED' })]);
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 type Label = { code: string; name: string };
@@ -76,8 +82,12 @@ function isAlertPage(value: unknown): value is PageResponse<NotificationItem> {
   );
 }
 
-function visibleHref(pathname: string | undefined, representative: boolean): string | null {
-  if (!pathname) return null;
+const pathnameOf = (path: string) => path.split(/[?#]/, 1)[0] ?? path;
+
+function visibleHref(path: string | null, representative: boolean): string | null {
+  if (!path) return null;
+  if (FILTERED_LINKS.has(path)) return path;
+  const pathname = pathnameOf(path);
   if (LIST_ROUTES.has(pathname)) return pathname;
   const jobId = /^\/jobs\/([^/]+)$/.exec(pathname)?.[1];
   // 작업 종류를 알 수 없어 상세는 대표에게만 연결한다. 조회 가능한 운영자는 목록으로 간다.
@@ -105,15 +115,15 @@ export async function loadHomeAlerts(
     // 수신함이 주는 최신순을 유지한다. 시스템 알림은 현재 역할을 확인해 강등된 운영자의 옛 알림을 가린다.
     for (const item of response.contents) {
       if (!representative && REPRESENTATIVE_KINDS.has(item.kind.code)) continue;
-      const pathname = consolePathOf(item.linkPath)?.split(/[?#]/, 1)[0];
-      if (pathname && !canAccessPath(permissions, pathname, role)) continue;
+      const path = consolePathOf(item.linkPath);
+      if (path && !canAccessPath(permissions, pathnameOf(path), role)) continue;
       alerts.push({
         id: item.notificationId,
         title: item.title,
         kind: { code: item.kind.code, name: item.kind.name },
         severity: { code: item.severity.code, name: item.severity.name },
         createdAt: item.createdAt,
-        href: visibleHref(pathname, representative),
+        href: visibleHref(path, representative),
       });
     }
     return { kind: 'ready', alerts, canViewAnomalies: representative };

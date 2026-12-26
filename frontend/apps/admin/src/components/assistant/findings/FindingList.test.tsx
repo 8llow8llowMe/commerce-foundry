@@ -75,7 +75,7 @@ describe('FindingTable', () => {
     expect(html).not.toContain('닫힌 시각');
     // 원천 링크 이름에 발생 시각을 붙여 같은 종류의 행끼리도 구분한다
     expect(html).toContain(
-      `aria-label="출고 지연 주문 (발생 ${formatFindingTime('2026-12-15T02:00:00Z')}) 원천 화면 열기"`,
+      `aria-label="출고 지연 주문 (발생 ${formatFindingTime('2026-12-15T02:00:00Z')}) 업무 화면 열기"`,
     );
     // 원천 아이디는 링크 주소 밖 본문에 나오지 않는다
     expect(html.replace(`href="/orders/${SOURCE_ID}"`, '')).not.toContain(SOURCE_ID);
@@ -100,7 +100,7 @@ describe('FindingTable', () => {
             item: finding({
               findingId: '700000000000000002',
               type: { code: 'OTHER', name: '', description: '' },
-              severity: codeName('UNKNOWN_LEVEL', '모름'),
+              severity: { code: 'UNKNOWN_LEVEL', name: '', description: '' },
               resolvedAt: null,
             }),
             sourceHref: null,
@@ -110,12 +110,76 @@ describe('FindingTable', () => {
     );
     expect(html).toContain('닫힌 시각');
     expect(html).toContain('새 종류');
-    expect(html).toContain('OTHER');
+    // 이름이 비어도 코드 값을 보이지 않는다
+    expect(html).toContain('기타 탐지');
+    expect(html).not.toMatch(/OTHER|NEW_KIND|UNKNOWN_LEVEL/);
     expect(html).toContain('text-danger');
     expect(html).toContain(formatFindingTime('2026-12-17T06:00:00Z'));
     expect(html).not.toContain('<a ');
     expect(formatFindingTime(null)).toBe('-');
     expect(formatFindingTime('not-a-date')).toBe('-');
+  });
+});
+
+describe('새 탐지 종류', () => {
+  const spike = (sourceId: string, name = '결제 실패 급증') =>
+    finding({
+      findingId: `70000000000000001${sourceId}`,
+      type: codeName('PAYMENT_FAILURE_SPIKE', name),
+      sourceId,
+      linkPath: '/admin/payments?status=FAILED',
+    });
+  const cells = (items: FindingItem[]) => {
+    const node = document.createElement('div');
+    node.innerHTML = renderToStaticMarkup(
+      <FindingTable
+        closed={false}
+        rows={items.map((item) => ({ item, sourceHref: '/payments' }))}
+      />,
+    );
+    return [...node.querySelectorAll('tbody tr')].map((row) => ({
+      name: row.querySelector('th')?.textContent,
+      link: row.querySelector('a')?.getAttribute('aria-label'),
+      severity: row.querySelector('td')?.textContent,
+      html: row.outerHTML,
+    }));
+  };
+
+  it('결제 실패 급증은 고정 번호 대신 통화 이름을 붙이고, 모르는 번호는 보이지 않는다', () => {
+    const rows = cells([spike('1'), spike('2'), spike('987654'), spike('1', '')]);
+    expect(rows.map((row) => row.name)).toEqual([
+      '결제 실패 급증 · 원화',
+      '결제 실패 급증 · 달러',
+      '결제 실패 급증',
+      '결제 실패 급증 · 원화',
+    ]);
+    expect(rows[0]?.link).toContain('결제 실패 급증 · 원화');
+    expect(rows[2]?.html).not.toContain('987654');
+  });
+
+  it('종류나 심각도가 비어 와도 코드 값 없이 보이고 다른 행을 깨뜨리지 않는다', () => {
+    const rows = cells([
+      finding({
+        type: null as unknown as FindingItem['type'],
+        severity: { code: 'NEW_LEVEL', name: '', description: '' },
+      }),
+      finding({ findingId: '700000000000000004' }),
+    ]);
+    expect(rows.map((row) => row.name)).toEqual(['기타 탐지', '출고 지연 주문']);
+    expect(rows[0]?.severity).toBe('-');
+    expect(rows[0]?.html).not.toContain('NEW_LEVEL');
+  });
+
+  it('다른 종류는 원천 번호가 1 이어도 통화 이름을 붙이지 않는다', () => {
+    const rows = cells([
+      finding({ type: codeName('HIGH_VALUE_ORDER', '고액 주문'), sourceId: '1' }),
+      finding({
+        findingId: '700000000000000005',
+        type: codeName('SHARED_SHIPPING_ADDRESS', '같은 배송지 여러 계정'),
+        sourceId: '2',
+      }),
+    ]);
+    expect(rows.map((row) => row.name)).toEqual(['고액 주문', '같은 배송지 여러 계정']);
   });
 });
 
@@ -170,6 +234,19 @@ describe('FindingFilters', () => {
     expect(push).toHaveBeenCalledExactlyOnceWith(
       '/assistant/findings?status=RESOLVED&type=UNRESOLVED_RETURN',
     );
+  });
+
+  it.each([
+    ['HIGH_VALUE_ORDER', '고액 주문'],
+    ['SHARED_SHIPPING_ADDRESS', '같은 배송지 여러 계정'],
+    ['PAYMENT_FAILURE_SPIKE', '결제 실패 급증'],
+  ])('새 종류를 한글 이름으로 고를 수 있다 (%s)', async (code, name) => {
+    await render(DEFAULT_FINDING_QUERY);
+    const option = [...select('종류').options].find((item) => item.value === code);
+    expect(option?.textContent).toBe(name);
+    await choose('종류', code);
+    await search();
+    expect(push).toHaveBeenCalledExactlyOnceWith(`/assistant/findings?type=${code}`);
   });
 
   it('종류를 전체로 바꾸면 type 이 주소에서 빠지고, 조건 초기화는 기본 주소로 간다', async () => {
@@ -247,6 +324,40 @@ describe('FindingList', () => {
     expect(node.querySelector('tbody a')).toBeNull();
   });
 
+  it('새 종류는 서버가 준 화면을 열고, 들어갈 수 없는 화면은 링크 없이 보인다', async () => {
+    const data = page([
+      finding({ type: codeName('HIGH_VALUE_ORDER', '고액 주문') }),
+      finding({
+        findingId: '700000000000000006',
+        type: codeName('SHARED_SHIPPING_ADDRESS', '같은 배송지 여러 계정'),
+      }),
+      finding({
+        findingId: '700000000000000007',
+        type: codeName('PAYMENT_FAILURE_SPIKE', '결제 실패 급증'),
+        sourceId: '1',
+        linkPath: '/admin/payments?status=FAILED',
+      }),
+      finding({
+        findingId: '700000000000000008',
+        type: codeName('FUTURE_KIND', '새로 생긴 종류'),
+        linkPath: '/admin/orders/8',
+      }),
+    ]);
+    const order = `/orders/${SOURCE_ID}`;
+    const hrefs = () =>
+      [...node.querySelectorAll('tbody tr')].map((row) =>
+        row.querySelector('a')?.getAttribute('href'),
+      );
+    fetchMock.mockImplementation(() => Promise.resolve(ok(data)));
+    await render();
+    expect(hrefs()).toEqual([order, order, '/payments?status=FAILED', '/orders/8']);
+    expect(node.textContent).toContain('새로 생긴 종류');
+    expect(node.querySelector('table')?.textContent).not.toMatch(/[A-Z]+_[A-Z]+/);
+
+    await render(DEFAULT_FINDING_QUERY, 'MANAGER');
+    expect(hrefs()).toEqual([order, order, undefined, '/orders/8']);
+  });
+
   it('해소 조건이면 닫힌 시각 열을 보이고 조건을 주소 그대로 보낸다', async () => {
     fetchMock.mockResolvedValueOnce(
       ok(
@@ -267,6 +378,12 @@ describe('FindingList', () => {
     [DEFAULT_FINDING_QUERY, page([]), '지금 확인할 탐지 결과가 없습니다.'],
     [
       { ...DEFAULT_FINDING_QUERY, type: 'REPEATED_CANCELLATION' as const },
+      page([]),
+      '조건에 맞는 탐지 결과가 없습니다.',
+    ],
+    [
+      // 조회 권한이 없는 종류를 골라도 서버는 403 이 아니라 빈 페이지를 준다
+      { ...DEFAULT_FINDING_QUERY, type: 'PAYMENT_FAILURE_SPIKE' as const },
       page([]),
       '조건에 맞는 탐지 결과가 없습니다.',
     ],

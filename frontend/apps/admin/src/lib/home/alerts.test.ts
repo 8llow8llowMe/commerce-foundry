@@ -146,6 +146,43 @@ describe('loadHomeAlerts', () => {
     },
   );
 
+  it.each(['ADMIN', 'OWNER'] as const)(
+    '%s의 결제 실패 급증 알림은 실패한 결제만 거른 목록을 연다',
+    async (role) => {
+      const alerts = [
+        item('25', { kind: meta('ANOMALY'), linkPath: '/admin/payments?status=FAILED' }),
+      ];
+      const snapshot = await loadHomeAlerts(role, vi.fn().mockResolvedValue(page(alerts)));
+      expect(snapshot).toMatchObject({ alerts: [{ href: '/payments?status=FAILED' }] });
+    },
+  );
+
+  it.each([
+    ['/admin/payments?status=UNKNOWN', '/payments'],
+    ['/admin/payments?status=failed', '/payments'],
+    ['/admin/payments?status=FAILED&orderId=42', '/payments'],
+    ['/admin/payments?orderId=42&status=FAILED', '/payments'],
+    ['/admin/payments?status=FAILED&status=DONE', '/payments'],
+    ['/admin/payments?status=FAILED#details', '/payments'],
+    ['/admin/claims?status=FAILED', '/claims'],
+    ['/admin/jobs?status=FAILED', '/jobs'],
+    ['/admin/assistant/findings?type=HIGH_VALUE_ORDER', null],
+    ['https://example.test/admin/payments?status=FAILED', null],
+  ])('허용한 주소와 글자까지 같지 않으면 조건을 떼고 연다 (%s)', async (linkPath, href) => {
+    const alerts = [item('25', { kind: meta('ANOMALY'), linkPath })];
+    const snapshot = await loadHomeAlerts('OWNER', vi.fn().mockResolvedValue(page(alerts)));
+    expect(snapshot).toMatchObject({ kind: 'ready', alerts: [{ href }] });
+  });
+
+  it('결제 조회 권한이 없는 역할에는 실패 결제 목록 링크를 연결하지 않는다', async () => {
+    const alerts = [item('25', { linkPath: '/admin/payments?status=FAILED' })];
+    for (const role of ['MANAGER', 'STAFF'] as const) {
+      await expect(
+        loadHomeAlerts(role, vi.fn().mockResolvedValue(page(alerts))),
+      ).resolves.toMatchObject({ kind: 'ready', alerts: [] });
+    }
+  });
+
   it('대표 관리자에서 바뀐 역할은 시스템 알림과 조회 권한 없는 목적지의 알림을 볼 수 없다', async () => {
     const alerts = [
       item('30', { kind: meta('ANOMALY'), linkPath: '/admin/payments/refund-reconciliations' }),
