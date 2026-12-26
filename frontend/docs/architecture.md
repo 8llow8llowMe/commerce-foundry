@@ -1785,7 +1785,7 @@ BFF 는 범용 프록시가 넘긴다. 코드는 `lib/claim/`(계약 `types.ts` 
 
 메뉴 `CS > 지식 관리`. support-service `/api/v1/admin/support/knowledge`(ADMIN, 계약 정본 `backend/docs/support-knowledge-guide.md` "관리자 계약") — BFF 는 범용 프록시가 넘긴다.
 코드는 `lib/knowledge/`(계약 `types.ts` · 조건 `query.ts` · 폼 `form.ts` · 상태별 작업 `actions.ts` · 실패 처리 `errors.ts`), 화면은 `components/knowledge/` 다.
-계약 타입은 다른 어드민 화면처럼 앱 `lib/` 에 둔다(`packages/api-client` 는 봉투 · 오류 · 금액 공통만 둔다).
+계약 타입은 다른 어드민 화면처럼 앱 `lib/` 에 둔다(`packages/api-client` 는 봉투 · 오류 · 금액처럼 두 앱이 함께 쓰는 것만 둔다).
 
 - **목록** — 유형(`FAQ` · `POLICY` · `TEMPLATE`) · 언어(`KO` · `EN`) 조건, 문서 아이디 내림차순 20개 페이지. 조건은 주소가 정본이다(`parseKnowledgeQuery`, 모르는 값은 "전체").
   줄은 최신 리비전 요약이고, 최신이 게시본이 아니면 "N번 게시 중" 으로 지금 쓰이는 게시본을 따로 알린다.

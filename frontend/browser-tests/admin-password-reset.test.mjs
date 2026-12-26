@@ -166,7 +166,10 @@ const writeCount = (page) => page.evaluate(() => window.__written.length);
 async function refreshRouter(page) {
   const before = await writeCount(page);
   const [response] = await Promise.all([
-    page.waitForResponse((item) => item.request().headers().rsc === '1'),
+    page.waitForResponse((item) => {
+      const headers = item.request().headers();
+      return headers.rsc === '1' && !headers['next-router-prefetch'];
+    }),
     page.evaluate(() => window.next.router.refresh()),
   ]);
   await response.finished();
@@ -269,7 +272,15 @@ test('운영자 비밀번호 재설정 링크', { timeout: 60_000, concurrency: 
       await passwordField(page).waitFor();
       await page.goto(`${origin}/login`);
       await page.goBack();
-      await page.getByRole('heading', { name: /비밀번호 재설정$/ }).waitFor();
+      // 화면이 주소를 읽은 뒤에만 나오는 것을 기다린다(제목은 서버 HTML 에 이미 있다). bfcache 면 폼, 새 문서면 안내다
+      await passwordField(page).or(spentNotice(page)).first().waitFor();
+      await refreshRouter(page);
+      await expectNoTrace(page);
+    }),
+
+    scenario('메일 도구가 고쳐 쓴 링크도 주소에 남기지 않는다', async (page) => {
+      await page.goto(mailLink(LIVE_TOKENS[1]).replace('#token=', '#token%3D'));
+      await spentNotice(page).waitFor();
       await refreshRouter(page);
       await expectNoTrace(page);
     }),
