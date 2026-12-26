@@ -9,7 +9,7 @@ import {
   clearSocialLinkFlow,
   completeSocialLink,
   parseSocialLinkFlow,
-  readLinkedProviders,
+  readSocialAccounts,
   readSocialLinkFlow,
   runSocialLinkCallback,
   saveSocialLinkFlow,
@@ -126,15 +126,23 @@ describe('callbackPurpose', () => {
   });
 });
 
-describe('readLinkedProviders', () => {
+describe('readSocialAccounts', () => {
   it('아는 제공자만 순서대로, 모양이 다르면 null', () => {
-    expect(readLinkedProviders({ providers: ['naver', 'kakao', 'google'] })).toEqual([
-      'kakao',
-      'naver',
-    ]);
-    expect(readLinkedProviders({ providers: [] })).toEqual([]);
-    expect(readLinkedProviders({})).toBeNull();
-    expect(readLinkedProviders(null)).toBeNull();
+    const read = (providers: unknown) => readSocialAccounts({ passwordEnabled: true, providers });
+    expect(read(['naver', 'kakao', 'google'])?.providers).toEqual(['kakao', 'naver']);
+    expect(read([])).toEqual({ passwordEnabled: true, providers: [] });
+    expect(read(undefined)).toBeNull();
+    expect(read('kakao')).toBeNull();
+    expect(readSocialAccounts(null)).toBeNull();
+  });
+
+  it('passwordEnabled 가 정확히 false 일 때만 간편 로그인 전용 계정이다', () => {
+    const read = (value: object) =>
+      readSocialAccounts({ providers: [], ...value })?.passwordEnabled;
+    expect(read({ passwordEnabled: false })).toBe(false);
+    for (const value of [{}, { passwordEnabled: true }, { passwordEnabled: null }]) {
+      expect(read(value)).toBe(true);
+    }
   });
 });
 
@@ -294,6 +302,7 @@ describe('socialLinkStartErrorText', () => {
       Object.keys(ko.auth.socialLink.errors).sort(),
     );
     expect(en.auth.rateLimit.reasons.AUTH_059).toBeTruthy();
+    expect(ko.auth.socialLink.errors.AUTH_070).toBeTruthy();
   });
 });
 

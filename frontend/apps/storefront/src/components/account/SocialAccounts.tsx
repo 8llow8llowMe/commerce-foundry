@@ -1,27 +1,39 @@
 'use client';
 
-import { ApiError, apiFetch } from '@cf/api-client';
-import { Button, FieldError, TextField } from '@cf/ui';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { useDictionary, useLocalePrefix } from '@/components/i18n/LocaleProvider';
+import { apiFetch, ApiError } from '@cf/api-client';
+import { Button } from '@cf/ui';
+import { useRouter } from 'next/navigation';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ResetPanel } from '@/components/auth/PasswordResetPanels';
 import { navigateToProvider } from '@/components/auth/SocialLoginButtons';
+import { useDictionary, useLocalePrefix, useLocalizedHref } from '@/components/i18n/LocaleProvider';
+import { withSessionChange } from '@/lib/auth/session-change';
 import { SOCIAL_PROVIDERS, sessionFlowStorage, type SocialProvider } from '@/lib/auth/social';
 import {
+  RELINK_LOGIN_PATH,
   SOCIAL_ACCOUNTS_PATH,
   SOCIAL_LINK_PAGE,
-  readLinkedProviders,
+  isSocialOnlyAccount,
+  readSocialAccounts,
   socialLinkStartErrorText,
   startSocialLink,
+  type SocialAccountList,
 } from '@/lib/auth/social-link';
+import { unlinkFailure, unlinkResult, unlinkedLoginPath } from '@/lib/auth/social-unlink';
 import { fill } from '@/lib/i18n/format';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 import { SignedOutNotice } from './SignedOutNotice';
+import { SocialPasswordForm } from './SocialPasswordForm';
 
 type Load =
   | { status: 'loading' }
   | { status: 'failed' }
   | { status: 'signedOut' }
-  | { status: 'loaded'; providers: SocialProvider[] };
+  | { status: 'loaded'; accounts: SocialAccountList }
+  /** 해제됐다 — 로그아웃하고 로그인 화면으로 가는 중 */
+  | { status: 'leaving'; provider: SocialProvider }
+  /** 해제됐는지 모른다 */
+  | { status: 'unknown' };
 
 /** 재인증 + 연결용 인가 URL 발급. 비밀번호는 이 요청 본문에만 싣는다(일반 BFF 프록시, 응답에 토큰 없음) */
 export function requestLinkAuthorizeUrl(
@@ -34,10 +46,36 @@ export function requestLinkAuthorizeUrl(
   });
 }
 
+/** 재인증 + 연결 해제(BE #1895). 비밀번호는 이 요청 본문에만 싣는다 */
+export function requestUnlink(provider: SocialProvider, currentPassword: string): Promise<unknown> {
+  return apiFetch<unknown>(`${SOCIAL_ACCOUNTS_PATH}/${provider}/disconnection`, {
+    method: 'POST',
+    json: { currentPassword },
+  });
+}
+
+/** 상태 안내. 버튼을 누른 결과로 나타났으면(`focus`) 초점을 옮긴다 — 폼이 사라져 문서 맨 위로 떨어지지 않게 */
+function StatusNotice({ focus = false, children }: { focus?: boolean; children: ReactNode }) {
+  const notice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (focus) notice.current?.focus();
+  }, [focus]);
+  return (
+    <p
+      ref={notice}
+      role="status"
+      tabIndex={-1}
+      className="scroll-mt-32 bg-muted px-5 py-4 text-sm break-keep outline-none"
+    >
+      {children}
+    </p>
+  );
+}
+
 /**
- * 간편 로그인 연결(#356 · BE #355). 연결 목록을 읽어 제공자마다 연결 여부를 보이고, 연결 안 된 제공자는
- * 현재 비밀번호 확인 → 제공자 인가 화면으로 보낸다(`startSocialLink`). 제공자별 1개 연결이며 연결 해제는 범위 밖이다.
- * 비밀번호는 이 컴포넌트 상태에만 잠깐 있다 — 보내면 바로 비우고, 입력 칸에 name 을 주지 않아 폼 제출로 주소에 실리지 않는다.
+ * 간편 로그인 연결 · 해제(#356 · #1896 · BE #355 · #1895). 연결 안 된 제공자는 현재 비밀번호 확인 → 제공자 인가 화면(`startSocialLink`),
+ * 연결된 제공자는 현재 비밀번호 확인 → 해제다. 간편 로그인으로 가입한 계정(`passwordEnabled: false`)은 가입에 쓴 소셜만 보인다.
+ * 해제하면 모든 로그인이 끊기므로 바로 로그아웃하고 로그인 화면으로 보낸다. 결과를 모르면 해제됐다고 하지 않고 다시 로그인해 확인하게 한다.
  * `linked` 는 연결 콜백이 성공 뒤 넘긴 제공자다(완료 안내).
  */
 export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
@@ -46,9 +84,15 @@ export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
   const texts = t.socialLink;
   const account = dict.account;
   const localePrefix = useLocalePrefix();
+  const localize = useLocalizedHref();
+  const router = useRouter();
   const [load, setLoad] = useState<Load>({ status: 'loading' });
+  /** 폼이 열린 제공자. 연결 · 해제 중 무엇인지는 목록의 연결 여부가 정한다 */
   const [open, setOpen] = useState<SocialProvider | null>(null);
-  const [password, setPassword] = useState('');
+  /** 취소한 폼의 제공자 — 다시 나타난 버튼으로 초점을 돌려준다 */
+  const [cancelled, setCancelled] = useState<SocialProvider | null>(null);
+  /** 해제하려 했지만 이미 연결돼 있지 않았던 제공자 */
+  const [notLinked, setNotLinked] = useState<SocialProvider | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cooldown = useRetryCooldown();
@@ -57,8 +101,8 @@ export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
     () =>
       apiFetch<unknown>(SOCIAL_ACCOUNTS_PATH).then(
         (value) => {
-          const providers = readLinkedProviders(value);
-          setLoad(providers ? { status: 'loaded', providers } : { status: 'failed' });
+          const accounts = readSocialAccounts(value);
+          setLoad(accounts ? { status: 'loaded', accounts } : { status: 'failed' });
         },
         (cause: unknown) => {
           setLoad({
@@ -83,6 +127,17 @@ export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
     return () => window.removeEventListener('pageshow', onShow);
   }, []);
 
+  /** 로그아웃하고 로그인 화면으로. 로그아웃 요청이 실패해도 간다 — 서버의 로그인은 이미 끊겼거나 새 로그인이 쿠키를 바꾼다 */
+  const leaveToLogin = async (path: string) => {
+    try {
+      await withSessionChange(() => apiFetch<null>('/api/v1/auth/logout', { method: 'POST' }));
+    } catch {
+      // 다시 로그인하는 길을 막지 않는다
+    }
+    router.replace(localize(path));
+    router.refresh();
+  };
+
   if (load.status === 'signedOut') return <SignedOutNotice returnPath={SOCIAL_LINK_PAGE} />;
   if (load.status === 'failed') {
     return (
@@ -102,6 +157,34 @@ export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
       </div>
     );
   }
+  if (load.status === 'unknown') {
+    return (
+      <ResetPanel
+        role="alert"
+        title={texts.unlink.unknownTitle}
+        focus
+        message={<p className="break-keep">{texts.unlink.unknown}</p>}
+      >
+        <Button
+          disabled={pending}
+          onClick={() => {
+            setPending(true);
+            void leaveToLogin(RELINK_LOGIN_PATH);
+          }}
+          className="h-12 w-full"
+        >
+          {pending ? texts.starting : texts.unlink.checkAgain}
+        </Button>
+      </ResetPanel>
+    );
+  }
+  if (load.status === 'leaving') {
+    return (
+      <StatusNotice focus>
+        {fill(texts.unlink.revoked, { provider: texts.providers[load.provider] })}
+      </StatusNotice>
+    );
+  }
   if (load.status === 'loading') {
     return (
       <p role="status" className="py-16 text-center text-sm text-muted-fg">
@@ -110,23 +193,48 @@ export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
     );
   }
 
-  const close = () => {
-    setOpen(null);
-    setPassword('');
+  const { accounts } = load;
+  if (!accounts.passwordEnabled) {
+    return (
+      <div className="flex flex-col gap-6">
+        {/* 폼이 열린 채 왔으면 연결 · 해제가 AUTH_070 으로 거절돼 목록을 다시 읽은 것이다 */}
+        <StatusNotice focus={open !== null}>{texts.socialOnly}</StatusNotice>
+        <ul className="flex flex-col gap-2">
+          {accounts.providers.map((provider) => (
+            <li key={provider} className="flex flex-col gap-1 bg-muted px-5 py-5">
+              <span>{texts.providers[provider]}</span>
+              <span className="text-sm text-muted-fg">{texts.socialOnlyLinked}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+
+  const show = (provider: SocialProvider) => {
+    setOpen(provider);
+    setCancelled(null);
+    setNotLinked(null);
     setError(null);
   };
+  const cancel = () => {
+    setCancelled(open);
+    setOpen(null);
+    setError(null);
+  };
+  /** 전용 계정이라 거절됐다(AUTH_070). 목록이 여전히 일반 계정이면 폼과 이 문구가 남는다 */
+  const refuseSocialOnly = async (message: string) => {
+    await reload();
+    setPending(false);
+    setError(message);
+  };
 
-  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!open || pending || cooldown.coolingDown) return;
-    const currentPassword = password;
-    // 보내는 순간 비운다 — 실패해도 다시 입력받는다
-    setPassword('');
+  const submitLink = async (provider: SocialProvider, currentPassword: string) => {
     setError(null);
     setPending(true);
     try {
       await startSocialLink({
-        provider: open,
+        provider,
         currentPassword,
         localePrefix,
         storage: sessionFlowStorage(),
@@ -134,96 +242,112 @@ export function SocialAccounts({ linked }: { linked: SocialProvider | null }) {
         navigate: navigateToProvider,
       });
     } catch (cause) {
+      const message = socialLinkStartErrorText(cause, t);
+      if (isSocialOnlyAccount(cause)) return refuseSocialOnly(message);
       setPending(false);
       if (cause instanceof ApiError && cause.kind === 'unauthorized') {
         setLoad({ status: 'signedOut' });
         return;
       }
       cooldown.startFrom(cause);
-      setError(socialLinkStartErrorText(cause, t));
+      setError(message);
+    }
+  };
+
+  const submitUnlink = async (provider: SocialProvider, currentPassword: string) => {
+    setError(null);
+    setPending(true);
+    try {
+      const result = unlinkResult(provider, await requestUnlink(provider, currentPassword));
+      if (result.kind === 'revoked') {
+        setLoad({ status: 'leaving', provider });
+        return leaveToLogin(unlinkedLoginPath(provider));
+      }
+      setPending(false);
+      if (result.kind === 'unknown') return setLoad({ status: 'unknown' });
+      setLoad({ status: 'loaded', accounts: result.accounts });
+      setOpen(null);
+      setNotLinked(provider);
+    } catch (cause) {
+      const failure = unlinkFailure(cause, t);
+      if (failure.kind === 'socialOnly') return refuseSocialOnly(failure.message);
+      setPending(false);
+      if (failure.kind === 'unknown') return setLoad({ status: 'unknown' });
+      cooldown.startFrom(cause);
+      setError(failure.message);
     }
   };
 
   return (
     <div className="flex flex-col gap-6">
-      <p className="text-sm text-muted-fg">{texts.description}</p>
-      {linked && load.providers.includes(linked) && (
-        <p role="status" className="bg-muted px-5 py-4 text-sm">
-          {fill(texts.done, { provider: texts.providers[linked] })}
-        </p>
+      <p className="text-sm break-keep text-muted-fg">{texts.description}</p>
+      {linked && accounts.providers.includes(linked) && (
+        <StatusNotice>{fill(texts.done, { provider: texts.providers[linked] })}</StatusNotice>
+      )}
+      {notLinked && (
+        <StatusNotice focus>
+          {fill(texts.unlink.notLinked, { provider: texts.providers[notLinked] })}
+        </StatusNotice>
       )}
       <ul className="flex flex-col gap-2">
         {SOCIAL_PROVIDERS.map((provider) => {
-          const name = texts.providers[provider];
-          const isLinked = load.providers.includes(provider);
+          const name = { provider: texts.providers[provider] };
+          const isLinked = accounts.providers.includes(provider);
+          const form = {
+            error,
+            pending,
+            blocked: cooldown.coolingDown,
+            onCancel: cancel,
+          };
           return (
             <li key={provider} className="flex flex-col gap-4 bg-muted px-5 py-5">
               <div className="flex items-center justify-between gap-4">
                 <div className="flex flex-col gap-1">
-                  <span>{name}</span>
+                  <span>{name.provider}</span>
                   <span className="text-sm text-muted-fg">
                     {isLinked ? texts.linked : texts.notLinked}
                   </span>
                 </div>
-                {!isLinked && open !== provider && (
+                {open !== provider && (
                   <Button
                     variant="secondary"
-                    aria-label={fill(texts.linkItem, { provider: name })}
+                    aria-label={fill(isLinked ? texts.unlink.openItem : texts.linkItem, name)}
                     disabled={pending}
-                    onClick={() => {
-                      setOpen(provider);
-                      setPassword('');
-                      setError(null);
-                    }}
+                    autoFocus={cancelled === provider}
+                    onClick={() => show(provider)}
                   >
-                    {texts.link}
+                    {isLinked ? texts.unlink.open : texts.link}
                   </Button>
                 )}
               </div>
-              {!isLinked && open === provider && (
-                // method="post" + name 없는 입력 칸: 스크립트 전에 제출돼도 비밀번호가 주소에 실리지 않는다
-                <form method="post" onSubmit={onSubmit} className="flex flex-col gap-4">
-                  <h2 className="text-base font-medium">
-                    {fill(texts.passwordTitle, { provider: name })}
-                  </h2>
-                  <p className="text-sm text-muted-fg">
-                    {fill(texts.passwordNote, { provider: name })}
-                  </p>
-                  <TextField
-                    label={texts.password}
-                    type="password"
-                    autoComplete="current-password"
-                    maxLength={64}
-                    required
-                    value={password}
-                    onChange={(event) => setPassword(event.currentTarget.value)}
+              {open === provider &&
+                (isLinked ? (
+                  <SocialPasswordForm
+                    {...form}
+                    title={fill(texts.unlink.title, name)}
+                    notes={
+                      <ul className="flex list-disc flex-col gap-2 pl-5">
+                        {texts.unlink.warnings.map((warning) => (
+                          <li key={warning}>{fill(warning, name)}</li>
+                        ))}
+                      </ul>
+                    }
+                    submitLabel={pending ? texts.unlink.submitting : texts.unlink.submit}
+                    onSubmit={(password) => void submitUnlink(provider, password)}
                   />
-                  <FieldError messages={error ? [error] : []} />
-                  <div className="flex gap-2">
-                    <Button
-                      type="submit"
-                      disabled={pending || cooldown.coolingDown}
-                      className="h-12 flex-1"
-                    >
-                      {pending ? texts.starting : texts.submit}
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      disabled={pending}
-                      onClick={close}
-                      className="h-12"
-                    >
-                      {texts.cancel}
-                    </Button>
-                  </div>
-                </form>
-              )}
+                ) : (
+                  <SocialPasswordForm
+                    {...form}
+                    title={fill(texts.passwordTitle, name)}
+                    notes={fill(texts.passwordNote, name)}
+                    submitLabel={pending ? texts.starting : texts.submit}
+                    onSubmit={(password) => void submitLink(provider, password)}
+                  />
+                ))}
             </li>
           );
         })}
       </ul>
-      <p className="text-sm text-muted-fg">{texts.passwordOnly}</p>
     </div>
   );
 }

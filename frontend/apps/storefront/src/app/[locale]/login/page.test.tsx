@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
 import { getDictionary } from '@/lib/i18n/dictionaries';
+import { fill } from '@/lib/i18n/format';
 import LoginPage from './page';
 
 const { getI18n } = vi.hoisted(() => ({ getI18n: vi.fn() }));
@@ -58,5 +59,24 @@ describe.each([
     expect(await draw(locale, { next: '/mypage/social' })).toContain(t.loginBeforeLink);
     expect(await draw(locale, { next: '/mypage/profile' })).not.toContain(t.loginBeforeLink);
     expect(await draw(locale)).not.toContain(t.loginBeforeLink);
+  });
+
+  it('연결을 해제하고 왔을 때만 해제 안내를 보인다 — 아는 제공자이고 연결 화면으로 돌아갈 때(#1896)', async () => {
+    const link = getDictionary(locale).auth.socialLink;
+    const notice = (provider: string) => fill(link.unlink.loginNotice, { provider });
+    const done = await draw(locale, { next: '/mypage/social', unlinked: 'kakao' });
+    expect(done).toContain(`role="status"`);
+    expect(done).toContain(notice(link.providers.kakao));
+    expect(done).toContain(t.loginBeforeLink);
+    const others: Record<string, string>[] = [
+      { next: '/mypage/social' },
+      { next: '/mypage/social', unlinked: 'google' },
+      { next: '/mypage/social', unlinked: '<b>x</b>' },
+      { next: '/mypage/profile', unlinked: 'kakao' },
+      { unlinked: 'kakao' },
+    ];
+    for (const params of others) {
+      expect(await draw(locale, params)).not.toContain(notice('').trim().slice(-20));
+    }
   });
 });

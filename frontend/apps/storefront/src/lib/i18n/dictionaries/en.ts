@@ -217,8 +217,9 @@ export const en: Dictionary = {
       title: 'Quick sign-in',
       description:
         'Link a Kakao or Naver account to sign in to this account with it. Accounts are never linked automatically, even with the same email.',
-      passwordOnly:
-        'Accounts created with quick sign-in have no password and cannot be linked here.',
+      socialOnly:
+        'This account was created with quick sign-in. You can only sign in with the option you signed up with, so it cannot be linked or unlinked here.',
+      socialOnlyLinked: 'Used to sign up',
       providers: { kakao: 'Kakao', naver: 'Naver' },
       linked: 'Linked',
       notLinked: 'Not linked',
@@ -257,7 +258,39 @@ export const en: Dictionary = {
         AUTH_150: 'We could not verify this request. Please start again from the password check.',
         AUTH_151: 'We could not verify this request. Please start again from the password check.',
         AUTH_152: 'We could not verify this request. Please start again from the password check.',
+        AUTH_070: 'This account was created with quick sign-in, so nothing can be linked to it.',
       } as Record<string, string>,
+      unlink: {
+        open: 'Unlink',
+        openItem: 'Unlink {provider}',
+        title: 'Unlink {provider} — confirm your password',
+        warnings: [
+          'Unlinking signs you out on every device, including this one.',
+          'It does not remove this store from the connected services list in your {provider} account. To remove it there, disconnect it in {provider}.',
+          'If you sign in with {provider} right after unlinking, a separate account may be created and you may not be able to link {provider} to this account again. To use it again, sign in with your password first, then link it.',
+        ],
+        submit: 'Confirm and unlink',
+        submitting: 'Unlinking…',
+        revoked: 'Your {provider} account is unlinked. Taking you to sign in.',
+        notLinked: 'Your {provider} account was already unlinked. You are still signed in.',
+        unknownTitle: 'We could not confirm the result',
+        unknown:
+          'We do not know yet whether the account was unlinked, and you may have been signed out. Please sign in again to check.',
+        checkAgain: 'Sign in again and check',
+        loginNotice: 'Your {provider} account is unlinked and you were signed out on every device.',
+        failed: 'We could not unlink your account. Please try again in a moment.',
+        errors: {
+          AUTH_003: 'We could not find your account. Please sign in again.',
+          AUTH_004:
+            'Another request got in the way, so nothing was unlinked. Please enter your password again.',
+          AUTH_050: 'This sign-in option is not supported.',
+          AUTH_058: 'We could not confirm your current password. Please try again.',
+          AUTH_060:
+            'Unlinking is unavailable right now. Your account is still linked. Please try again in a moment.',
+          AUTH_070: 'This account was created with quick sign-in, so it cannot be unlinked.',
+          AUTH_104: 'Please enter your current password.',
+        } as Record<string, string>,
+      },
     },
     /** Customer password reset (#1880 · BE #1879). Same wording for everyone — never hints whether an account exists. */
     passwordReset: {
