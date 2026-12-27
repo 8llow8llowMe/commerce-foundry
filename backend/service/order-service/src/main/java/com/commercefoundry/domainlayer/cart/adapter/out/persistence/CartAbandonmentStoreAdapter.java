@@ -3,6 +3,8 @@ package com.commercefoundry.domainlayer.cart.adapter.out.persistence;
 import com.commercefoundry.domainlayer.cart.adapter.out.persistence.entity.CartAbandonmentStateEntity;
 import com.commercefoundry.domainlayer.cart.adapter.out.persistence.repository.CartAbandonmentStateRepository;
 import com.commercefoundry.domainlayer.cart.adapter.out.persistence.repository.CartItemRepository;
+import com.commercefoundry.domainlayer.cart.application.exception.CartErrorCode;
+import com.commercefoundry.domainlayer.cart.application.exception.CartException;
 import com.commercefoundry.domainlayer.cart.application.port.out.CartAbandonmentMutationPort;
 import com.commercefoundry.domainlayer.cart.application.port.out.CartAbandonmentStorePort;
 import com.commercefoundry.domainlayer.cart.domain.model.CartAbandonmentCandidate;
@@ -31,7 +33,8 @@ public class CartAbandonmentStoreAdapter implements CartAbandonmentStorePort, Ca
     public boolean lockForMutation(long memberId) {
         // 동시에 첫 변경을 할 때 중복 키로 트랜잭션이 중단되지 않게 같은 트랜잭션에서 준비 행을 넣는다.
         boolean inserted = stateRepository.insertIfAbsent(memberId, UUID.randomUUID(), clock.instant()) == 1;
-        stateRepository.lockByMemberId(memberId).orElseThrow();
+        // 기다리는 동안 탈퇴 정리(#1926)가 행을 지우고 커밋하면 비어 있다.
+        stateRepository.lockByMemberId(memberId).orElseThrow(() -> new CartException(CartErrorCode.CART_CONCURRENTLY_MODIFIED));
         return inserted;
     }
 
@@ -42,6 +45,11 @@ public class CartAbandonmentStoreAdapter implements CartAbandonmentStorePort, Ca
 
     @Override
     public void discardProvisionalState(long memberId) {
+        deleteState(memberId);
+    }
+
+    @Override
+    public void deleteState(long memberId) {
         stateRepository.deleteById(memberId);
         // 같은 트랜잭션의 다음 준비 행 INSERT 전에 삭제를 반영한다.
         stateRepository.flush();

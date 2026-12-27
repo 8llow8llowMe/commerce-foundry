@@ -25,4 +25,7 @@ public interface CartItemRepositoryPort {
 
     /** 줄과 그 맞춤 제작 입력을 지운다. */
     void delete(long cartItemId);
+
+    /** 회원의 모든 줄과 그 맞춤 제작 입력을 지운다. 지운 줄 수를 돌려준다. */
+    int deleteAllByMemberId(long memberId);
 }

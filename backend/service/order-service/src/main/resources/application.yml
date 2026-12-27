@@ -247,6 +247,11 @@ order:
   payment-approval:
     consumer:
       enabled: ${ORDER_PAYMENT_APPROVAL_CONSUMER_ENABLED:false}
+  # 회원 탈퇴 이벤트로 장바구니 · 이탈 상태를 지운다(#1926, order-flow-guide.md §2-1). commerce.messaging.enabled 도 true 여야 받는다.
+  # 켜면 기동 때 <ns>.auth.member-withdrawn 과 .dlt 가 있는지 확인한다
+  member-withdrawal:
+    consumer:
+      enabled: ${ORDER_MEMBER_WITHDRAWAL_CONSUMER_ENABLED:false}
   # 주문 생성 (OrderProperties). 회원별 활성 시도 상한(#231) — 창 안에 새 키로 시작한 시도가 상한 이상이면 409 ORDER_022.
   # 창은 product 의 재고 선점 TTL(stock.reservation.ttl)과 같게 둔다. 상한 1 미만 · 창 1분~24시간 밖 · 창이 processing-lease 보다 짧으면 기동하지 않는다
   creation:

@@ -18,7 +18,9 @@ final class CartTestPostgres {
         "orders.cart_item_custom_option",
         "orders.cart_item",
         "orders.cart_abandonment_state",
-        "orders.outbox"
+        "orders.outbox",
+        "orders.processed_event",
+        "orders.order_request"
     );
 
     private static final PostgreSQLContainer INSTANCE = start();
