@@ -59,6 +59,13 @@ commerce:
       relay:
         lock-table: product.shedlock
 
+# 고객 탈퇴(auth.member-withdrawn) → 재입고 알림 신청 삭제 (#1927, stock-alert-guide.md). 기본 꺼짐 — commerce.messaging.enabled 와 둘 다 켜야 리스너가 뜨고,
+# 그때만 토픽 · DLT 가 있는지 확인한다. 위 required-topics 에는 넣지 않는다 — 메시징만 켠 환경이 이 토픽 없이 뜨지 못한다
+product:
+  member-withdrawn:
+    consumer:
+      enabled: ${PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED:false}
+
 eureka:
   client:
     # 레지스트리는 HTTP Basic 이다 (#248, security-guide.md §12). 사용자는 eureka 고정, 비밀번호 EUREKA_PASSWORD 는 기본값이 없다.

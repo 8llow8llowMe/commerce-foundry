@@ -1,12 +1,14 @@
 package com.commercefoundry.domainlayer.product.adapter.out.persistence.repository;
 
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.entity.RestockAlertSubscriptionEntity;
+import jakarta.persistence.QueryHint;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.QueryHints;
 
 public interface RestockAlertSubscriptionRepository extends JpaRepository<RestockAlertSubscriptionEntity, Long> {
 
@@ -29,6 +31,15 @@ public interface RestockAlertSubscriptionRepository extends JpaRepository<Restoc
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("delete from RestockAlertSubscriptionEntity subscription where subscription.memberId = :memberId and subscription.skuId = :skuId")
     int deleteByMemberAndSku(long memberId, long skuId);
+
+    /**
+     * 고객 탈퇴 정리 — 한 회원의 신청 전부. {@code uk(member_id, sku_id)} 앞 칸으로 찾는다.
+     * 컨슈머의 멱등 처리기 트랜잭션에는 시간 상한이 없어, 재고 조정이 잡은 행을 기다리는 시간을 쿼리에서 5초로 끊는다(넘으면 예외 → 재시도).
+     */
+    @QueryHints(@QueryHint(name = "jakarta.persistence.query.timeout", value = "5000"))
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("delete from RestockAlertSubscriptionEntity subscription where subscription.memberId = :memberId")
+    int deleteAllByMember(long memberId);
 
     /** 재입고 트리거 — 한 SKU 의 신청 전부를 아이디 순으로 읽는다({@code idx_restock_alert_subscription_sku_id}). */
     List<RestockAlertSubscriptionEntity> findAllBySkuIdOrderByIdAsc(Long skuId);

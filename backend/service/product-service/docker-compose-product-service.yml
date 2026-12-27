@@ -57,6 +57,8 @@ x-product-service-environment: &product_service_environment
   KAFKA_SASL_USERNAME: ${KAFKA_SASL_USERNAME:-}
   KAFKA_SASL_PASSWORD: ${KAFKA_SASL_PASSWORD:-}
   KAFKA_SSL_CA_BASE64: ${KAFKA_SSL_CA_BASE64:-}
+  # 고객 탈퇴 → 재입고 알림 신청 삭제 컨슈머(#1927). 기본 꺼짐 · 비밀 아님. MESSAGING_ENABLED 와 둘 다 켜야 뜬다
+  PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED: ${PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED:-false}
 
 x-multipart-upload-dev-environment: &multipart_upload_dev_environment
   MULTIPART_UPLOAD_ENABLED: ${MULTIPART_UPLOAD_ENABLED:-false}

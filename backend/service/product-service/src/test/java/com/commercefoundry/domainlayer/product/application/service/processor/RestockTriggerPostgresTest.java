@@ -1,6 +1,8 @@
 package com.commercefoundry.domainlayer.product.application.service.processor;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 import com.commercefoundry.domainlayer.product.adapter.out.event.RestockAlertEventAdapter;
 import com.commercefoundry.domainlayer.product.adapter.out.persistence.ProductRepositoryAdapter;
@@ -28,7 +30,9 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -40,6 +44,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
@@ -53,6 +58,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * 재입고 트리거의 규모 근거(#229 ③-2b, 중추 결정): 한 SKU 신청자 1,000명이 한 재고 조정 트랜잭션 안에서 outbox 1,000행 쓰기(배치 INSERT, batch_size 50)와
  * 신청 1,000행 삭제(IN 1,000)로 끝나고, 어드민 조정 응답을 오래 붙잡지 않는지 PostgreSQL 17 로 잰다. 측정값은 {@code RESTOCK_TRIGGER_PROBE} 줄로 남긴다.
+ *
+ * <p>고객 탈퇴 정리(#1927)와 같은 신청 행에서 겹칠 때 뒤에 온 쪽이 앞 커밋을 기다렸다가 오류 없이 끝나는지도 본다.
  */
 @DataJpaTest
 @Testcontainers
@@ -70,6 +77,8 @@ class RestockTriggerPostgresTest {
     private static final long PRODUCT_ID = 1L;
     private static final long SKU_ID = 11L;
     private static final int SUBSCRIBERS = 1_000;
+    /** {@link #setUp} 이 신청을 만든 회원 중 하나. */
+    private static final long WITHDRAWN_MEMBER_ID = 50_001L;
 
     @Container
     @ServiceConnection
@@ -89,6 +98,7 @@ class RestockTriggerPostgresTest {
     @Autowired private ProductRepository products;
     @Autowired private SkuRepository skus;
     @Autowired private RestockTriggerProcessor processor;
+    @Autowired private RestockAlertSubscriptionRepositoryAdapter subscriptions;
     @Autowired private TransactionTemplate transactions;
     @Autowired private DataSource dataSource;
 
@@ -142,5 +152,70 @@ class RestockTriggerPostgresTest {
         }
         assertThat(jdbc.queryForObject("select count(*) from product.outbox", Long.class)).isZero();
         assertThat(jdbc.queryForObject("select count(*) from product.restock_alert_subscription", Long.class)).isEqualTo(SUBSCRIBERS);
+    }
+
+    @Test
+    void memberCleanupWaitsForTriggerThenDeletesNothing() {
+        Overlap overlap = overlap(this::trigger, this::cleanUpMember);
+
+        assertThat(overlap.first()).isEqualTo(SUBSCRIBERS);
+        assertThat(overlap.second()).as("트리거가 이미 지웠다").isZero();
+        assertEveryoneTriggeredAndNothingLeft();
+    }
+
+    /** 트리거가 정리 커밋 전에 신청을 읽었으면 탈퇴 회원의 트리거도 나간다 — 발송은 operations 의 동의 확인이 막는다. */
+    @Test
+    void triggerWaitsForMemberCleanupAndFinishesWithoutError() {
+        Overlap overlap = overlap(this::cleanUpMember, this::trigger);
+
+        assertThat(overlap.first()).isEqualTo(1);
+        assertThat(overlap.second()).isEqualTo(SUBSCRIBERS);
+        assertEveryoneTriggeredAndNothingLeft();
+    }
+
+    /** 컨슈머 트랜잭션에는 시간 상한이 없다 — 재고 조정이 끝나지 않아도 정리가 끝없이 기다리지 않고 재시도로 넘어간다. */
+    @Test
+    void memberCleanupStopsWaitingAfterQueryTimeout() {
+        transactions.executeWithoutResult(status -> {
+            trigger();
+            CompletableFuture<Integer> cleanup = CompletableFuture.supplyAsync(() -> transactions.execute(other -> cleanUpMember()));
+            assertThatThrownBy(() -> cleanup.orTimeout(15, TimeUnit.SECONDS).join()).hasCauseInstanceOf(QueryTimeoutException.class);
+        });
+        assertEveryoneTriggeredAndNothingLeft();
+    }
+
+    private int trigger() {
+        return processor.onAdjusted(new Stock(SKU_ID, true, 0), new Stock(SKU_ID, true, 5));
+    }
+
+    private int cleanUpMember() {
+        return subscriptions.deleteAllByMember(WITHDRAWN_MEMBER_ID);
+    }
+
+    private void assertEveryoneTriggeredAndNothingLeft() {
+        assertThat(jdbc.queryForObject("select count(distinct aggregate_id) from product.outbox", Long.class)).isEqualTo(SUBSCRIBERS);
+        assertThat(jdbc.queryForObject("select count(*) from product.restock_alert_subscription", Long.class)).isZero();
+    }
+
+    /**
+     * 첫 작업을 커밋하지 않은 채 두 번째 작업을 다른 연결에서 시작하고, 두 번째가 행 잠금을 기다리는 것을 확인한 뒤 첫 작업을 커밋한다.
+     * 대기 조회는 Awaitility 스레드(이 트랜잭션 밖)에서 돈다 — pg_stat_activity 는 한 트랜잭션 안에서 처음 읽은 값을 계속 돌려준다.
+     */
+    private Overlap overlap(Supplier<Integer> first, Supplier<Integer> second) {
+        List<CompletableFuture<Integer>> waiting = new ArrayList<>();
+        Integer firstResult = transactions.execute(status -> {
+            Integer result = first.get();
+            waiting.add(CompletableFuture.supplyAsync(() -> transactions.execute(other -> second.get())));
+            await().atMost(10, TimeUnit.SECONDS).until(() -> lockWaiters() == 1);
+            return result;
+        });
+        return new Overlap(firstResult, waiting.getFirst().orTimeout(10, TimeUnit.SECONDS).join());
+    }
+
+    private long lockWaiters() {
+        return jdbc.queryForObject("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'", Long.class);
+    }
+
+    private record Overlap(int first, int second) {
     }
 }

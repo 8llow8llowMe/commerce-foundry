@@ -54,6 +54,11 @@ public class RestockAlertSubscriptionRepositoryAdapter implements RestockAlertSu
     }
 
     @Override
+    public int deleteAllByMember(long memberId) {
+        return repository.deleteAllByMember(memberId);
+    }
+
+    @Override
     public List<RestockAlertSubscription> findAllBySku(long skuId) {
         return repository.findAllBySkuIdOrderByIdAsc(skuId).stream().map(mapper::toDomain).toList();
     }
