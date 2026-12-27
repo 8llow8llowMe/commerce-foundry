@@ -350,6 +350,29 @@ P2a에서는 준비 입력의 저장 계약만 배포한다. 실제 핸들러와
 - 메시징이 꺼져 있으면(`MESSAGING_ENABLED=false`) outbox 행은 쌓이기만 하고, 켜면 쌓인 것부터 나간다. 켜려면 토픽 `product.marketing-trigger` 와 `.dlt` 가 먼저 있어야 한다
   (`required-topics` — 없으면 product 가 뜨지 않는다).
 
+## 탈퇴 회원 신청 정리 (#1927)
+
+고객 탈퇴 이벤트(`<ns>.auth.member-withdrawn` v1, #884)를 `MemberWithdrawnEventListener` 가 그룹 `<ns>.product.member-withdrawn` 으로 받아 **그 회원의 재입고 알림 신청을 모두 지운다**.
+신청이 없어도 정상 처리다. 처리 기록(`processed_event`)과 삭제가 한 트랜잭션이라 같은 이벤트가 다시 와도 한 번만 처리한다. 재고 · 선점은 읽지도 쓰지도 않는다.
+
+- 스위치: `commerce.messaging.enabled` 와 `product.member-withdrawn.consumer.enabled`(`PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`, 기본 false)가 모두 true 일 때만 리스너와
+  토픽 · DLT 확인을 등록한다. 공용 `required-topics` 에는 넣지 않는다. 켜는 순서는 [deploy-guide.md](deploy-guide.md) 탈퇴 회원 신청 정리 절.
+- 계약 정본은 auth-service `MemberWithdrawnMessage` 다. product 는 `memberId` 만 읽는다. 종류 · 생산자 · aggregateType · 버전이 다르거나 아이디가 양의 정수 문자열이 아니거나
+  페이로드 · aggregateId · Kafka 키의 회원이 서로 다르면 지우지 않고 바로 DLT 다. DB 오류는 재시도 뒤 DLT 다. 로그 · 예외에는 eventId 와 지운 건수만 남긴다.
+- auth 재조회는 하지 않는다. 돈 · 재고를 바꾸지 않고, 위조 이벤트의 최대 피해는 한 회원의 신청이 지워지는 것이라 다시 신청하면 된다.
+- 재입고 트리거와 겹칠 때(PostgreSQL READ COMMITTED): 같은 신청 행을 지우는 쪽이 앞 트랜잭션의 커밋을 기다렸다가 이미 지워진 행을 건너뛴다. 정리의 대기는 쿼리 상한 5초까지이고
+  넘으면 재시도한다. 트리거와 정리가 하나씩 겹치면 겹치는 행이 하나뿐이라 교착하지 않는다(`RestockTriggerPostgresTest`). 서로 다른 SKU 의 트리거 둘 이상과 서로 다른
+  회원의 정리 둘 이상이 한꺼번에 겹치면 드물게 교착할 수 있다. PostgreSQL 이 한쪽을 롤백하며, 정리는 재시도되고 재고 조정은 어드민이 다시 한다.
+- 탈퇴 정리 전에 트리거가 신청을 읽었으면 탈퇴 회원의 트리거도 `product.marketing-trigger` 로 나간다. 발송은 operations 가 막는다 — 예약할 때(`MarketingTriggerFacade#receive`)와
+  보내기 직전(`MarketingDeliveryJobProcessor#execute`)에 auth 의 최신 동의를 다시 묻고, auth 는 탈퇴 회원을 동의 목록에서 뺀다(`MemberAgreementRepository#findLatestAgreed`).
+- 남은 한계
+  - 발송 직전 동의 확인과 채널 호출 사이에 탈퇴가 커밋되면 그 한 건은 나갈 수 있다.
+  - 다른 기기의 access 토큰(과 차단에 실패한 토큰)은 만료(기본 30분)까지 유효하다. 정리와 겹치거나 그 뒤에 그 토큰으로 신청하면 행이 남는다. 발송은 위 동의 확인이
+    막지만 행을 다시 지우는 경로는 없다.
+  - DLT 로 간 이벤트는 자동으로 다시 처리되지 않고 operations DLT 알림의 구독 목록에도 없다. ERROR 로그와 `commerce.messaging.consumer.dlt.total` 지표로 확인하고, 원인을 고친 뒤
+    보존 기간 안에 원 토픽으로 다시 보낸다.
+  - 토픽 보존은 7일이다. 탈퇴 이벤트가 그보다 오래 소비되지 않으면 그 회원의 신청은 남는다.
+
 ## 검증 범위
 
 H2 웹 흐름은 실제 저장·교체·해제, 정책 변경 전후 재고 수량 보존, ADMIN 인가 및 검증 오류 봉투를 확인한다.
@@ -361,6 +384,9 @@ Docker가 없는 로컬에서는 PostgreSQL 테스트를 건너뛰며 CI에서 �
 `StockAlertVelocityThresholdPropertiesTest`(범위), 프레젠터 · 컨트롤러 시험(칸 · 요청 JSON), H2 흐름 `StockAlertFlowIntegrationTest` ·
 `StockAlertInternalFlowIntegrationTest`(opt-in 아님 · max · 납기 null · 행 없음 · 경계 · count · 정렬 · 오래된 스냅숏)와
 `StockAlertPolicyRepositoryAdapterTest`(PostgreSQL — 같은 판정과 쿼리 3회)로 확인한다.
+
+탈퇴 회원 신청 정리는 `MemberWithdrawnFlowTest`(내장 Kafka · H2 — 삭제 범위 · 중복 · 계약 위반 DLT · 롤백 뒤 재시도), `MemberWithdrawnEventListenerTest`(아이디 대조 · 로그),
+`MemberWithdrawnConsumerConfigTest`(스위치)와 `RestockTriggerPostgresTest`(트리거와 겹침)로 확인한다.
 
 정기 점검은 `LowStockAlertPolicyTest`(판정), `LowStockObservationClientTest`(원천 계약), `LowStockAlertPersistenceH2Test`/`PostgresTest`(저장 계약),
 `LowStockAlertSchedulerFacadeTest`(순서·실패 경계·잘린 스캔), `LowStockAlertActivationTest`(게이트·설정 범위),

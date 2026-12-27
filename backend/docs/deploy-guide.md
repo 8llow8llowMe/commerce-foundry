@@ -160,6 +160,8 @@ api-gateway 의 GeoIP(MMDB) 파일(#226)은 저장소 · 이미지에 넣지 않
 product-service 의 `REORDER_SUGGESTION_ENABLED`(#229)와 `ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED`(#20 B2 어드민 추가 통화 가격 편집, 꺼지면 GET · PATCH `/currency-prices` 409 `PRODUCT_PRICE_001`)도
 compose 가 `:-false` 로 넘긴다(비밀 아님). 추가 통화 편집은 FE 화면 준비를 확인한 뒤 켠다(`usd-pricing-guide.md` §4-1 · §7-2).
 
+`PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1927 고객 탈퇴 → 재입고 알림 신청 삭제)도 compose 가 `:-false` 로 넘긴다(비밀 아님). `MESSAGING_ENABLED` 와 토픽이 먼저다 — "탈퇴 회원 신청 정리 켜기 (#1927)".
+
 product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 이미지 교체 internal API, 비밀 아님)도 `application.yml` 이 `${…:false}` 로 읽고 **compose 가 넘기지 않는다** —
 모든 환경에서 꺼짐(두 API 409 `PRODUCT_DETAIL_IMAGE_001`)이다. 켜려면 이관 리허설 승인과 함께 product-service 의 `STORAGE_*` 주입이
 필요하고, 호출자가 교체를 겹쳐 부르지 않아야 한다(동시 실행 1). `STORAGE_PUBLIC_BASE_URL` 은 `store.media.public-base-url` 도 채운다 — 비면 출처 조회(GET)도 503 `PRODUCT_DETAIL_IMAGE_002` 다. 스토리지가 꺼져 있으면
@@ -1344,6 +1346,17 @@ product 를 배포한다(`ddl-auto=none`). order · operations · payment 의 ou
 **`MESSAGING_ENABLED=true` 인 환경은 배포 전에 Infra 가 두 토픽을 만들어 두어야 한다**(없으면 product 가 뜨지 않는다, `docker/kafka/topics.txt` 에 이미 있음 — #846).
 메시징이 꺼진 환경은 토픽 없이도 뜨고, 재입고 트리거는 outbox 에 쌓였다가 켜면 나간다. 소비 쪽(operations 마케팅 발송, `MARKETING_DELIVERY_ENABLED`)이 꺼져 있으면
 토픽에 쌓이기만 하고 고객에게 나가는 것은 없다. 롤백은 이전 이미지이며 남은 outbox 행 · 토픽은 무해하다.
+
+### 탈퇴 회원 신청 정리 켜기 (#1927)
+
+새 DDL · 새 Vault 비밀은 없다(`restock_alert_subscription` 의 유니크 `(member_id, sku_id)` 와 기존 `processed_event` 를 쓴다). 순서:
+
+1. Infra 가 `auth.member-withdrawn` · `.dlt` 토픽을 만들고, product 계정에 그 토픽 읽기 · DLT 쓰기 · 그룹 `<ns>.product.member-withdrawn` 권한을 준다.
+2. auth-service 의 메시징을 켠다. 탈퇴 실행 기능이 열리기 전에는 이벤트가 없다.
+3. product-service 에 `MESSAGING_ENABLED=true` 와 `PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED=true` 를 넣고 다시 배포한다. 토픽 · DLT 가 없으면 product 가 뜨지 않는다.
+
+첫 구독은 토픽에 남은 처음부터 읽으므로 2와 3 사이의 탈퇴도 정리된다. 다만 토픽 보존이 7일이라 **첫 탈퇴 이벤트가 나간 뒤 7일 안에 3을 끝낸다**.
+롤백은 스위치를 끄는 것이다. 다시 켜면 멈춘 곳부터 읽는다(같은 7일 제한).
 
 ### DLT 알림 활성화 (#477 A2)
 
