@@ -17,6 +17,7 @@ import com.commercefoundry.domainlayer.withdrawal.application.port.out.query.Mem
 import com.commercefoundry.domainlayer.withdrawal.domain.model.ObservedOrderStatus;
 import com.commercefoundry.domainlayer.withdrawal.domain.model.WithdrawalBlocker;
 import com.commercefoundry.global.properties.WithdrawalProperties;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,7 +37,7 @@ class WithdrawalPreviewProcessorTest {
     private final MemberOrderObservationPort port = mock(MemberOrderObservationPort.class);
 
     private WithdrawalPreviewProcessor processor(boolean blockDeliveredOrders) {
-        return new WithdrawalPreviewProcessor(port, new WithdrawalProperties(blockDeliveredOrders));
+        return new WithdrawalPreviewProcessor(port, new WithdrawalProperties(false, blockDeliveredOrders, Duration.ofMinutes(10)));
     }
 
     /** 아는 12개 상태를 모두 0 건으로 두고 주어진 상태만 건수를 채운 완결 목록. */
@@ -53,9 +54,12 @@ class WithdrawalPreviewProcessorTest {
         return new MemberOrderObservationQueryResult(OBSERVED_AT, orders(orderCounts), claims);
     }
 
+    /** 실행 판정({@code isWithdrawable})이 어느 관측에서도 미리보기와 갈라지지 않는지 함께 본다. */
     private WithdrawalPreviewInfo preview(boolean blockDeliveredOrders, MemberOrderObservationQueryResult observation) {
         given(port.observe(MEMBER_ID)).willReturn(observation);
-        return processor(blockDeliveredOrders).preview(MEMBER_ID, List.of());
+        WithdrawalPreviewInfo info = processor(blockDeliveredOrders).preview(MEMBER_ID, List.of());
+        assertThat(processor(blockDeliveredOrders).isWithdrawable(MEMBER_ID)).isEqualTo(info.withdrawable());
+        return info;
     }
 
     @Test
@@ -196,5 +200,6 @@ class WithdrawalPreviewProcessorTest {
         assertThatThrownBy(() -> processor(true).preview(MEMBER_ID, List.of()))
             .isInstanceOfSatisfying(WithdrawalException.class,
                 exception -> assertThat(exception.getErrorCode()).isEqualTo(WithdrawalErrorCode.WITHDRAWAL_CHECK_UNAVAILABLE));
+        assertThatThrownBy(() -> processor(true).isWithdrawable(MEMBER_ID)).isInstanceOf(WithdrawalException.class);
     }
 }

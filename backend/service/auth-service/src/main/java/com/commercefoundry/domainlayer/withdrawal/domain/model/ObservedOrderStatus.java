@@ -33,7 +33,7 @@ public enum ObservedOrderStatus {
     }
 
     /**
-     * 탈퇴를 막지 않는 상태인가. EXPIRED 는 늦은 결제 승인으로 PAID 가 될 수 있다 — 결제 원장을 연결하기 전의 잔여 위험이고 탈퇴 실행(BE-3b)에서 다시 본다.
+     * 탈퇴를 막지 않는 상태인가. EXPIRED 는 늦은 결제 승인으로 PAID 가 될 수 있다 — 결제 원장을 연결하기 전에는 미리보기와 실행 모두에 남는 위험이다.
      */
     public boolean isSettled() {
         return settled;

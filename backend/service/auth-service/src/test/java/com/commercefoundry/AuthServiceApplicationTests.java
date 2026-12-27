@@ -43,6 +43,7 @@ import java.time.Duration;
 import java.time.Period;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.IntStream;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -171,6 +172,17 @@ class AuthServiceApplicationTests {
         assertThat(applicationContext.getBean(CustomerPasswordResetMailPort.class)).isInstanceOf(CustomerPasswordResetSmtpAdapter.class);
     }
 
+    @Test
+    @DisplayName("회원 탈퇴 실행은 application.yml 이 기본으로 끄고(플레이스홀더 기본값 false), 꺼져 있으면 탈퇴 토픽을 요구하지 않는다 (#884)")
+    void withdrawalIsOffByDefault() throws IOException {
+        PropertySource<?> defaults = loadYaml("application.yml").getFirst();
+
+        assertThat(String.valueOf(defaults.getProperty("auth.withdrawal.enabled"))).isEqualTo("${AUTH_WITHDRAWAL_ENABLED:false}");
+        assertThat(String.valueOf(defaults.getProperty("auth.withdrawal.recent-login-window"))).isEqualTo("10m");
+        assertThat(IntStream.range(0, 10).mapToObj(index -> String.valueOf(defaults.getProperty("commerce.messaging.required-topics[" + index + "]"))))
+            .noneMatch(topic -> topic.contains("member-withdrawn"));
+    }
+
     /** 프로파일 yml 이 스위치를 리터럴로 덮으면 그 프로파일에서는 {@code AUTH_LOGIN_GUARD_ENABLED} 로 끄고 켜는 방법이 조용히 먹지 않는다 (security-guide.md §12-4). */
     @ParameterizedTest
     @ValueSource(strings = {"application-local.yml", "application-dev.yml", "application-test.yml"})
@@ -207,7 +219,7 @@ class AuthServiceApplicationTests {
         assertThat(applicationContext.getBeanNamesForType(InternalTokenIssuer.class)).containsExactly("internalTokenIssuer");
         assertThat(applicationContext.getBeanNamesForType(JwtIssuer.class)).containsExactly("jwtIssuer");
         assertThat(applicationContext.getBeanNamesForType(MemberOrderObservationClient.class)).hasSize(1);
-        assertThat(applicationContext.getBean(WithdrawalProperties.class).blockDeliveredOrders()).isTrue();
+        assertThat(applicationContext.getBean(WithdrawalProperties.class)).isEqualTo(new WithdrawalProperties(false, true, Duration.ofMinutes(10)));
         assertThat(environment.getProperty("spring.cloud.openfeign.client.config.memberOrderObservationClient.connect-timeout")).isEqualTo("1000");
         assertThat(environment.getProperty("spring.cloud.openfeign.client.config.memberOrderObservationClient.read-timeout")).isEqualTo("3000");
 

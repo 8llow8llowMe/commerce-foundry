@@ -22,9 +22,9 @@ DB 내부의 쓰기 잠금을 사용하므로, 이 개선을 DB 락이 전혀 �
 
 | 서비스·테이블 / 대표 클래스 | 기준 develop의 보장·쓰기 경로 | 결정·이유 | 관련 개발 이력 |
 |---|---|---|---|
-| auth `member` / `MemberEntity`, `MemberRepository` | 계정 변경 버전 검사, 회원 행 잠금, 버전 조건 UPDATE | 유지. 계정·소셜 연결·배송지 등 자식 쓰기를 Redis와 DB 두 저장소로 나누면 원자성이 추가로 필요하다 | #6, #238 |
+| auth `member` / `MemberEntity`, `MemberRepository` | 계정 변경 버전 검사, 회원 행 잠금, 버전 조건 UPDATE | 유지. 계정·소셜 연결·배송지 등 자식 쓰기를 Redis와 DB 두 저장소로 나누면 원자성이 추가로 필요하다. 회원 탈퇴는 회원 행을 먼저 잠그고 배송지·소셜 연결을 일괄 삭제하며, 회원 행은 버전 검사로 익명화한다 | #6, #238, #884 |
 | auth `admin_otp_credential` / `AdminOtpCredentialRepository` | 버전, 자격 행 잠금, 사용 단계 조건 UPDATE; 복구 코드는 `used_at is null` | 유지. 단일 사용과 교체·해제 동시 실행을 함께 보호해야 한다 | #238, PR #415/#429 |
-| auth `shipping_address` / `ShippingAddressRepository` | 개별 편집 버전 검사, 기본 배송지 일괄 갱신 시 버전 증가 | 유지. 여러 주소 중 기본 주소 하나라는 불변식과 오래된 편집 거절을 보존한다 | 배송지 구현 |
+| auth `shipping_address` / `ShippingAddressRepository` | 개별 편집 버전 검사, 기본 배송지 일괄 갱신 시 버전 증가, 회원 탈퇴의 일괄 삭제(회원 행 잠금 안) | 유지. 여러 주소 중 기본 주소 하나라는 불변식과 오래된 편집 거절을 보존한다. 회원 행을 잠그지 않는 개별 편집이 탈퇴와 겹치면 버전 UPDATE가 0행이라 거절되고 지운 행이 되살아나지 않는다 | 배송지 구현, #884 |
 | product `product` / `ProductRepositoryAdapter` | 상품 편집 merge + 버전 검사 | 유지. 복수 필드의 오래된 편집 덮어쓰기를 막는다. 이미지 연결 PR #509와 수정 범위를 분리한다 | #9, PR #447/#482/#509 |
 | product `stock` / `StockRepository` | 관리 여부·수량 조건 UPDATE, `@Version` 없음 | 유지. 이미 수량 차감·조정에 적합한 방식이다. Redis 수량 원장을 추가하면 DB와의 복구·재조정이 필요하다 | #10, #426, PR #437 |
 | product `stock_reservation` / `StockReservationRepositoryAdapter` | 확정·해제·만료 버전 검사, 활성 주문 유니크 키 | 유지. 헤더 승자 판정 뒤 수량 복원을 같은 트랜잭션에서 수행한다 | #10, #309, PR #431 |

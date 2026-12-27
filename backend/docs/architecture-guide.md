@@ -165,7 +165,7 @@ Info → Presenter → Response
 - 외부 I/O 가 있는 유스케이스에서 **컨텍스트 간 DB 조율도 한 트랜잭션이어야 하면**, Facade 는 `NOT_SUPPORTED` 로 호출자 트랜잭션을 중단하고
   DB 구간만 시간 상한이 있는 `TransactionTemplate` 으로 묶을 수 있다(상품 등록 `ProductAdminFacade#create`). 다른 컨텍스트 Processor 는 Facade 가 부르고,
   반환된 domain model 만 자기 컨텍스트의 `MANDATORY` Processor 에 넘긴다. 외부 복사와 실패 보상은 `execute` 전후에 두며,
-  커밋 결과 불명에서는 DB 참조가 남을 수 있는 외부 객체를 삭제하지 않는다. 프로그램 방식 트랜잭션의 기존 예는 `AiUsageMeterFacade#settle` 이다.
+  커밋 결과 불명에서는 DB 참조가 남을 수 있는 외부 객체를 삭제하지 않는다. 프로그램 방식 트랜잭션의 다른 예는 `AiUsageMeterFacade#settle` 과 회원 탈퇴 `WithdrawalWebFacade#withdraw` 다.
 - **의도적으로 느린 CPU 작업(비밀번호 해시 — BCrypt)** 도 같은 예외다. 트랜잭션 안에서 하면 해시 시간만큼 DB 커넥션을 쥔다.
   해시는 트랜잭션 밖에서 만들고 저장 구간만 Processor 에 `@Transactional` 을 건다 (예: auth `MemberWebFacade#signUp`).
 - **컨텍스트 간 원천 관측 예외**: paymentobservation Facade는 payment의 관측 Processor(이상 집계 · UNKNOWN 후보 목록, #224)만 호출하고 domain model을 자기 Info로 바꾼다.
@@ -233,7 +233,7 @@ Info → Presenter → Response
 - 그 밖(UseCase · Facade · Presenter · Info · Port · Adapter · Mapper · Entity · Repository · Q 타입)은 쓰지 않는다.
   다른 컨텍스트의 포트 · 리포지토리를 직접 부르면 그 컨텍스트의 조회 규칙(숨김 · 정렬 · 캐시)을 비켜 간다.
 - domain 은 다른 컨텍스트 domain 을 필드로 갖지 않고 아이디로만 가리킨다 (예: `Product.categoryId`).
-- 의존은 한 방향으로만 둔다 (지금 product → category, cart → catalog, order → catalog, skucost → product, sizechart → product, settlement → payment(#219 — 정산 Facade 가 `PaymentLedgerProcessor` 로 결제 원장을 읽고 payment domain model 만 받는다), shippingaddress → member(#7 — `MemberLockProcessor` 로 회원 잠금 · 확인), withdrawal → member(#884 — `MemberWithdrawalProcessor` 만, 회원 확인 · 간편 로그인 제공자), operationsassistant → notification · fulfillmentevidence(#224 P1-3 — 스캔 Facade 가 `OperatorNotificationRecipientProcessor` · `OperatorSummaryNotificationProcessor` · `OperatorSummaryNotificationPushProcessor` 로 수신자 · 수신자별 알림 · 커밋 뒤 전달을, `FulfillmentEvidenceComparisonProcessor.readOverdueCandidates` 로 미출고 원천 한 쪽을 받는다. 미처리 반품 원천(P2)은 operationsassistant 자기 out-port 라 의존이 늘지 않는다), 어드민 쓰기 컨텍스트 → adminaudit). adminaudit 는 어느 컨텍스트에도 의존하지 않는 가로 컨텍스트다(application 만 — `security-guide.md` §11-4). 역방향이 필요해지면 컨텍스트 경계를 다시 정한다.
+- 의존은 한 방향으로만 둔다 (지금 product → category, cart → catalog, order → catalog, skucost → product, sizechart → product, settlement → payment(#219 — 정산 Facade 가 `PaymentLedgerProcessor` 로 결제 원장을 읽고 payment domain model 만 받는다), shippingaddress → member(#7 — `MemberLockProcessor` 로 회원 잠금 · 확인), withdrawal → member(#884 — `MemberWithdrawalProcessor` · `MemberWithdrawalReconfirmationProcessor` 로 회원 확인 · 재확인 · 익명화 · 세션 폐기) · shippingaddress(#884 — `ShippingAddressProcessor.deleteAllOf` 로 배송지 삭제), operationsassistant → notification · fulfillmentevidence(#224 P1-3 — 스캔 Facade 가 `OperatorNotificationRecipientProcessor` · `OperatorSummaryNotificationProcessor` · `OperatorSummaryNotificationPushProcessor` 로 수신자 · 수신자별 알림 · 커밋 뒤 전달을, `FulfillmentEvidenceComparisonProcessor.readOverdueCandidates` 로 미출고 원천 한 쪽을 받는다. 미처리 반품 원천(P2)은 operationsassistant 자기 out-port 라 의존이 늘지 않는다), 어드민 쓰기 컨텍스트 → adminaudit). adminaudit 는 어느 컨텍스트에도 의존하지 않는 가로 컨텍스트다(application 만 — `security-guide.md` §11-4). 역방향이 필요해지면 컨텍스트 경계를 다시 정한다.
 - 트랜잭션은 호출한 Facade 가 건다.
 - 다른 컨텍스트 조회가 자기 Processor 의 **배치 루프 사이마다 같은 스냅숏에서** 필요하면, Facade 가 그 Processor 의 메서드 참조를 `java.util.function` 함수로 넘긴다.
   호출을 정하는 쪽은 여전히 Facade 이고, 자기 Processor 는 다른 컨텍스트 타입을 모른 채 자기 트랜잭션 안에서 그 함수만 부른다
@@ -410,6 +410,7 @@ Info → Presenter → Response
 - **이벤트 봉투** — `{eventId, eventType, schemaVersion, occurredAt, producer, aggregateType, aggregateId, payload}`. 필드는 추가만 하고, 호환을 깨면 `schemaVersion` 과
   토픽 접미사 `.v2` 를 올린다. **payload 에 이름 · 연락처 · 주소 · 이메일 · 카드 정보 · PG 결제 키 · 오류 원문을 싣지 않는다** — 아이디 · 금액 · 상태 코드 · 시각만 두고
   세부는 컨슈머가 internal API 로 읽는다(Kafka UI 로 본문이 열람되고 7일 보존된다).
+  회원 탈퇴 `auth.member-withdrawn`(#884, 파티션 키 memberId)도 `memberId` · `withdrawnAt` 만 싣는다. 받는 서비스는 그 아이디로 자기 데이터만 정리한다.
 - 공유 클러스터의 인증 접속은 SASL_SSL · SCRAM-SHA-512와 환경별 계정·서버 CA를 사용한다(#979). 접근은 Infra가 부여한 환경별 토픽·그룹 ACL로 제한한다.
   로컬과 인증 전환 중인 dev는 PLAINTEXT로 접속할 수 있다. 접속 설정과 전환 순서는 [deploy-guide.md](deploy-guide.md#4-4-kafka-공유-클러스터-310--979)를 따른다.
 

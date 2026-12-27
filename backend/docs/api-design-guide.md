@@ -101,7 +101,7 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
 - 결제용 주문 요약(단건): order-service `GET /internal/v1/orders/{orderId}/payment-summary?memberId=` (#14). 허용 호출자는 payment-service.
   `orderId` · `memberId` 는 양수(`ORDER_141` · `ORDER_142`), 숫자가 아니면 `ORDER_198`, `memberId` 가 없으면 `ORDER_199` 다. 계약은 `order-flow-guide.md` §2-5.
 - 회원 범위 주문 · 클레임 상태 관측(단건): order-service `GET /internal/v1/members/{memberId}/order-observation` (#884 BE-2). 허용 호출자는 auth-service 하나다
-  (호출 연결은 BE-3a — auth `MemberOrderObservationClient` · 서킷 `order-service`, 고객 탈퇴 미리보기 §2-4). 회원 한 명의 사실이라 `ids` 벌크가 아니다. 상태별 건수만 내고 탈퇴 허가 · 거절을 판정하지 않는다. 계약은 §1-5e.
+  (호출 연결은 BE-3a — auth `MemberOrderObservationClient` · 서킷 `order-service`, 고객 탈퇴 미리보기와 실행 §2-4). 회원 한 명의 사실이라 `ids` 벌크가 아니다. 상태별 건수만 내고 탈퇴 허가 · 거절을 판정하지 않는다. 계약은 §1-5e.
 - 결제 조회(단건): payment-service `GET /internal/v1/payments/{paymentId}` (#308 PR-A2). 허용 호출자는 order-service — `payment-approved` 이벤트의 진위 재조회이고,
   부분 취소 접수 · 환불 미리보기(#684 PR-4a · PR-4b — 요청마다 한 번, 트랜잭션 밖)가 결제수단의 부분 취소 가능 여부를 읽는 곳이다. 고객 주문 상세는 부르지 않는다.
   회원을 거르지 않는다.
@@ -651,6 +651,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `PUT /api/v1/members/me/marketing-consent` (#230 C2) | `isAuthenticated()` | 200 `{marketingAgreed, nightAgreed, changed, processedAt}` — 본문 `{marketing, night}`(둘 다 필수). 바뀐 항목만 동의 이력을 남기고 같은 값이면 `changed:false` · `processedAt:null`. 야간은 마케팅 동의가 있어야 한다 | 400 `AUTH_113` · `AUTH_162` · `AUTH_163` · 404 `AUTH_003` · 409 `AUTH_004` |
 | `POST /api/v1/members/me/marketing-consent/reconfirmations` (#867) | `hasRole('CUSTOMER')` | 본문 없이 200 성공 봉투. 주기가 지난 유효한 마케팅 동의에 재확인 응답을 추가한다. 동의가 없거나 아직 주기 안이면 200으로 끝낸다 | 401 `SECURITY_001` · 403 `SECURITY_005` · 404 `AUTH_003` · 409 `AUTH_004` |
 | `GET /api/v1/members/me/withdrawal` (#884 BE-3a) | `hasRole('CUSTOMER')` | 200 `{withdrawable, blockers: [{reason: {code, name, description}, count}], socialProviders: [string]}` · `Cache-Control: no-store` — 탈퇴 가능 여부 미리보기(아래 "탈퇴 가능 여부 미리보기"). 아무것도 바꾸지 않는다. 회원은 토큰의 memberId 뿐이다 | 401 `SECURITY_001` · 403 `SECURITY_005`(운영자 토큰) · 404 `AUTH_003`(없음 · 탈퇴 · 활성 고객 아님) · 503 `AUTH_065` |
+| `POST /api/v1/members/me/withdrawal` (#884 BE-3b, **기본 꺼짐**) | `hasRole('CUSTOMER')` | 200 `{withdrawnAt}` · `Cache-Control: no-store` — 본문 `{currentPassword?, refreshToken?}`(본문 생략 가능). 되돌릴 수 없다. **200 이면 BFF 가 쿠키를 지운다**(아래 "회원 탈퇴 실행") | 400 `AUTH_058` · `AUTH_073` · `AUTH_105` · 401 `SECURITY_001` · `AUTH_011` · 403 `SECURITY_005` · 404 `AUTH_003` · 409 `AUTH_004` · `AUTH_072` · `AUTH_074` · 429 `AUTH_059` · 500 `AUTH_075` · 503 `AUTH_013` · `AUTH_060` · `AUTH_065` · `AUTH_071` |
 | `POST /api/v1/auth/login` | `permitAll()` | 200 토큰 쌍(아래) · `Cache-Control: no-store` — 본문 `{email, password}` | 400 `AUTH_001` · `AUTH_101` · `AUTH_102` · `AUTH_104` · 429 `AUTH_040` + `Retry-After` · 503 `AUTH_013` |
 | `POST /api/v1/auth/token/reissue` | `permitAll()` | 200 토큰 쌍 · `Cache-Control: no-store` — 본문 `{refreshToken}`. 보낸 refresh 는 회전돼 더 쓰지 않는다 | 401 `AUTH_010`(없음 · 빈 값 포함) · `AUTH_011` · `AUTH_012` · 503 `AUTH_013` |
 | `POST /api/v1/auth/logout` | `isAuthenticated()` | 200 `dataBody: null` — 본문 `{refreshToken?}`(본문 생략 가능). 모르는 · 남의 refresh 여도 access 는 막고 200(멱등) | 401 `SECURITY_001` · 503 `AUTH_013` |
@@ -711,9 +712,14 @@ return ResponseEntity.ok().body(Response.success(response));
 | `AUTH_047` | 400 | 역할 · 상태 변경의 대상이 본인이다 (#236 PR-B1). 문구 "본인 계정의 역할·상태는 다른 대표 관리자에게 요청해 주세요." |
 | `AUTH_048` | 409 | 마지막 활성 대표 관리자(ADMIN · OWNER)를 매니저 · 스태프로 내리려 했다 (#236 PR-B1). 비활성화의 `AUTH_031` 과 같은 가드다 |
 | `AUTH_049` | 409 | 역할 나누기(새 역할 발급 · 역할 변경)가 꺼져 있다 — `auth.operator-roles.issuance-enabled=false`(되돌리기 상태 — 기본은 `true`, #236 PR-2). 문구 "역할 나누기는 아직 준비 중입니다." |
-| `AUTH_065` | 503 | 탈퇴 가능 여부를 확인할 수 없다 (#884 BE-3a) — order-service 주문 · 클레임 관측의 타임아웃 · 연결 실패 · 서킷 오픈 · 5xx · 모든 4xx(401 · 403 · 400 · 404 포함) · 실패 봉투 · 응답 계약 위반을 구분하지 않는다(서버 warn 로그로만 나눈다). 관측 불가를 0 건 · `withdrawable=true` 로 바꾸지 않는다. 문구 "지금은 탈퇴 가능 여부를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요." |
+| `AUTH_065` | 503 | 탈퇴 가능 여부를 확인할 수 없다 (#884, 미리보기와 실행) — order-service 주문 · 클레임 관측의 타임아웃 · 연결 실패 · 서킷 오픈 · 5xx · 모든 4xx(401 · 403 · 400 · 404 포함) · 실패 봉투 · 응답 계약 위반을 구분하지 않는다(서버 warn 로그로만 나눈다). 관측 불가를 0 건 · `withdrawable=true` 로 바꾸지 않는다. 문구 "지금은 탈퇴 가능 여부를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요." |
 | `AUTH_066~069` | 400 · 429 + `Retry-After` · 503 · 409 | 고객 비밀번호 재설정 (#1879) — 066 링크를 쓸 수 없음(만료 · 위조 · 재사용 · 운영자 링크 · 회원 상태나 비밀번호 변경을 구분하지 않는다) · 067 요청 또는 사용 횟수 초과 · 068 기능 꺼짐 · 069 같은 회원의 다른 변경을 5초 넘게 기다림(링크는 소진됐으므로 새 링크를 요청한다). 소셜 전용 계정(#1894)의 링크도 066 이다 |
 | `AUTH_070` | 409 | 간편 로그인 전용 계정에서는 쓸 수 없는 기능이다 (#1894) — 지금은 소셜 연결의 시작 · 완료 · 해제다. 로그인한 본인에게만 답하고, 재설정 · 비밀번호 로그인은 이 코드로 계정 종류를 드러내지 않는다. 문구 "간편 로그인 전용 계정에서는 사용할 수 없습니다." |
+| `AUTH_071` | 503 | 회원 탈퇴가 꺼져 있다 (#884 BE-3b). 인가와 요청 형식 검증만 거친 뒤, DB · Redis · 주문을 보지 않고 답한다. 문구 "지금은 회원 탈퇴를 사용할 수 없습니다. 고객센터로 문의해 주세요." |
+| `AUTH_072` | 409 | 끝나지 않은 주문 · 취소 · 반품 · 환불이 있어 탈퇴할 수 없다. 사유는 싣지 않는다 — 미리보기를 다시 불러 보여 준다 |
+| `AUTH_073` | 400 | 간편 로그인 전용 회원이 최근 로그인을 증명하지 못했다 — refresh 가 없음 · 모양 오류 · 남의 것 · 이미 회전함 · 최초 로그인이 10분을 넘음을 구분하지 않는다. 다시 로그인한 뒤 바로 시도한다 |
+| `AUTH_074` | 409 | 같은 회원의 다른 변경과 겹쳐 잠금 대기 · 교착 · 5초 상한에 걸렸다. 되돌려졌으므로 다시 보내도 된다. 결과를 알 수 없는 커밋 실패는 `AUTH_075` 다 |
+| `AUTH_075` | 500 | 커밋하는 중에 실패해 탈퇴했는지 알 수 없다 (#884). 다시 로그인해 확인하게 안내한다 |
 | `AUTH_100` | 400 | 깨진 JSON · 본문 없음 · 타입 불일치 (필드는 `fieldErrors` 로 밝힌다) |
 | `AUTH_101~115` | 400 | 필드별 검증 — 이메일 101~103 · 비밀번호 104~106 · 이름 107 · 108 · 114 · 전화 109 · 동의 110~113 · 수정 칸 없음 115. 로그인은 같은 뜻의 101 · 102 · 104 만 본다(비밀번호 형식은 보지 않는다 — 틀리면 `AUTH_001`) |
 | `AUTH_116~119` | — | 예약 없음 (비워 둔다) |
@@ -725,7 +731,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `AUTH_198` · `AUTH_199` | 400 | 파라미터 타입 불일치(`page=x` · 없는 `role`) · 필수 파라미터 누락 |
 
 코드 대역 — 회원 `001~009` · 토큰 `010~019` · 배송지 `020~029` · 관리자(#6) `030~033` · 관리자 OTP(#238) `034~039` · 시도 제한(#66) `040~049`(OTP 시도 `043` · OTP 잠금 대기 `044` — `045` 동료 OTP 본인 대상 · `046~049` 운영자 계정 관리(#236)는 관리자 대역이 차서 이 대역 끝을 빌려 쓴다), 검증은 회원 `101~115` · 배송지 `120~129` · 관리자(#6) `130~` 이다.
-`050~057` 은 소셜 로그인, `058~060` 은 소셜 계정 연결 · 해제(#355 · #1895), `061~064` 는 운영자 비밀번호 재설정, `065` 는 회원 탈퇴(#884 — 정본은 `MemberErrorCode` 가 아니라 `WithdrawalErrorCode`), `066~069` 는 고객 비밀번호 재설정(#1879), `070` 은 소셜 전용 계정(#1894)이다.
+`050~057` 은 소셜 로그인, `058~060` 은 소셜 계정 연결 · 해제(#355 · #1895)와 탈퇴의 비밀번호 재확인, `061~064` 는 운영자 비밀번호 재설정, `065` · `071~075` 는 회원 탈퇴(#884 — 정본은 `MemberErrorCode` 가 아니라 `WithdrawalErrorCode`), `066~069` 는 고객 비밀번호 재설정(#1879), `070` 은 소셜 전용 계정(#1894)이다.
 `AUTH_042` 는 BCrypt 동시 실행 상한(bulkhead, 503)용으로 남겨 둔다(아직 없다).
 시도 제한 429 는 `Retry-After`(초, `max(1, ceil(남은 ms / 1000))`)를 싣는다 — 게이트웨이 `GATEWAY_006` 과 같은 모양이다. BFF 는 이 헤더를 클라이언트로 중계한다.
 요청 검증 예외(본문 · 파라미터 · 타입)는 컨텍스트와 무관하게 `MemberExceptionHandler` 하나가 서비스 공용으로 봉투를 만든다 — 메시지가 코드를 싣고 오므로 컨텍스트를 몰라도 된다.
@@ -738,6 +744,20 @@ return ResponseEntity.ok().body(Response.success(response));
   `reason.name` · `reason.description` 은 고객 화면 문구(한국어, 정본 `WithdrawalBlocker`)다 — 화면 분기는 `reason.code` 로 한다. 다른 마이페이지 API(주문 · 배송)처럼 언어별 번역은 없다.
 - `socialProviders` 는 연결된 간편 로그인 제공자 이름을 제공자 순서로 낸다. 소셜 계정 목록 API(`/social-accounts`)의 `providers` 와 같은 소문자 표기(`kakao` · `naver`)다.
 - 결제 원장(payment-service)은 아직 보지 않는다. 탈퇴 실행(BE-3b)은 이 판정을 다시 한다 — 미리보기 결과를 실행 허가로 쓰지 않는다.
+
+회원 탈퇴 실행 (#884 BE-3b, 처리 순서 · 익명화 값 · 남는 위험은 [회원 탈퇴 관측 설계](member-withdrawal-evidence.md#be-3b-구현-탈퇴-실행))
+
+| 요청 필드 | 필요한 계정 | 규칙 |
+|---|---|---|
+| `currentPassword` | 비밀번호를 쓰는 계정 | 64자를 넘으면 400 `AUTH_105`(필드 오류). 비었거나 틀리면 400 `AUTH_058` 이고, 빈 값은 시도로 세지 않는다. 로그인과 같은 시도 창을 쓴다 |
+| `refreshToken` | 간편 로그인 전용 계정 | 최초 로그인이 10분(`auth.withdrawal.recent-login-window`, 상한 1시간)을 넘었거나 확인할 수 없으면 400 `AUTH_073`. 비밀번호 계정은 보내지 않아도 된다. 보내면 지금 기기의 로그인도 바로 지운다 |
+
+- 계정 종류는 소셜 계정 목록 API 의 `passwordEnabled` 로 가린다. `refreshToken` 은 브라우저가 모르므로 BFF 가 쿠키에서 꺼내 넣는다. 재발급으로 받은 새 refresh 여도 **최초 로그인 시각**으로 판정한다.
+- `withdrawnAt` 은 ISO-8601 UTC 다. 응답에 개인정보나 새 토큰은 없다.
+- "이미 탈퇴함" 을 200 으로 답하지 않는다. 제출한 뒤 응답을 받지 못했거나 401(게이트웨이 `SECURITY_004` · `AUTH_011`) · `AUTH_003` · 500(`AUTH_075`)을 받으면 이미 탈퇴했을 수 있다. `AUTH_011` 은 탈퇴의 증거가 아니다 — 로그인 폐기가 커밋보다 먼저라, 커밋에 실패해 탈퇴하지 않은 회원도 받는다. 화면은 실패로도 성공으로도 단정하지 않는다. 간편 로그인 회원은 이미 탈퇴했다면 다시 로그인할 때 새 가입으로 이어진다.
+- `AUTH_013` 은 저장소 장애다. 회원은 그대로지만 로그인은 끊겼을 수 있다. `AUTH_004` 는 확인하는 사이 계정 종류가 바뀐 것이다.
+- `AUTH_060` 의 서버 문구는 계정 연결 기준이라 화면이 코드로 문구를 따로 둔다.
+- 켜기 전 조건은 `deploy-guide.md` §4-1 "회원 탈퇴 스위치", 점검 SQL 은 아래 "#884 회원 탈퇴 켜기 전 점검" 이 정본이다.
 
 입력 규칙
 
@@ -3409,6 +3429,35 @@ alter table auth.member drop constraint if exists ck_member_password_disabled_cu
 alter table auth.member drop column if exists password_enabled;
 commit;
 ```
+
+### #884 회원 탈퇴 켜기 전 점검
+
+탈퇴 실행에 새 DDL 은 없다. `AUTH_WITHDRAWAL_ENABLED` 를 켜기 전에 운영자가 아래를 **읽기 전용으로** 실행한다. 이메일 · 회원 아이디는 출력하지 않는다.
+
+```sql
+begin transaction read only;
+
+-- 1) 0 이어야 한다. 탈퇴하지 않았는데 묘비 도메인을 쓰는 회원
+select count(*) from auth.member
+ where withdrawn_at is null
+   and (email like '%@withdrawn.invalid' or email like '%.withdrawn.invalid');
+
+-- 2) 네 줄이 나오고 validated 가 모두 true 여야 한다. 탈퇴가 기대는 제약 — 정의를 운영 DDL 과 눈으로 비교한다
+select conname, convalidated as validated, pg_get_constraintdef(oid) as definition from pg_constraint
+ where conrelid = 'auth.member'::regclass
+   and conname in ('uk_member_email', 'ck_member_email_normalized', 'ck_member_withdrawn_at_customer', 'ck_member_password_disabled_customer');
+
+-- 3) 0 이어야 한다. 이 기능 전에 탈퇴 시각만 찍혀 익명화되지 않은 회원
+select count(*) from auth.member
+ where withdrawn_at is not null
+   and email <> 'withdrawn-' || id || '@withdrawn.invalid';
+
+rollback;
+```
+
+- 1) 이 0 이 아니면 그 이메일이 묘비값과 겹친 회원의 탈퇴가 500 으로 실패할 수 있다. 바로잡기 전에는 켜지 않는다.
+- 3) 이 0 이 아니면 켜지 않고 처리 방법을 먼저 정한다. 이 문서는 정하지 않는다.
+- 위 "#1894 운영 DDL" 의 **3) 백필 대상 건수가 0** 이고, 2) 에서 두 기준이 어긋난 회원의 **판정이 모두 끝나** 있어야 한다. 판정이 끝났는지는 SQL 로 알 수 없어 운영자 기록으로 확인한다. 소셜로 가입했는데 `password_enabled` 가 `true` 로 남은 회원은 아무도 모르는 비밀번호를 요구받아 탈퇴할 수 없다.
 
 ## 운영자 온보딩 계약 (#357)
 

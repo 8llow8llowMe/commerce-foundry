@@ -17,7 +17,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
- * 탈퇴 가능 여부 미리보기 (#884 BE-3a). order-service 의 주문 · 클레임 저장 상태를 관측하고 막는 사유를 센다.
+ * 탈퇴 가능 여부 판정 (#884). 미리보기(BE-3a)와 실행(BE-3b)이 함께 쓴다. order-service 의 주문 · 클레임 저장 상태를 관측하고 막는 사유를 센다.
  *
  * <p><b>트랜잭션을 걸지 않는다</b> — order-service 원격 호출이 있어 DB 커넥션을 쥔 채 기다리지 않게 한다. 회원 확인은 Facade 가 먼저 member 컨텍스트의
  * 짧은 읽기 트랜잭션으로 끝낸다.
@@ -39,6 +39,15 @@ public class WithdrawalPreviewProcessor {
         List<WithdrawalPreviewInfo.Blocker> blockers = blockersOf(memberOrderObservationPort.observe(memberId));
         List<String> providerNames = socialProviders.stream().distinct().sorted().map(provider -> provider.name().toLowerCase(Locale.ROOT)).toList();
         return new WithdrawalPreviewInfo(blockers.isEmpty(), blockers, providerNames);
+    }
+
+    /**
+     * 탈퇴 실행(BE-3b)이 미리보기와 같은 기준으로 다시 판정한다.
+     *
+     * @throws WithdrawalException {@code WITHDRAWAL_CHECK_UNAVAILABLE} — 주문 · 클레임을 관측하지 못했다
+     */
+    public boolean isWithdrawable(long memberId) {
+        return blockersOf(memberOrderObservationPort.observe(memberId)).isEmpty();
     }
 
     /**

@@ -106,9 +106,10 @@ public class MemberWithdrawalProcessor {
             if (exception.getErrorCode() != MemberErrorCode.DUPLICATE_EMAIL) {
                 throw exception;
             }
-            // "이미 가입된 이메일"(AUTH_002)로 답하면 고객이 고칠 수 있는 오류로 보인다. 데이터를 고쳐야 하는 일이라 500 으로 올린다
+            // "이미 가입된 이메일"(AUTH_002)로 답하면 고객이 고칠 수 있는 오류로 보인다. 데이터를 고쳐야 하는 일이라 500 으로 올린다.
+            // MemberException 을 원인으로 달지 않는다 — Spring 은 원인 예외로도 핸들러를 골라 409 AUTH_002 로 답한다
             log.error("member withdrawal failed, tombstone email already taken: memberId={}", locked.id());
-            throw new IllegalStateException("탈퇴 회원의 이메일 묘비값을 다른 회원이 쓰고 있다", exception);
+            throw new IllegalStateException("탈퇴 회원의 이메일 묘비값을 다른 회원이 쓰고 있다", exception.getCause());
         }
     }
 

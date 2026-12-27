@@ -16,6 +16,10 @@ import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.RefreshTokenSession;
 import com.commercefoundry.domainlayer.member.domain.model.SocialProfile;
 import com.commercefoundry.domainlayer.member.domain.model.SocialProvider;
+import com.commercefoundry.domainlayer.withdrawal.application.port.out.MemberOrderObservationPort;
+import com.commercefoundry.domainlayer.withdrawal.application.port.out.query.MemberOrderObservationQueryResult;
+import com.commercefoundry.domainlayer.withdrawal.application.port.out.query.MemberOrderObservationQueryResult.OrderStatusCount;
+import com.commercefoundry.domainlayer.withdrawal.domain.model.ObservedOrderStatus;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
 import com.commercefoundry.security.issuer.OpaqueTokenGenerator;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -23,17 +27,27 @@ import com.jayway.jsonpath.JsonPath;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -56,6 +70,7 @@ class WithdrawnMemberAuthLifecycleIntegrationTest {
     private static final String PASSWORD = "withdrawal-fixture-password";
     private static final String REDIS_PASSWORD = "withdrawal-flow-test-only";
     private static final String SOCIAL_ACCOUNTS = "/api/v1/members/me/social-accounts";
+    private static final String WITHDRAWAL = "/api/v1/members/me/withdrawal";
     private static final String KAKAO_LOGIN = "/api/v1/auth/oauth/kakao";
 
     @Container
@@ -88,8 +103,14 @@ class WithdrawnMemberAuthLifecycleIntegrationTest {
     private SnowflakeIdGenerator ids;
     @Autowired
     private PasswordEncoder passwordEncoder;
+    @Autowired
+    private JdbcTemplate jdbc;
+    @Autowired
+    private StringRedisTemplate redis;
     @MockitoBean
     private SocialProviderPort provider;
+    @MockitoBean
+    private MemberOrderObservationPort orders;
 
     @Test
     @DisplayName("탈퇴한 고객은 비밀번호 로그인이 거절되고 첫 재발급 거절로 기존 refresh family 전체가 폐기된다")
@@ -161,6 +182,48 @@ class WithdrawnMemberAuthLifecycleIntegrationTest {
         assertThat(identities.findMemberId(SocialProvider.KAKAO, kakaoSubject)).contains(customer.id());
     }
 
+    /** 스위치를 켜지 않은 환경의 실행 API. 켠 상태는 {@link MemberWithdrawalFlowIntegrationTest} 가 본다. */
+    @Test
+    @DisplayName("탈퇴 실행이 꺼져 있으면(기본값) 503 AUTH_071 이고 DB · Redis(시도 계수 포함)가 그대로이며 order 를 부르지 않는다. 미리보기는 답한다")
+    void withdrawalIsOffByDefault() throws Exception {
+        Member customer = saveCustomer();
+        identities.append(ids.generateId(), customer.id(), SocialProvider.KAKAO, "fixture-disabled-" + customer.id());
+        MvcTestResult loggedIn = login(customer);
+        String accessToken = responseField(loggedIn, "accessToken");
+        String refreshToken = responseField(loggedIn, "refreshToken");
+        Set<String> beforeFailedLogin = redisSnapshot().keySet();
+        assertRejected(login(customer.email(), "wrong-fixture-password-1"), HttpStatus.BAD_REQUEST, "AUTH_001");
+        Map<String, List<Map<String, Object>>> database = databaseSnapshot();
+        Map<String, String> store = redisSnapshot();
+        assertThat(store).as("틀린 로그인이 만든 시도 계수").hasSize(beforeFailedLogin.size() + 1);
+
+        for (String body : List.of("{\"currentPassword\":\"%s\",\"refreshToken\":\"%s\"}".formatted(PASSWORD, refreshToken),
+            "{\"currentPassword\":\"wrong-fixture-password-1\"}", "{}")) {
+            assertRejected(mvc.post().uri(WITHDRAWAL).header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken).contentType(MediaType.APPLICATION_JSON)
+                .content(body).exchange(), HttpStatus.SERVICE_UNAVAILABLE, "AUTH_071");
+        }
+
+        assertThat(databaseSnapshot()).isEqualTo(database);
+        assertThat(redisSnapshot()).isEqualTo(store);
+        verifyNoInteractions(orders);
+
+        when(orders.observe(customer.id())).thenReturn(new MemberOrderObservationQueryResult(Instant.now(),
+            Arrays.stream(ObservedOrderStatus.values()).map(status -> new OrderStatusCount(status.name(), 0)).toList(), List.of()));
+        MvcTestResult preview = mvc.get().uri(WITHDRAWAL).header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken).exchange();
+        assertThat(preview).hasStatusOk();
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.withdrawable").isEqualTo(true);
+    }
+
+    private Map<String, List<Map<String, Object>>> databaseSnapshot() {
+        return Stream.of("member", "social_identity", "shipping_address", "member_agreement", "outbox")
+            .collect(Collectors.toMap(Function.identity(), table -> jdbc.queryForList("select * from auth." + table + " order by id")));
+    }
+
+    /** 모든 키의 값(DUMP). 남은 TTL 은 시간이 줄이므로 넣지 않는다. */
+    private Map<String, String> redisSnapshot() {
+        return redis.keys("*").stream().collect(Collectors.toMap(Function.identity(), key -> HexFormat.of().formatHex(redis.dump(key))));
+    }
+
     private Member saveCustomer() {
         return members.save(Member.signUp(ids.generateId(), "withdrawal-" + UUID.randomUUID() + "@example.invalid",
             passwordEncoder.encode(PASSWORD), "테스트 회원", null));
@@ -178,8 +241,12 @@ class WithdrawnMemberAuthLifecycleIntegrationTest {
     }
 
     private MvcTestResult login(Member member) {
+        return login(member.email(), PASSWORD);
+    }
+
+    private MvcTestResult login(String email, String password) {
         return mvc.post().uri("/api/v1/auth/login").contentType(MediaType.APPLICATION_JSON)
-            .content("{\"email\":\"%s\",\"password\":\"%s\"}".formatted(member.email(), PASSWORD)).exchange();
+            .content("{\"email\":\"%s\",\"password\":\"%s\"}".formatted(email, password)).exchange();
     }
 
     private MvcTestResult reissue(String refreshToken) {

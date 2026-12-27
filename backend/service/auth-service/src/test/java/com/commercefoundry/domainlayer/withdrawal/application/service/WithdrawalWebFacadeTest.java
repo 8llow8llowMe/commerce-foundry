@@ -17,8 +17,10 @@ import com.commercefoundry.domainlayer.member.application.port.out.SocialIdentit
 import com.commercefoundry.domainlayer.member.application.service.processor.AuthTokenProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.MemberSessionRevocationProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.MemberWithdrawalProcessor;
+import com.commercefoundry.domainlayer.member.application.service.processor.MemberWithdrawalReconfirmationProcessor;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.domainlayer.member.domain.model.SocialProvider;
+import com.commercefoundry.domainlayer.shippingaddress.application.service.processor.ShippingAddressProcessor;
 import com.commercefoundry.domainlayer.withdrawal.adapter.in.web.dto.item.WithdrawalBlockerItem;
 import com.commercefoundry.domainlayer.withdrawal.adapter.in.web.dto.response.WithdrawalPreviewResponse;
 import com.commercefoundry.domainlayer.withdrawal.adapter.in.web.presenter.WithdrawalWebPresenter;
@@ -35,6 +37,7 @@ import com.commercefoundry.global.properties.WithdrawalProperties;
 import com.commercefoundry.security.principal.MemberRole;
 import java.lang.reflect.Method;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
@@ -42,9 +45,10 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 회원 확인 → 원격 관측 → 판정 → 응답의 조립. 포트만 가짜이고 Processor · Presenter 는 실제다. */
+/** 미리보기의 회원 확인 → 원격 관측 → 판정 → 응답 조립. 포트만 가짜이고 Processor · Presenter 는 실제다. 탈퇴 실행은 {@link WithdrawalWebFacadeWithdrawTest} 가 본다. */
 class WithdrawalWebFacadeTest {
 
     private static final long MEMBER_ID = 4_611_686_018_427_387_904L;
@@ -58,11 +62,16 @@ class WithdrawalWebFacadeTest {
 
     @BeforeEach
     void setUp() {
+        WithdrawalProperties properties = new WithdrawalProperties(false, true, Duration.ofMinutes(10));
         facade = new WithdrawalWebFacade(
+            mock(MemberWithdrawalReconfirmationProcessor.class),
             new MemberWithdrawalProcessor(memberRepositoryPort, socialIdentityRepositoryPort, mock(MemberWithdrawnEventPort.class),
                 mock(MemberSessionRevocationProcessor.class), mock(AuthTokenProcessor.class), mock(AccessTokenRevocationPort.class), Clock.systemUTC()),
-            new WithdrawalPreviewProcessor(memberOrderObservationPort, new WithdrawalProperties(true)),
-            new WithdrawalWebPresenter());
+            mock(ShippingAddressProcessor.class),
+            new WithdrawalPreviewProcessor(memberOrderObservationPort, properties),
+            new WithdrawalWebPresenter(),
+            properties,
+            mock(PlatformTransactionManager.class));
     }
 
     private void givenMember(Member member) {

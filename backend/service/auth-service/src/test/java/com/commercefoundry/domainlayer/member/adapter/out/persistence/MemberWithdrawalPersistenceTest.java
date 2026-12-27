@@ -70,6 +70,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -263,8 +264,7 @@ class MemberWithdrawalPersistenceTest {
         jdbc.update("update auth.member set email = ? where id = ?", Member.withdrawnEmail(MEMBER_ID), OTHER_MEMBER_ID);
         Map<String, Object> before = memberRow(MEMBER_ID);
 
-        assertThatThrownBy(() -> withdraw(customer)).isInstanceOf(IllegalStateException.class).cause()
-            .isInstanceOfSatisfying(MemberException.class, cause -> assertThat(cause.getErrorCode()).isEqualTo(MemberErrorCode.DUPLICATE_EMAIL));
+        assertThatThrownBy(() -> withdraw(customer)).isInstanceOf(IllegalStateException.class).cause().isInstanceOf(DataIntegrityViolationException.class);
 
         assertUntouched(before);
         assertThat(store.findMemberRevokedAt(MEMBER_ID)).isEmpty();

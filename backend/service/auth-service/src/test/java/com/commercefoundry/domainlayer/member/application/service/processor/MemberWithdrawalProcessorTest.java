@@ -189,10 +189,10 @@ class MemberWithdrawalProcessorTest {
         @Test
         @DisplayName("이메일 묘비값이 이미 있으면 이메일 중복(AUTH_002)이 아니라 500 이 될 예외이고, 로그에는 회원 아이디만 남는다")
         void tombstoneCollision(CapturedOutput output) {
-            MemberException duplicate = new MemberException(MemberErrorCode.DUPLICATE_EMAIL);
-            given(memberRepositoryPort.save(any())).willThrow(duplicate);
+            RuntimeException violation = new RuntimeException("uk_member_email");
+            given(memberRepositoryPort.save(any())).willThrow(new MemberException(MemberErrorCode.DUPLICATE_EMAIL, violation));
 
-            assertThatThrownBy(() -> processor.withdraw(locked)).isInstanceOf(IllegalStateException.class).hasCause(duplicate)
+            assertThatThrownBy(() -> processor.withdraw(locked)).isInstanceOf(IllegalStateException.class).hasCause(violation)
                 .hasMessageNotContaining("@");
             assertThat(output.getAll()).contains("ERROR", "memberId=" + MEMBER_ID).doesNotContain(locked.email(), "@withdrawn.invalid", locked.name());
             verifyNoInteractions(memberWithdrawnEventPort, socialIdentityRepositoryPort, memberSessionRevocationProcessor);
