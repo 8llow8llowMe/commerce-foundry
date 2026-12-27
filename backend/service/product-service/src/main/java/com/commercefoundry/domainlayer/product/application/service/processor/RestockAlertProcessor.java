@@ -77,6 +77,11 @@ public class RestockAlertProcessor {
         subscriptionRepositoryPort.delete(memberId, skuId);
     }
 
+    /** 탈퇴한 회원의 신청을 모두 지운다(#1927). 없으면 0이다. 호출자(Facade)의 트랜잭션에서 돈다. */
+    public int deleteAllByMember(long memberId) {
+        return subscriptionRepositoryPort.deleteAllByMember(memberId);
+    }
+
     /** 재고 행이 없으면 품절(수량 0)이고, 무제한 SKU 는 품절이 아니다 — 품절 임박 판정과 같은 기준. */
     private boolean soldOut(long skuId) {
         List<Stock> stocks = stockRepositoryPort.findAllBySkuIds(List.of(skuId));

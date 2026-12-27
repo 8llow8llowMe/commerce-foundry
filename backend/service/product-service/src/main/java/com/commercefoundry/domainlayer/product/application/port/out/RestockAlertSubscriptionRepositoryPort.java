@@ -19,6 +19,9 @@ public interface RestockAlertSubscriptionRepositoryPort {
     /** 없으면 아무것도 하지 않는다. */
     void delete(long memberId, long skuId);
 
+    /** 한 회원의 신청을 모두 지우고 지운 수를 돌려준다(고객 탈퇴 정리). */
+    int deleteAllByMember(long memberId);
+
     /** 한 SKU 의 신청 전부(아이디 순). 재입고 트리거가 재고 조정 트랜잭션 안에서 부른다. */
     List<RestockAlertSubscription> findAllBySku(long skuId);
 
