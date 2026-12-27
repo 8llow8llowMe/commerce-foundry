@@ -7,6 +7,7 @@ import static com.commercefoundry.domainlayer.cart.support.CartFixtures.withMaxQ
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 
@@ -14,24 +15,30 @@ import com.commercefoundry.domainlayer.cart.adapter.in.internal.presenter.CartAb
 import com.commercefoundry.domainlayer.cart.adapter.out.event.CartAbandonmentTriggerAdapter;
 import com.commercefoundry.domainlayer.cart.adapter.out.persistence.repository.CartAbandonmentStateRepository;
 import com.commercefoundry.domainlayer.cart.application.command.CartMergeCommand;
+import com.commercefoundry.domainlayer.cart.application.command.MemberWithdrawnCommand;
 import com.commercefoundry.domainlayer.cart.application.exception.CartErrorCode;
 import com.commercefoundry.domainlayer.cart.application.exception.CartException;
 import com.commercefoundry.domainlayer.cart.application.mapper.CartItemMapperImpl;
 import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkip;
 import com.commercefoundry.domainlayer.cart.application.model.CartMergeSkipReason;
 import com.commercefoundry.domainlayer.cart.application.port.in.CartAbandonmentEligibilityInternalUseCase;
+import com.commercefoundry.domainlayer.cart.application.port.in.MemberWithdrawnEventUseCase;
 import com.commercefoundry.domainlayer.cart.application.service.CartAbandonmentEligibilityInternalFacade;
 import com.commercefoundry.domainlayer.cart.application.service.CartAbandonmentScanSchedulerFacade;
+import com.commercefoundry.domainlayer.cart.application.service.MemberWithdrawnEventFacade;
 import com.commercefoundry.domainlayer.cart.application.service.processor.CartAbandonmentProcessor;
 import com.commercefoundry.domainlayer.cart.application.service.processor.CartProcessor;
+import com.commercefoundry.domainlayer.cart.application.service.processor.MemberWithdrawalCartProcessor;
 import com.commercefoundry.domainlayer.cart.domain.model.CartAbandonmentCandidate;
 import com.commercefoundry.domainlayer.cart.domain.model.CartItem;
 import com.commercefoundry.domainlayer.catalog.domain.model.CatalogSku;
 import com.commercefoundry.global.config.OrderServiceFeaturesConfig;
 import com.commercefoundry.global.messaging.JpaOutboxStore;
+import com.commercefoundry.global.messaging.JpaProcessedEventStore;
 import com.commercefoundry.global.properties.CartAbandonmentScanProperties;
 import com.commercefoundry.messaging.event.EventEnvelope;
 import com.commercefoundry.messaging.event.EventEnvelopeCodec;
+import com.commercefoundry.messaging.event.TopicNames;
 import com.commercefoundry.messaging.outbox.OutboxRow;
 import com.commercefoundry.messaging.outbox.OutboxStore;
 import com.commercefoundry.messaging.publish.EventPublisher;
@@ -65,6 +72,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -95,6 +103,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     CartItemMapperImpl.class,
     CartAbandonmentTriggerAdapter.class,
     JpaOutboxStore.class,
+    MemberWithdrawnEventFacade.class,
+    MemberWithdrawalCartProcessor.class,
+    JpaProcessedEventStore.class,
     CartAbandonmentPostgresTest.Config.class
 })
 class CartAbandonmentPostgresTest {
@@ -127,6 +138,12 @@ class CartAbandonmentPostgresTest {
 
     @Autowired
     private JdbcTemplate jdbc;
+
+    @Autowired
+    private MemberWithdrawnEventUseCase withdrawal;
+
+    @MockitoSpyBean
+    private JpaProcessedEventStore processedEvents;
 
     @Autowired
     private OutboxStore outbox;
@@ -703,6 +720,157 @@ class CartAbandonmentPostgresTest {
             .extracting(CartAbandonmentCandidate::memberId).containsExactly(102L);
     }
 
+    /** 이미 outbox 에 쌓인 이탈 알림도 발송 직전 회차 확인(operations → order)에서 걸린다. */
+    @Test
+    void withdrawalDeletesOnlyThatMembersCartAndStopsItsAbandonmentNotice() {
+        long otherMember = MEMBER + 1;
+        putCandidate(MEMBER, CUTOFF);
+        putCandidate(otherMember, CUTOFF);
+        putCustomOption(MEMBER);
+        putCustomOption(otherMember);
+        putOrderRequest(MEMBER);
+        assertThat(processor.recordIfEligible(MEMBER, GENERATION, IDLE_FOR)).isTrue();
+
+        withdrawal.clearCart(new MemberWithdrawnCommand(UUID.randomUUID(), MEMBER));
+
+        assertThat(cartRows(MEMBER)).isZero();
+        assertThat(stateCount(MEMBER)).isZero();
+        assertThat(eligibility.check(MEMBER, GENERATION).eligible()).isFalse();
+        assertThat(processor.recordIfEligible(MEMBER, GENERATION, IDLE_FOR)).isFalse();
+        assertThat(jdbc.queryForObject("select count(*) from orders.order_request where member_id = ?", Integer.class, MEMBER)).isOne();
+        assertThat(cartRows(otherMember)).isEqualTo(2);
+        assertThat(eligibility.check(otherMember, GENERATION).eligible()).isTrue();
+    }
+
+    @Test
+    void withdrawalWithoutCartAndRedeliverySucceedWithOneProcessedRecord() {
+        var event = new MemberWithdrawnCommand(UUID.randomUUID(), MEMBER);
+
+        withdrawal.clearCart(event);
+        withdrawal.clearCart(event);
+
+        assertThat(stateCount(MEMBER)).isZero();
+        assertThat(jdbc.queryForList("select consumer_group || ' ' || event_type from orders.processed_event where event_id = ?", String.class,
+            event.eventId())).containsExactly("commerce-foundry.test.order.member-withdrawn member-withdrawn");
+    }
+
+    @Test
+    void failedWithdrawalKeepsTheCartAndSucceedsOnRetry() {
+        var event = new MemberWithdrawnCommand(UUID.randomUUID(), MEMBER);
+        putCandidate(MEMBER, CUTOFF);
+        putCustomOption(MEMBER);
+        doThrow(new IllegalStateException("record failed")).doCallRealMethod()
+            .when(AopTestUtils.<JpaProcessedEventStore>getTargetObject(processedEvents)).record(any(), any(), any(), any());
+
+        assertThatThrownBy(() -> withdrawal.clearCart(event)).hasMessage("record failed");
+        assertThat(cartRows(MEMBER)).isEqualTo(2);
+        assertThat(eligibility.check(MEMBER, GENERATION).eligible()).isTrue();
+
+        withdrawal.clearCart(event);
+        assertThat(cartRows(MEMBER)).isZero();
+        assertThat(stateCount(MEMBER)).isZero();
+    }
+
+    /** 첫 담기라 회차 행이 아직 커밋되지 않았어도 기다렸다가 그 줄까지 지운다. */
+    @Test
+    void withdrawalWaitsForAnInFlightFirstAddAndDeletesItToo() throws Exception {
+        var added = new CountDownLatch(1);
+        var commitAdd = new CountDownLatch(1);
+        var ready = new CountDownLatch(1);
+        var backend = new AtomicInteger();
+        var transaction = new TransactionTemplate(transactionManager);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var add = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                cart.addItem(MEMBER, add(9001, 1), sku(9001));
+                entityManager.flush();
+                added.countDown();
+                awaitLatch(commitAdd);
+            }));
+            try {
+                awaitLatch(added);
+                var clear = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                    backend.set(jdbc.queryForObject("select pg_backend_pid()", Integer.class));
+                    ready.countDown();
+                    withdrawal.clearCart(new MemberWithdrawnCommand(UUID.randomUUID(), MEMBER));
+                }));
+                awaitLatch(ready);
+                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                    "select cardinality(pg_blocking_pids(?))", Integer.class, backend.get())).isPositive());
+                commitAdd.countDown();
+                add.get(10, TimeUnit.SECONDS);
+                clear.get(10, TimeUnit.SECONDS);
+            } finally {
+                commitAdd.countDown();
+            }
+        }
+
+        assertThat(cartRows(MEMBER)).isZero();
+        assertThat(stateCount(MEMBER)).isZero();
+    }
+
+    /** 정리가 지울 회차 행을 기다리던 담기는 500 이 아니라 409 로 끝나고 줄을 남기지 않는다. */
+    @Test
+    void addWaitingOnTheStateRowDeletedByWithdrawalIsAConflict() throws Exception {
+        var locked = new CountDownLatch(1);
+        var commitClear = new CountDownLatch(1);
+        var ready = new CountDownLatch(1);
+        var backend = new AtomicInteger();
+        var transaction = new TransactionTemplate(transactionManager);
+        putCandidate(MEMBER, CUTOFF);
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var clear = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                stateRepository.lockByMemberId(MEMBER).orElseThrow();
+                locked.countDown();
+                awaitLatch(commitClear);
+                withdrawal.clearCart(new MemberWithdrawnCommand(UUID.randomUUID(), MEMBER));
+            }));
+            try {
+                awaitLatch(locked);
+                var add = executor.submit(() -> transaction.executeWithoutResult(status -> {
+                    backend.set(jdbc.queryForObject("select pg_backend_pid()", Integer.class));
+                    ready.countDown();
+                    cart.addItem(MEMBER, add(9001, 1), sku(9001));
+                }));
+                awaitLatch(ready);
+                await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertThat(jdbc.queryForObject(
+                    "select cardinality(pg_blocking_pids(?))", Integer.class, backend.get())).isPositive());
+                commitClear.countDown();
+                clear.get(10, TimeUnit.SECONDS);
+                assertThatThrownBy(() -> add.get(10, TimeUnit.SECONDS)).cause().isInstanceOfSatisfying(CartException.class,
+                    exception -> assertThat(exception.getErrorCode()).isEqualTo(CartErrorCode.CART_CONCURRENTLY_MODIFIED));
+            } finally {
+                commitClear.countDown();
+            }
+        }
+
+        assertThat(cartRows(MEMBER)).isZero();
+        assertThat(stateCount(MEMBER)).isZero();
+    }
+
+    /** 장바구니 줄과 맞춤 제작 입력 행의 합. {@link #putCartItem} 은 줄 아이디를 회원 아이디로 쓴다. */
+    private int cartRows(long memberId) {
+        return jdbc.queryForObject("""
+            select (select count(*) from orders.cart_item where member_id = ?)
+                + (select count(*) from orders.cart_item_custom_option where cart_item_id = ?)
+            """, Integer.class, memberId, memberId);
+    }
+
+    private void putCustomOption(long memberId) {
+        jdbc.update("""
+            insert into orders.cart_item_custom_option (id, created_at, updated_at, cart_item_id, display_order, field_key, field_value)
+            values (?, ?, ?, ?, 0, 'chest', '90')
+            """, memberId, atUtc(CUTOFF), atUtc(CUTOFF), memberId);
+    }
+
+    private void putOrderRequest(long memberId) {
+        jdbc.update("""
+            insert into orders.order_request (id, created_at, updated_at, idempotency_key, lease_expires_at, member_id, order_id, request_hash, status, version)
+            values (?, ?, ?, ?, ?, ?, 7001, ?, 'COMPLETED', 0)
+            """, memberId, atUtc(CUTOFF), atUtc(CUTOFF), UUID.randomUUID(), atUtc(CUTOFF), memberId, "a".repeat(64));
+    }
+
     private CartAbandonmentScanSchedulerFacade scanner(int pageSize) {
         var properties = new CartAbandonmentScanProperties(ELIGIBLE_FROM, IDLE_FOR, Duration.ofMinutes(1), pageSize);
         return new CartAbandonmentScanSchedulerFacade(processor, properties, Clock.fixed(NOW, ZoneOffset.UTC));
@@ -785,6 +953,11 @@ class CartAbandonmentPostgresTest {
         @Bean
         EventEnvelopeCodec eventEnvelopeCodec() {
             return new EventEnvelopeCodec(65_536);
+        }
+
+        @Bean
+        TopicNames topicNames() {
+            return new TopicNames("commerce-foundry.test", "order");
         }
 
         @Bean

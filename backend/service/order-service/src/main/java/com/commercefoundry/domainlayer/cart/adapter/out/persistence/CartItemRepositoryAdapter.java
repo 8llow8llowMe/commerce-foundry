@@ -99,6 +99,12 @@ public class CartItemRepositoryAdapter implements CartItemRepositoryPort {
         cartItemRepository.deleteItem(cartItemId);
     }
 
+    @Override
+    public int deleteAllByMemberId(long memberId) {
+        cartItemCustomOptionRepository.deleteAllOfMember(memberId);
+        return cartItemRepository.deleteAllOfMember(memberId);
+    }
+
     /** 줄 아이디 → 입력 (표시 순서). 한 번의 {@code in} 조회다. */
     private Map<Long, List<CartItemCustomOptionEntity>> findOptions(Collection<Long> cartItemIds) {
         return cartItemCustomOptionRepository.findAllByCartItemIdInOrderByCartItemIdAscDisplayOrderAsc(cartItemIds).stream()

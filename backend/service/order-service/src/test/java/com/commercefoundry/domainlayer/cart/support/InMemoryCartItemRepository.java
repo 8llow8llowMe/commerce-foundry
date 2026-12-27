@@ -60,6 +60,13 @@ public class InMemoryCartItemRepository implements CartItemRepositoryPort {
         items.remove(cartItemId);
     }
 
+    @Override
+    public int deleteAllByMemberId(long memberId) {
+        int before = items.size();
+        items.values().removeIf(item -> item.memberId() == memberId);
+        return before - items.size();
+    }
+
     /** 테스트 준비 — 이미 저장된 줄로 넣는다. */
     public CartItem givenSaved(CartItem item) {
         CartItem saved = withVersion(item, item.version() == null ? 0L : item.version());

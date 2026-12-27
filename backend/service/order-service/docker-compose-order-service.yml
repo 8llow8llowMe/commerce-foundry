@@ -41,6 +41,8 @@ x-order-service-environment: &order_service_environment
   # 결제 → 주문 반영(#308 · #582, 비밀 아님). 켜는 순서는 deploy-guide.md 4-4절 "결제 → 주문 반영 켜는 순서" — 스윕을 먼저 켠다
   ORDER_PAYMENT_RESTORATION_SWEEP_ENABLED: ${ORDER_PAYMENT_RESTORATION_SWEEP_ENABLED:-false}
   ORDER_PAYMENT_APPROVAL_CONSUMER_ENABLED: ${ORDER_PAYMENT_APPROVAL_CONSUMER_ENABLED:-false}
+  # 회원 탈퇴 → 장바구니 · 이탈 상태 삭제(#1926, 비밀 아님). 켜기 전에 auth.member-withdrawn 토픽과 .dlt 가 있어야 한다(없으면 기동 실패)
+  ORDER_MEMBER_WITHDRAWAL_CONSUMER_ENABLED: ${ORDER_MEMBER_WITHDRAWAL_CONSUMER_ENABLED:-false}
   # 취소 · 클레임(비밀 아님). DDL · 다른 서비스 배포 선행 조건은 deploy-guide.md 의 각 항목을 따른다.
   # 취소 재시도(ORDER_CANCELLATION_RETRY_ENABLED)는 넘기지 않는다 — dev 프로파일 yml 이 켜 두어 여기서 넘기면 기본값이 그것을 끈다
   ORDER_CANCELLATION_PARTIAL_ENABLED: ${ORDER_CANCELLATION_PARTIAL_ENABLED:-false}

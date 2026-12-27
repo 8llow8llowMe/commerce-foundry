@@ -14,4 +14,8 @@ public interface CartItemCustomOptionRepository extends JpaRepository<CartItemCu
     @Modifying
     @Query("delete from CartItemCustomOptionEntity o where o.cartItemId = :cartItemId")
     int deleteAllOfCartItem(Long cartItemId);
+
+    @Modifying
+    @Query("delete from CartItemCustomOptionEntity o where o.cartItemId in (select c.id from CartItemEntity c where c.memberId = :memberId)")
+    int deleteAllOfMember(Long memberId);
 }
