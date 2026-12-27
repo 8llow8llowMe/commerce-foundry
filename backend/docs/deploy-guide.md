@@ -115,6 +115,7 @@ Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` �
 | `AUTH_LOGIN_GUARD_ENABLED` | - | `-false` (미설정만 기본값, 빈 값은 기동 거절) | | | O | | | | | |
 | `AUTH_CUSTOMER_PASSWORD_RESET_ENABLED` | - | `:-false` (켜면 URL · `AUTH_ADMIN_PASSWORD_RESET_SMTP_*` · `_SENDER` · `AUTH_LOGIN_GUARD_HASH_KEY` 필수) | | | O | | | | | |
 | `AUTH_CUSTOMER_PASSWORD_RESET_URL` | - | `:-` 빈 값 | | | O | | | | | |
+| `AUTH_WITHDRAWAL_ENABLED` | - | `:-false` (켜기 전 조건은 아래 "회원 탈퇴 스위치") | | | O | | | | | |
 | `AUTH_OTP_SECRET_KEY` | O | `:?` 필수 | | | O | | | | | |
 | `TOSS_SECRET_KEY` | O | `:?` 필수 | | | | | | O | | |
 | `PAYMENT_SETTLEMENT_ENABLED` | - | `:-false` (정산 대사 #219 — 운영 DDL 적용 · 정산 응답 계약 확인 뒤에만 true) | | | | | | O | | |
@@ -153,6 +154,23 @@ api-gateway 의 GeoIP(MMDB) 파일(#226)은 저장소 · 이미지에 넣지 않
 
 **compose 에 키를 처음 더한 버전을 배포하기 전에 환경별 Vault 에 그 키가 이미 있는지 확인한다.** Jenkins 는 compose 가 보간하는 키만 컨테이너에 넘기므로,
 지금까지 무시되던 `true` 가 있으면 그 배포에서 바로 켜진다. 선행 조건을 끝내지 않은 키는 `false` 로 바꾸거나 지운 뒤 배포한다.
+
+**회원 탈퇴 스위치 (#884)** — `AUTH_WITHDRAWAL_ENABLED` 는 비밀이 아니고 기본은 꺼짐이다. 꺼져 있으면 실행 API 가 503 `AUTH_071` 이고 미리보기는 그대로 답한다. 새 DDL · Vault 비밀은 없다.
+탈퇴는 되돌릴 수 없으므로 아래를 모두 마친 뒤에만 켠다.
+
+1. **토픽** — `<ns>.auth.member-withdrawn` · `.dlt` 와 ACL 을 Infra 에 반영한다(§4-4). `MESSAGING_ENABLED` 와 이 스위치가 둘 다 켜지면 기동 때 확인하고, 없으면 auth 가 뜨지 않는다.
+2. **auth 배포** — 스위치를 끈 채 모든 인스턴스를 이 버전으로 교체한다. order 의 회원 범위 관측 API(#884 BE-2)가 떠 있어야 한다. 없으면 503 `AUTH_065` 다.
+3. **점검 SQL** — `api-design-guide.md` "#884 회원 탈퇴 켜기 전 점검" 을 읽기 전용으로 실행한다. #1894 의 백필 대상이 0명이고 어긋난 회원의 판정도 끝나 있어야 한다.
+4. **로그인 시도 제한** — `AUTH_LOGIN_GUARD_ENABLED=true` 와 `AUTH_LOGIN_GUARD_HASH_KEY` 가 필요하다. compose 기본은 꺼짐이고, 꺼져 있으면 비밀번호를 쓰는 회원의 탈퇴가 503 `AUTH_060` 이다.
+5. **게이트웨이 고객 접속 차단(BE-4)을 이 스위치보다 먼저 배포한다.** 없으면 탈퇴한 회원의 다른 기기가 access 만료까지 주문 · 결제를 부를 수 있다(`security-guide.md` §13-3).
+6. **메시징과 정리 컨슈머를 이 스위치보다 먼저 켠다** — auth · order · product 의 `MESSAGING_ENABLED`, 장바구니 `ORDER_MEMBER_WITHDRAWAL_CONSUMER_ENABLED`(#1926, §4-4), 재입고 신청 `PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1927, "탈퇴 회원 신청 정리 켜기"). 토픽과 발행한 outbox 의 보존이 7일이라 그보다 늦게 붙으면 앞선 탈퇴를 놓친다. 먼저 켜지 못했으면 auth 의 `withdrawn_at` 을 기준으로 다시 채운다.
+7. **화면** — 재확인 · 완료 화면과, BFF 가 refresh 를 넣고 200 에서 쿠키를 지우는 처리를 배포한다.
+8. **전문가 확인** — 탈퇴 뒤 남는 정보의 보존 · 파기 기준을 확인한다. 이 문서는 기간과 대상을 정하지 않는다.
+9. **켜기** — 모든 auth 인스턴스에서 함께 켠다. 인스턴스마다 다르면 요청에 따라 `AUTH_071` 이 섞인다.
+
+되돌릴 때는 스위치만 끈다. 이미 끝난 탈퇴는 되돌리지 못하고, 쌓인 이벤트는 계속 나가므로 토픽을 지우지 않는다.
+메시징을 끈 채 탈퇴를 켰던 환경은, 나중에 탈퇴를 끄고 메시징만 켤 때도 토픽이 있어야 한다. 미발행 `member-withdrawn` 이벤트가 outbox 에 남아 있으면 기동 확인은 지나가고 발행만 계속 실패해 다른 이벤트까지 밀린다.
+메시징이 꺼진 채 이 스위치만 켜면 이벤트가 `auth.outbox` 에 쌓이고 정리 컨슈머는 받지 못한다. 메시징을 먼저 켠다.
 
 `payment.enabled` 와 `order.cancellation.retry.enabled` 는 compose 가 넘기지 않는다. dev 는 `application-dev.yml` 이 켜는데, 환경 변수가 프로파일 yml 보다 우선하므로
 기본값 `false` 를 넘기면 dev 결제가 꺼진다. 운영에서 켤 때는 dev 배포 값도 함께 정하고 넘긴다.
@@ -235,6 +253,8 @@ compose 가 env 파일과 무관하게 고정하는 값:
   auth 는 `<ns>.auth.marketing-consent-changed` · `.dlt` 다(#230 C3a). auth 의 운영 DDL(`auth.outbox` · `auth.shedlock`, PR 본문)도 **이 버전 배포 전**에 적용한다 —
   꺼져 있어도 회원가입 · 소셜 가입 · 수신 동의 저장 · 내 정보의 마케팅 변경이 같은 트랜잭션에서 outbox 에 쓴다(**없으면 회원가입이 500**).
   auth 컨테이너에도 같은 네 키를 넘긴다(기본 꺼짐). 받는 쪽(operations 처리 결과 통지)은 #230 C3b 이고, 그 전까지는 켜지 않아도 된다 — 쌓인 행은 켜는 순간 한꺼번에 나간다.
+  auth 의 `<ns>.auth.member-withdrawn` · `.dlt`(#884)는 `required-topics` 에 **넣지 않는다**. `core/messaging-core/README.md` 는 쓰는 토픽을 거기에 적으라고 하지만, 그러면 탈퇴를 끈 채 메시징만 쓰는 환경도 토픽이 없어 뜨지 않는다.
+  그래서 메시징과 탈퇴 스위치가 둘 다 켜졌을 때만 확인하는 빈(`MemberWithdrawalTopicsConfig`)을 둔다. 꺼져 있으면 빈은 있고 아무것도 확인하지 않는다.
   **상담원 이관 알림 켜는 순서 (#471-B)** — ① support 운영 DDL(`support-messaging.sql`) · support 배포 ② 토픽 `support.conversation-handoff-requested`(+ `.dlt`)를 Infra 에 반영 —
   operations 의 `DLT_ALERT_ENABLED=true` 환경은 이 DLT 가 없으면 이 operations 버전이 뜨지 않으므로 operations 배포보다 먼저다 ③ operations 운영 DDL(`operations-cs-handoff-alert.sql`,
   dev 는 `ddl-auto=update` 가 만든다) · operations 배포 ④ support `MESSAGING_ENABLED=true`(쌓인 outbox 부터 나간다) ⑤ operations `MESSAGING_ENABLED=true` 와

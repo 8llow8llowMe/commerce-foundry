@@ -223,7 +223,12 @@ auth:
     # 회원당 배송지 수 상한 (1~100). 넘으면 409(AUTH_021). 목록은 페이지 없이 전체를 내므로 응답 크기의 상한이기도 하다
     max-per-member: 20
   withdrawal:
-    # 회원 탈퇴 (#884, member-withdrawal-evidence.md). 배송 완료(DELIVERED — 구매확정 대기) 주문이 있으면 탈퇴를 막는다(ORDER_AWAITING_PURCHASE_CONFIRMATION).
+    # 회원 탈퇴 실행 (#884, member-withdrawal-evidence.md). 기본 꺼짐 — 꺼져 있으면 POST /api/v1/members/me/withdrawal 이 503 AUTH_071 이고 미리보기는 그대로 답한다.
+    # 메시징과 함께 켜면 토픽 <ns>.auth.member-withdrawn · .dlt 가 있어야 뜬다(MemberWithdrawalTopicsConfig). 켜기 전 조건은 deploy-guide.md. 비밀이 아니다
+    enabled: ${AUTH_WITHDRAWAL_ENABLED:false}
+    # 간편 로그인 전용 회원은 이 시간 안에 로그인했어야 탈퇴할 수 있다. 0 이하 · 1시간 초과면 기동하지 않는다(WithdrawalProperties)
+    recent-login-window: 10m
+    # 배송 완료(DELIVERED — 구매확정 대기) 주문이 있으면 탈퇴를 막는다(ORDER_AWAITING_PURCHASE_CONFIRMATION).
     # 기본 켬. 끄면 배송 완료 주문은 막지 않는다 — 반품 · 교환 접수 기간이 남은 주문을 탈퇴로 끊어도 되는 운영 정책일 때만 끈다(WithdrawalProperties). 비밀이 아니다
     block-delivered-orders: true
   login-guard:
