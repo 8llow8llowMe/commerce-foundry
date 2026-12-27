@@ -221,7 +221,7 @@ A 가 B 를 부르는 처리 안에서 B 가 다시 A 를 부르면 타임아웃
 | `ai-core` | operations (#435 — `AiUsageMeteringInterceptor` 가 모든 호출을 사용량 원장 · 월 한도에 예약 · 정산한다. 기본 꺼짐 `AI_ENABLED`. 기능은 작업 엔진(#212) 핸들러가 부른다 — 첫 기능 #359). 대화형 고객 상담 FAQ는 support 요청 경로에서 실행하고 operations에 예약·정산한다(#222). 기본 기능 플래그는 꺼져 있다 |
 | `common-core` | 전부 |
 | `commerce-support` | product · order · payment · delivery — Money 응답·금액 컬럼 변환. common-core와 shared-commerce를 조합하며 서비스별 DTO·엔티티는 포함하지 않는다 (#68) |
-| `messaging-core` | product(inbox — `order-expired` · `order-canceled` 컨슈머, #309) · order(outbox — `order-expired` 발행, #96 · 컨슈머 — `member-withdrawn` 장바구니 정리, #1926 기본 꺼짐) · operations(outbox · 컨슈머 — 작업 실행 신호, #307) · payment(outbox — `payment-approved` 발행, #308 PR-A1; inbox 저장소 기반 — C3a-1, 생산 회신 소비 후속). 테스트는 픽스처의 가짜 outbox · inbox · `OutboxStoreContract` |
+| `messaging-core` | product(inbox — `order-expired` · `order-canceled` 컨슈머, #309 · `member-withdrawn` 재입고 알림 정리, #1927 기본 꺼짐) · order(outbox — `order-expired` 발행, #96 · 컨슈머 — `member-withdrawn` 장바구니 정리, #1926 기본 꺼짐) · operations(outbox · 컨슈머 — 작업 실행 신호, #307) · payment(outbox — `payment-approved` 발행, #308 PR-A1; inbox 저장소 기반 — C3a-1, 생산 회신 소비 후속). 테스트는 픽스처의 가짜 outbox · inbox · `OutboxStoreContract` |
 | `persistence-core` | auth · product · order · payment · delivery · operations · support |
 | `redis-core` | auth(토큰·소셜 state · 로그인 · 가입 시도 계수기 — #66) · api-gateway(로그아웃 차단 목록 읽기 — #4 적용) · support(연결만 — WS 1회용 티켓 · 대화 이벤트 pub/sub 은 #470-C). order 는 쓰지 않는다 — 장바구니(#12) · 주문 멱등 기록(#13)은 PostgreSQL `orders` 스키마다 |
 | `security-core` | 서비스 전부(서블릿 Resource Server — #41 적용, 서비스 간 인증 — #51 적용, 테스트는 픽스처의 키 · 토큰 · 인가 스모크) · auth(발급 — #4) · api-gateway(리액티브 검증기 · 오류 코드 · 차단 목록 키 — #4 적용) |
