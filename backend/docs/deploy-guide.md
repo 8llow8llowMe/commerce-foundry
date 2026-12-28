@@ -106,6 +106,7 @@ Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` �
 | `GATEWAY_CORS_ALLOWED_ORIGINS` · `GATEWAY_TRUSTED_PROXIES` | - | `:-` 빈 값 | | O | | | | | | |
 | `GATEWAY_CLIENT_IP_ENABLED` | - | `-false` (미설정만 기본값, 빈 값은 기동 거절) | | O | | | | | | |
 | `GATEWAY_CLIENT_IP_HASH_KEY` | O | `:-` 빈 값 | | O | | | | | | |
+| `GATEWAY_CUSTOMER_ACCESS_CUTOFF_ENABLED` | - | `-false` (미설정만 기본값, 빈 값은 기동 거절. 켜기 전 조건은 아래 "게이트웨이 고객 접속 차단 켜기") | | O | | | | | | |
 | `GATEWAY_VISIT_COUNTRY_ENABLED` | - | `-false` (미설정만 기본값, 빈 값은 기동 거절) | | O | | | | | | |
 | `GATEWAY_VISIT_COUNTRY_DATABASE_PATH` | - | `:-` 빈 값 (켤 때만 필수, 컨테이너 안 절대 경로) | | O | | | | | | |
 | `GATEWAY_VISIT_COUNTRY_DATABASE_DIR` | - | `volumes` 전용, `:-geoip` (비우면 빈 이름 볼륨) | | O | | | | | | |
@@ -162,7 +163,7 @@ api-gateway 의 GeoIP(MMDB) 파일(#226)은 저장소 · 이미지에 넣지 않
 2. **auth 배포** — 스위치를 끈 채 모든 인스턴스를 이 버전으로 교체한다. order 의 회원 범위 관측 API(#884 BE-2)가 떠 있어야 한다. 없으면 503 `AUTH_065` 다.
 3. **점검 SQL** — `api-design-guide.md` "#884 회원 탈퇴 켜기 전 점검" 을 읽기 전용으로 실행한다. #1894 의 백필 대상이 0명이고 어긋난 회원의 판정도 끝나 있어야 한다.
 4. **로그인 시도 제한** — `AUTH_LOGIN_GUARD_ENABLED=true` 와 `AUTH_LOGIN_GUARD_HASH_KEY` 가 필요하다. compose 기본은 꺼짐이고, 꺼져 있으면 비밀번호를 쓰는 회원의 탈퇴가 503 `AUTH_060` 이다.
-5. **게이트웨이 고객 접속 차단(BE-4)을 이 스위치보다 먼저 배포한다.** 없으면 탈퇴한 회원의 다른 기기가 access 만료까지 주문 · 결제를 부를 수 있다(`security-guide.md` §13-3).
+5. **게이트웨이 고객 접속 차단 `GATEWAY_CUSTOMER_ACCESS_CUTOFF_ENABLED` 를 이 스위치보다 먼저 켠다**(아래 "게이트웨이 고객 접속 차단 켜기"). 꺼져 있으면 탈퇴한 회원의 다른 기기가 access 만료까지 주문 · 결제를 부를 수 있다(`security-guide.md` §13-3).
 6. **메시징과 정리 컨슈머를 이 스위치보다 먼저 켠다** — auth · order · product 의 `MESSAGING_ENABLED`, 장바구니 `ORDER_MEMBER_WITHDRAWAL_CONSUMER_ENABLED`(#1926, §4-4), 재입고 신청 `PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1927, "탈퇴 회원 신청 정리 켜기"). 토픽과 발행한 outbox 의 보존이 7일이라 그보다 늦게 붙으면 앞선 탈퇴를 놓친다. 먼저 켜지 못했으면 auth 의 `withdrawn_at` 을 기준으로 다시 채운다.
    상담 종료 `SUPPORT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1932, "탈퇴 회원 상담 종료 켜기")도 같은 이유로 먼저 켠다. support 의 `MESSAGING_ENABLED` 가 함께 필요하다.
 7. **화면** — 재확인 · 완료 화면과, BFF 가 refresh 를 넣고 200 에서 쿠키를 지우는 처리를 배포한다.
@@ -172,6 +173,17 @@ api-gateway 의 GeoIP(MMDB) 파일(#226)은 저장소 · 이미지에 넣지 않
 되돌릴 때는 스위치만 끈다. 이미 끝난 탈퇴는 되돌리지 못하고, 쌓인 이벤트는 계속 나가므로 토픽을 지우지 않는다.
 메시징을 끈 채 탈퇴를 켰던 환경은, 나중에 탈퇴를 끄고 메시징만 켤 때도 토픽이 있어야 한다. 미발행 `member-withdrawn` 이벤트가 outbox 에 남아 있으면 기동 확인은 지나가고 발행만 계속 실패해 다른 이벤트까지 밀린다.
 메시징이 꺼진 채 이 스위치만 켜면 이벤트가 `auth.outbox` 에 쌓이고 정리 컨슈머는 받지 못한다. 메시징을 먼저 켠다.
+
+**게이트웨이 고객 접속 차단 켜기 (#1939)** — `GATEWAY_CUSTOMER_ACCESS_CUTOFF_ENABLED` 는 비밀이 아니고 기본은 꺼짐이다. 켜면 탈퇴 · 비밀번호 재설정 · 소셜 연결 해제 전에 발급한 고객 access 를 게이트웨이가 401 `SECURITY_004` 로 막는다(`security-guide.md` §7-1-1).
+새 DDL · Vault 비밀은 없다. **재설정과 연결 해제에서도 다른 기기가 바로 로그아웃되므로 고객 응대 담당자에게 먼저 알린다.** 순서:
+
+1. 스위치를 끈 채 모든 게이트웨이 인스턴스를 이 버전으로 교체한다.
+2. **화면 — #1941 배포 뒤에 켠다.** 스토어프론트 서버 화면이 막힌 토큰의 401 을 받으면 공개 조회를 비로그인으로 다시 부르게 하는 변경이다. 없으면 다른 기기의 상품 화면이 access 쿠키 만료(기본 30분)까지 오류로 보일 수 있다.
+3. auth 의 `auth.token.refresh-family-max-lifetime` 이 access 최대 수명(1시간 + 시계 오차)보다 긴지 확인한다. 기본 30일이면 충분하다.
+4. dev 에서 켜고 비밀번호 재설정과 소셜 연결 해제를 각각 해 본다. 폐기 전 토큰은 거절되고 다시 로그인한 토큰과 다른 회원의 토큰은 통과해야 한다. 탈퇴는 dev 에서 탈퇴 스위치를 켠 뒤 같은 방법으로 확인한다.
+5. 운영의 모든 게이트웨이 인스턴스에서 함께 켠다. 일부만 켜면 꺼진 인스턴스로 간 요청이 통과한다.
+
+되돌릴 때는 스위치를 끄고 게이트웨이를 다시 띄운다. 게이트웨이는 값을 읽기만 하므로 되돌릴 데이터가 없다. 끄면 폐기 전 access 가 만료까지 다시 통과한다.
 
 `payment.enabled` 와 `order.cancellation.retry.enabled` 는 compose 가 넘기지 않는다. dev 는 `application-dev.yml` 이 켜는데, 환경 변수가 프로파일 yml 보다 우선하므로
 기본값 `false` 를 넘기면 dev 결제가 꺼진다. 운영에서 켤 때는 dev 배포 값도 함께 정하고 넘긴다.

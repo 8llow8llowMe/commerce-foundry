@@ -12,7 +12,8 @@ import org.springframework.stereotype.Component;
 
 /**
  * 고객 세션을 한꺼번에 끊는 시각의 쓰기와 확인 (#1879, {@code security-guide.md} §13-2). refresh 는 회전할 때 저장소가 이 시각을 보고 거절한다.
- * access 는 게이트웨이가 보지 않아 만료까지 유효하고, 인증 수단을 바꾸는 일(소셜 연결 · 해제)과 탈퇴(#884)만 {@link #requireIssuedAfterRevocation} 으로 막는다.
+ * access 는 게이트웨이가 {@code gateway.customer-access-cutoff.enabled}(기본 끔, #1939)를 켰을 때만 이 시각으로 막는다. 꺼져 있으면 만료까지 유효하다.
+ * 스위치와 상관없이 인증 수단을 바꾸는 일(소셜 연결 · 해제)과 탈퇴(#884)는 {@link #requireIssuedAfterRevocation} 으로 막는다.
  */
 @Component
 @RequiredArgsConstructor

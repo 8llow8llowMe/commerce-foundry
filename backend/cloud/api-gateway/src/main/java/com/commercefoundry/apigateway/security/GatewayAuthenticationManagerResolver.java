@@ -31,13 +31,18 @@ public final class GatewayAuthenticationManagerResolver implements ReactiveAuthe
     private final RevocationCheckingAuthenticationManager failClosed;
     private final RevocationCheckingAuthenticationManager failOpen;
 
-    public GatewayAuthenticationManagerResolver(JwtVerificationProperties properties, AccessTokenRevocationChecker revocationChecker, Clock clock) {
+    /** @param customerCutoffEnabled 고객 토큰을 회원 폐기 시각으로도 막을지 ({@code gateway.customer-access-cutoff.enabled}, #1939) */
+    public GatewayAuthenticationManagerResolver(
+        JwtVerificationProperties properties, AccessTokenRevocationChecker revocationChecker, Clock clock, boolean customerCutoffEnabled
+    ) {
         JwtReactiveAuthenticationManager tokenAuthenticationManager =
             new JwtReactiveAuthenticationManager(ReactiveAccessTokenDecoderFactory.create(properties, clock));
         tokenAuthenticationManager.setJwtAuthenticationConverter(new ReactiveJwtAuthenticationConverterAdapter(new MemberJwtAuthenticationConverter()));
 
-        this.failClosed = new RevocationCheckingAuthenticationManager(tokenAuthenticationManager, revocationChecker, FailurePolicy.FAIL_CLOSED, clock);
-        this.failOpen = new RevocationCheckingAuthenticationManager(tokenAuthenticationManager, revocationChecker, FailurePolicy.FAIL_OPEN, clock);
+        this.failClosed = new RevocationCheckingAuthenticationManager(
+            tokenAuthenticationManager, revocationChecker, FailurePolicy.FAIL_CLOSED, clock, customerCutoffEnabled);
+        this.failOpen = new RevocationCheckingAuthenticationManager(
+            tokenAuthenticationManager, revocationChecker, FailurePolicy.FAIL_OPEN, clock, customerCutoffEnabled);
     }
 
     @Override

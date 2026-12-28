@@ -1,9 +1,11 @@
 package com.commercefoundry.apigateway.security;
 
+import com.commercefoundry.apigateway.properties.GatewayCustomerAccessCutoffProperties;
 import com.commercefoundry.security.error.SecurityErrorEnvelope;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.token.JwtVerificationProperties;
 import java.time.Clock;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
@@ -37,6 +39,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @Configuration
 @EnableWebFluxSecurity
+@EnableConfigurationProperties(GatewayCustomerAccessCutoffProperties.class)
 public class GatewaySecurityConfig {
 
     /** 어드민 경로. 서비스 체인(security-core {@code ResourceServerSecurityConfigurer})의 어드민 패턴과 같은 값이어야 한다. */
@@ -50,9 +53,11 @@ public class GatewaySecurityConfig {
     /** 빈으로 내보내 Boot 가 생성 비밀번호 사용자({@code ReactiveUserDetailsServiceAutoConfiguration})를 만들지 않게 한다. */
     @Bean
     public GatewayAuthenticationManagerResolver gatewayAuthenticationManagerResolver(
-        JwtVerificationProperties jwtVerificationProperties, AccessTokenRevocationChecker accessTokenRevocationChecker
+        JwtVerificationProperties jwtVerificationProperties, AccessTokenRevocationChecker accessTokenRevocationChecker,
+        GatewayCustomerAccessCutoffProperties customerAccessCutoffProperties
     ) {
-        return new GatewayAuthenticationManagerResolver(jwtVerificationProperties, accessTokenRevocationChecker, Clock.systemUTC());
+        return new GatewayAuthenticationManagerResolver(
+            jwtVerificationProperties, accessTokenRevocationChecker, Clock.systemUTC(), customerAccessCutoffProperties.enabled());
     }
 
     @Bean

@@ -367,7 +367,7 @@ P2a에서는 준비 입력의 저장 계약만 배포한다. 실제 핸들러와
   보내기 직전(`MarketingDeliveryJobProcessor#execute`)에 auth 의 최신 동의를 다시 묻고, auth 는 탈퇴 회원을 동의 목록에서 뺀다(`MemberAgreementRepository#findLatestAgreed`).
 - 남은 한계
   - 발송 직전 동의 확인과 채널 호출 사이에 탈퇴가 커밋되면 그 한 건은 나갈 수 있다.
-  - 다른 기기의 access 토큰(과 차단에 실패한 토큰)은 만료(기본 30분)까지 유효하다. 정리와 겹치거나 그 뒤에 그 토큰으로 신청하면 행이 남는다. 발송은 위 동의 확인이
+  - 게이트웨이 고객 접속 차단(#1939, 기본 꺼짐)이 꺼져 있으면 다른 기기의 access 토큰(과 차단에 실패한 토큰)은 만료(기본 30분)까지 유효하다. 정리와 겹치거나 그 뒤에 그 토큰으로 신청하면 행이 남는다. 발송은 위 동의 확인이
     막지만 행을 다시 지우는 경로는 없다.
   - DLT 로 간 이벤트는 자동으로 다시 처리되지 않는다. 운영자 알림은 operations 의 `DLT_ALERT_MEMBER_WITHDRAWN_ENABLED` 를 켜야 온다(#1931,
     [anomaly-notifications.md](anomaly-notifications.md) "운영자 대응 절차" 4). ERROR 로그와 `commerce.messaging.consumer.dlt.total` 지표로도 확인하고, 원인을 고친 뒤
