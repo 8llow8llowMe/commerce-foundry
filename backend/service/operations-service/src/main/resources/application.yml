@@ -534,6 +534,8 @@ operations:
     dlt-alert:
       enabled: ${DLT_ALERT_ENABLED:false}
       suppression: 1h
+      # 회원 탈퇴 정리 실패(<ns>.auth.member-withdrawn.dlt)도 알린다(#1931). 켜면 기동 때 그 토픽이 있어야 한다. 꺼져 있으면 구독도 확인도 하지 않는다
+      member-withdrawn-enabled: ${DLT_ALERT_MEMBER_WITHDRAWN_ENABLED:false}
     # 상담원 이관 알림 (#471-B2). support 의 conversation-handoff-requested 를 받아 활성 운영자 전원에게 CS 이관 알림을 남긴다.
     # 기본 OFF — 메시징(MESSAGING_ENABLED)과 둘 다 켜야 리스너가 뜬다. 운영 DDL(cs_handoff_alert · cs_handoff_alert_window) · 토픽 뒤에 켠다(deploy-guide.md)
     cs-handoff-alert:

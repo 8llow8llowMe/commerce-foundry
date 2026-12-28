@@ -10,6 +10,7 @@ import com.commercefoundry.domainlayer.notification.application.port.out.Notific
 import com.commercefoundry.domainlayer.notification.application.port.out.NotificationRecipientPort;
 import com.commercefoundry.domainlayer.notification.application.model.NotificationPush;
 import com.commercefoundry.domainlayer.notification.application.model.NotificationStream;
+import com.commercefoundry.domainlayer.notification.domain.model.NotificationSeverity;
 import com.commercefoundry.messaging.event.TopicNames;
 import com.commercefoundry.messaging.support.MessagingKafkaContainers;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
@@ -40,7 +41,8 @@ import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 @SpringBootTest(properties = {"spring.jpa.hibernate.ddl-auto=validate", "commerce.messaging.enabled=true", "commerce.messaging.namespace=dlt.test",
-    "operations.notifications.dlt-alert.enabled=true", "operations.jobs.worker.enabled=false", "commerce.messaging.outbox.relay.enabled=false"})
+    "operations.notifications.dlt-alert.enabled=true", "operations.notifications.dlt-alert.member-withdrawn-enabled=true",
+    "operations.jobs.worker.enabled=false", "commerce.messaging.outbox.relay.enabled=false"})
 @ActiveProfiles("test")
 @Testcontainers
 @EnabledWithDockerOrOnCi
@@ -58,6 +60,7 @@ class DltAlertKafkaPostgresTest {
         try (var admin = Admin.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()))) {
             var topics = new java.util.ArrayList<>(DltAlertEventFacade.TOPICS);
             topics.add("operations.job-run");
+            topics.add(DltAlertEventFacade.MEMBER_WITHDRAWN_TOPIC);
             admin.createTopics(topics.stream()
                 .map(t -> new NewTopic("dlt.test." + t, ORDER_PAID_DLT.equals(t) ? 2 : 1, (short) 1))
                 .toList()).all().get(20, TimeUnit.SECONDS);
@@ -96,6 +99,24 @@ class DltAlertKafkaPostgresTest {
         } finally {
             push.unregister(7, stream);
         }
+    }
+
+    /** 억제 시간 안의 두 번째 실패는 알림을 더 만들지 않는다. */
+    @Test
+    void memberWithdrawnFailuresLeaveOneNotificationWithinSuppression() throws Exception {
+        when(recipients.findAllActiveAdminIds()).thenReturn(List.of(7L));
+        var partition = new TopicPartition(topicNames.qualified(DltAlertEventFacade.MEMBER_WITHDRAWN_TOPIC), 0);
+        try (var admin = Admin.create(Map.of("bootstrap.servers", KAFKA.getBootstrapServers()))) {
+            send(partition);
+            long repeated = send(partition);
+            awaitAcknowledged(admin, partition, repeated);
+            assertCheckpoint(partition, repeated);
+        }
+        assertThat(notifications.findAll()).singleElement().satisfies(row -> {
+            assertThat(row.getSeverity()).isEqualTo(NotificationSeverity.WARNING);
+            assertThat(row.getTitle()).contains("탈퇴한 회원").doesNotContain("member", "dlt", "synthetic");
+            assertThat(row.getLinkPath()).isNull();
+        });
     }
 
     @Test

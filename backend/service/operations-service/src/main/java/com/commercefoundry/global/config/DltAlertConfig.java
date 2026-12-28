@@ -5,6 +5,7 @@ import com.commercefoundry.global.properties.DltAlertProperties;
 import com.commercefoundry.messaging.config.RequiredTopicsVerifier;
 import com.commercefoundry.messaging.event.TopicNames;
 import java.util.List;
+import java.util.stream.Stream;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -22,8 +23,9 @@ import org.springframework.util.backoff.FixedBackOff;
 @EnableConfigurationProperties(DltAlertProperties.class)
 public class DltAlertConfig {
     @Bean
-    public List<String> dltAlertTopics(TopicNames names) {
-        return DltAlertEventFacade.TOPICS.stream().map(names::qualified).toList();
+    public List<String> dltAlertTopics(TopicNames names, DltAlertProperties properties) {
+        var memberWithdrawn = properties.memberWithdrawnEnabled() ? Stream.of(DltAlertEventFacade.MEMBER_WITHDRAWN_TOPIC) : Stream.<String>empty();
+        return Stream.concat(DltAlertEventFacade.TOPICS.stream(), memberWithdrawn).map(names::qualified).toList();
     }
 
     @Bean

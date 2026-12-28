@@ -11,9 +11,10 @@ operations-service가 기존 DLT 메타데이터를 받아 활성 관리자에�
 | internal POST | 향후 동기 운영 신호 전달 | 서비스 인증·재시도·중복 방지·가용성 결합 검토 필요. A2 미구현 |
 
 `TopicNames`로 namespace를 붙인 `operations.job-run.dlt`, `order.order-expired.dlt`, `order.order-canceled.dlt`, `payment.payment-approved.dlt`, `order.order-paid.dlt`, `order.order-payment-rejected.dlt`, `support.conversation-handoff-requested.dlt`(#471-B2, 링크 `/admin/support/conversations`)만 명시적으로 구독한다.
-DLT 알림을 켠 환경은 이 목록의 토픽이 모두 있어야 뜨므로, support 토픽을 먼저 만든 뒤 이 버전을 배포한다. 패턴 구독·DLT 재발행은 없다. 리스너는 topic·partition·offset만 읽고 key·value·headers는 읽거나 남기지 않는다. 결제·주문·재고 상태를 바꾸지 않는다.
+DLT 알림을 켠 환경은 이 목록의 토픽이 모두 있어야 뜨므로, support 토픽을 먼저 만든 뒤 이 버전을 배포한다.
+`auth.member-withdrawn.dlt`(회원 탈퇴 정리 실패, #1931)는 이 목록에 없고 `DLT_ALERT_MEMBER_WITHDRAWN_ENABLED=true`인 환경만 함께 구독한다. 꺼져 있으면(기본) 토픽·읽기 권한이 없어도 기존 알림이 그대로 뜬다. 패턴 구독·DLT 재발행은 없다. 리스너는 topic·partition·offset만 읽고 key·value·headers는 읽거나 남기지 않는다. 결제·주문·재고 상태를 바꾸지 않는다.
 
-결제 승인과 주문 결제 회신 DLT는 CRITICAL, 나머지는 WARNING이다. 제목은 담당자의 점검을 요청하는 고정 한국어 문구다. 개인정보·주문번호·예외 원문·Kafka 이름을 넣지 않는다. 결제 관련 알림은 기존 `/admin/payments`, 작업은 `/admin/jobs`로 연결하고 그 밖의 주문 이벤트 알림 링크는 null이다. 목록·읽음·모두 읽음·SSE 계약은 유지한다. `sourceType=DLT_ALERT`, `sourceId=수신자별 알림 Snowflake ID`로 기존 JOB 출처 유니크 제약을 보존한다. FE 신규 API·화면은 필요하지 않다.
+결제 승인과 주문 결제 회신 DLT는 CRITICAL, 나머지는 WARNING이다. 제목은 담당자의 점검을 요청하는 고정 한국어 문구다. 개인정보·주문번호·예외 원문·Kafka 이름을 넣지 않는다. 결제 관련 알림은 기존 `/admin/payments`, 작업은 `/admin/jobs`로 연결하고 그 밖의 주문 이벤트 알림 링크는 null이다. 회원 탈퇴 정리 실패는 "탈퇴한 회원의 남은 정보를 지우는 작업이 실패했습니다. 개발 담당자에게 확인을 요청해 주세요."로 따로 알리고, 확인할 어드민 화면이 없어 링크는 null이다. 목록·읽음·모두 읽음·SSE 계약은 유지한다. `sourceType=DLT_ALERT`, `sourceId=수신자별 알림 Snowflake ID`로 기존 JOB 출처 유니크 제약을 보존한다. FE 신규 API·화면은 필요하지 않다.
 
 ## 억제·중복·트랜잭션
 
@@ -50,18 +51,23 @@ SSE는 커밋 뒤 현재 인스턴스 연결로 최선 전달한다. 커밋 후 
 ## 배포·ACL·활성화
 
 1. `service/operations-service/src/test/resources/ddl/operations-schema.sql`에서 신규 두 테이블·감사 컬럼·버전 컬럼·토픽 PK·`(topic, partition_number)` 유니크 제약 DDL을 추출해 활성화 전에 적용한다. 운영 ddl-auto는 none이다. 전체 스냅숏을 기존 DB에 재실행하지 않는다.
-2. `docker/kafka/topics.txt`의 기존 네 DLT와 주문 결제 회신 DLT 두 개의 namespace를 확인한다. operations에는 여섯 토픽 DESCRIBE·READ, `<namespace>.operations.dlt-alerts` 그룹 READ가 필요하다. DLT WRITE는 필요 없다. 기존 outbox·워커 ACL은 별개다. 활성화 시 토픽 조회 실패는 기동을 멈춘다.
+2. `docker/kafka/topics.txt`의 위 구독 목록 일곱 DLT의 namespace를 확인한다. operations에는 일곱 토픽 DESCRIBE·READ, `<namespace>.operations.dlt-alerts` 그룹 READ가 필요하다. DLT WRITE는 필요 없다. 기존 outbox·워커 ACL은 별개다. 활성화 시 토픽 조회 실패는 기동을 멈춘다.
 3. auth A1 수신자 API 배포, operations-service internal 토큰 허용, 활성 관리자 존재, auth 서킷·시간 제한을 확인한다.
 4. 실제 배포 프로세스에 `MESSAGING_ENABLED=true`, 올바른 `KAFKA_NAMESPACE`, `DLT_ALERT_ENABLED=true`를 주입한다. 새 비밀 키는 없다. 억제 기간은 대응 주기에 맞춰 변경한다.
-5. 그룹 lag·고정 재시도 WARN·저장된 알림·SSE와 목록 복원을 확인한다. 새 그룹은 보존된 DLT를 처음부터 읽으며 토픽 단위 억제를 적용한다.
+5. 회원 탈퇴 정리 실패 알림(#1931)은 1~4 뒤에 따로 켠다. ① `auth.member-withdrawn`과 `.dlt`를 Infra에 반영한다 ② operations에 `<namespace>.auth.member-withdrawn.dlt` DESCRIBE·READ를 준다(그룹은 그대로) ③ `DLT_ALERT_MEMBER_WITHDRAWN_ENABLED=true`로 재배포한다. 토픽이나 DESCRIBE 권한이 없으면 기동에 실패하고, READ 권한이 없으면 같은 구독의 기존 DLT 알림까지 멈춘다. 되돌리려면 `false`로 재배포한다. auth의 탈퇴 기능(#884)을 열기 전에 켠다. 새 테이블·DDL은 없다. 처음 켜면 보존된 실패부터 읽는다. 끌 때 상태·체크포인트 행을 지우지 않는다. 다시 켜면 이어 읽지만, 마지막 알림에서 억제 기간이 지나지 않았으면 꺼진 동안의 실패는 알림 없이 지나가므로 켠 직후 DLT를 직접 확인한다.
+6. 그룹 lag·고정 재시도 WARN·저장된 알림·SSE와 목록 복원을 확인한다. 새 그룹은 보존된 DLT를 처음부터 읽으며 토픽 단위 억제를 적용한다.
 
 ## 운영자 대응 절차
 
 1. 결제 CRITICAL은 즉시 승인 전달과 후속 주문 동기화를 점검한다. WARNING은 담당 작업·주문 이벤트 소비자와 DLT를 점검한다. 키·본문·헤더·개인정보·자격 증명을 알림이나 티켓에 복사하지 않는다.
 2. 제한된 운영 도구에서 토픽·파티션·offset·lag를 연결해 본다. 앱은 본문을 저장·공개하지 않는다. auth·수신자 설정·DB·애플리케이션·원 소비자의 상태를 확인한다.
 3. 원 서비스 문제를 해결하고 승인된 재처리·대사 절차를 따른다. 결제는 [서비스 간 정합성](payment-guide.md#6-서비스-간-정합성)과 [운영자 수동 확인](payment-guide.md#운영자-수동-확인)을 확인한다. 주문 이벤트는 [재고 선점 해제](order-flow-guide.md#3-5-주문-만료--취소-이벤트--선점-해제-309)와 [결제 승인 소비](order-flow-guide.md#3-6-결제-승인-소비-308-pr-b2)를 확인한다. 이 구독자는 업무 이벤트 재발행·상태 변경·복구 확정을 하지 않는다. 업무 기록과 소비 진행을 별도 확인한다.
-4. 토픽을 임의 삭제·재생성하지 않는다. 재생성하면 offset은 초기화되지만 체크포인트는 남는다. 필요하면 구독자를 중지하고 새 토픽 세대·사고 범위를 확인한 뒤 DB 운영자가 해당 토픽의 체크포인트·억제 상태만 통제된 트랜잭션으로 초기화하고 재시작한다. 알림 강제 발송·일반 보존 정리를 위해 워터마크를 지우지 않는다.
-5. 알림 실패가 반복되면 외부 lag 감시를 유지하며 의존성을 복구하고 같은 DLT를 재시도한다. 수동 ACK·건너뛰기는 정상 복구 절차가 아니다.
+4. **탈퇴한 회원의 정보 정리 실패 알림**(#1931)을 받은 운영자는 개발 담당자에게 알린다. 어드민에서 할 일은 없고, 고객의 탈퇴 자체는 끝난 상태다. 개발 담당자는 다음 순서로 처리한다.
+   - 어느 서비스가 실패했는지 찾는다. 여러 서비스가 같은 DLT를 쓰므로 레코드의 `kafka_dlt-original-consumer-group` 헤더(`<namespace>.<서비스>.<목적>`)로 서비스를 찾고, 원인은 그 서비스의 오류 로그와 지표 `commerce.messaging.consumer.dlt.total`을 본다. 억제 기간(기본 1h) 안의 실패는 한 건으로 묶이므로 DLT에 쌓인 레코드를 모두 확인하고, 알림을 받은 때부터 억제 기간이 지난 뒤 한 번 더 확인한다.
+   - 원인을 고친 뒤 원 토픽 `auth.member-withdrawn`으로 같은 이벤트를 키와 값 그대로(eventId 포함) 다시 보낸다. 키가 빠지면 받는 서비스가 거절해 다시 DLT로 간다. 키는 회원 아이디이므로 티켓에 옮기지 않는다. 받는 서비스는 처리 기록으로 중복을 거르므로 이미 끝낸 서비스는 다시 지우지 않는다.
+   - 해당 서비스에서 정리가 끝났는지 확인한다. DLT 보존 기간이 지나면 레코드가 사라지므로 그 전에 끝낸다. 해결 알림은 오지 않는다.
+5. 토픽을 임의 삭제·재생성하지 않는다. 재생성하면 offset은 초기화되지만 체크포인트는 남는다. 필요하면 구독자를 중지하고 새 토픽 세대·사고 범위를 확인한 뒤 DB 운영자가 해당 토픽의 체크포인트·억제 상태만 통제된 트랜잭션으로 초기화하고 재시작한다. 알림 강제 발송·일반 보존 정리를 위해 워터마크를 지우지 않는다.
+6. 알림 실패가 반복되면 외부 lag 감시를 유지하며 의존성을 복구하고 같은 DLT를 재시도한다. 수동 ACK·건너뛰기는 정상 복구 절차가 아니다.
 
 ## 검증
 
