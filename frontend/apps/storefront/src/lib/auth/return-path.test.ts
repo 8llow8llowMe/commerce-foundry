@@ -46,6 +46,7 @@ describe('safeReturnPath', () => {
     expect(safeReturnPath('/password-reset')).toBe('/');
     expect(safeReturnPath('/password-reset/request')).toBe('/');
     expect(safeReturnPath('/password-resets')).toBe('/password-resets');
+    expect(safeReturnPath('/withdrawal/complete')).toBe('/');
   });
 
   it('. · .. · %2e%2e 마디를 풀어 둔 뒤 검사한다 (#347)', () => {

@@ -2,83 +2,62 @@
 
 import { ApiError, apiFetch } from '@cf/api-client';
 import { Button } from '@cf/ui';
-import { useId, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useDictionary, useLocale } from '@/components/i18n/LocaleProvider';
+import {
+  PROFILE_PAGE,
+  readWithdrawalPreview,
+  WITHDRAWAL_API,
+  type WithdrawalPreviewResult,
+} from '@/lib/auth/withdrawal';
 import { fill } from '@/lib/i18n/format';
 import { SignedOutNotice } from './SignedOutNotice';
+import { WithdrawalFlow } from './WithdrawalFlow';
 
-const WITHDRAWAL_PATH = '/api/v1/members/me/withdrawal';
-const BLOCKER_CODES = [
-  'ORDER_IN_PROGRESS',
-  'ORDER_AWAITING_PURCHASE_CONFIRMATION',
-  'CLAIM_IN_PROGRESS',
-  'REFUND_UNRESOLVED',
-] as const;
+type PreviewState =
+  WithdrawalPreviewResult | { status: 'idle' | 'loading' | 'unavailable' | 'signedOut' };
 
-type BlockerCode = (typeof BLOCKER_CODES)[number];
-type Blocker = { code: BlockerCode; count: number };
-type Result = { status: 'eligible' } | { status: 'blocked'; blockers: Blocker[] };
-type PreviewState = Result | { status: 'idle' | 'loading' | 'unavailable' | 'signedOut' };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+/** 탈퇴 단계가 닫힌 이유. 단계가 사라졌으므로 초점을 받는다 */
+function StopNotice({ children }: { children: string }) {
+  const notice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => notice.current?.focus(), []);
+  return (
+    <p
+      ref={notice}
+      role="alert"
+      tabIndex={-1}
+      className="scroll-mt-32 bg-muted px-5 py-4 text-sm break-keep outline-none"
+    >
+      {children}
+    </p>
+  );
 }
 
-function isBlockerCode(value: unknown): value is BlockerCode {
-  return BLOCKER_CODES.some((code) => code === value);
-}
-
-function readPreview(value: unknown): Result | null {
-  if (
-    !isRecord(value) ||
-    typeof value.withdrawable !== 'boolean' ||
-    !Array.isArray(value.blockers)
-  ) {
-    return null;
-  }
-  if (value.withdrawable !== (value.blockers.length === 0)) return null;
-
-  const blockers: Blocker[] = [];
-  for (const item of value.blockers as unknown[]) {
-    if (!isRecord(item) || !isRecord(item.reason)) return null;
-    const { code } = item.reason;
-    const { count } = item;
-    if (
-      !isBlockerCode(code) ||
-      typeof count !== 'number' ||
-      !Number.isSafeInteger(count) ||
-      count < 1
-    ) {
-      return null;
-    }
-    if (blockers.some((blocker) => blocker.code === code)) return null;
-    blockers.push({ code, count });
-  }
-
-  return value.withdrawable ? { status: 'eligible' } : { status: 'blocked', blockers };
-}
-
+/**
+ * 회원 탈퇴 가능 여부(#884). 가능하고 서버가 탈퇴 실행을 켰을 때만(`enabled: true`) 탈퇴 단계(`WithdrawalFlow`, #1935)로 가는 버튼이 보인다.
+ */
 export function WithdrawalPreview() {
   const t = useDictionary().account.withdrawal;
   const locale = useLocale();
   const titleId = useId();
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [preview, setPreview] = useState<PreviewState>({ status: 'idle' });
+  const [flow, setFlow] = useState<'closed' | 'open' | 'cancelled'>('closed');
+  const [stopped, setStopped] = useState<'blocked' | 'disabled' | 'sessionChanged' | null>(null);
 
-  const checkEligibility = async (event: MouseEvent<HTMLButtonElement>) => {
+  const checkEligibility = async (trigger: HTMLButtonElement | null) => {
     if (preview.status === 'loading') return;
-    const trigger = event.currentTarget;
     setPreview({ status: 'loading' });
     try {
-      const value = await apiFetch<unknown>(WITHDRAWAL_PATH, {
+      const value = await apiFetch<unknown>(WITHDRAWAL_API, {
         method: 'GET',
         cache: 'no-store',
         headers: { 'Accept-Language': locale },
       });
-      setPreview(readPreview(value) ?? { status: 'unavailable' });
+      setPreview(readWithdrawalPreview(value) ?? { status: 'unavailable' });
     } catch (cause) {
       if (cause instanceof ApiError && cause.status === 401) {
-        if (document.activeElement === trigger) titleRef.current?.focus();
+        if (!trigger || document.activeElement === trigger) titleRef.current?.focus();
         setPreview({ status: 'signedOut' });
       } else {
         setPreview({ status: 'unavailable' });
@@ -98,14 +77,35 @@ export function WithdrawalPreview() {
         <p className="text-sm text-muted-fg">{t.description}</p>
       </div>
       {preview.status === 'signedOut' ? (
-        <SignedOutNotice returnPath="/mypage/profile" />
+        <SignedOutNotice returnPath={PROFILE_PAGE} />
+      ) : flow === 'open' ? (
+        <WithdrawalFlow
+          onCancel={() => setFlow('cancelled')}
+          onBlocked={() => {
+            setFlow('closed');
+            setStopped('blocked');
+            // 막는 사유는 탈퇴 응답에 없다 — 미리보기를 다시 읽어 보인다
+            void checkEligibility(null);
+          }}
+          onStopped={(reason) => {
+            setFlow('closed');
+            setStopped(reason);
+            setPreview({ status: 'idle' });
+          }}
+        />
       ) : (
         <>
+          {stopped && <StopNotice key={stopped}>{t.run[stopped]}</StopNotice>}
           <Button
             type="button"
             variant="secondary"
             className="self-start aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-            onClick={checkEligibility}
+            onClick={(event) => {
+              if (preview.status === 'loading') return;
+              setFlow('closed');
+              setStopped(null);
+              void checkEligibility(event.currentTarget);
+            }}
             aria-disabled={preview.status === 'loading'}
           >
             {preview.status === 'unavailable' ? t.retry : t.check}
@@ -135,6 +135,19 @@ export function WithdrawalPreview() {
               </>
             )}
           </div>
+          {preview.status === 'eligible' && preview.enabled && (
+            <Button
+              className="self-start"
+              // 단계를 취소하고 돌아오면 다시 나타난 이 버튼으로 초점을 돌려준다
+              autoFocus={flow === 'cancelled'}
+              onClick={() => {
+                setStopped(null);
+                setFlow('open');
+              }}
+            >
+              {t.run.start}
+            </Button>
+          )}
           {preview.status === 'unavailable' && (
             <p role="alert" className="text-sm text-muted-fg">
               {t.unavailable}
