@@ -18,9 +18,11 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function AddressesPage() {
   await requireSession('/mypage/addresses');
   const { dict } = await getI18n();
-  const policy = await serverFetch<unknown>('/api/v1/shipping-fees/international-policy').catch(
-    () => null,
-  );
+  const policy = await serverFetch<unknown>(
+    '/api/v1/shipping-fees/international-policy',
+    undefined,
+    { publicRead: true },
+  ).catch(() => null);
   return (
     <AccountShell title={dict.account.address.title} back={dict.account.back}>
       <AddressBook shippableCountries={policyCountryCodes(policy)} />

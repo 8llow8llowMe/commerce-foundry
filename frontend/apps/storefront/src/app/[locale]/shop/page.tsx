@@ -29,8 +29,8 @@ export default async function ShopPage({ searchParams }: PageProps<'/[locale]/sh
   // 카테고리를 못 받아도 상품 목록은 보여 준다(필터 줄만 빠진다)
   const [[categoriesResult, productsResult], unavailable] = await Promise.all([
     Promise.allSettled([
-      serverFetch<CategoryTreeResponse>('/api/v1/categories'),
-      serverFetch<SliceResponse<ProductListItem>>(listPath),
+      serverFetch<CategoryTreeResponse>('/api/v1/categories', undefined, { publicRead: true }),
+      serverFetch<SliceResponse<ProductListItem>>(listPath, undefined, { publicRead: true }),
     ]),
     loadUnavailableCategoryIds(locale),
   ]);

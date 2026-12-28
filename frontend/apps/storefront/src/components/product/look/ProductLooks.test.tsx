@@ -82,7 +82,9 @@ describe('ProductLooks', () => {
   it('이 상품의 룩을 받아 구성품을 상세 API 로 채운다 — 같은 상품은 한 번만 부른다', async () => {
     gateway([look('a', ['1', '2']), look('b', ['1', '3'])], ['1', '2', '3']);
     const html = await render();
-    expect(serverFetch).toHaveBeenCalledWith('/api/v1/products/1/looks');
+    expect(serverFetch).toHaveBeenCalledWith('/api/v1/products/1/looks', undefined, {
+      publicRead: true,
+    });
     expect(serverFetch.mock.calls.filter(([path]) => path === '/api/v1/products/1')).toHaveLength(
       1,
     );

@@ -18,7 +18,9 @@ export async function loadSizeChart(productId: string): Promise<SizeChartSet | n
   const { locale, dict } = await getI18n();
   const charts = await Promise.all(
     SIZE_CHART_UNITS.map((unit) =>
-      serverFetch<ProductSizeChart | null>(sizeChartPath(productId, unit)).catch(() => null),
+      serverFetch<ProductSizeChart | null>(sizeChartPath(productId, unit), undefined, {
+        publicRead: true,
+      }).catch(() => null),
     ),
   );
   return sizeChartSet(

@@ -243,6 +243,8 @@ describe('ProductPickSection (서버 데이터)', () => {
     const html = renderToStaticMarkup(await ProductPickSection({ section }));
     expect(serverFetch).toHaveBeenCalledWith(
       '/api/v1/products?categoryId=7&sortType=NEWEST&page=0&size=2',
+      undefined,
+      { publicRead: true },
     );
     expect(html.match(/href="\/products\//g)).toHaveLength(2);
     expect(html).toContain('href="/shop"');

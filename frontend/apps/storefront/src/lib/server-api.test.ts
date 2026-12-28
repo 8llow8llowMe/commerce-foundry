@@ -1,3 +1,4 @@
+import { ApiError } from '@cf/api-client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { serverFetch } from './server-api';
 
@@ -37,5 +38,63 @@ describe('serverFetch', () => {
     expect(gatewayRequest.mock.calls[0]?.[1]?.accessToken).toBeNull();
     expect(gatewayRequest.mock.calls[0]?.[1]?.init?.next).toEqual({ revalidate: 60 });
     expect(sentHeaders().get('accept-language')).toBe('en');
+  });
+});
+
+describe('serverFetch publicRead — 막힌 토큰이 쿠키에 남은 기기의 공개 조회 (#1941)', () => {
+  const PATH = '/api/v1/products';
+  const publicRead = { publicRead: true };
+  const rejected = () => new ApiError('unauthorized', 401, 'SECURITY_004', null);
+  const sentTokens = () => gatewayRequest.mock.calls.map(([, options]) => options.accessToken);
+
+  it('401 이면 같은 요청을 토큰 없이 한 번만 다시 부른다', async () => {
+    gatewayRequest.mockRejectedValueOnce(rejected()).mockResolvedValueOnce('public');
+    await expect(serverFetch(PATH, undefined, publicRead)).resolves.toBe('public');
+    expect(sentTokens()).toEqual(['access-token', null]);
+    expect(gatewayRequest.mock.calls[1]?.[0]).toBe(PATH);
+    expect(new Headers(gatewayRequest.mock.calls[1]?.[1].init.headers).get('accept-language')).toBe(
+      'en',
+    );
+  });
+
+  it('다시 부른 것도 실패하면 그 오류를 올리고 더 부르지 않는다', async () => {
+    const second = new ApiError('unavailable', 503, 'GATEWAY_002', null);
+    gatewayRequest.mockRejectedValueOnce(rejected()).mockRejectedValueOnce(second);
+    await expect(serverFetch(PATH, undefined, publicRead)).rejects.toBe(second);
+    expect(gatewayRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it('회원 전용 조회(표시 없음)의 401 은 그대로 올린다', async () => {
+    const cause = rejected();
+    gatewayRequest.mockRejectedValueOnce(cause);
+    await expect(serverFetch('/api/v1/members/me')).rejects.toBe(cause);
+    expect(sentTokens()).toEqual(['access-token']);
+  });
+
+  it.each([
+    new ApiError('forbidden', 403, 'SECURITY_005', null),
+    new ApiError('notFound', 404, 'PRODUCT_001', null),
+    new ApiError('rateLimited', 429, 'GATEWAY_006', null),
+    new ApiError('unavailable', 503, 'GATEWAY_002', null),
+    new ApiError('network', null, null, null),
+  ])('401 이 아닌 오류($kind)는 다시 부르지 않는다', async (cause) => {
+    gatewayRequest.mockRejectedValueOnce(cause);
+    await expect(serverFetch(PATH, undefined, publicRead)).rejects.toBe(cause);
+    expect(gatewayRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['POST', 'put', 'DELETE'])('%s 는 다시 부르지 않는다', async (method) => {
+    const cause = rejected();
+    gatewayRequest.mockRejectedValueOnce(cause);
+    await expect(serverFetch(PATH, { method }, publicRead)).rejects.toBe(cause);
+    expect(gatewayRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('쿠키가 없으면 401 이어도 다시 부르지 않는다 — 같은 요청이 된다', async () => {
+    cookies.mockResolvedValue({ get: () => undefined });
+    const cause = rejected();
+    gatewayRequest.mockRejectedValueOnce(cause);
+    await expect(serverFetch(PATH, undefined, publicRead)).rejects.toBe(cause);
+    expect(sentTokens()).toEqual([null]);
   });
 });

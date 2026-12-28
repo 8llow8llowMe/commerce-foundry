@@ -43,7 +43,7 @@ export async function fetchLookProducts(
             { headers: { 'accept-language': locale } },
             { anonymous: true },
           )
-        : serverFetch<ProductDetail>(path);
+        : serverFetch<ProductDetail>(path, undefined, { publicRead: true });
     }),
   );
   const products = new Map<string, LookProduct>();
@@ -91,6 +91,8 @@ export async function fetchProductLooks(
   try {
     const body = await serverFetch<unknown>(
       catalogCurrencyPath(`/api/v1/products/${productId}/looks`, currency),
+      undefined,
+      { publicRead: true },
     );
     return normalizeProductLooks(body).slice(0, PRODUCT_LOOKS_LIMIT);
   } catch {

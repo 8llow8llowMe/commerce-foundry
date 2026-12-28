@@ -35,6 +35,8 @@ const getProduct = cache(
     try {
       return await serverFetch<ProductDetail>(
         catalogCurrencyPath(`/api/v1/products/${productId}`, currency),
+        undefined,
+        { publicRead: true },
       );
     } catch (cause) {
       if (cause instanceof ApiError && cause.kind === 'notFound') return null;
