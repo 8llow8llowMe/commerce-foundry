@@ -18,7 +18,7 @@ const loadShippingPolicyBody = cache((locale: Locale, anonymous: boolean) => {
         { signal: AbortSignal.timeout(CUSTOMER_CARE_SHIPPING_TIMEOUT_MS) },
         { anonymous: true },
       )
-    : serverFetch<unknown>(path);
+    : serverFetch<unknown>(path, undefined, { publicRead: true });
 });
 
 /**

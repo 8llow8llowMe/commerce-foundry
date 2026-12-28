@@ -77,7 +77,10 @@ describe('SHOP 카테고리 노출', () => {
     expect(html).toContain('href="/shop?category=11&amp;sort=PRICE_DESC"');
     expect(serverFetch).toHaveBeenCalledWith(
       '/api/v1/products?categoryId=11&sortType=PRICE_ASC&page=0&size=24',
+      undefined,
+      { publicRead: true },
     );
+    expect(serverFetch).toHaveBeenCalledWith('/api/v1/categories', undefined, { publicRead: true });
   });
 });
 

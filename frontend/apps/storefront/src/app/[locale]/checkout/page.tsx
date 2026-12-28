@@ -17,9 +17,11 @@ export async function generateMetadata(): Promise<Metadata> {
 export default async function CheckoutPage() {
   await requireSession('/checkout');
   const { dict } = await getI18n();
-  const policy = await serverFetch<unknown>('/api/v1/shipping-fees/international-policy').catch(
-    () => null,
-  );
+  const policy = await serverFetch<unknown>(
+    '/api/v1/shipping-fees/international-policy',
+    undefined,
+    { publicRead: true },
+  ).catch(() => null);
   return (
     <main className="mx-auto w-full max-w-screen-lg px-4 py-12 lg:px-8 lg:py-16">
       <h1 className="mb-8 font-serif text-[1.75rem] leading-tight">{dict.checkout.title}</h1>

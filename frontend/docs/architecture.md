@@ -35,7 +35,8 @@ pnpm workspace + Turborepo. 앱 둘과 패키지 넷이다.
       ↓
 [API Gateway :8000] → 서비스
 
-[Server Component] serverFetch(...)                게이트웨이 직접 호출. 재발급하지 않는다(401 → 로그인으로)
+[Server Component] serverFetch(...)                게이트웨이 직접 호출. 재발급하지 않는다(401 → 로그인으로).
+                                                  스토어프론트의 공개 조회는 `publicRead` 로 토큰 없이 한 번 다시 부른다(api-client.md §1)
 ```
 
 - 브라우저는 게이트웨이를 직접 부르지 않으므로 운영 게이트웨이 CORS 가 필요 없다.

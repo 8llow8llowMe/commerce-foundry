@@ -25,7 +25,7 @@ async function fetchPickProducts(
         { headers: { 'accept-language': fetchLocale } },
         { anonymous: true },
       )
-    : serverFetch<SliceResponse<ProductListItem>>(path));
+    : serverFetch<SliceResponse<ProductListItem>>(path, undefined, { publicRead: true }));
   return slice.contents.slice(0, section.source.limit);
 }
 
