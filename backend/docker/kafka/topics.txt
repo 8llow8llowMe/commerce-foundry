@@ -40,5 +40,6 @@ support.conversation-handoff-requested 604800000
 auth.marketing-consent-changed 604800000
 
 # 고객 탈퇴 → 다른 서비스의 회원 연결 데이터 정리 (#884) — 컨슈머 그룹 <ns>.order.member-withdrawn(장바구니 #1926) · <ns>.product.member-withdrawn(재입고 알림 #1927, 기본 OFF).
+# <ns>.support.member-withdrawn(열린 상담 종료 #1932, 기본 OFF)도 같은 토픽을 읽는다.
 # 발행은 auth-service(회원 행 익명화와 같은 트랜잭션), 키는 회원 아이디. 페이로드는 회원 아이디 · 탈퇴 시각뿐
 auth.member-withdrawn 604800000

@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.event;
 
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventPublishPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamMemberDisconnect;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.ApplicationEventPublisher;
@@ -21,5 +22,10 @@ public class ConversationEventLocalPublishAdapter implements ConversationEventPu
     @Override
     public void publish(ConversationStreamEvent event) {
         applicationEventPublisher.publishEvent(event);
+    }
+
+    @Override
+    public void disconnectMember(long memberId) {
+        applicationEventPublisher.publishEvent(new ConversationStreamMemberDisconnect(memberId));
     }
 }

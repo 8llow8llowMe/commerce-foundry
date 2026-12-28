@@ -9,4 +9,10 @@ import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStr
 public interface ConversationEventPublishPort {
 
     void publish(ConversationStreamEvent event);
+
+    /**
+     * 탈퇴한 회원의 실시간 연결을 모든 인스턴스에서 끊게 알린다(#1932). 대화가 아니라 회원 단위라 위 이벤트와 다른 신호다.
+     * 이 인스턴스에는 언제나 먼저 전달하고, 다른 인스턴스로 내보내지 못하면 예외를 올린다 — 호출자가 로그만 남길지 정한다.
+     */
+    void disconnectMember(long memberId);
 }

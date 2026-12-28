@@ -19,6 +19,8 @@ public interface ConversationRepository extends JpaRepository<ConversationEntity
     Optional<Long> findLastSeqByIdAndGuestSessionId(long id, long guestSessionId);
     Optional<ConversationEntity> findByIdAndMemberId(long id, long memberId);
     Optional<ConversationEntity> findByOpenMemberId(long openMemberId);
+    @Query("select c.id from ConversationEntity c where c.openMemberId = :memberId")
+    Optional<Long> findIdByOpenMemberId(long memberId);
     Optional<ConversationEntity> findByOpenGuestSessionId(long openGuestSessionId);
     Optional<ConversationEntity> findByIdAndGuestSessionId(long id, long guestSessionId);
     @Query("select c.id from ConversationEntity c where c.id = :id and c.memberId = :memberId")
