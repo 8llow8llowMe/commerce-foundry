@@ -62,7 +62,7 @@ export function InternationalPolicyEditor({ help }: { help: ReactNode }) {
                 errors={errorsOf(errors, 'currency')}
                 onChange={(currency) => set({ currency })}
               />
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <MoneyField
                   currency={form.currency}
                   label="기본료"
@@ -110,7 +110,7 @@ export function InternationalPolicyEditor({ help }: { help: ReactNode }) {
                   const key = `zones.${zoneIndex}`;
                   return (
                     <li key={zone.key} className="flex flex-col gap-4 rounded-md bg-bg p-4">
-                      <div className="grid gap-3 sm:grid-cols-[1fr_2fr]">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
                         <TextField
                           label="그룹 이름"
                           value={zone.name}
@@ -139,7 +139,7 @@ export function InternationalPolicyEditor({ help }: { help: ReactNode }) {
                             return (
                               <li
                                 key={rate.key}
-                                className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-start"
+                                className="grid grid-cols-1 gap-3 sm:grid-cols-[repeat(2,minmax(0,1fr))_auto] sm:items-start"
                               >
                                 <TextField
                                   label="최대 무게 (g, 이하)"
