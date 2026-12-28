@@ -31,7 +31,7 @@ export function MemberCart({
   const cooldown = useRetryCooldown();
   const [cart, setCart] = useState<CartResponse | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  // 401 — 세션이 끝났다. refresh 쿠키 없이 access 만 남은 경우 쿠키가 지워지지 않아 다시 그려도 회원 화면일 수 있어 안내로 멈춘다
+  // 401 — 세션이 끝났다. 회원 장바구니를 말없이 비회원 화면으로 바꾸지 않고 안내로 멈춘다
   const [signedOut, setSignedOut] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

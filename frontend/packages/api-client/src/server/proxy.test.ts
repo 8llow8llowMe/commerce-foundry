@@ -330,7 +330,8 @@ describe('createProxyHandler', () => {
     const res = await handler(request('/api/v1/members/me', { cookie: 'cf_at=a; cf_rt=r' }));
 
     expect(res.status).toBe(401);
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    // 처음 요청 · 재발급 · 토큰 없이 한 번(#1944)
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
     expect(res.headers.getSetCookie()).toEqual([
       'cf_at=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0',
       'cf_rt=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0',
@@ -338,13 +339,184 @@ describe('createProxyHandler', () => {
   });
 
   it('refresh 쿠키가 없으면 재발급하지 않고 401 을 중계한다', async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(unauthorized());
+    const fetchImpl = vi.fn<typeof fetch>(async () => unauthorized());
     const handler = createProxyHandler({ gatewayUrl: GATEWAY, cookies: COOKIES, fetch: fetchImpl });
 
     const res = await handler(request('/api/v1/members/me', { cookie: 'cf_at=a' }));
 
     expect(res.status).toBe(401);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    for (const [input] of fetchImpl.mock.calls) expect(urlOf(input)).not.toContain(REISSUE_PATH);
+  });
+
+  describe('끝난 세션의 GET 은 토큰 없이 한 번 다시 보낸다 (#1944)', () => {
+    const CLEAR_ACCESS = 'cf_at=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
+    const CLEAR_REFRESH = 'cf_rt=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0';
+    const BOTH = [CLEAR_ACCESS, CLEAR_REFRESH];
+    const revoked = () => envelope(401, false, null, 'SECURITY_004');
+    const codeOf = async (res: Response) => (await res.json()).dataHeader.resultCode;
+
+    /** 토큰이 붙으면 경로와 상관없이 401(게이트웨이 규칙), 없으면 `guest` 의 답, 재발급은 `reissue` 의 답 */
+    const setup = (guest: () => Response | Promise<Response>, reissue = revoked) => {
+      const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+        if (urlOf(input).endsWith(REISSUE_PATH)) return reissue();
+        return authOf(init) ? revoked() : guest();
+      });
+      const handler = createProxyHandler({
+        gatewayUrl: GATEWAY,
+        cookies: COOKIES,
+        fetch: fetchImpl,
+      });
+      const sent = () =>
+        fetchImpl.mock.calls
+          .filter(([input]) => !urlOf(input).endsWith(REISSUE_PATH))
+          .map(([, init]) => authOf(init));
+      return { handler, fetchImpl, sent };
+    };
+
+    it.each([
+      ['재발급 거절', 'cf_at=a; cf_rt=ended-1', BOTH],
+      ['refresh 쿠키 없음', 'cf_at=a', [CLEAR_ACCESS]],
+    ])('%s — 공개 조회는 비회원의 답을 주고 쿠키를 지운다', async (_, cookie, cleared) => {
+      const { handler, fetchImpl, sent } = setup(() => envelope(200, true, { contents: ['p'] }));
+      const res = await handler(request('/api/v1/products?page=1', { cookie }));
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ dataBody: { contents: ['p'] } });
+      expect(sent()).toEqual(['Bearer a', null]);
+      expect(urlOf(fetchImpl.mock.lastCall![0])).toBe(`${GATEWAY}/api/v1/products?page=1`);
+      expect(res.headers.getSetCookie()).toEqual(cleared);
+      // 쿠키를 바꾸는 응답은 공유 캐시에 남기지 않는다
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+    });
+
+    it.each([
+      ['재발급 거절', 'cf_at=a; cf_rt=ended-2', BOTH],
+      ['refresh 쿠키 없음', 'cf_at=a', [CLEAR_ACCESS]],
+    ])('%s — 비회원도 401 이면 처음 받은 401 을 그대로 준다', async (_, cookie, cleared) => {
+      const { handler, sent } = setup(unauthorized);
+      const res = await handler(request('/api/v1/members/me', { cookie }));
+
+      expect(res.status).toBe(401);
+      expect(await codeOf(res)).toBe('SECURITY_004');
+      expect(sent()).toEqual(['Bearer a', null]);
+      expect(res.headers.getSetCookie()).toEqual(cleared);
+    });
+
+    it('비회원의 답이 다른 오류면 그 오류를 준다 — 더 보내지 않는다', async () => {
+      const { handler, sent } = setup(() => envelope(404, false, null, 'PRODUCT_001'));
+      const res = await handler(
+        request('/api/v1/products/9', { cookie: 'cf_at=a; cf_rt=ended-3' }),
+      );
+
+      expect(res.status).toBe(404);
+      expect(await codeOf(res)).toBe('PRODUCT_001');
+      expect(sent()).toHaveLength(2);
+    });
+
+    it.each([
+      ['재발급 거절', 'cf_at=a; cf_rt=ended-4', BOTH],
+      ['refresh 쿠키 없음', 'cf_at=a', [CLEAR_ACCESS]],
+    ])('%s — 쓰기 요청은 다시 보내지 않는다', async (_, cookie, cleared) => {
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+        const { handler, sent } = setup(() => envelope(200, true));
+        const res = await handler(
+          request('/api/v1/carts/items', {
+            method,
+            cookie,
+            headers: { 'sec-fetch-site': 'same-origin' },
+          }),
+        );
+        expect(res.status).toBe(401);
+        expect(sent()).toEqual(['Bearer a']);
+        expect(res.headers.getSetCookie()).toEqual(cleared);
+      }
+    });
+
+    it('재발급이 일시 장애면 비회원으로 바꾸지 않고 쿠키도 지우지 않는다 (BFF_002 503)', async () => {
+      const { handler, sent } = setup(
+        () => envelope(200, true),
+        () => envelope(503, false, null, 'GATEWAY_002'),
+      );
+      const res = await handler(request('/api/v1/products', { cookie: 'cf_at=a; cf_rt=busy-1' }));
+
+      expect(res.status).toBe(503);
+      expect(await codeOf(res)).toBe('BFF_002');
+      expect(sent()).toEqual(['Bearer a']);
+      expect(res.headers.getSetCookie()).toEqual([]);
+    });
+
+    it('401 이 아닌 오류와 정상 응답은 다시 보내지 않고 쿠키도 그대로 둔다', async () => {
+      for (const status of [200, 403, 404, 429, 503]) {
+        const fetchImpl = vi.fn<typeof fetch>(async () => envelope(status, status === 200));
+        const handler = createProxyHandler({
+          gatewayUrl: GATEWAY,
+          cookies: COOKIES,
+          fetch: fetchImpl,
+        });
+        const res = await handler(request('/api/v1/products', { cookie: 'cf_at=a' }));
+        expect(res.status).toBe(status);
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+        expect(res.headers.getSetCookie()).toEqual([]);
+      }
+    });
+
+    // Next 의 fetch 는 GET 응답 본문을 둘로 갈라 한쪽만 준다 — 그 한쪽의 cancel() 은 끝나지 않는다
+    const split = (response: Response) => {
+      const [half] = response.body!.tee();
+      return new Response(half, { status: response.status, headers: response.headers });
+    };
+
+    it.each([
+      ['재발급 성공', 'cf_at=a; cf_rt=split-1', 200],
+      ['재발급 거절', 'cf_at=a; cf_rt=split-2', 200],
+      ['refresh 쿠키 없음', 'cf_at=a', 200],
+      ['회원 전용', 'cf_at=a; cf_rt=split-3', 401],
+    ])(
+      '본문이 갈라진 응답이어도 멈추지 않는다 — %s',
+      async (name, cookie, status) => {
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+          if (urlOf(input).endsWith(REISSUE_PATH)) {
+            return name === '재발급 성공'
+              ? envelope(200, true, { accessToken: 'new', refreshToken: 'split-next' })
+              : revoked();
+          }
+          const allowed = authOf(init) === 'Bearer new' || (!authOf(init) && status === 200);
+          return split(allowed ? envelope(200, true) : revoked());
+        });
+        const handler = createProxyHandler({
+          gatewayUrl: GATEWAY,
+          cookies: COOKIES,
+          fetch: fetchImpl,
+        });
+        const res = await handler(request('/api/v1/products', { cookie }));
+        expect(res.status).toBe(status);
+        expect(await res.json()).toHaveProperty('dataHeader');
+      },
+      2000,
+    );
+
+    it.each([
+      ['재발급 거절', 'cf_at=a; cf_rt=ended-5', BOTH],
+      ['refresh 쿠키 없음', 'cf_at=a', [CLEAR_ACCESS]],
+    ])(
+      '%s — 다시 보내다 연결 실패하면 처음 401 과 쿠키 삭제를 준다',
+      async (_, cookie, cleared) => {
+        const { handler, sent } = setup(() => Promise.reject(new TypeError('fetch failed')));
+        const res = await handler(request('/api/v1/products', { cookie }));
+        expect(res.status).toBe(401);
+        expect(await codeOf(res)).toBe('SECURITY_004');
+        expect(sent()).toEqual(['Bearer a', null]);
+        expect(res.headers.getSetCookie()).toEqual(cleared);
+      },
+    );
+
+    it('인증 쿠키가 없던 요청의 401 은 다시 보내지 않고 쿠키도 건드리지 않는다', async () => {
+      const { handler, sent } = setup(unauthorized);
+      const res = await handler(request('/api/v1/members/me', { cookie: 'cf_gs=guest' }));
+      expect(res.status).toBe(401);
+      expect(sent()).toEqual([null]);
+      expect(res.headers.getSetCookie()).toEqual([]);
+    });
   });
 
   it('같은 refresh 토큰의 동시 401 은 재발급을 한 번만 보낸다', async () => {
@@ -968,12 +1140,12 @@ describe('createProxyHandler — 비회원 상담(#223)', () => {
     expect(headers.get('x-forwarded-for')).toBe('203.0.113.7');
   });
 
-  it('access 만 있으면 401 이어도 붙이지 않는다', async () => {
-    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(unauthorized());
+  it('access 만 있으면 401 이어도, 토큰 없이 다시 보낼 때도 붙이지 않는다', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => unauthorized());
     const { handler, anonymousHeaders } = withGuest(fetchImpl);
     await handler(request(PATH, { cookie: 'cf_at=access; cf_gs=guest' }));
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(guestOf(fetchImpl.mock.calls[0]![1])).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    for (const [, init] of fetchImpl.mock.calls) expect(guestOf(init)).toBeNull();
     expect(anonymousHeaders).not.toHaveBeenCalled();
   });
 

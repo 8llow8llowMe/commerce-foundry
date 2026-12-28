@@ -165,10 +165,12 @@ describe('회원 탈퇴 미리보기 BFF', () => {
     const { GET } = await import('./route');
     upstream
       .mockResolvedValueOnce(envelope(null, 401, 'SECURITY_001'))
-      .mockResolvedValueOnce(envelope(null, 400, 'AUTH_012'));
+      .mockResolvedValueOnce(envelope(null, 400, 'AUTH_012'))
+      .mockResolvedValueOnce(envelope(null, 401, 'SECURITY_001'));
     const response = await GET(request({ cookie: 'cf_at=expired; cf_rt=rejected-refresh' }));
 
-    expect(upstream).toHaveBeenCalledTimes(2);
+    // 처음 요청 · 재발급 · 토큰 없이 한 번(#1944)
+    expect(upstream).toHaveBeenCalledTimes(3);
     expect(response.status).toBe(401);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(response.headers.getSetCookie()).toEqual([
