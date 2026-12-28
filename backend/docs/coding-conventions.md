@@ -307,6 +307,8 @@ public final class ProductValidationMessage {
     동일 자격의 동시 호출은 `GUEST_SESSION_004` 409가 될 수 있다. 세부와 재시도 제한은 `support-conversation-guide.md`를 따른다(#470 PR-B1b).
   - support 고객 메시지는 대화 부모를 NOWAIT 잠금·refresh하고, 멱등 키를 확인한 뒤 lastSeq 갱신과 메시지 insert를 같은 트랜잭션으로 묶는다.
     대화 내 순번·중복 메시지의 직렬화가 목적이며 비회원은 guest → conversation 순서를 지킨다. 실패 후 동일 키는 새 트랜잭션에서 재시도한다(#470 PR-B1c).
+  - support 회원 탈퇴 종료만 대화 행을 NOWAIT 가 아니라 **기다려서** 잠근다(`ConversationRepositoryPort#findOpenByMemberIdForUpdate`, #1932). 상한은 호출 트랜잭션의 `@Transactional(timeout = 5)` 이고
+    넘으면 롤백 뒤 컨슈머가 재시도한다. 상담 중인 대화에서 즉시 실패만 되풀이하다 DLT 로 가지 않게 하려는 예외다.
 - **아이디(Snowflake · 다른 테이블의 PK)를 직접 넣고 `@Version` 이 없는 엔티티**는 `Persistable` 을 구현해 `isNew()` 를 `getCreatedAt() == null`
   ("감사 시각이 아직 없다") 로 둔다. 기본 `save` 는 아이디가 있으면 merge 로 가서 행마다 SELECT 를 한 번 더 보내고, PK 를 업무 키로 쓰는 행(`stock.sku_id`)은
   동시 첫 INSERT 가 먼저 커밋된 행을 조건 없이 덮어쓴다. persist 면 PK 충돌로 실패한다.
@@ -638,6 +640,9 @@ DB 마이그레이션 도구(Flyway · Liquibase)를 쓰지 않는다. 스키마
   원격 호출을 섞어 트랜잭션을 나누는 컨슈머는 `isProcessed` 로 거르고 상태를 쓰는 트랜잭션 안에서 `record` 한다. 상태 전이 멱등이 2차 방어다.
   inbox 저장소(`ProcessedEventStore`)는 받는 서비스가 `global/messaging/{ProcessedEventEntity, ProcessedEventRepository, JpaProcessedEventStore}` 로 둔다 —
   구현처는 product-service(주문 만료 · 취소 → 선점 해제, #309)와 order-service(결제 승인 → 결제 완료, #308 — `orders.processed_event`)다.
+  **예외: 상태 조건으로 이미 멱등인 컨슈머는 inbox 를 두지 않는다** — 다시 처리해도 결과가 같고 새로 생기는 외부 효과가 없을 때만이다. 근거를 리스너 Javadoc 에 적는다.
+  구현처는 operations 의 상담원 이관 알림(#471-B2)과 support 의 회원 탈퇴 종료(#1932 — 열린 상담이 없으면 할 일이 없다)다.
+  #1932 는 다시 받으면 그 사이 새로 연 상담도 닫는다. 탈퇴를 되돌리지 않고 회원 아이디를 다시 쓰지 않아 안전한 것이니, 재활성화를 만들면 inbox 를 먼저 둔다.
 - 리스너는 `adapter/in/event/*EventListener` 이고 UseCase 만 부른다. 값은 문자열로 받아 `EventEnvelopeCodec.decode` 로 봉투를 읽고,
   `requireVersion` 으로 모르는 새 버전을 거른다.
 - **이름은 `TopicNames` 로 만든다** — 토픽 `<ns>.<생산 서비스>.<aggregate>-<event>`, DLT `<topic>.dlt`, 그룹 `<ns>.<소비 서비스>.<목적>`.
@@ -651,6 +656,8 @@ DB 마이그레이션 도구(Flyway · Liquibase)를 쓰지 않는다. 스키마
     위조 이벤트의 최대 피해가 "결제 대기 재고가 TTL 보다 일찍 풀림"(확정은 재선점으로 흡수)이다(`order-flow-guide.md` §3-5). #308 은 봉투 서명 · SASL · ACL 을
     더하지 않고 결제 승인 컨슈머가 payment 재조회로 확정하기로 했다(`payment-guide.md` §6).
     새 예외는 이 근거(효과 상한 · 되돌릴 수 있음)를 문서에 적고 사람이 승인한다.
+  - 예외: support-service 의 회원 탈퇴 → 상담 종료 컨슈머(#1932)도 재조회하지 않는다. 돈 · 재고가 아니고, 위조 이벤트의 최대 피해는 한 회원의 열린 상담이 닫히는 것이다.
+    내용은 남고 새 상담을 열 수 있다(`support-conversation-guide.md` 회원 탈퇴 종료 절).
 - **재시도 · DLT** — 일시 오류는 컨슈머 안 지수 백오프(기본 5회) 뒤 `<topic>.dlt`. 다시 해도 같은 실패는 `NonRetryableEventException` 으로 던져 바로 DLT 로 보낸다.
   업무상 정상적인 거절(금액 불일치 등)은 예외가 아니라 결과 상태 · 보상 이벤트로 처리한다. `@RetryableTopic` 은 쓰지 않는다.
 - 로그 · 예외 · outbox 실패 코드 · DLT 헤더에 봉투 · 페이로드 · 예외 메시지를 싣지 않는다 — eventId · 이벤트 종류 · 예외 타입만 (§8 과 같은 기준).

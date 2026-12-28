@@ -284,6 +284,8 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
    채널에는 이벤트(마스킹 본문 포함)만 싣고 티켓 · 토큰은 싣지 않는다. Redis 가 죽으면 같은 인스턴스 전달만 하고, 내보내기 실패는 요청을 실패시키지 않는다
    (`SUPPORT_STREAM_RELAY_PUBLISH_FAILED` 경고 로그, 본문 없음). **support 를 두 대 이상 띄우기 전에 켠다** — 끈 채로 늘리면 다른 인스턴스에 붙은 고객은
    새 메시지를 다음 재구독까지 받지 못한다.
+   탈퇴한 회원의 연결 끊기(#1932)는 같은 스위치로 **따로 둔 채널** `support:events:member-disconnect` 에 낸다. 출처 아이디와 회원 아이디만 싣는다. 대화 채널의 모양은 그대로라 구버전 인스턴스도 대화 이벤트를 계속 읽는다.
+   받는 쪽은 탈퇴 이벤트 소비 스위치와 무관하게 늘 듣고, 그 회원의 연결을 대화와 상관없이 1008 로 닫는다. 동작과 한계는 [회원 탈퇴 종료](#회원-탈퇴-종료-1932)에 있다.
 8. **순번 빈틈 복구** — pub/sub 은 최대 한 번 전달이고 인스턴스마다 도착 순서가 다를 수 있다. 연결은 보낸 순번보다 2 이상 앞선 메시지, 또는 보낸 순번보다
    앞선 `lastSeq` 의 상태 이벤트를 받으면 보낸 순번 다음부터 DB 에서 다시 읽어 `snapshot`(그 `afterSeq` 포함)을 먼저 보낸다. 늦게 온 같은 순번은 버린다.
    빈틈이 `snapshot-max-messages` 를 넘으면 truncated=true snapshot 만 보내고 그 이벤트는 보내지 않는다 — 나머지는 클라이언트가 커서 조회로 받는다.
@@ -317,7 +319,8 @@ DB 가 정본이고 실시간 전달은 최선 노력이다. 끊기거나 이벤
 | HUMAN_ACTIVE → HUMAN_ACTIVE | 어드민(CS_MANAGE), 지정 운영자로 담당 변경 | 어드민 `POST .../assign {assigneeMemberId}` |
 | WAITING_AGENT → CLOSED | 어드민(스팸 · 중복) | 어드민 `PATCH .../status {CLOSED}` |
 | HUMAN_ACTIVE → RESOLVED · CLOSED | 어드민 | 어드민 `PATCH .../status {RESOLVED\|CLOSED}` |
-| RESOLVED → CLOSED | 시스템 | 표에만 둔다 |
+| AI_ACTIVE · WAITING_AGENT · HUMAN_ACTIVE → CLOSED | 시스템 | 회원 탈퇴 이벤트([회원 탈퇴 종료](#회원-탈퇴-종료-1932)) — 회원 대화만 |
+| RESOLVED → CLOSED | 시스템 | 표에만 둔다. 부르는 곳은 아직 없다 |
 | RESOLVED · CLOSED → 그 밖 | 없음 | 재문의는 새 대화 |
 
 재개 전이는 두지 않는다. RESOLVED · CLOSED 는 열린 칸을 비우므로 재문의는 새 대화를 만든다(#470 B2b-2 "소유자당 열린 대화 1개" 와 충돌하지 않게).
@@ -546,6 +549,43 @@ PostgreSQL에는 승자의 담당자와 `WAITING_AGENT → HUMAN_ACTIVE` 배정 
 - **DB**: `support_message.author_type` enum check 에 AGENT 를 더하고, `ck_support_message_agent_author`(AGENT 면 회원 작성자 필수)를 둔다.
 - **고객 화면**: 고객 메시지 조회에도 authorType=AGENT 가 섞여 나간다. 말풍선 배치는 FE 가 코드로 고른다.
 
+### 회원 탈퇴 종료 (#1932)
+
+고객 탈퇴 이벤트(`<ns>.auth.member-withdrawn` v1, #884)를 `MemberWithdrawnEventListener` 가 그룹 `<ns>.support.member-withdrawn` 으로 받아
+**그 회원의 열린 상담을 CLOSED 로 끝내고 실시간 연결을 끊는다**. 메시지 · 담당자 · 이관 사유는 지우거나 바꾸지 않는다. 비회원 · 다른 회원 · 이미 끝난 상담은 건드리지 않는다.
+
+- 스위치: `commerce.messaging.enabled` 와 `support.member-withdrawn.consumer.enabled`(`SUPPORT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`, 기본 false)가 모두 true 일 때만 리스너와
+  토픽 · DLT 확인을 등록한다. 공용 `required-topics` 에는 넣지 않는다. 켜는 순서는 [deploy-guide.md](deploy-guide.md) "탈퇴 회원 상담 종료 켜기 (#1932)" 절이다.
+- 계약 정본은 auth-service `MemberWithdrawnMessage` 다. 종류 · 생산자 · aggregateType · 버전이 다르거나, 페이로드 · 탈퇴 시각이 없거나, 아이디가 양의 정수 문자열이 아니거나,
+  페이로드 · aggregateId · Kafka 키의 회원이 서로 다르면 닫지 않고 바로 DLT 다. 로그 · 예외에는 eventId · 건수 · 예외 종류만 남긴다.
+- 순서: ① 회원의 열린 대화 아이디만 읽고, 그 행을 **기다려서** 잠근 뒤 열린 상태와 회원을 다시 확인해 닫는다. 상태와 전이 기록(`STATUS_CHANGED`, 행위자 `SYSTEM`)은 한 트랜잭션이다
+  ② 커밋 뒤 상태 프레임을 보낸다(닫았을 때만) ③ 연결 끊기를 보낸다(닫은 상담이 0건이어도 항상). 종료 시각은 탈퇴 시각이 아니라 처리한 시각이다.
+- 다른 상담 쓰기는 잠금이 겹치면 바로 409 `SUPPORT_012` 지만 탈퇴 종료만 기다린다. 메시지가 오가는 상담에서 재시도를 다 쓰고 DLT 로 가지 않게 하려는 것이다. 대기를 포함한 트랜잭션 상한은 5초다.
+- 처리 기록(`processed_event`)을 두지 않는다. "열린 상담이 있으면 닫는다" 는 상태 조건으로 멱등이라 다시 온 이벤트는 닫을 것이 없어 성공한다.
+- auth 를 다시 조회하지 않는다. 돈 · 재고를 바꾸지 않고, 위조 이벤트의 최대 피해는 한 회원의 열린 상담이 닫히고 실시간 연결을 표시가 있는 동안(기본 65초) 못 쓰는 것이다. 내용이 남고 고객은 새 상담을 열 수 있다.
+
+| 실패 | 남는 것 | 처리 |
+|------|---------|------|
+| ① 트랜잭션 상한 5초 초과(잠금만 기다리면 약 4초에 끊긴다) · DB 오류 | 상태 · 기록 모두 그대로 | 컨슈머 재시도(기본 5회) 뒤 DLT |
+| ① 커밋 뒤 프로세스가 멈춤 | 신호가 안 나감 | 이벤트를 다시 받아 0건으로 지나가고 ③ 을 보낸다 |
+| ② · ③ 전달 실패 | 상담은 닫혔고 일부 연결이 남을 수 있음 | `SUPPORT_MEMBER_WITHDRAWN_SIGNAL_FAILED` 경고만 남기고 재시도하지 않는다. 남은 연결은 연결 수명 상한에 닫히고 쓰기는 이미 거절된다 |
+
+연결 끊기는 인스턴스마다 회원을 **티켓 수명 + 5초**(기본 65초) 동안 메모리에 표시하고 그 회원의 연결을 1008 로 닫는다. 표시가 있는 동안 새로 붙는 연결도 닫으므로 탈퇴 전에 받은 티켓으로 다시 붙지 못한다.
+
+동시에 온 요청은 먼저 잠근 쪽이 이긴다. 메시지가 먼저면 저장된 뒤 닫히고, 종료가 먼저면 메시지는 저장되지 않는다. 운영자가 먼저 끝냈으면 그 상태와 기록을 그대로 둔다.
+자동 답변 · 자동 이관이 종료 뒤에 도착하면 저장하지 않고, 먼저 보낸 답변 조각은 `answer.discarded` 로 거둔다. `MemberWithdrawnConversationClosePostgresTest` 가 이 경합을 실제 행 잠금으로 확인한다.
+
+남은 한계:
+
+- 다른 기기의 access 토큰은 만료까지 유효하다(`security-guide.md` §13-3). 정리와 겹치거나 그 뒤에 그 토큰으로 새 상담을 열면 열린 채 남고, 표시가 지난 뒤에는 새 티켓으로 다시 붙을 수도 있다.
+  WAITING_AGENT · HUMAN_ACTIVE 는 운영자가 끝낼 수 있다. AI_ACTIVE 는 운영자 종료 전이가 없어 같은 이벤트를 다시 보내 닫는다.
+  support 는 회원 단위로 토큰을 막지 않는다 — 그 차단은 게이트웨이 고객 접속 차단(#884 BE-4)의 몫이다.
+- 다른 인스턴스에서는 상태 프레임과 닫기의 순서가 바뀔 수 있다. 결과는 같다. 이 신호를 모르는 구버전 인스턴스의 연결은 연결 수명 상한까지 남는다.
+- 종료 전에 쌓인 이관 알림 outbox 는 그대로 나간다. 운영자는 이미 닫힌 상담의 알림을 한 번 받을 수 있다.
+- DLT 로 간 이벤트는 자동으로 다시 처리되지 않는다. 운영자 알림은 operations 의 `DLT_ALERT_MEMBER_WITHDRAWN_ENABLED` 를 켜야 온다(#1931, `anomaly-notifications.md`).
+  ERROR 로그와 `commerce.messaging.consumer.dlt.total` 로도 확인하고, 원인을 고친 뒤 토픽 보존 기간(7일) 안에 원 토픽으로 다시 보낸다.
+- 시스템이 열린 상담을 닫는 경로는 이것 하나라 전이 기록만으로 탈퇴 종료를 구분할 수 있다. 무응답 자동 종료처럼 **다른 시스템 종료를 더하면 사유 칸(DDL)을 먼저 둔다.**
+
 ### 오류 코드
 
 `SUPPORT_016` 같은 소유자의 열린 대화를 동시에 만든 요청의 패자(409, #470 B2b-2 — 다시 보내면 열린 대화를 받는다).
@@ -721,6 +761,8 @@ operations 의 상담 재알림(PR-2b)이 주기 조회하는 읽기 전용 원�
 
 **support 원천.** `support_conversation.id`와 소유자 키, `support_message.conversation_id`·`author_type`·`seq`·`created_at`, `support_conversation_event.conversation_id`·`kind`·`from_status`·`to_status`·`actor_type`·`occurred_at`를 읽는다. 비회원 관측에는 `support_guest_session.id`·`expires_at`·`revoked_at`를 사용한다. 상태 전이 기록은 상태 저장과 같은 트랜잭션에 추가된다. #470의 실시간 알림은 커밋 뒤 전달되고 #471의 Kafka 알림은 이관 요청만 전달하므로, 전달 건수로 상담 생명주기를 복원하지 않는다. 상담 사실은 support 경계에서 읽고, operations는 상담 DB를 직접 조회하지 않는다.
 
+- 탈퇴로 끝난 상담(#1932)도 종료다. 다른 종료와 같이 고객 메시지가 있는 상담만 센다. 일별 `closedCount` 에 들어가고(해결만 세는 `unconfirmedAiClosureCandidateCount` 에는 안 든다), 관측이 끝나면 자동 해결률 분모에만 들어간다(고객 확인이 없어 분자는 아니다). 재문의율 분모에도 들어간다 — 탈퇴한 회원은 다시 문의하지 않으므로 탈퇴가 몰린 날은 재문의율이 낮아 보일 수 있다.
+
 #### 재문의 기간과 자동 해결률 결정 (#472)
 
 **재문의 관측 창 N — 설정값, 기본 7일.** `support.metrics.recontact.observation-days`(환경 변수 `SUPPORT_METRICS_RECONTACT_OBSERVATION_DAYS`, 기본 7, 1~30)로 둔다.
@@ -794,6 +836,8 @@ AI 미확인 종료 후보는 최초 종료 상태가 `RESOLVED`이고 고객·�
 `customerConfirmedCount`는 최초 종료가 고객(`CUSTOMER`) 또는 비회원(`GUEST`)의 `AI_ACTIVE → RESOLVED` 전이, 즉 [고객 해결 확인](#고객-해결-확인-api-1783)인 건수다. 운영자 전이가 아니므로 `terminalWithoutRecognizedOperatorTransitionCount`에는 그대로 포함된다.
 
 `terminalWithoutRecordedResolutionCount`는 위 운영자 해결 전이와 고객 해결 확인이 모두 없는 최초 종료 건수다. 상담원 답변이 있어도 `CLOSED`에는 해결 확인을 귀속하지 않는다. 종료 이벤트가 없는 무응답은 이 건수에 들어가지 않는다. 고객이 확인하지 않은 정상 종료의 사유와 실제 이탈을 기록하는 원천은 없다. 기존 AI 미확인 종료 후보와 별도로 읽으며 공개 지표와 일별 스냅숏에는 이 건수를 연결하지 않는다.
+
+탈퇴 종료([#1932](#회원-탈퇴-종료-1932))는 행위자가 `SYSTEM` 이라, 고객 메시지가 있는 상담이면 `terminalCount` · `terminalWithoutRecognizedOperatorTransitionCount` · `terminalWithoutRecordedResolutionCount` 에 들어가고, 운영자 종료 두 건수 · `operatorResolvedCount` · `customerConfirmedCount` 에는 들어가지 않는다. 상담원 메시지가 있으면 `terminalWithAgentMessageCount` 에도 든다.
 
 ### support 재문의 관측 읽기
 
