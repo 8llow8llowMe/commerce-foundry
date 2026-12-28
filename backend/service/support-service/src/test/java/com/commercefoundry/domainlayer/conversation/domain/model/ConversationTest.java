@@ -117,6 +117,21 @@ class ConversationTest {
         }
     }
 
+    /** 전이 표는 소유자를 가리지 않는다 — 회원 대화만 닫는 것은 탈퇴 종료가 회원 아이디로 찾기 때문이다(#1932). */
+    @Test
+    void systemCloseTransitionDoesNotDependOnTheOwnerType() {
+        for (boolean guest : new boolean[]{false, true}) {
+            for (ConversationStatus from : ConversationStatus.values()) {
+                Conversation conversation = inStatus(from, guest);
+                if (from == ConversationStatus.CLOSED) {
+                    assertThatThrownBy(() -> conversation.systemClose(NOW)).isInstanceOf(ConversationTransitionException.class);
+                } else {
+                    assertThat(conversation.systemClose(NOW).conversation().status()).isEqualTo(ConversationStatus.CLOSED);
+                }
+            }
+        }
+    }
+
     /** 탈퇴 종료(#1932) — 누가 맡았고 왜 이관됐는지는 닫은 뒤에도 남는다. */
     @Test
     void systemCloseOfAnOpenConversationKeepsAssigneeAndHandoff() {
