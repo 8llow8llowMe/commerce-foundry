@@ -28,3 +28,4 @@ export { readResetHash, RESET_HASH_SCRIPT, syncRouterAddress, takeResetToken } f
 export { parseRetryAfter } from './retry-after';
 export { isSocialProvider, SOCIAL_PROVIDERS, type SocialProvider } from './social-provider';
 export { unwrap } from './unwrap';
+export { WITHDRAWAL_MEMBER_HEADER } from './withdrawal-member';

@@ -1,3 +1,4 @@
+import { WITHDRAWAL_MEMBER_HEADER } from '@cf/api-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const GATEWAY = 'http://gateway.test';
@@ -64,13 +65,12 @@ describe('회원 탈퇴 미리보기 BFF', () => {
     expect(await response.json()).toEqual(gatewayBody);
   });
 
-  it('쓰기 메서드를 노출하지 않으며 Next가 GET으로 연결하는 HEAD도 중계하지 않는다', async () => {
+  it('탈퇴 실행(POST) 말고 쓰기 메서드를 노출하지 않으며 Next가 GET으로 연결하는 HEAD도 중계하지 않는다', async () => {
     const route = await import('./route');
-    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'])
-      expect(route).not.toHaveProperty(method);
+    for (const method of ['PUT', 'PATCH', 'DELETE']) expect(route).not.toHaveProperty(method);
     const response = await route.GET(request({ method: 'HEAD', cookie: 'cf_rt=only-refresh' }));
     expect(response.status).toBe(405);
-    expect(response.headers.get('Allow')).toBe('GET, OPTIONS');
+    expect(response.headers.get('Allow')).toBe('GET, POST, OPTIONS');
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(upstream).not.toHaveBeenCalled();
   });
@@ -79,7 +79,7 @@ describe('회원 탈퇴 미리보기 BFF', () => {
     const { OPTIONS } = await import('./route');
     const response = OPTIONS();
     expect(response.status).toBe(204);
-    expect(response.headers.get('Allow')).toBe('GET, OPTIONS');
+    expect(response.headers.get('Allow')).toBe('GET, POST, OPTIONS');
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(upstream).not.toHaveBeenCalled();
   });
@@ -176,5 +176,49 @@ describe('회원 탈퇴 미리보기 BFF', () => {
       expect.stringMatching(/cf_rt=;.*Max-Age=0/),
     ]);
     expect(await response.json()).toMatchObject({ dataHeader: { resultCode: 'SECURITY_001' } });
+  });
+
+  describe('POST (탈퇴 실행)', () => {
+    const access = `h.${Buffer.from(JSON.stringify({ sub: '1935' })).toString('base64url')}.s`;
+    const withdraw = (cookie: string, site = 'same-origin') =>
+      new Request(`http://storefront.test${PATH}?memberId=42`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Sec-Fetch-Site': site, [WITHDRAWAL_MEMBER_HEADER]: '1935' },
+        body: JSON.stringify({ currentPassword: 'FixturePassword1935' }),
+      });
+
+    it('쿠키의 refresh를 실어 보내고 성공하면 인증 쿠키와 비회원 상담 자격을 지운다', async () => {
+      const { POST } = await import('./route');
+      upstream.mockResolvedValueOnce(envelope({ withdrawnAt: '2026-12-28T00:00:00Z' }));
+      const response = await POST(withdraw(`cf_at=${access}; cf_rt=member-refresh`));
+
+      expect(upstream).toHaveBeenCalledOnce();
+      const [url, init] = upstream.mock.calls[0]!;
+      expect(url).toBe(GATEWAY + PATH);
+      expect(JSON.parse(init?.body as string)).toEqual({
+        currentPassword: 'FixturePassword1935',
+        refreshToken: 'member-refresh',
+      });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(response.headers.getSetCookie()).toEqual([
+        expect.stringMatching(/^cf_at=;.*Max-Age=0/),
+        expect.stringMatching(/^cf_rt=;.*Max-Age=0/),
+        expect.stringMatching(/^cf_gs=;.*Max-Age=0/),
+      ]);
+    });
+
+    it('실패하면 쿠키를 지우지 않고, 다른 origin은 게이트웨이를 부르지 않는다', async () => {
+      const { POST } = await import('./route');
+      const crossSite = await POST(withdraw('cf_at=member-access', 'cross-site'));
+      expect(crossSite.status).toBe(403);
+      expect(upstream).not.toHaveBeenCalled();
+
+      upstream.mockResolvedValueOnce(envelope(null, 503, 'AUTH_071'));
+      const response = await POST(withdraw(`cf_at=${access}; cf_rt=member-refresh`));
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(response.headers.getSetCookie()).toEqual([]);
+    });
   });
 });
