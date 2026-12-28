@@ -43,6 +43,8 @@ x-api-gateway-environment: &api_gateway_environment
   GATEWAY_VISIT_COUNTRY_ENABLED: ${GATEWAY_VISIT_COUNTRY_ENABLED-false}
   # 컨테이너 안의 MMDB 파일 경로(/app/geoip 아래). gateway.visit-country.enabled 를 켤 때만 필수다
   GATEWAY_VISIT_COUNTRY_DATABASE_PATH: ${GATEWAY_VISIT_COUNTRY_DATABASE_PATH:-}
+  # 폐기한 고객 로그인의 access 차단(#1939). 미설정이면 꺼짐. 명시한 빈 값은 그대로 전달해 애플리케이션의 불리언 검증에서 거절한다
+  GATEWAY_CUSTOMER_ACCESS_CUTOFF_ENABLED: ${GATEWAY_CUSTOMER_ACCESS_CUTOFF_ENABLED-false}
 
 x-logging: &default_logging
   driver: json-file

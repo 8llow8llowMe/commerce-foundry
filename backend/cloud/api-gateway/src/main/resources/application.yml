@@ -130,6 +130,11 @@ gateway:
     record-path: country.iso_code
     # 파일 전체를 힙에 올린다. 넘으면 읽지 않는다
     max-file-size: 32MB
+  customer-access-cutoff:
+    # 회원의 로그인을 모두 폐기한 시각(auth:refresh-member-cutoff:{memberId})보다 먼저 발급한 고객 access 토큰을 401 SECURITY_004 로 막을지 (security-guide.md §7-1-1, #1939).
+    # 기본은 끔이다 — 끄면 그 키를 읽지 않는다. 켜면 고객 요청마다 Redis 를 한 번 더 읽고(차단 목록 조회와 동시에), 회원 탈퇴 · 비밀번호 재설정 · 소셜 연결 해제에서
+    # 다른 기기도 바로 로그아웃된다. 회원 탈퇴(auth 의 AUTH_WITHDRAWAL_ENABLED)를 열기 전에 켠다. 불리언이 아니거나 빈 값이면 기동하지 않는다
+    enabled: ${GATEWAY_CUSTOMER_ACCESS_CUTOFF_ENABLED:false}
   dev-routes:
     # 서비스 헬스 체크(/health/{service-id})와 문서(/docs/{service-id}/v3/api-docs/{group}) 라우트를 연다 (GatewayDevRouteConfig).
     # 기본은 꺼짐이고 local · dev 만 켠다. 운영의 헬스 체크는 게이트웨이를 거치지 않고 내부망에서 서비스에 직접 붙는다.

@@ -9,10 +9,14 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
+import org.springframework.data.redis.core.ReactiveValueOperations;
 import reactor.core.publisher.Mono;
 
 class RedisAccessTokenRevocationCheckerTest {
@@ -45,5 +49,39 @@ class RedisAccessTokenRevocationCheckerTest {
     void malformedJtiFailsBeforeRedis() {
         assertThatThrownBy(() -> checker.isRevoked("a:b")).isInstanceOf(IllegalArgumentException.class);
         verify(redisTemplate, never()).hasKey(anyString());
+    }
+
+    @Test
+    @DisplayName("고객 폐기 시각은 auth:refresh-member-cutoff:{memberId} 를 GET 해 epoch milli 로 읽는다 — auth 가 쓰는 키와 같은 형식 (#1939)")
+    void customerCutoffReadsAuthKey() {
+        givenValue("auth:refresh-member-cutoff:4611686018427387904", Mono.just("1760745600123"));
+
+        assertThat(checker.customerAccessCutoff(4611686018427387904L).block(TIMEOUT)).isEqualTo(Instant.ofEpochMilli(1_760_745_600_123L));
+    }
+
+    @Test
+    @DisplayName("폐기한 적 없는 회원은 empty 다")
+    void customerCutoffIsEmptyWhenKeyIsAbsent() {
+        givenValue("auth:refresh-member-cutoff:42", Mono.empty());
+
+        assertThat(checker.customerAccessCutoff(42L).blockOptional(TIMEOUT)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "nan", "-1", "1e3", "1000000000000000000"})
+    @DisplayName("손상된 폐기 시각은 empty 가 아니라 오류 신호다 — 값은 싣지 않는다")
+    void corruptedCustomerCutoffIsError(String value) {
+        givenValue("auth:refresh-member-cutoff:42", Mono.just(value));
+
+        assertThatThrownBy(() -> checker.customerAccessCutoff(42L).block(TIMEOUT))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessage("refresh member cutoff 값이 epoch milli 가 아닙니다");
+    }
+
+    @SuppressWarnings("unchecked")
+    private void givenValue(String key, Mono<String> value) {
+        ReactiveValueOperations<String, String> values = mock(ReactiveValueOperations.class);
+        given(redisTemplate.opsForValue()).willReturn(values);
+        given(values.get(key)).willReturn(value);
     }
 }

@@ -451,18 +451,19 @@ claim·reservation 유니크와 상태 CHECK가 단일 작업·종결 상태 불
 - owner 로 서비스별 네임스페이스를 나눠 같은 이름의 키가 부딪히지 않게 한다. 싱글 테넌트(`architecture-guide.md` §9)라 스토어 접두어는 붙이지 않는다.
 - **서비스를 가로지르는 키**(auth 가 쓰고 gateway 가 읽는 등) — 다른 서비스는 그 키에 직접 쓰지 않고 owner 의 API 를 거친다.
   키는 양쪽이 의존하는 모듈(예: `security-core`)의 키 함수 하나로만 만든다. 형식이 두 곳에서 갈라지지 않게 한다.
-  지금 있는 서비스 횡단 키는 하나다.
+  지금 있는 서비스 횡단 키는 아래와 같다.
 
   | 키 | 키 함수 | 쓰는 곳 · 읽는 곳 | 값 · TTL |
   |----|---------|-------------------|----------|
   | `auth:revoked-access-token:{jti}` | `security-core` `RevokedAccessTokenKeys.of(jti)` | auth(로그아웃) · api-gateway(요청마다 존재 확인) | 값은 뜻 없음(존재만 본다). TTL `RevokedAccessTokenKeys.ttl(clockSkew)` = access 수명 상한 1시간 + `security.jwt.clock-skew` |
+  | `auth:refresh-member-cutoff:{memberId}` | `security-core` `RefreshMemberCutoffKeys.of(memberId)` (#1879 · #1939) | auth(모든 로그인 폐기 · 회전 · 소셜 연결 판정) · api-gateway(고객 접속 차단을 켰을 때 요청마다 읽음) | STRING 회원 전체 폐기 시각(epoch ms). 로그인 시각이 이 값 이하인 family 는 회전하지 못하고, `iat` 가 이 값 이하인 access 는 소셜 연결 · 해제에 쓰지 못한다. Lua 에서 최댓값으로만 올린다. TTL family 절대 수명 + 허용 시계 오차 60초 |
+  | `auth:admin-access-cutoff:{memberId}` | `security-core` `AdminAccessCutoffKeys.of(memberId)` (#193) | auth(관리자 비밀번호 · 역할 변경, 비활성화, OTP 복구 등에서 쓰고 로그인 때 읽음) · api-gateway(운영자 요청마다 읽음) | STRING 관리자 access 를 끊는 시각(epoch ms). TTL 은 로그아웃 차단 목록과 같다 |
 - **서비스 안의 키** — 한 서비스만 읽고 쓰는 키는 그 서비스의 키 함수 하나로 만든다.
 
   | 키 | 키 함수 | 값 · TTL |
   |----|---------|----------|
   | `auth:refresh-token:{fingerprint}` | auth `RefreshTokenRedisKeys.token` | HASH `{memberId, familyId, rotatedAt?, siblings?}`. TTL `min(refresh 토큰 TTL, family 상한까지 남은 시간)` — HSET 과 같은 Lua 에서 PEXPIRE (`security-guide.md` §2-3) |
   | `auth:refresh-family:{familyId}` | auth `RefreshTokenRedisKeys.family` | STRING 최초 로그인 시각(epoch ms) — 절대 수명(기본 30일)의 기준이라 회전해도 다시 쓰지 않는다(PEXPIRE 만). 정수 문자열이 아니거나 · 무한대 · 지금 + 60초보다 미래면 손상으로 보고 DEL(#143). TTL `min(refresh 토큰 TTL, 상한까지 남은 시간)`, 회전마다 다시 건다. 폐기 = DEL |
-  | `auth:refresh-member-cutoff:{memberId}` | auth `RefreshTokenRedisKeys.memberCutoff` (#1879) | STRING 회원 전체 refresh 폐기 시각(epoch ms). 로그인 시각이 이 값 이하인 family 는 회전하지 못하고, `iat` 가 이 값 이하인 access 는 소셜 연결 · 해제에 쓰지 못한다. Lua 에서 최댓값으로만 올린다. TTL family 절대 수명 + 허용 시계 오차 60초 |
   | `auth:customer-password-reset:{fingerprint}` | auth `CustomerPasswordResetRedisKeys` (#1879) | 고객 재설정 권한 — 링크 토큰의 SHA-256 지문, 값 `memberId:비밀번호 해시의 SHA-256`. 원문 토큰 · 이메일 · 비밀번호 해시는 없다. TTL `auth.customer-password-reset.token-ttl`(기본 30분). GETDEL 로 한 번만 쓴다. 운영자용 키와 접두어가 다르다 |
   | `auth:customer-password-reset-request-client:{clientSubject}` · `…-request-email:{emailHmac}` · `…-request-global:all` · `…-use-client:{clientSubject}` | auth `CustomerPasswordResetRedisKeys` (#1879) | STRING 창 안의 요청 · 사용 횟수. 한도와 근거는 [고객 재설정 문서](../service/auth-service/docs/customer-password-reset.md) `횟수 제한`. 요청의 세 키는 Lua 한 번에서 모두 확인하고 모두 남았을 때만 함께 INCR 한다. 첫 시도에만 PEXPIRE, 장애는 503 `AUTH_013`(fail-closed) |
   | `auth:login-attempt:{emailHmac}` · `auth:admin-login-attempt:{emailHmac}` · `auth:sign-up-attempt:{emailHmac}` | auth `LoginAttemptRedisKeys.attempt` | STRING 창 안의 시도 수(고객 로그인 · 관리자 로그인 · 회원가입 따로). TTL 로그인 `auth.login-guard.window` · 가입 `auth.login-guard.sign-up.window` — INCR 과 같은 Lua 에서 첫 시도에만 PEXPIRE(이어지는 시도가 연장하지 않는다), TTL 이 없으면 다음 시도에서 다시 건다. 고객 로그인 성공 시 DEL(관리자 로그인 · 가입은 지우지 않는다 — `security-guide.md` §12-2). `emailHmac` 은 정규화 이메일(`Member.canonicalEmail`)의 HMAC-SHA256 앞 16바이트 base64url 22자 — 키 `AUTH_LOGIN_GUARD_HASH_KEY`, 이메일 원문은 키에 없다 (#66) |

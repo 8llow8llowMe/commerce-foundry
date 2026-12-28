@@ -1,9 +1,10 @@
 package com.commercefoundry.domainlayer.member.adapter.out.redis;
 
 import com.commercefoundry.redis.key.RedisKey;
+import com.commercefoundry.security.token.revocation.RefreshMemberCutoffKeys;
 
 /**
- * refresh 토큰 키 ({@code coding-conventions.md} §9-7). auth 안에서만 읽고 쓰는 키라 auth 의 이 함수 하나로만 만든다.
+ * refresh 토큰 키 ({@code coding-conventions.md} §9-7). 토큰 · family 는 auth 안에서만 읽고 쓰는 키라 auth 의 이 함수 하나로만 만든다.
  *
  * <ul>
  *   <li>{@code auth:refresh-token:{fingerprint}} — HASH {@code {memberId, familyId, rotatedAt?, siblings?}}. 원문이 아니라 SHA-256 지문(base64url 43자)이다.</li>
@@ -30,7 +31,8 @@ final class RefreshTokenRedisKeys {
         return RedisKey.of(OWNER, "refresh-family", familyId);
     }
 
+    /** api-gateway 도 읽는 키라(#1939) 형식은 security-core 의 키 함수가 정한다. */
     static RedisKey memberCutoff(long memberId) {
-        return RedisKey.of(OWNER, "refresh-member-cutoff", String.valueOf(memberId));
+        return RefreshMemberCutoffKeys.of(memberId);
     }
 }
