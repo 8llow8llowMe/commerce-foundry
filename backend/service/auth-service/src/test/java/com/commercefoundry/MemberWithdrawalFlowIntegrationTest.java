@@ -49,6 +49,9 @@ class MemberWithdrawalFlowIntegrationTest extends MemberWithdrawalIntegrationSup
         Member customer = registerPasswordCustomer();
         Session current = login(customer);
         Session otherDevice = login(customer);
+        MvcTestResult preview = mvc.get().uri(WITHDRAWAL).header(HttpHeaders.AUTHORIZATION, "Bearer " + current.accessToken()).exchange();
+        assertThat(preview).hasStatusOk();
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.enabled").isEqualTo(true);
 
         MvcTestResult result = withdrawWithPassword(current);
 

@@ -184,7 +184,7 @@ class WithdrawnMemberAuthLifecycleIntegrationTest {
 
     /** 스위치를 켜지 않은 환경의 실행 API. 켠 상태는 {@link MemberWithdrawalFlowIntegrationTest} 가 본다. */
     @Test
-    @DisplayName("탈퇴 실행이 꺼져 있으면(기본값) 503 AUTH_071 이고 DB · Redis(시도 계수 포함)가 그대로이며 order 를 부르지 않는다. 미리보기는 답한다")
+    @DisplayName("탈퇴 실행이 꺼져 있으면(기본값) 503 AUTH_071 이고 DB · Redis(시도 계수 포함)가 그대로이며 order 를 부르지 않는다. 미리보기는 enabled=false 로 답한다")
     void withdrawalIsOffByDefault() throws Exception {
         Member customer = saveCustomer();
         identities.append(ids.generateId(), customer.id(), SocialProvider.KAKAO, "fixture-disabled-" + customer.id());
@@ -211,6 +211,7 @@ class WithdrawnMemberAuthLifecycleIntegrationTest {
             Arrays.stream(ObservedOrderStatus.values()).map(status -> new OrderStatusCount(status.name(), 0)).toList(), List.of()));
         MvcTestResult preview = mvc.get().uri(WITHDRAWAL).header(HttpHeaders.AUTHORIZATION, "Bearer " + accessToken).exchange();
         assertThat(preview).hasStatusOk();
+        assertThat(preview).bodyJson().extractingPath("$.dataBody.enabled").isEqualTo(false);
         assertThat(preview).bodyJson().extractingPath("$.dataBody.withdrawable").isEqualTo(true);
     }
 

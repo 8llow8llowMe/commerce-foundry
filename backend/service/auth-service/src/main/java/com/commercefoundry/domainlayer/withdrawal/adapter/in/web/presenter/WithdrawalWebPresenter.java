@@ -10,8 +10,9 @@ import org.springframework.stereotype.Component;
 @Component
 public class WithdrawalWebPresenter {
 
-    public WithdrawalPreviewResponse toPreviewResponse(WithdrawalPreviewInfo info) {
+    public WithdrawalPreviewResponse toPreviewResponse(WithdrawalPreviewInfo info, boolean enabled) {
         return WithdrawalPreviewResponse.builder()
+            .enabled(enabled)
             .withdrawable(info.withdrawable())
             .blockers(info.blockers().stream().map(WithdrawalWebPresenter::toItem).toList())
             .socialProviders(info.socialProviders())

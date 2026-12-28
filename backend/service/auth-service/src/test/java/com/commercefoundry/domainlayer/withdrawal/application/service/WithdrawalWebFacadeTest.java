@@ -45,6 +45,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -62,8 +64,12 @@ class WithdrawalWebFacadeTest {
 
     @BeforeEach
     void setUp() {
-        WithdrawalProperties properties = new WithdrawalProperties(false, true, Duration.ofMinutes(10));
-        facade = new WithdrawalWebFacade(
+        facade = facade(false);
+    }
+
+    private WithdrawalWebFacade facade(boolean enabled) {
+        WithdrawalProperties properties = new WithdrawalProperties(enabled, true, Duration.ofMinutes(10));
+        return new WithdrawalWebFacade(
             mock(MemberWithdrawalReconfirmationProcessor.class),
             new MemberWithdrawalProcessor(memberRepositoryPort, socialIdentityRepositoryPort, mock(MemberWithdrawnEventPort.class),
                 mock(MemberSessionRevocationProcessor.class), mock(AuthTokenProcessor.class), mock(AccessTokenRevocationPort.class), Clock.systemUTC()),
@@ -89,16 +95,18 @@ class WithdrawalWebFacadeTest {
         return new MemberOrderObservationQueryResult(AT, orders, claims);
     }
 
-    @Test
-    @DisplayName("활성 고객이면 order 관측으로 판정한 응답을 준다 — 막는 사유 · 제공자 이름")
-    void preview() {
+    @ParameterizedTest(name = "enabled={0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("활성 고객이면 order 관측으로 판정한 응답을 준다 — 막는 사유 · 제공자 이름은 스위치와 무관하고 enabled 만 스위치를 따른다")
+    void preview(boolean enabled) {
         givenMember(customer());
         given(socialIdentityRepositoryPort.findProviders(MEMBER_ID)).willReturn(List.of(SocialProvider.KAKAO));
         given(memberOrderObservationPort.observe(MEMBER_ID)).willReturn(observation("PAID", List.of(new ClaimStatusCount("RETURN", "REFUND_FAILED", "WAITING", 1))));
 
-        WithdrawalPreviewResponse response = facade.getMyWithdrawalPreview(MEMBER_ID);
+        WithdrawalPreviewResponse response = facade(enabled).getMyWithdrawalPreview(MEMBER_ID);
 
         assertThat(response).isEqualTo(WithdrawalPreviewResponse.builder()
+            .enabled(enabled)
             .withdrawable(false)
             .blockers(List.of(WithdrawalBlockerItem.builder().reason(WithdrawalBlocker.ORDER_IN_PROGRESS.toMetadata()).count(1).build(),
                 WithdrawalBlockerItem.builder().reason(WithdrawalBlocker.REFUND_UNRESOLVED.toMetadata()).count(1).build()))
@@ -106,15 +114,17 @@ class WithdrawalWebFacadeTest {
             .build());
     }
 
-    @Test
-    @DisplayName("막는 사유가 없으면 withdrawable=true · 빈 blockers 다")
-    void withdrawable() {
+    @ParameterizedTest(name = "enabled={0}")
+    @ValueSource(booleans = {true, false})
+    @DisplayName("막는 사유가 없으면 스위치와 무관하게 withdrawable=true · 빈 blockers 다")
+    void withdrawable(boolean enabled) {
         givenMember(customer());
         given(socialIdentityRepositoryPort.findProviders(MEMBER_ID)).willReturn(List.of());
         given(memberOrderObservationPort.observe(MEMBER_ID)).willReturn(observation("PURCHASE_CONFIRMED", List.of()));
 
-        WithdrawalPreviewResponse response = facade.getMyWithdrawalPreview(MEMBER_ID);
+        WithdrawalPreviewResponse response = facade(enabled).getMyWithdrawalPreview(MEMBER_ID);
 
+        assertThat(response.enabled()).isEqualTo(enabled);
         assertThat(response.withdrawable()).isTrue();
         assertThat(response.blockers()).isEmpty();
         assertThat(response.socialProviders()).isEmpty();

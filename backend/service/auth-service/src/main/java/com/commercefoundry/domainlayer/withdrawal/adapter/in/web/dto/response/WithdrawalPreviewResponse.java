@@ -9,7 +9,10 @@ import lombok.Builder;
 @Schema(description = "탈퇴 가능 여부 미리보기")
 public record WithdrawalPreviewResponse(
 
-    @Schema(description = "지금 탈퇴할 수 있으면 true — blockers 가 비었을 때만 true 다", example = "false")
+    @Schema(description = "탈퇴 기능이 켜져 있으면 true. false 면 withdrawable 이 true 여도 탈퇴 요청은 503(AUTH_071)이다. 나머지 칸은 이 값과 무관하게 채운다", example = "false")
+    boolean enabled,
+
+    @Schema(description = "탈퇴를 막는 주문 · 클레임이 없으면 true — blockers 가 비었을 때만 true 다. 기능이 켜져 있는지는 enabled 로 본다", example = "false")
     boolean withdrawable,
 
     @Schema(description = "탈퇴를 막는 사유. 0 건인 사유는 싣지 않고 정해진 순서(ORDER_IN_PROGRESS → ORDER_AWAITING_PURCHASE_CONFIRMATION → "

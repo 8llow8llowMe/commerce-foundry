@@ -57,7 +57,7 @@ public class WithdrawalWebFacade implements WithdrawalWebUseCase {
     @Override
     public WithdrawalPreviewResponse getMyWithdrawalPreview(long memberId) {
         List<SocialProvider> socialProviders = memberWithdrawalProcessor.getActiveCustomerSocialProviders(memberId);
-        return withdrawalWebPresenter.toPreviewResponse(withdrawalPreviewProcessor.preview(memberId, socialProviders));
+        return withdrawalWebPresenter.toPreviewResponse(withdrawalPreviewProcessor.preview(memberId, socialProviders), withdrawalProperties.enabled());
     }
 
     /**
