@@ -107,7 +107,7 @@ Auth는 고객 API `GET /api/v1/members/me/withdrawal`(`hasRole('CUSTOMER')`, `n
 ## BE-3b 구현: 탈퇴 실행
 
 Auth는 `POST /api/v1/members/me/withdrawal`(`hasRole('CUSTOMER')`, `no-store`)로 탈퇴시킨다. 되돌릴 수 없다.
-**기본은 꺼짐이다**(`AUTH_WITHDRAWAL_ENABLED`). 꺼져 있으면 DB · Redis · Order를 건드리지 않고 503 `AUTH_071`이며, 미리보기는 그대로 답한다.
+**기본은 꺼짐이다**(`AUTH_WITHDRAWAL_ENABLED`). 꺼져 있으면 DB · Redis · Order를 건드리지 않고 503 `AUTH_071`이며, 미리보기는 `enabled=false`로 알리고 판정은 그대로 답한다.
 요청 · 응답 · 오류는 [API 설계 §2-4](api-design-guide.md#2-4-회원--인증-auth-service), 잠금 순서와 세션 폐기는 [보안 §13-3](security-guide.md#13-3-회원-탈퇴-884),
 켜기 전 조건은 [배포 §4-1](deploy-guide.md#4-1-모듈별-키) "회원 탈퇴 스위치"가 정본이다.
 

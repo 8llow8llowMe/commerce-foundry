@@ -70,6 +70,7 @@ class WithdrawalWebControllerTest {
     @DisplayName("200 — 토큰의 memberId 로 조회하고 봉투 · 칸 모양 · Cache-Control: no-store 로 낸다")
     void ok() {
         given(withdrawalWebUseCase.getMyWithdrawalPreview(MEMBER_ID)).willReturn(WithdrawalPreviewResponse.builder()
+            .enabled(false)
             .withdrawable(false)
             .blockers(List.of(WithdrawalBlockerItem.builder().reason(WithdrawalBlocker.ORDER_IN_PROGRESS.toMetadata()).count(2).build(),
                 WithdrawalBlockerItem.builder().reason(WithdrawalBlocker.REFUND_UNRESOLVED.toMetadata()).count(1).build()))
@@ -81,6 +82,7 @@ class WithdrawalWebControllerTest {
         assertThat(result).hasStatusOk();
         assertThat(result).headers().hasValue(HttpHeaders.CACHE_CONTROL, "no-store");
         assertThat(result).bodyJson().extractingPath("$.dataHeader.success").isEqualTo(true);
+        assertThat(result).bodyJson().extractingPath("$.dataBody.enabled").asBoolean().isFalse();
         assertThat(result).bodyJson().extractingPath("$.dataBody.withdrawable").asBoolean().isFalse();
         assertThat(result).bodyJson().extractingPath("$.dataBody.blockers[0].reason.code").isEqualTo("ORDER_IN_PROGRESS");
         assertThat(result).bodyJson().extractingPath("$.dataBody.blockers[0].reason.name").isEqualTo("진행 중인 주문");
@@ -98,11 +100,12 @@ class WithdrawalWebControllerTest {
     @DisplayName("탈퇴 가능이면 withdrawable=true · 빈 배열 두 개다")
     void withdrawable() {
         given(withdrawalWebUseCase.getMyWithdrawalPreview(MEMBER_ID)).willReturn(WithdrawalPreviewResponse.builder()
-            .withdrawable(true).blockers(List.of()).socialProviders(List.of()).build());
+            .enabled(true).withdrawable(true).blockers(List.of()).socialProviders(List.of()).build());
 
         MvcTestResult result = get(bearer(MemberRole.CUSTOMER));
 
         assertThat(result).hasStatusOk();
+        assertThat(result).bodyJson().extractingPath("$.dataBody.enabled").asBoolean().isTrue();
         assertThat(result).bodyJson().extractingPath("$.dataBody.withdrawable").asBoolean().isTrue();
         assertThat(result).bodyJson().extractingPath("$.dataBody.blockers").asArray().isEmpty();
         assertThat(result).bodyJson().extractingPath("$.dataBody.socialProviders").asArray().isEmpty();

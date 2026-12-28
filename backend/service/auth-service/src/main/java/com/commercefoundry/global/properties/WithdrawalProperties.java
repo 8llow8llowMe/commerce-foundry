@@ -8,7 +8,7 @@ import org.springframework.validation.annotation.Validated;
 /**
  * 회원 탈퇴 설정 (#884).
  *
- * @param enabled 탈퇴 실행 API 를 켜는가. 기본 끔 — 꺼져 있으면 아무것도 읽거나 쓰지 않고 503 AUTH_071 이다. 미리보기는 이 값과 무관하다
+ * @param enabled 탈퇴 실행 API 를 켜는가. 기본 끔 — 꺼져 있으면 아무것도 읽거나 쓰지 않고 503 AUTH_071 이다. 미리보기는 이 값을 {@code enabled} 로 알리고, 판정은 이 값과 무관하다
  * @param blockDeliveredOrders 배송 완료(구매확정 대기) 주문이 있으면 탈퇴를 막는가. 기본 켬 — 끄면 배송 완료 주문은 탈퇴 판정에서 막지 않는다
  *     (반품 · 교환 접수 기간이 남은 주문을 탈퇴로 끊어도 되는 운영 정책일 때만 끈다)
  * @param recentLoginWindow 간편 로그인 전용 회원의 본인 재확인으로 받는 로그인의 나이. 기본 10분, 0 보다 크고 1시간 이하다
