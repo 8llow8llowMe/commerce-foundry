@@ -138,6 +138,13 @@ public class ConversationRepositoryAdapter implements ConversationRepositoryPort
         return locking(() -> repository.existsById(id) ? Optional.of(mapper.toDomain(lock(id))) : Optional.empty());
     }
 
+    /** 잠그기 전에 읽은 것은 아이디뿐이라, 기다리는 사이 바뀐 상태 · 소유자를 잠근 행에서 다시 본다. */
+    @Override
+    public Optional<Conversation> findOpenByMemberIdForUpdate(long memberId) {
+        return locking(() -> repository.findIdByOpenMemberId(memberId).map(this::lockWaiting)
+            .filter(entity -> entity.getStatus().isOpen() && Objects.equals(entity.getMemberId(), memberId)).map(mapper::toDomain));
+    }
+
     private Optional<Conversation> locked(long id, long owner, boolean member) {
         return locking(() -> {
             Optional<Long> found = member ? repository.findIdByIdAndMemberId(id, owner) : repository.findIdByIdAndGuestSessionId(id, owner);
@@ -153,6 +160,13 @@ public class ConversationRepositoryAdapter implements ConversationRepositoryPort
     private ConversationEntity lock(long key) {
         ConversationEntity entity = entityManager.getReference(ConversationEntity.class, key);
         entityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE, Map.of("jakarta.persistence.lock.timeout", 0));
+        return entity;
+    }
+
+    /** lock.timeout 을 주지 않아 기다린다 — Hibernate 가 트랜잭션의 남은 시간을 문장 timeout 으로 넘겨 상한이 된다. */
+    private ConversationEntity lockWaiting(long key) {
+        ConversationEntity entity = entityManager.getReference(ConversationEntity.class, key);
+        entityManager.refresh(entity, LockModeType.PESSIMISTIC_WRITE);
         return entity;
     }
 

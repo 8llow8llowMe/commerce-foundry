@@ -6,20 +6,24 @@ import com.commercefoundry.domainlayer.conversation.application.port.in.Conversa
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamMemberDisconnect;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.global.properties.SupportStreamProperties;
 import java.io.IOException;
 import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.DisposableBean;
@@ -48,6 +52,7 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>답변 조각(#222) — {@code answer.delta} · {@code answer.discarded}. 저장하지 않는 임시 표시라 순번 커서 · 빈틈 복구 · 대기열과 무관하고,
  *       {@link #deliverDelta} 의 울타리를 통과할 때만 보낸다. 놓친 조각은 다시 보내지 않는다 — 완성은 언제나 {@code message.created} 다.</li>
  *   <li>수명 — {@code support.stream.max-connection-duration}(비회원은 세션 만료까지 중 이른 쪽)이 지나면 서버가 닫는다. 클라이언트는 새 티켓으로 붙어 재구독한다.</li>
+ *   <li>탈퇴(#1932) — 탈퇴한 회원의 연결은 대화를 가리지 않고 1008 로 닫는다. 신호 전에 발급한 티켓이 살아 있는 동안 새로 붙는 연결도 닫는다.</li>
  * </ul>
  * 이벤트는 이 인스턴스의 커밋 뒤 이벤트와, 켜져 있으면 다른 인스턴스가 Redis 로 보낸 것(ConversationEventRedisRelayAdapter)이다. 프레임 · 로그에 본문 원문 · 토큰을 싣지 않는다.
  */
@@ -58,13 +63,17 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
     private static final int SEND_TIME_LIMIT_MILLIS = 5_000;
     private static final int SEND_BUFFER_BYTES = 512 * 1024;
     private static final int MAX_PENDING_EVENTS = 1_000;
+    /** 탈퇴 표시를 티켓 수명보다 더 두는 여유 — 만료 직전에 쓴 티켓의 연결 등록까지 덮는다. */
+    private static final Duration WITHDRAWN_MARK_MARGIN = Duration.ofSeconds(5);
 
     private final ConversationStreamUseCase useCase;
     private final JsonMapper jsonMapper;
     private final SupportStreamProperties properties;
     private final Clock clock;
     private final Map<String, Connection> connections = new ConcurrentHashMap<>();
-    /** 연결 수명 만료 닫기 전용 — 스프링 TaskScheduler 빈으로 내보내지 않는다(내보내면 Boot 기본 스케줄러가 물러나 정기 작업이 이 스레드를 쓴다). */
+    /** 탈퇴한 회원 → 새 연결도 끊는 끝 시각(#1932). 신호가 올 때마다 만료된 것을 지운다. */
+    private final Map<Long, Instant> withdrawnMembers = new ConcurrentHashMap<>();
+    /** 연결 수명 만료 · 탈퇴 닫기 전용 — 스프링 TaskScheduler 빈으로 내보내지 않는다(내보내면 Boot 기본 스케줄러가 물러나 정기 작업이 이 스레드를 쓴다). */
     private final ScheduledExecutorService closer = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "support-stream-closer");
         thread.setDaemon(true);
@@ -100,6 +109,11 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
         }
         Connection connection = new Connection(grant.get(), new ConcurrentWebSocketSessionDecorator(session, SEND_TIME_LIMIT_MILLIS, SEND_BUFFER_BYTES));
         connections.put(session.getId(), connection);
+        // 등록한 뒤에 본다 — 끊기 신호는 표시한 뒤에 연결을 훑으므로 둘 중 하나는 반드시 이 연결을 닫는다
+        if (withdrawn(grant.get().memberId())) {
+            closeWithdrawn(session.getId());
+            return;
+        }
         Instant closeAt = clock.instant().plus(properties.maxConnectionDuration());
         if (grant.get().guest() && grant.get().guestExpiresAt().isBefore(closeAt)) {
             closeAt = grant.get().guestExpiresAt();
@@ -205,6 +219,37 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
         }
     }
 
+    /** 탈퇴한 회원의 연결을 모두 끊는다(#1932). 티켓을 이미 받아 이 뒤에 붙는 연결은 표시를 보고 끊는다. 다른 회원 · 비회원 연결은 건드리지 않는다. */
+    @EventListener
+    public void onMemberDisconnect(ConversationStreamMemberDisconnect event) {
+        Instant now = clock.instant();
+        withdrawnMembers.values().removeIf(until -> !until.isAfter(now));
+        withdrawnMembers.put(event.memberId(), now.plus(properties.ticketTtl()).plus(WITHDRAWN_MARK_MARGIN));
+        connections.forEach((sessionId, connection) -> {
+            if (Objects.equals(connection.grant.memberId(), event.memberId())) {
+                closeWithdrawn(sessionId);
+            }
+        });
+    }
+
+    private boolean withdrawn(Long memberId) {
+        Instant until = memberId == null ? null : withdrawnMembers.get(memberId);
+        return until != null && until.isAfter(clock.instant());
+    }
+
+    /** 목록에서 바로 빼 더 받지 못하게 하고, 느릴 수 있는 소켓 닫기만 넘긴다 — 신호를 받은 스레드(Kafka · Redis 리스너)를 붙잡지 않는다. */
+    private void closeWithdrawn(String sessionId) {
+        Connection connection = connections.remove(sessionId);
+        if (connection == null) {
+            return;
+        }
+        try {
+            closer.execute(() -> closeSession(connection, CloseStatus.POLICY_VIOLATION));
+        } catch (RejectedExecutionException ignored) {
+            // 종료 중이다 — 연결은 컨테이너가 닫는다
+        }
+    }
+
     private void closeAfterReplayFailure(String sessionId, Exception exception) {
         CloseStatus status = exception instanceof ConversationException ? CloseStatus.POLICY_VIOLATION : CloseStatus.SESSION_NOT_RELIABLE;
         close(sessionId, status);
@@ -303,11 +348,18 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
         return connections.size();
     }
 
+    int withdrawnMarkCount() {
+        return withdrawnMembers.size();
+    }
+
     private void close(String sessionId, CloseStatus status) {
         Connection connection = connections.remove(sessionId);
-        if (connection == null) {
-            return;
+        if (connection != null) {
+            closeSession(connection, status);
         }
+    }
+
+    private static void closeSession(Connection connection, CloseStatus status) {
         try {
             connection.session.close(status);
         } catch (IOException | RuntimeException ignored) {

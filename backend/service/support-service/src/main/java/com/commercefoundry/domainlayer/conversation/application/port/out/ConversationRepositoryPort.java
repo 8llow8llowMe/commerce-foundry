@@ -17,6 +17,12 @@ public interface ConversationRepositoryPort {
     /** 회원의 열린(해결 · 종료 전) 대화 — 있으면 하나뿐이다(유니크 open_member_id). */
     Optional<Conversation> findOpenByMemberId(long memberId);
 
+    /**
+     * 회원 탈퇴 종료 전용(#1932) — 회원의 열린 대화를 PESSIMISTIC_WRITE 로 잠근다. 다른 잠금과 달리 앞선 쓰기를 기다리며, 상한은 호출자 트랜잭션의 timeout 이다.
+     * 기다리는 사이 닫혔으면 빈 값이다. 상한을 넘으면 SUPPORT_012 다.
+     */
+    Optional<Conversation> findOpenByMemberIdForUpdate(long memberId);
+
     /** 비회원 세션의 열린 대화 — 있으면 하나뿐이다(유니크 open_guest_session_id). */
     Optional<Conversation> findOpenByGuestSessionId(long guestSessionId);
     Optional<Conversation> findByIdAndMemberId(long id, long memberId);

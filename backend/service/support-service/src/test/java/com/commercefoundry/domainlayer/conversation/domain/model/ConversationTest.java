@@ -73,17 +73,18 @@ class ConversationTest {
             case AI_ACTIVE -> switch (action) {
                 case HANDOFF_CUSTOMER, HANDOFF_GUEST, HANDOFF_SYSTEM -> ConversationStatus.WAITING_AGENT;
                 case CONFIRM_CUSTOMER, CONFIRM_GUEST -> ConversationStatus.RESOLVED;
+                case SYSTEM_CLOSE -> ConversationStatus.CLOSED;
                 default -> null;
             };
             case WAITING_AGENT -> switch (action) {
                 case ASSIGN -> ConversationStatus.HUMAN_ACTIVE;
-                case CLOSE -> ConversationStatus.CLOSED;
+                case CLOSE, SYSTEM_CLOSE -> ConversationStatus.CLOSED;
                 case CANCEL_CUSTOMER, CANCEL_GUEST -> ConversationStatus.AI_ACTIVE;
                 default -> null;
             };
             case HUMAN_ACTIVE -> switch (action) {
                 case RESOLVE -> ConversationStatus.RESOLVED;
-                case CLOSE -> ConversationStatus.CLOSED;
+                case CLOSE, SYSTEM_CLOSE -> ConversationStatus.CLOSED;
                 default -> null;
             };
             case RESOLVED -> action == Action.SYSTEM_CLOSE ? ConversationStatus.CLOSED : null;
@@ -114,6 +115,21 @@ class ConversationTest {
                 assertThat(transition.event().occurredAt()).isEqualTo(NOW);
             }
         }
+    }
+
+    /** 탈퇴 종료(#1932) — 누가 맡았고 왜 이관됐는지는 닫은 뒤에도 남는다. */
+    @Test
+    void systemCloseOfAnOpenConversationKeepsAssigneeAndHandoff() {
+        Conversation human = inStatus(ConversationStatus.AI_ACTIVE, false)
+            .requestHandoff(ConversationActorType.CUSTOMER, HandoffReason.CUSTOMER_REQUEST, null, NOW).conversation().assign(ADMIN, NOW).conversation();
+
+        Conversation.Transition closed = human.systemClose(NOW.plusSeconds(60));
+
+        assertThat(closed.conversation()).usingRecursiveComparison().ignoringFields("status").isEqualTo(human);
+        assertThat(closed.conversation().status()).isEqualTo(ConversationStatus.CLOSED);
+        assertThat(closed.event().kind()).isEqualTo(ConversationEventKind.STATUS_CHANGED);
+        assertThat(closed.event().actorType()).isEqualTo(ConversationActorType.SYSTEM);
+        assertThat(closed.event().actorMemberId()).isNull();
     }
 
     @Test

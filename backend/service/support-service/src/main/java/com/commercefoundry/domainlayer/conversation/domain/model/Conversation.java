@@ -13,13 +13,14 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
     private static final Map<ConversationStatus, Map<ConversationStatus, Set<ConversationActorType>>> TRANSITIONS = Map.of(
         ConversationStatus.AI_ACTIVE, Map.of(ConversationStatus.WAITING_AGENT,
             Set.of(ConversationActorType.CUSTOMER, ConversationActorType.GUEST, ConversationActorType.SYSTEM),
-            ConversationStatus.RESOLVED, Set.of(ConversationActorType.CUSTOMER, ConversationActorType.GUEST)),
+            ConversationStatus.RESOLVED, Set.of(ConversationActorType.CUSTOMER, ConversationActorType.GUEST),
+            ConversationStatus.CLOSED, Set.of(ConversationActorType.SYSTEM)),
         ConversationStatus.WAITING_AGENT, Map.of(ConversationStatus.HUMAN_ACTIVE, Set.of(ConversationActorType.ADMIN),
-            ConversationStatus.CLOSED, Set.of(ConversationActorType.ADMIN),
+            ConversationStatus.CLOSED, Set.of(ConversationActorType.ADMIN, ConversationActorType.SYSTEM),
             ConversationStatus.AI_ACTIVE, Set.of(ConversationActorType.CUSTOMER, ConversationActorType.GUEST)),
         ConversationStatus.HUMAN_ACTIVE, Map.of(ConversationStatus.HUMAN_ACTIVE, Set.of(ConversationActorType.ADMIN),
             ConversationStatus.RESOLVED, Set.of(ConversationActorType.ADMIN),
-            ConversationStatus.CLOSED, Set.of(ConversationActorType.ADMIN)),
+            ConversationStatus.CLOSED, Set.of(ConversationActorType.ADMIN, ConversationActorType.SYSTEM)),
         ConversationStatus.RESOLVED, Map.of(ConversationStatus.CLOSED, Set.of(ConversationActorType.SYSTEM)),
         ConversationStatus.CLOSED, Map.of());
 
@@ -163,7 +164,10 @@ public record Conversation(long id, Long memberId, Long guestSessionId, Conversa
         return changeStatus(ConversationStatus.CLOSED, ConversationActorType.ADMIN, adminMemberId, now);
     }
 
-    /** RESOLVED → CLOSED. 시스템 전용(표에만 두고 호출 경로는 아직 없다). */
+    /**
+     * 열린 상태(AI_ACTIVE · WAITING_AGENT · HUMAN_ACTIVE) · RESOLVED → CLOSED. 시스템 전용이고 담당자 · 이관 칸은 남긴다.
+     * 열린 상태를 닫는 호출자는 회원 탈퇴 종료(#1932) 하나다. RESOLVED → CLOSED 는 표에만 두고 호출 경로는 아직 없다.
+     */
     public Transition systemClose(Instant now) {
         return changeStatus(ConversationStatus.CLOSED, ConversationActorType.SYSTEM, null, now);
     }

@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.redis;
 
 import com.commercefoundry.domainlayer.conversation.application.port.out.ConversationEventPublishPort;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamMemberDisconnect;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +20,8 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>pub/sub 은 최대 한 번 전달이다 — 놓친 이벤트는 연결이 순번 빈틈을 보고 DB 에서 다시 읽어 메운다(WebSocket 핸들러). Redis 가 죽어도 이 인스턴스
  * 연결에는 그대로 전달하고, 내보내기 실패는 요청을 실패시키지 않는다(이미 커밋됨). 로그에는 유형 · 대화 아이디만 남기고 본문을 싣지 않는다.
+ *
+ * <p>탈퇴한 회원의 연결 끊기(#1932)는 채널 {@code support:events:member-disconnect} 로 따로 보낸다 — 대화 이벤트의 모양은 대화 아이디 기준이라 바꾸지 않는다.
  */
 @Slf4j
 @Component
@@ -27,6 +30,7 @@ public class ConversationEventRedisRelayAdapter implements ConversationEventPubl
 
     public static final String ENABLED_PROPERTY = "support.stream.relay.enabled";
     public static final String CHANNEL = "support:events:conversation";
+    public static final String MEMBER_DISCONNECT_CHANNEL = "support:events:member-disconnect";
 
     private final ApplicationEventPublisher applicationEventPublisher;
     private final StringRedisTemplate redis;
@@ -52,6 +56,12 @@ public class ConversationEventRedisRelayAdapter implements ConversationEventPubl
     }
 
     @Override
+    public void disconnectMember(long memberId) {
+        applicationEventPublisher.publishEvent(new ConversationStreamMemberDisconnect(memberId));
+        redis.convertAndSend(MEMBER_DISCONNECT_CHANNEL, jsonMapper.writeValueAsString(new MemberDisconnectFrame(origin, memberId)));
+    }
+
+    @Override
     public void onMessage(Message message, byte[] pattern) {
         RelayFrame frame;
         try {
@@ -66,6 +76,22 @@ public class ConversationEventRedisRelayAdapter implements ConversationEventPubl
         applicationEventPublisher.publishEvent(frame.event());
     }
 
+    /** {@link #MEMBER_DISCONNECT_CHANNEL} 수신. 자기가 낸 신호는 이미 전달했으므로 거른다. */
+    public void onMemberDisconnect(Message message, byte[] pattern) {
+        ConversationStreamMemberDisconnect disconnect;
+        try {
+            MemberDisconnectFrame frame = jsonMapper.readValue(new String(message.getBody(), StandardCharsets.UTF_8), MemberDisconnectFrame.class);
+            if (origin.equals(frame.origin())) {
+                return;
+            }
+            disconnect = new ConversationStreamMemberDisconnect(frame.memberId());
+        } catch (RuntimeException exception) {
+            log.warn("SUPPORT_STREAM_RELAY_DECODE_FAILED type=MEMBER_DISCONNECT error={}", exception.getClass().getSimpleName());
+            return;
+        }
+        applicationEventPublisher.publishEvent(disconnect);
+    }
+
     String origin() {
         return origin;
     }
@@ -75,6 +101,14 @@ public class ConversationEventRedisRelayAdapter implements ConversationEventPubl
         @Override
         public String toString() {
             return "RelayFrame[origin=" + origin + ", event=" + event + "]";
+        }
+    }
+
+    /** 끊기 채널에 싣는 형태 — 출처 아이디와 회원 아이디뿐이다. */
+    public record MemberDisconnectFrame(String origin, long memberId) {
+        @Override
+        public String toString() {
+            return "MemberDisconnectFrame[origin=" + origin + "]";
         }
     }
 }

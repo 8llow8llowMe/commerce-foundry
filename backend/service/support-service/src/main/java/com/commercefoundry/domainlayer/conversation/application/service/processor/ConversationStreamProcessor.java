@@ -99,9 +99,17 @@ public class ConversationStreamProcessor {
         });
     }
 
-    /** 커밋과 무관한 신호(먼저 보낸 답변 조각의 폐기, #222)를 바로 전달한다. 저장한 사실은 {@link #publishAfterCommit} 으로만 보낸다. */
+    /**
+     * 커밋을 기다릴 것이 없는 신호를 바로 전달한다 — 먼저 보낸 답변 조각의 폐기(#222), 커밋이 끝난 뒤의 탈퇴 종료 상태(#1932).
+     * 트랜잭션 안에서 저장한 사실은 {@link #publishAfterCommit} 으로만 보낸다.
+     */
     public void publishNow(ConversationStreamEvent event) {
         eventPublishPort.publish(event);
+    }
+
+    /** 탈퇴한 회원의 실시간 연결을 모든 인스턴스에서 끊는다(#1932). 다른 인스턴스로 내보내지 못하면 예외가 난다. */
+    public void disconnectMember(long memberId) {
+        eventPublishPort.disconnectMember(memberId);
     }
 
     public static ConversationStreamEvent messageCreated(MessageInfo message) {
