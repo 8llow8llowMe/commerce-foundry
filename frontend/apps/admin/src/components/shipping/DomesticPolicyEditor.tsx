@@ -62,7 +62,7 @@ export function DomesticPolicyEditor({ help }: { help: ReactNode }) {
                 errors={errorsOf(errors, 'currency')}
                 onChange={(currency) => set({ currency })}
               />
-              <div className="grid gap-4 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <MoneyField
                   currency={form.currency}
                   label="기본 배송비"
@@ -95,7 +95,7 @@ export function DomesticPolicyEditor({ help }: { help: ReactNode }) {
                   return (
                     <li
                       key={area.key}
-                      className="grid gap-3 rounded-md bg-bg p-4 sm:grid-cols-2 xl:grid-cols-[1.4fr_1fr_1fr_1fr_auto] xl:items-start"
+                      className="grid grid-cols-1 gap-3 rounded-md bg-bg p-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))_auto] xl:items-start"
                     >
                       <TextField
                         label="구간 이름"
