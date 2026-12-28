@@ -116,6 +116,8 @@ x-operations-service-environment: &operations_service_environment
   ORDER_RESTORATION_ALERT_ENABLED: ${ORDER_RESTORATION_ALERT_ENABLED:-false}
   REFUND_RECORDING_ALERT_ENABLED: ${REFUND_RECORDING_ALERT_ENABLED:-false}
   DLT_ALERT_ENABLED: ${DLT_ALERT_ENABLED:-false}
+  # 회원 탈퇴 정리 실패 알림(#1931, 비밀 아님). DLT_ALERT_ENABLED 도 켜야 받는다. 켜기 전에 auth.member-withdrawn.dlt 토픽과 읽기 권한이 있어야 한다(없으면 기동 실패)
+  DLT_ALERT_MEMBER_WITHDRAWN_ENABLED: ${DLT_ALERT_MEMBER_WITHDRAWN_ENABLED:-false}
   OPERATIONS_CS_HANDOFF_ALERT_ENABLED: ${OPERATIONS_CS_HANDOFF_ALERT_ENABLED:-false}
   # 상담 장기 미수락 재알림(#471 PR-2b). 위 이관 알림과 둘 다 켜야 돈다 — support 관측 API 배포 뒤 켠다
   OPERATIONS_CS_HANDOFF_REMINDER_ENABLED: ${OPERATIONS_CS_HANDOFF_REMINDER_ENABLED:-false}

@@ -23,7 +23,7 @@ class DltAlertProcessorTest {
     private final NotificationRepositoryPort notifications = mock(NotificationRepositoryPort.class);
     private final Instant now = Instant.parse("2026-11-03T00:00:00Z");
     private final DltAlertProcessor processor = new DltAlertProcessor(mock(NotificationRecipientPort.class), states, notifications,
-        mock(NotificationPushPort.class), mock(SnowflakeIdGenerator.class), Clock.fixed(now, ZoneOffset.UTC), new DltAlertProperties(true, Duration.ofHours(1)));
+        mock(NotificationPushPort.class), mock(SnowflakeIdGenerator.class), Clock.fixed(now, ZoneOffset.UTC), new DltAlertProperties(true, Duration.ofHours(1), false));
 
     @Test
     void replayDoesNotAdvanceOrNotify() {
