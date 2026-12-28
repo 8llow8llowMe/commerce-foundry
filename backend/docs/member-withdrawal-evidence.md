@@ -155,9 +155,10 @@ Auth는 `POST /api/v1/members/me/withdrawal`(`hasRole('CUSTOMER')`, `no-store`)�
 | 고객 access를 회원 폐기 시각으로 막기(BE-4) | api-gateway | 스위치를 켜기 전 |
 | 장바구니 정리 컨슈머 켜기(#1926, 구현됨 · 기본 꺼짐) | order-service | 스위치를 켜기 전 |
 | 재입고 신청 정리 컨슈머 켜기(#1927, 구현됨 · 기본 꺼짐) | product-service | 스위치를 켜기 전 |
+| 열린 상담 종료 컨슈머 켜기(#1932, 구현됨 · 기본 꺼짐) | support-service | 스위치를 켜기 전 |
 | 재확인 · 완료 화면, BFF의 refresh 전달과 쿠키 삭제 | storefront | 스위치를 켜기 전 |
 | 결제 원장 관측, 탈퇴와 주문 생성의 틈 닫기 | order-service · payment-service | 후속 |
-| 열린 상담 정리, 거래 기록 분리 보관 | support-service · 각 서비스 | 후속. 보관은 전문가 확인이 먼저다 |
+| 거래 기록 · 상담 내용 분리 보관 | support-service · 각 서비스 | 후속. 보관은 전문가 확인이 먼저다 |
 
 ## 후속 합성 검증
 

@@ -164,6 +164,7 @@ api-gateway 의 GeoIP(MMDB) 파일(#226)은 저장소 · 이미지에 넣지 않
 4. **로그인 시도 제한** — `AUTH_LOGIN_GUARD_ENABLED=true` 와 `AUTH_LOGIN_GUARD_HASH_KEY` 가 필요하다. compose 기본은 꺼짐이고, 꺼져 있으면 비밀번호를 쓰는 회원의 탈퇴가 503 `AUTH_060` 이다.
 5. **게이트웨이 고객 접속 차단(BE-4)을 이 스위치보다 먼저 배포한다.** 없으면 탈퇴한 회원의 다른 기기가 access 만료까지 주문 · 결제를 부를 수 있다(`security-guide.md` §13-3).
 6. **메시징과 정리 컨슈머를 이 스위치보다 먼저 켠다** — auth · order · product 의 `MESSAGING_ENABLED`, 장바구니 `ORDER_MEMBER_WITHDRAWAL_CONSUMER_ENABLED`(#1926, §4-4), 재입고 신청 `PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1927, "탈퇴 회원 신청 정리 켜기"). 토픽과 발행한 outbox 의 보존이 7일이라 그보다 늦게 붙으면 앞선 탈퇴를 놓친다. 먼저 켜지 못했으면 auth 의 `withdrawn_at` 을 기준으로 다시 채운다.
+   상담 종료 `SUPPORT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1932, "탈퇴 회원 상담 종료 켜기")도 같은 이유로 먼저 켠다. support 의 `MESSAGING_ENABLED` 가 함께 필요하다.
 7. **화면** — 재확인 · 완료 화면과, BFF 가 refresh 를 넣고 200 에서 쿠키를 지우는 처리를 배포한다.
 8. **전문가 확인** — 탈퇴 뒤 남는 정보의 보존 · 파기 기준을 확인한다. 이 문서는 기간과 대상을 정하지 않는다.
 9. **켜기** — 모든 auth 인스턴스에서 함께 켠다. 인스턴스마다 다르면 요청에 따라 `AUTH_071` 과 미리보기의 `enabled` 가 엇갈린다.
@@ -179,6 +180,8 @@ product-service 의 `REORDER_SUGGESTION_ENABLED`(#229)와 `ADDITIONAL_CURRENCY_P
 compose 가 `:-false` 로 넘긴다(비밀 아님). 추가 통화 편집은 FE 화면 준비를 확인한 뒤 켠다(`usd-pricing-guide.md` §4-1 · §7-2).
 
 `PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1927 고객 탈퇴 → 재입고 알림 신청 삭제)도 compose 가 `:-false` 로 넘긴다(비밀 아님). `MESSAGING_ENABLED` 와 토픽이 먼저다 — "탈퇴 회원 신청 정리 켜기 (#1927)".
+
+`SUPPORT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1932 고객 탈퇴 → 열린 상담 종료 · 실시간 연결 끊기)도 compose 가 `:-false` 로 넘긴다(비밀 아님). 켜는 순서는 "탈퇴 회원 상담 종료 켜기 (#1932)".
 
 product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 이미지 교체 internal API, 비밀 아님)도 `application.yml` 이 `${…:false}` 로 읽고 **compose 가 넘기지 않는다** —
 모든 환경에서 꺼짐(두 API 409 `PRODUCT_DETAIL_IMAGE_001`)이다. 켜려면 이관 리허설 승인과 함께 product-service 의 `STORAGE_*` 주입이
@@ -1376,6 +1379,21 @@ product 를 배포한다(`ddl-auto=none`). order · operations · payment 의 ou
 3. product-service 에 `MESSAGING_ENABLED=true` 와 `PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED=true` 를 넣고 다시 배포한다. 토픽 · DLT 가 없으면 product 가 뜨지 않는다.
 
 첫 구독은 토픽에 남은 처음부터 읽으므로 2와 3 사이의 탈퇴도 정리된다. 다만 토픽 보존이 7일이라 **첫 탈퇴 이벤트가 나간 뒤 7일 안에 3을 끝낸다**.
+롤백은 스위치를 끄는 것이다. 다시 켜면 멈춘 곳부터 읽는다(같은 7일 제한).
+
+### 탈퇴 회원 상담 종료 켜기 (#1932)
+
+새 DDL · 새 Vault 비밀은 없다. 처리 기록(`processed_event`)도 쓰지 않는다. 순서:
+
+1. Infra 가 `auth.member-withdrawn` · `.dlt` 토픽을 만들고, support 계정에 그 토픽 읽기 · DLT 쓰기 · 그룹 `<ns>.support.member-withdrawn` 권한을 준다.
+2. 새 support 이미지를 스위치를 끈 채 **모든 인스턴스**에 배포한다. 연결 끊기 신호는 스위치와 무관하게 받는다. 구버전이 남아 있으면 그 인스턴스의 연결은 끊기지 않는다.
+   두 대 이상이면 `SUPPORT_STREAM_RELAY_ENABLED=true` 여야 다른 인스턴스의 연결까지 끊는다.
+3. support-service 에 `MESSAGING_ENABLED=true` 를 넣는다. 쌓여 있던 상담원 이관 알림 outbox 도 한꺼번에 나가므로, 아직 꺼진 환경이면 상담원 이관 알림(#471-B)의 켜는 순서를 먼저 따른다.
+4. `SUPPORT_MEMBER_WITHDRAWN_CONSUMER_ENABLED=true` 를 넣고 다시 배포한다. 토픽 · DLT 가 없으면 support 가 뜨지 않는다.
+5. auth 의 `AUTH_WITHDRAWAL_ENABLED`(#884)를 켠다. 나머지 조건은 위 "회원 탈퇴 스위치 (#884)" 목록을 따른다.
+
+5를 먼저 했으면 토픽 보존 기간인 7일 안에 4를 끝낸다. 첫 구독은 남은 이벤트를 처음부터 읽지만, 지워진 이벤트의 상담은 열린 채 남는다.
+`auth.member-withdrawn.dlt` 는 order · product · support 가 함께 쓴다. 실패한 이벤트를 원 토픽으로 다시 보내면 세 서비스가 모두 다시 받으며, 모두 멱등이라 문제가 없다.
 롤백은 스위치를 끄는 것이다. 다시 켜면 멈춘 곳부터 읽는다(같은 7일 제한).
 
 ### DLT 알림 활성화 (#477 A2)
