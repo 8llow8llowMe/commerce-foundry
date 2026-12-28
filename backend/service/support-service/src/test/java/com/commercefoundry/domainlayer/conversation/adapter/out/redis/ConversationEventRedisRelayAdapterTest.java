@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.conversation.adapter.out.redis;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -13,10 +14,11 @@ import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.conversation.adapter.out.event.ConversationEventLocalPublishAdapter;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
-import com.commercefoundry.global.config.SupportStreamRelayConfig;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamMemberDisconnect;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
+import com.commercefoundry.global.config.SupportStreamRelayConfig;
 import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -141,6 +143,54 @@ class ConversationEventRedisRelayAdapterTest {
         relay.onMessage(message("{\"origin\":\"x\"}"), null);
 
         verify(local, never()).publishEvent(any(Object.class));
+    }
+
+    /** 탈퇴 회원 연결 끊기(#1932)는 새 채널로만 나간다 — 이전 버전 인스턴스가 듣는 대화 채널에는 모르는 모양을 싣지 않는다. */
+    @Test
+    void memberDisconnectUsesItsOwnChannelAndRoundTripsToOtherInstances() {
+        ApplicationEventPublisher otherLocal = mock(ApplicationEventPublisher.class);
+        ConversationEventRedisRelayAdapter other = new ConversationEventRedisRelayAdapter(otherLocal, redis, JSON);
+        var disconnect = new ConversationStreamMemberDisconnect(7L);
+
+        relay.disconnectMember(7L);
+
+        verify(local).publishEvent(disconnect);
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        verify(redis).convertAndSend(eq("support:events:member-disconnect"), payload.capture());
+        verify(redis, never()).convertAndSend(eq(ConversationEventRedisRelayAdapter.CHANNEL), any());
+        var frame = JSON.readTree(payload.getValue());
+        assertThat(frame.propertyNames()).containsExactlyInAnyOrder("origin", "memberId");
+        assertThat(frame.path("memberId").asLong()).isEqualTo(7L);
+
+        other.onMemberDisconnect(message(payload.getValue()), null);
+        verify(otherLocal).publishEvent(disconnect);
+        relay.onMemberDisconnect(message(payload.getValue()), null);
+        verify(local, org.mockito.Mockito.times(1)).publishEvent(any(Object.class));
+    }
+
+    /** 이 인스턴스의 연결은 Redis 와 무관하게 끊고, 내보내기 실패는 호출자가 이벤트 아이디와 함께 남기게 올린다. */
+    @Test
+    void memberDisconnectReachesLocalConnectionsBeforeTheRedisFailureIsRaised() {
+        doThrow(new RedisConnectionFailureException("synthetic")).when(redis).convertAndSend(anyString(), anyString());
+
+        assertThatThrownBy(() -> relay.disconnectMember(7L)).isInstanceOf(RedisConnectionFailureException.class);
+
+        verify(local).publishEvent(new ConversationStreamMemberDisconnect(7L));
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void undecodableMemberDisconnectFramesAreIgnoredWithoutLoggingThem(CapturedOutput output) {
+        relay.onMemberDisconnect(message("not json RelayBodyProbe"), null);
+        relay.onMemberDisconnect(message("null"), null);
+        relay.onMemberDisconnect(message("{\"origin\":\"x\"}"), null);
+        relay.onMemberDisconnect(message("{\"origin\":\"x\",\"memberId\":-1840000000000000001}"), null);
+
+        verify(local, never()).publishEvent(any(Object.class));
+        assertThat(output.getAll()).contains("SUPPORT_STREAM_RELAY_DECODE_FAILED type=MEMBER_DISCONNECT")
+            .doesNotContain("RelayBodyProbe", "1840000000000000001");
+        assertThat(new ConversationStreamMemberDisconnect(1840000000000000001L)).asString().doesNotContain("1840000000000000001");
+        assertThat(new ConversationEventRedisRelayAdapter.MemberDisconnectFrame("x", 1840000000000000001L)).asString().doesNotContain("1840000000000000001");
     }
 
     @Test

@@ -1,11 +1,15 @@
 package com.commercefoundry.domainlayer.conversation.adapter.in.ws;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -17,15 +21,19 @@ import com.commercefoundry.domainlayer.conversation.application.port.in.Conversa
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamGrant;
+import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamMemberDisconnect;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageStatus;
 import com.commercefoundry.global.properties.SupportStreamProperties;
 import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,6 +56,7 @@ class ConversationStreamWebSocketHandlerTest {
     /** 순번 1 고객 메시지(1001)의 답변 조각을 거두는 이벤트. */
     private static final ConversationStreamEvent DISCARDED = ConversationStreamEvent.answerDiscarded(CONVERSATION, 1001, 1);
 
+    private final AtomicReference<Instant> now = new AtomicReference<>(NOW);
     private final ConversationStreamUseCase useCase = mock(ConversationStreamUseCase.class);
     private ConversationStreamWebSocketHandler handler = handler(new SupportStreamProperties(null, null, null, null, null, null, null));
 
@@ -442,8 +451,122 @@ class ConversationStreamWebSocketHandlerTest {
         assertThat(handler.connectionCount()).isZero();
     }
 
+    @Test
+    void withdrawnMemberLosesEveryConnectionWhileOthersStay() throws Exception {
+        WebSocketSession first = connect("s1", GRANT);
+        WebSocketSession otherConversation = connect("s2", ConversationStreamGrant.member(CONVERSATION + 1, 7L));
+        WebSocketSession otherMember = connect("s3", ConversationStreamGrant.member(CONVERSATION, 8L));
+        WebSocketSession sameNumberGuest = connect("s4", ConversationStreamGrant.guest(CONVERSATION, 7L, NOW.plusSeconds(120)));
+
+        handler.onMemberDisconnect(new ConversationStreamMemberDisconnect(7L));
+
+        verify(first, timeout(2_000)).close(CloseStatus.POLICY_VIOLATION);
+        verify(otherConversation, timeout(2_000)).close(CloseStatus.POLICY_VIOLATION);
+        // 닫기 스레드는 하나라 뒤에 맡긴 닫기가 끝났으면 앞의 신호가 맡긴 닫기도 모두 끝났다
+        verify(connect("s5", GRANT), timeout(2_000)).close(CloseStatus.POLICY_VIOLATION);
+        verify(otherMember, never()).close(any());
+        verify(sameNumberGuest, never()).close(any());
+        await().atMost(Duration.ofSeconds(2)).until(() -> handler.connectionCount() == 2);
+    }
+
+    /** 신호 전에 발급한 티켓은 수명 동안 쓸 수 있다 — 그동안 붙는 연결만 끊고, 다른 회원은 막지 않는다. */
+    @Test
+    void connectionsOpenedWithATicketIssuedBeforeTheSignalAreClosedUntilTicketsExpire() throws Exception {
+        handler.onMemberDisconnect(new ConversationStreamMemberDisconnect(7L));
+        WebSocketSession other = connect("other", ConversationStreamGrant.member(CONVERSATION, 8L));
+
+        now.set(NOW.plusSeconds(64));
+        verify(connect("within", GRANT), timeout(2_000)).close(CloseStatus.POLICY_VIOLATION);
+
+        now.set(NOW.plusSeconds(65));
+        WebSocketSession later = connect("later", GRANT);
+        handler.onMemberDisconnect(new ConversationStreamMemberDisconnect(9L));
+        verify(connect("marker", ConversationStreamGrant.member(CONVERSATION, 9L)), timeout(2_000)).close(CloseStatus.POLICY_VIOLATION);
+        verify(later, never()).close(any());
+        verify(other, never()).close(any());
+    }
+
+    /** 티켓을 쓴 뒤 등록하기 전에 신호가 지나가면 훑기에 걸리지 않는다 — 등록한 뒤 표시를 보고 닫아야 한다. */
+    @Test
+    void signalBetweenTicketUseAndRegistrationStillClosesTheConnection() throws Exception {
+        when(useCase.open(TICKET)).thenAnswer(invocation -> {
+            handler.onMemberDisconnect(new ConversationStreamMemberDisconnect(7L));
+            return Optional.of(GRANT);
+        });
+        WebSocketSession session = session("s1", "/ws/v1/support?ticket=" + TICKET);
+
+        handler.afterConnectionEstablished(session);
+
+        verify(session, timeout(2_000)).close(CloseStatus.POLICY_VIOLATION);
+        await().atMost(Duration.ofSeconds(2)).until(() -> handler.connectionCount() == 0);
+    }
+
+    @Test
+    void expiredWithdrawalMarksAreRemovedByTheNextSignal() {
+        for (long member = 1; member <= 50; member++) {
+            handler.onMemberDisconnect(new ConversationStreamMemberDisconnect(member));
+        }
+        assertThat(handler.withdrawnMarkCount()).isEqualTo(50);
+
+        now.set(NOW.plusSeconds(65));
+        handler.onMemberDisconnect(new ConversationStreamMemberDisconnect(51L));
+
+        assertThat(handler.withdrawnMarkCount()).isEqualTo(1);
+    }
+
+    /** 신호를 받은 스레드(Kafka · Redis 리스너)는 느린 소켓을 기다리지 않고, 종료 중이면 조용히 끝난다. */
+    @Test
+    void withdrawalClosesOffTheSignalThreadAndIsIgnoredAfterShutdown() throws Exception {
+        AtomicReference<Thread> closedBy = new AtomicReference<>();
+        WebSocketSession session = connect("s1", GRANT);
+        doAnswer(invocation -> {
+            closedBy.set(Thread.currentThread());
+            return null;
+        }).when(session).close(any());
+
+        handler.onMemberDisconnect(new ConversationStreamMemberDisconnect(7L));
+
+        verify(session, timeout(2_000)).close(CloseStatus.POLICY_VIOLATION);
+        await().atMost(Duration.ofSeconds(2)).until(() -> closedBy.get() != null);
+        assertThat(closedBy.get()).isNotSameAs(Thread.currentThread());
+
+        connect("s2", ConversationStreamGrant.member(CONVERSATION, 8L));
+        handler.destroy();
+        assertThatCode(() -> handler.onMemberDisconnect(new ConversationStreamMemberDisconnect(8L))).doesNotThrowAnyException();
+    }
+
+    /** 앞 소켓의 닫기가 막혀 있어도 뒤 연결은 신호를 받은 즉시 목록에서 빠져 이벤트를 더 받지 않는다. */
+    @Test
+    void withdrawnConnectionsLeaveTheRegistryBeforeTheirSocketsClose() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        WebSocketSession slow = connect("slow", ConversationStreamGrant.member(CONVERSATION + 1, 8L));
+        doAnswer(invocation -> release.await(5, TimeUnit.SECONDS)).when(slow).close(any());
+        WebSocketSession session = connect("s1", GRANT);
+        try {
+            handler.onMemberDisconnect(new ConversationStreamMemberDisconnect(8L));
+            verify(slow, timeout(2_000)).close(CloseStatus.POLICY_VIOLATION);
+
+            handler.onMemberDisconnect(new ConversationStreamMemberDisconnect(7L));
+
+            assertThat(handler.connectionCount()).isZero();
+            verify(session, never()).close(any());
+        } finally {
+            release.countDown();
+        }
+        verify(session, timeout(2_000)).close(CloseStatus.POLICY_VIOLATION);
+    }
+
+    private WebSocketSession connect(String id, ConversationStreamGrant grant) throws Exception {
+        when(useCase.open(TICKET)).thenReturn(Optional.of(grant));
+        WebSocketSession session = session(id, "/ws/v1/support?ticket=" + TICKET);
+        handler.afterConnectionEstablished(session);
+        return session;
+    }
+
     private ConversationStreamWebSocketHandler handler(SupportStreamProperties properties) {
-        return new ConversationStreamWebSocketHandler(useCase, JSON, properties, Clock.fixed(NOW, ZoneOffset.UTC));
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenAnswer(invocation -> now.get());
+        return new ConversationStreamWebSocketHandler(useCase, JSON, properties, clock);
     }
 
     private static WebSocketSession session(String id, String path) {
