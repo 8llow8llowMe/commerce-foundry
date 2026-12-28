@@ -21,7 +21,7 @@ export type ServerFetchOptions = {
 
 /**
  * Server Component 용. 재발급하지 않는다 — 401 이면 ApiError(unauthorized) 를 던진다(공개 조회는 `publicRead`).
- * 여기서는 쿠키를 지울 수 없다 — BFF 가 재발급을 거절당했을 때 지운다.
+ * 여기서는 쿠키를 지울 수 없다 — BFF 가 끝난 세션의 401 을 받았을 때 지운다.
  * 스토어 언어(app/[locale])를 Accept-Language 로 보낸다 — 상품명 등 다국어 응답은 BE(#20)가 이것으로 고른다.
  */
 export async function serverFetch<T>(

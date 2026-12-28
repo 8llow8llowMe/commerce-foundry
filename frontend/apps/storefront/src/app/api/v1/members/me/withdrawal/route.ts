@@ -8,7 +8,7 @@ import { clearsSupportGuest } from '@/lib/support-guest';
 
 const CACHE_CONTROL = 'private, no-store';
 const ALLOW = 'GET, POST, OPTIONS';
-// 명시적인 signal로 Next의 요청 중복 제거를 건너뛴다. 재시도 전에 첫 401 응답의 본문을 취소할 수 있어야 한다.
+// 명시적인 signal로 Next의 요청 중복 제거를 건너뛴다. 브라우저가 끊으면 게이트웨이 요청도 끊는다.
 const proxy = createProxyHandler({ ...bffOptions, forwardRequestSignal: true });
 
 export const dynamic = 'force-dynamic';

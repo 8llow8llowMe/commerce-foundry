@@ -63,6 +63,8 @@ const DROP_RESPONSE_HEADERS = new Set([
  * 401 은 인증 단계 거절이라 서버가 처리하지 않았으므로 쓰기 요청도 재시도가 안전하다.
  * access 쿠키가 없고 refresh 만 있으면(access 쿠키 만료) 보내기 **전에** 재발급한다 — 로그인한 회원의 요청이 토큰 없이 가서
  * 게이트웨이의 비로그인(IP) 요청 제한에 세이지 않게(BE security-guide §7-3, #134).
+ * 세션이 끝났으면(재발급 거절 · refresh 쿠키 없음) GET 만 토큰 없이 한 번 다시 보낸다 — 게이트웨이는 공개 경로여도 막힌 토큰을
+ * 401 로 거절하므로, 비회원도 볼 수 있는 조회까지 로그인 안내로 끝난다(#1944).
  */
 export function createProxyHandler(options: ProxyOptions): (request: Request) => Promise<Response> {
   const fetchImpl = options.fetch ?? fetch;
@@ -106,6 +108,18 @@ export function createProxyHandler(options: ProxyOptions): (request: Request) =>
       });
     };
 
+    /** 끝난 세션의 401(`rejected`)을 마무리한다. 재발급하지 않는 앱(어드민)은 부르지 않는다 */
+    const endSession = async (rejected: Response, clearing: string[]): Promise<Response> => {
+      if (request.method !== 'GET') return relay(rejected, clearing);
+      // 연결 실패여도 세션이 끝난 것은 확인됐다 — 처음 응답과 쿠키 삭제를 잃지 않는다
+      const guest = await send(null).catch(() => null);
+      if (!guest) return relay(rejected, clearing);
+      // 비회원도 401 이면 로그인이 필요한 조회다 — 거절된 이유가 담긴 처음 응답을 준다
+      const [answer, unused] = guest.status === 401 ? [rejected, guest] : [guest, rejected];
+      discardBody(unused);
+      return relay(answer, clearing);
+    };
+
     let issued: TokenPair | null = null;
     try {
       if (!accessToken && refreshToken) {
@@ -119,12 +133,19 @@ export function createProxyHandler(options: ProxyOptions): (request: Request) =>
       }
 
       const first = await send(accessToken);
-      if (first.status !== 401 || !refreshToken) return relay(first, []);
+      if (first.status !== 401) return relay(first, []);
+      if (!refreshToken) {
+        if (!accessToken || cookies.refreshName === null) return relay(first, []);
+        // 거절된 access 만 지운다 — 그사이 다른 탭이 로그인했다면 새 refresh 가 남아 다음 요청이 재발급한다
+        return await endSession(first, [clearAccessCookie(cookies)]);
+      }
 
       const result = await reissueTokens(options.gatewayUrl, refreshToken, fetchImpl, clientIp);
       // 명시적 거절만 세션을 끝낸다. 일시 장애로는 쿠키를 지우지 않는다(아래 catch → BFF_002).
-      if (result.status === 'rejected') return relay(first, clearCookies(cookies));
-      await first.body?.cancel();
+      if (result.status === 'rejected') {
+        return await endSession(first, clearCookies(cookies));
+      }
+      discardBody(first);
       if (result.status === 'unavailable') throw new Error('reissue unavailable');
 
       issued = result.pair;
@@ -254,8 +275,20 @@ export function accessCookie(
   );
 }
 
+/**
+ * 쓰지 않는 응답의 본문을 비워 연결을 돌려준다. **기다리지 않는다** — Next 는 `signal` 없이 부른 GET 응답의 본문을 둘로 갈라 한쪽을 주므로(같은 요청 합치기),
+ * 한쪽만 취소한 `body.cancel()` 은 끝나지 않고 요청이 멈춘다(#1944).
+ */
+function discardBody(response: Response): void {
+  void response.arrayBuffer().catch(() => undefined);
+}
+
+function clearAccessCookie(config: AuthCookieConfig): string {
+  return serializeCookie(config.accessName, '', 0, config.secure);
+}
+
 export function clearCookies(config: AuthCookieConfig): string[] {
-  const cookies = [serializeCookie(config.accessName, '', 0, config.secure)];
+  const cookies = [clearAccessCookie(config)];
   if (config.refreshName !== null) {
     cookies.push(serializeCookie(config.refreshName, '', 0, config.secure));
   }
