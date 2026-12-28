@@ -1127,6 +1127,76 @@ export const en: Dictionary = {
           description: 'Some refunds are still unresolved and require review.',
         },
       },
+      /**
+       * Closing the account (#1935 · BE #884). Shown only when the server has turned it on. Never promises what is undecided —
+       * retention periods, a confirmation email, or removal on the provider's side — and never claims everything is deleted.
+       */
+      run: {
+        start: 'Continue to close account',
+        title: 'Close your account',
+        intro: 'Closing your account cannot be undone. Please review the following.',
+        target: 'Account to close',
+        warnings: [
+          'We remove the email, name and mobile number in your profile, your saved addresses, and any quick sign-ins linked to this store.',
+          'You will be signed out on every device, including this one. Other devices may take a little longer.',
+          'You will no longer be able to see your past orders in My account.',
+          'If you sign up again, it will be a new account and your previous orders will not carry over.',
+        ],
+        providerWarning:
+          'Closing your account does not remove this store from the connected services list in your {provider} account. To remove it there, disconnect it in {provider}.',
+        passwordNote: 'Enter your current password to confirm it is you.',
+        password: 'Current password',
+        resetNote:
+          'Resetting your password signs you out and unlinks all linked Kakao and Naver sign-ins.',
+        signUpLogin: '{provider} sign-in',
+        anyLogin: 'quick sign-in',
+        recentLogin:
+          'You signed up with {login}. To confirm it is you, you need to have signed in just now. If it has been a while, sign out, sign in again with {login}, and then continue.',
+        submit: 'Close account',
+        cancel: 'Cancel',
+        confirmTitle: 'Close your account for good?',
+        confirmText: 'This cannot be undone.',
+        confirmSubmit: 'Confirm and close',
+        submitting: 'Closing your account. Please keep this page open.',
+        blocked:
+          'Your account was not closed because you have an unfinished order, cancellation, return or refund.',
+        disabled: 'Account closure is unavailable right now. Your account has not changed.',
+        accountChanged:
+          'Your account details changed while we were checking, so your account was not closed. Please review the details and start again.',
+        sessionChanged:
+          'Your sign-in may have changed, so we stopped the account closure on this page. Refresh the page and check which account is signed in.',
+        reloginTitle: 'Please sign in again',
+        relogin:
+          'We could not confirm a recent sign-in, so your account was not closed. Sign in again with {login}, then continue right away.',
+        reloginSubmit: 'Sign out and sign in again',
+        unknownTitle: 'We could not confirm the result',
+        unknown: [
+          'We do not know yet whether your account was closed, and you may have been signed out. Please sign in again to check.',
+          'If you cannot sign in, your account may already be closed.',
+          'If quick sign-in asks you to agree to terms for a new account, your account may already be closed. Unless you want to sign up again, do not agree and close that page.',
+        ],
+        checkAgain: 'Sign in again and check',
+        moving: 'Redirecting…',
+        failed: 'We could not close your account. Please try again in a moment.',
+        errors: {
+          AUTH_058: 'We could not confirm your current password. Please try again.',
+          AUTH_060:
+            'We cannot confirm your identity right now, so your account was not closed. Nothing has changed. Please try again in a moment.',
+          AUTH_065:
+            'We cannot check your orders right now, so your account was not closed. Nothing has changed. Please try again in a moment.',
+          AUTH_074:
+            'Another request got in the way, so your account was not closed. Please try again in a moment.',
+          AUTH_105: 'Passwords can be up to 64 characters long.',
+        } as Record<string, string>,
+      },
+      /** Completion page (`/withdrawal/complete`). `done` only right after closing the account in this tab, `run.unknown` when the result is unknown, otherwise `neutral` */
+      complete: {
+        doneTitle: 'Your account is closed',
+        done: 'You have been signed out on this device. Other devices may take a little longer.',
+        neutralTitle: 'About closing your account',
+        neutral: 'This page only shows a result right after an account is closed.',
+        home: 'Go to the home page',
+      },
     },
     address: {
       title: 'Address book',
