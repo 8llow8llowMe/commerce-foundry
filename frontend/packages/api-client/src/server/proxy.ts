@@ -40,6 +40,8 @@ const DEDICATED_PATHS = new Set([
   '/api/v1/auth/sign-up',
   '/api/v1/support/guest-sessions',
 ]);
+// 쓰기만 전용 핸들러가 받는 경로 — 회원 탈퇴(#1935)는 화면의 회원과 토큰의 회원을 대조한 뒤에만 보낸다. 미리보기(GET)는 그대로 중계한다
+const DEDICATED_POST_PATHS = new Set(['/api/v1/members/me/withdrawal']);
 // 소셜 로그인(BE #5)도 토큰을 본문으로 준다 — 제공자 값과 상관없이 막는다(전용 핸들러가 없는 어드민 · 모르는 제공자 포함)
 const DEDICATED_AUTH_PATTERN = /^\/api\/v1\/auth\/oauth\/[^/]+\/login$/;
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
@@ -68,7 +70,7 @@ export function createProxyHandler(options: ProxyOptions): (request: Request) =>
 
   return async (request) => {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith(API_PREFIX) || isDedicatedPath(url.pathname)) {
+    if (!url.pathname.startsWith(API_PREFIX) || isDedicatedPath(url.pathname, request.method)) {
       return Response.json(errorEnvelope('BFF_001', '존재하지 않는 경로입니다.'), { status: 404 });
     }
 
@@ -145,7 +147,7 @@ export function createProxyHandler(options: ProxyOptions): (request: Request) =>
 }
 
 /** 대소문자 · 끝 슬래시 · 퍼센트 인코딩 · 마디별 경로 매개변수(;) 변형도 같은 경로로 본다. 디코드할 수 없는 경로는 막는다 */
-function isDedicatedPath(pathname: string): boolean {
+function isDedicatedPath(pathname: string, method: string): boolean {
   let readings: string[];
   try {
     const decoded = decodeURIComponent(pathname);
@@ -160,7 +162,11 @@ function isDedicatedPath(pathname: string): boolean {
   }
   return readings.some((reading) => {
     const path = resolveSegments(reading.toLowerCase());
-    return DEDICATED_PATHS.has(path) || DEDICATED_AUTH_PATTERN.test(path);
+    return (
+      DEDICATED_PATHS.has(path) ||
+      DEDICATED_AUTH_PATTERN.test(path) ||
+      (method === 'POST' && DEDICATED_POST_PATHS.has(path))
+    );
   });
 }
 

@@ -52,3 +52,4 @@ export {
   type TokenPair,
 } from './reissue';
 export { joinUrl } from './url';
+export { createWithdrawalHandler, WITHDRAWAL_PATH } from './withdrawal';

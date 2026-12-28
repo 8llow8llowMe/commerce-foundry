@@ -1,9 +1,13 @@
-import { createProxyHandler } from '@cf/api-client/server';
+import {
+  createProxyHandler,
+  createWithdrawalHandler,
+  WITHDRAWAL_PATH,
+} from '@cf/api-client/server';
 import { bffOptions } from '@/lib/bff-options';
+import { clearsSupportGuest } from '@/lib/support-guest';
 
-const WITHDRAWAL_PATH = '/api/v1/members/me/withdrawal';
 const CACHE_CONTROL = 'private, no-store';
-const ALLOW = 'GET, OPTIONS';
+const ALLOW = 'GET, POST, OPTIONS';
 // 명시적인 signal로 Next의 요청 중복 제거를 건너뛴다. 재시도 전에 첫 401 응답의 본문을 취소할 수 있어야 한다.
 const proxy = createProxyHandler({ ...bffOptions, forwardRequestSignal: true });
 
@@ -35,3 +39,6 @@ export async function GET(request: Request): Promise<Response> {
   response.headers.set('Cache-Control', CACHE_CONTROL);
   return response;
 }
+
+// 탈퇴 실행(#1935). httpOnly refresh 쿠키를 본문에 싣고, 성공하면 로그아웃처럼 인증 쿠키와 비회원 상담 자격을 지운다
+export const POST = clearsSupportGuest(createWithdrawalHandler(bffOptions));

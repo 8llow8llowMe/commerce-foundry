@@ -125,6 +125,31 @@ describe('createProxyHandler', () => {
     expect(fetchImpl.mock.calls[0]![0]).toBe(`${GATEWAY}${path}`);
   });
 
+  it.each([
+    '/api/v1/members/me/withdrawal',
+    '/api/v1/members/me/withdrawal/',
+    '/api/v1/members/me/%77ithdrawal',
+    '/api/v1/members/me%2Fwithdrawal',
+    '/api/v1/members/me/withdrawal;x',
+    '/api/v1/members;a/me/withdrawal',
+    '/api/v1/members//me/withdrawal',
+    '/api/v1/members/x%2F..%2Fme/withdrawal',
+    '/api/v1/members/Me/Withdrawal',
+  ])('회원 탈퇴 %s 는 POST 만 막고 미리보기(GET)는 중계한다', async (path) => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(envelope(200, true));
+    const handler = createProxyHandler({ gatewayUrl: GATEWAY, cookies: COOKIES, fetch: fetchImpl });
+
+    const res = await handler(
+      request(path, { method: 'POST', headers: { 'sec-fetch-site': 'same-origin' } }),
+    );
+    expect(res.status).toBe(404);
+    expect(await res.json()).toMatchObject({ dataHeader: { resultCode: 'BFF_001' } });
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    expect((await handler(request(path))).status).toBe(200);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
   it('소셜 인가 URL 발급(GET authorize-url)은 토큰을 주지 않으므로 일반 프록시가 중계한다', async () => {
     const issued = { authorizeUrl: 'https://provider.test/authorize', state: 's', verifier: 'v' };
     const upstream = envelope(200, true, issued);
