@@ -126,11 +126,10 @@ class RedisStartupGuardTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-        "spring.data.redis.sentinel.master=mymaster",
         "spring.data.redis.cluster.nodes=localhost:7000",
         "spring.data.redis.masterreplica.nodes=localhost:6379"
     })
-    @DisplayName("sentinel · cluster · masterreplica 아래 값이 있으면 기동하지 않는다 — standalone 만 지원한다")
+    @DisplayName("cluster · masterreplica 설정을 거절한다")
     void failsWithNonStandaloneMode(String property) {
         String prefix = property.substring(0, property.lastIndexOf('.'));
         runner.withPropertyValues(PASSWORD, TIMEOUT, CONNECT_TIMEOUT, property)
@@ -138,11 +137,41 @@ class RedisStartupGuardTest {
     }
 
     @Test
-    @DisplayName("환경변수 SPRING_DATA_REDIS_SENTINEL_* 로 들어온 sentinel 설정도 막는다")
+    @DisplayName("환경변수로 노드만 주면 Sentinel 마스터 이름 누락을 거절한다")
     void failsWithSentinelFromEnvironmentVariable() {
         runner.withInitializer(systemEnvironment(Map.of("SPRING_DATA_REDIS_SENTINEL_NODES", "localhost:26379")))
             .withPropertyValues(PASSWORD, TIMEOUT, CONNECT_TIMEOUT)
-            .run(context -> assertStartupFailure(context, "spring.data.redis.sentinel", "SPRING_DATA_REDIS_SENTINEL_*"));
+            .run(context -> assertStartupFailure(context, "spring.data.redis.sentinel.master"));
+    }
+
+    @Test
+    void acceptsCompleteSentinelConfigurationWithoutStandaloneHost() {
+        runner.withInitializer(systemEnvironment(Map.of(
+                "SPRING_DATA_REDIS_SENTINEL_MASTER", "test-primary",
+                "SPRING_DATA_REDIS_SENTINEL_NODES", "sentinel-a:26379,sentinel-b:26379")))
+            .withPropertyValues(PASSWORD, TIMEOUT, CONNECT_TIMEOUT, "spring.data.redis.host=${REDIS_HOST}")
+            .run(context -> assertThat(context).hasNotFailed());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "missing-port", "sentinel:0", "sentinel:65536", "sentinel:not-a-port", "${MISSING_NODES}"})
+    void rejectsInvalidSentinelNodesWithoutLeakingValues(String nodes) {
+        runner.withPropertyValues(PASSWORD, TIMEOUT, CONNECT_TIMEOUT,
+                "spring.data.redis.sentinel.master=test-primary", "spring.data.redis.sentinel.nodes=" + nodes)
+            .run(context -> {
+                assertStartupFailure(context, "spring.data.redis.sentinel.nodes");
+                assertThat(context.getStartupFailure()).hasNoCause();
+                if (!nodes.isEmpty()) {
+                    assertThat(context.getStartupFailure()).hasMessageNotContaining(nodes);
+                }
+            });
+    }
+
+    @Test
+    void rejectsMissingNodesAndUnresolvedSentinelCredential() {
+        runner.withPropertyValues(PASSWORD, TIMEOUT, CONNECT_TIMEOUT,
+                "spring.data.redis.sentinel.master=test-primary", "spring.data.redis.sentinel.password=${MISSING_TEST_CREDENTIAL}")
+            .run(context -> assertStartupFailure(context, "spring.data.redis.sentinel.nodes", "spring.data.redis.sentinel.password"));
     }
 
     @Test

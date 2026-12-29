@@ -1,0 +1,12 @@
+spring:
+  data:
+    redis:
+      sentinel:
+        master: ${REDIS_SENTINEL_MASTER:}
+        nodes: ${REDIS_SENTINEL_NODES:}
+        username: ${REDIS_SENTINEL_USERNAME:}
+        password: ${REDIS_SENTINEL_PASSWORD:}
+
+commerce:
+  redis:
+    write-probe-owner: support

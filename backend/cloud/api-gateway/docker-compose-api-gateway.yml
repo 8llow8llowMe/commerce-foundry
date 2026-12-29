@@ -25,8 +25,13 @@ x-api-gateway-environment: &api_gateway_environment
   # 레지스트리 비밀번호(service-discovery 와 같은 값, #248). yml 이 defaultZone URL 에 싣는다
   EUREKA_PASSWORD: ${EUREKA_PASSWORD:?deploy-guide.md 4절}
   # auth 와 api-gateway 는 같은 Redis 를 가리켜야 한다 — 다르면 로그아웃한 토큰이 그대로 통과한다
-  REDIS_HOST: ${REDIS_HOST:?deploy-guide.md 4절}
+  REDIS_HOST: ${REDIS_HOST:-}
   REDIS_PORT: ${REDIS_PORT:?deploy-guide.md 4절}
+  SPRING_PROFILES_INCLUDE: ${REDIS_CONNECTION_PROFILE:-}
+  REDIS_SENTINEL_MASTER: ${REDIS_SENTINEL_MASTER:-}
+  REDIS_SENTINEL_NODES: ${REDIS_SENTINEL_NODES:-}
+  REDIS_SENTINEL_USERNAME: ${REDIS_SENTINEL_USERNAME:-}
+  REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:-}
   REDIS_PASSWORD: ${REDIS_PASSWORD:?deploy-guide.md 4절}
   # access 토큰 검증 공개키(PEM 본문 한 줄). 이전 키는 교체 중에만 채운다 — 비면 yml 기본값(빈 값)과 같다
   JWT_PUBLIC_KEY: ${JWT_PUBLIC_KEY:?deploy-guide.md 4절}

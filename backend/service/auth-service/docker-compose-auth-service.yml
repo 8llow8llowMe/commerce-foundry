@@ -26,8 +26,13 @@ x-auth-service-environment: &auth_service_environment
   # 서비스 전부 같은 DB 다. 스키마는 서비스마다 다르고 yml(hibernate.default_schema)이 정한다
   DB_URL: ${DB_URL:?deploy-guide.md 4절}
   # auth 와 api-gateway 는 같은 Redis 를 가리켜야 한다 — 다르면 로그아웃한 토큰이 그대로 통과한다
-  REDIS_HOST: ${REDIS_HOST:?deploy-guide.md 4절}
+  REDIS_HOST: ${REDIS_HOST:-}
   REDIS_PORT: ${REDIS_PORT:?deploy-guide.md 4절}
+  SPRING_PROFILES_INCLUDE: ${REDIS_CONNECTION_PROFILE:-}
+  REDIS_SENTINEL_MASTER: ${REDIS_SENTINEL_MASTER:-}
+  REDIS_SENTINEL_NODES: ${REDIS_SENTINEL_NODES:-}
+  REDIS_SENTINEL_USERNAME: ${REDIS_SENTINEL_USERNAME:-}
+  REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:-}
   REDIS_PASSWORD: ${REDIS_PASSWORD:?deploy-guide.md 4절}
   # (datacenter, worker) 쌍이 인스턴스마다 달라야 한다. datacenter 는 환경이 정하고, worker 는 서비스마다 고정한다(local 과 같은 번호 —
   # auth 1 · product 2 · order 3 · payment 4 · delivery 5). 서비스당 컨테이너가 하나(container_name 고정)라 겹치지 않는다

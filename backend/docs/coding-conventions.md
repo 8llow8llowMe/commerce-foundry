@@ -415,7 +415,7 @@ claim·reservation 유니크와 상태 CHECK가 단일 작업·종결 상태 불
 
 **접속**
 
-- 접속은 Boot 의 `spring.data.redis.*` 자동설정(Lettuce)을 그대로 쓰고 **standalone 만** 지원한다. 접속 프로퍼티나
+- 접속은 Boot 의 `spring.data.redis.*` 자동설정(Lettuce)을 쓰며 standalone 이 기본이고 Sentinel 을 선택할 수 있다. 접속 프로퍼티나
   `LettuceConnectionFactory` 를 따로 만들지 않는다. 쓰는 서비스는 `redis-core` 를 의존하고 `*BeansConfig` 에서
   `RedisConfigurer` 를 `@Import` 한다 — yml 은 `bootstrap-conventions.md` 의 Redis 절.
 - 환경(dev · stage · prod)과 고객사마다 Redis 인스턴스를 나눈다. 한 인스턴스를 나눠 써야 하면 최소한 `database` 번호를 나눈다.
@@ -429,10 +429,17 @@ claim·reservation 유니크와 상태 CHECK가 단일 작업·종결 상태 불
 | 기동을 멈추는 조건 | 이유 |
 |--------------------|------|
 | `password` 가 비었거나 공백, `${REDIS_PASSWORD}` 가 풀리지 않았다 | 로컬 compose 도 `requirepass` 다. 인증 없는 Redis 에 붙지 않는다 |
-| `host` 에 `${REDIS_HOST}` 가 풀리지 않고 남았다 | 그대로 두면 기동은 되고 첫 명령에서야 실패한다 |
+| standalone 에서 `host` 가 비었거나 `${REDIS_HOST}` 가 풀리지 않았다 | 그대로 두면 기동은 되고 첫 명령에서야 실패한다 |
 | `timeout`(명령) · `connect-timeout`(연결)이 없거나 0 이하거나 형식이 틀렸다 | 타임아웃 없는 블로킹 호출 금지 (`architecture-guide.md` §8) |
 | `url` 이 설정됐다 | url 이 있으면 Boot 가 host·port·password 를 무시한다 — 비밀번호 검사가 무력해진다 |
-| `sentinel` · `cluster` · `masterreplica` 아래 값이 있다 | 다른 모드는 노드·비밀번호를 다른 프로퍼티에서 읽어 위 검사를 비켜 간다 |
+| Sentinel 을 설정했는데 마스터 그룹 이름 또는 노드 목록이 유효하지 않거나 인증 플레이스홀더가 풀리지 않았다 | 불완전한 설정을 standalone 으로 사용하지 않는다 |
+| `cluster` · `masterreplica` 아래 값이 있다 | 지원 범위 밖의 토폴로지다 |
+
+Sentinel 연결은 마스터 변경을 구독하며 읽기와 쓰기를 모두 마스터에 보낸다. 평상시 인증 상태를 복제본에서 읽지 않으며
+실패한 인증 쓰기를 앱에서 다시 실행하지 않는다. 비동기 복제에서는 승격 직전의 인증 상태 변경이 새 마스터에 전달되지 않을 수 있다.
+Sentinel 프로파일의 쓰기 점검은 기존 Redis 자격으로 인스턴스별
+`{owner}:redis-write-probe:{uuid}` 키에 30초 간격으로 고정값과 2분 TTL 을 쓴다. ACL 에 이 키의 SET 권한이 필요하다.
+2회 연속 실패하면 경고 1회, 다음 성공 시 복구 1회를 기록한다. 로그에는 키, 접속 설정값, 예외 원문을 남기지 않는다.
 
 **키** — `RedisKey.of(owner, domain, id...)` 로 만든다. 형식 `{owner}:{domain}:{id...}`, 어긋나면 `IllegalArgumentException`.
 

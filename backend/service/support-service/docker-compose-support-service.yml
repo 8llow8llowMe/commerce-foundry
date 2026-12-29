@@ -28,8 +28,13 @@ x-support-service-environment: &support_service_environment
   DB_USERNAME: ${DB_USERNAME:?deploy-guide.md 4절}
   DB_PASSWORD: ${DB_PASSWORD:?deploy-guide.md 4절}
   # WS 티켓 · 인스턴스 간 대화 이벤트 전달(#470-C). auth · 게이트웨이와 같은 Redis 다 — 키 접두어(support:)로 가른다
-  REDIS_HOST: ${REDIS_HOST:?deploy-guide.md 4절}
+  REDIS_HOST: ${REDIS_HOST:-}
   REDIS_PORT: ${REDIS_PORT:?deploy-guide.md 4절}
+  SPRING_PROFILES_INCLUDE: ${REDIS_CONNECTION_PROFILE:-}
+  REDIS_SENTINEL_MASTER: ${REDIS_SENTINEL_MASTER:-}
+  REDIS_SENTINEL_NODES: ${REDIS_SENTINEL_NODES:-}
+  REDIS_SENTINEL_USERNAME: ${REDIS_SENTINEL_USERNAME:-}
+  REDIS_SENTINEL_PASSWORD: ${REDIS_SENTINEL_PASSWORD:-}
   REDIS_PASSWORD: ${REDIS_PASSWORD:?deploy-guide.md 4절}
   # (datacenter, worker) 쌍이 인스턴스마다 달라야 한다. datacenter 는 환경이 정하고, worker 는 서비스마다 고정한다(local 과 같은 번호 —
   # auth 1 · product 2 · order 3 · payment 4 · delivery 5 · operations 6 · support 7). 서비스당 컨테이너가 하나(container_name 고정)라 겹치지 않는다
