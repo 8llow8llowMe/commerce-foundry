@@ -28,7 +28,7 @@ export type SiteFooterProps = {
 
 /**
  * 스토어프론트 공통 푸터(#59 푸터). 위 줄: 고객 안내 링크(브랜드 설정) · 고객센터 연락처,
- * 가운데: 화면 폭 가득 워드마크, 아래: 법정 표시 정보(쇼핑몰 공개 정보 API, #568) 13px. 모바일은 링크 1열 → 워드마크 → 법정 정보.
+ * 비메인 가운데: 화면 폭 가득 워드마크, 아래: 법정 표시 정보(쇼핑몰 공개 정보 API, #568) 13px. 모바일은 링크 1열 → 워드마크 → 법정 정보.
  * 미등록이면 사업자 · 고객센터 블록을 그리지 않고, 장애면 지난 값 대신 안내 한 줄만 둔다 — 어느 쪽도 푸터가 깨지지 않는다.
  * 등록번호 이름 · 확인 링크는 국가 코드로 고른다(`lib/business-info.ts`).
  * 채널 · 링크와 저작권 문구는 어드민이 게시한 푸터(#600)다. 미게시 · 장애면 채널 줄을 숨기고 기본 저작권 표기(© 연도 이름)를 둔다.
@@ -67,9 +67,10 @@ export function SiteFooter({
   const copyright = published?.copyrightText ?? `© ${year} ${displayName}`;
 
   return (
-    <FooterSurface backdrop={backdrop}>
-      <div className="mx-auto flex max-w-screen-2xl flex-col gap-12 px-4 pt-14 pb-8 lg:gap-20 lg:px-8 lg:pt-24">
-        {(links.length > 0 || analyticsEnabled || profile || channelLinks.length > 0) && (
+    <FooterSurface
+      backdrop={backdrop}
+      navigation={
+        (links.length > 0 || analyticsEnabled || profile || channelLinks.length > 0) && (
           <div className="flex flex-col gap-8 lg:flex-row lg:items-start lg:justify-between">
             {/* 고객 안내 링크 끝에 "방문 분석 설정"(#227)을 둔다 — 푸터 맨 아래가 아니라 위쪽이라 모바일 하단 고정 바(구매 · 필터)에 가리지 않는다 */}
             {(links.length > 0 || analyticsEnabled) && (
@@ -104,38 +105,39 @@ export function SiteFooter({
               </div>
             )}
           </div>
-        )}
-
+        )
+      }
+      wordmark={
         <Link href="/" aria-label={brandName} className="block">
           <Wordmark text={brandName} />
         </Link>
-
-        <div className={cx('flex flex-col gap-3 text-xs leading-6', subtle)}>
-          {store.kind === 'unavailable' && <p role="status">{labels.businessUnavailable}</p>}
-          {shown.length > 0 && (
-            <section aria-label={labels.business}>
-              <dl className="flex flex-wrap gap-x-4">
-                {shown.map((row) => (
-                  <div key={row.label} className="flex gap-1">
-                    <dt>{row.label}</dt>
-                    <dd>{row.value}</dd>
-                  </div>
-                ))}
-              </dl>
-              {verifyUrl && (
-                <a
-                  href={verifyUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline underline-offset-4 hover:opacity-80"
-                >
-                  {labels.verify}
-                </a>
-              )}
-            </section>
-          )}
-          <p className="tracking-[0.15em] break-words">{copyright}</p>
-        </div>
+      }
+    >
+      <div className={cx('flex flex-col gap-3 text-xs leading-6', subtle)}>
+        {store.kind === 'unavailable' && <p role="status">{labels.businessUnavailable}</p>}
+        {shown.length > 0 && (
+          <section aria-label={labels.business}>
+            <dl className="flex flex-wrap gap-x-4">
+              {shown.map((row) => (
+                <div key={row.label} className="flex gap-1">
+                  <dt>{row.label}</dt>
+                  <dd>{row.value}</dd>
+                </div>
+              ))}
+            </dl>
+            {verifyUrl && (
+              <a
+                href={verifyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline underline-offset-4 hover:opacity-80"
+              >
+                {labels.verify}
+              </a>
+            )}
+          </section>
+        )}
+        <p className="tracking-[0.15em] break-words">{copyright}</p>
       </div>
     </FooterSurface>
   );
