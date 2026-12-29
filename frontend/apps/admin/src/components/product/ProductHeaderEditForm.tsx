@@ -79,7 +79,7 @@ export function ProductHeaderEditForm({
       showErrors({ form: [VERSION_MISSING] });
       return;
     }
-    const built = headerRequest(form, base.version);
+    const built = headerRequest(form, base.version, base.nameEn);
     if (!built.ok) {
       showErrors(built.errors);
       return;
@@ -186,13 +186,28 @@ export function ProductHeaderEditForm({
 
       <fieldset disabled={busy !== null} className="flex min-w-0 flex-col gap-6">
         <div className="flex flex-col gap-6" data-tour="product-edit-text">
-          <TextField
-            label={`상품명 (${NAME_MAX}자 이하)`}
-            value={form.name}
-            onChange={(event) => set({ name: event.currentTarget.value })}
-            errors={errorsOf('name')}
-            required
-          />
+          <div className="grid min-w-0 gap-6 sm:grid-cols-2">
+            <TextField
+              label={`상품명 (${NAME_MAX}자 이하)`}
+              value={form.name}
+              onChange={(event) => set({ name: event.currentTarget.value })}
+              errors={errorsOf('name')}
+              required
+            />
+            <div className="flex min-w-0 flex-col gap-1">
+              <TextField
+                label={`영문 상품명 (선택, ${NAME_MAX}자 이하)`}
+                value={form.nameEn}
+                onChange={(event) => set({ nameEn: event.currentTarget.value })}
+                errors={errorsOf('nameEn')}
+                aria-describedby={`${id}-name-en-help`}
+                lang="en"
+              />
+              <p id={`${id}-name-en-help`} className="text-sm text-muted-fg">
+                비워두면 영문 스토어에도 기본 상품명이 표시됩니다.
+              </p>
+            </div>
+          </div>
           <TextField
             label={`요약 (선택, ${SUMMARY_MAX}자 이하)`}
             value={form.summary}

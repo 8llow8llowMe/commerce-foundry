@@ -28,6 +28,7 @@ describe('headerFormOf · sameHeader', () => {
   it('상세의 null 은 빈 칸, 판매 상태는 코드로 채운다', () => {
     const form = headerFormOf(
       adminProduct({
+        nameEn: null,
         summary: null,
         descriptionHtml: null,
         saleStatus: { code: 'STOP_SELLING', name: '판매 종료', description: '' },
@@ -36,6 +37,7 @@ describe('headerFormOf · sameHeader', () => {
     );
     expect(form).toEqual({
       name: '테스트 저고리',
+      nameEn: '',
       summary: '',
       descriptionHtml: '',
       saleStatus: 'STOP_SELLING',
@@ -69,6 +71,34 @@ describe('headerRequest', () => {
         saleStatus: 'ON_SALE',
         visible: false,
       },
+    });
+  });
+
+  it('영문명 원문을 보존하고 실제 변경과 삭제만 보낸다', () => {
+    const original = '  Indigo Jeogori  ';
+    const translated = headerFormOf(adminProduct({ nameEn: original }));
+    expect(translated.nameEn).toBe(original);
+    expect(sameHeader(translated, { ...translated, nameEn: original.trim() })).toBe(true);
+    const rename = headerRequest({ ...translated, name: '새 기본명' }, 4, original);
+    expect(rename.ok && rename.request).not.toHaveProperty('nameEn');
+    const replace = headerRequest({ ...translated, nameEn: '  Blue Jeogori  ' }, 4, original);
+    expect(replace.ok && replace.request).toMatchObject({ version: 4, nameEn: 'Blue Jeogori' });
+    const clear = headerRequest({ ...translated, nameEn: '' }, 4, original);
+    expect(clear.ok && clear.request).toHaveProperty('nameEn', '');
+    const first = headerRequest({ ...base, nameEn: 'First translation' }, 4, null);
+    expect(first.ok && first.request).toHaveProperty('nameEn', 'First translation');
+    const blank = headerRequest({ ...base, nameEn: '   ' }, 4, null);
+    expect(blank.ok && blank.request).not.toHaveProperty('nameEn');
+    const spaces = headerRequest({ ...translated, nameEn: '   ' }, 4, original);
+    expect(spaces.ok && spaces.request).not.toHaveProperty('nameEn');
+    const clearLegacy = headerRequest({ ...base, nameEn: '' }, 4, '\u00a0');
+    expect(clearLegacy.ok && clearLegacy.request).toHaveProperty('nameEn', '');
+    const longest = headerRequest({ ...base, nameEn: 'a'.repeat(100) }, 4, null);
+    expect(longest.ok).toBe(true);
+    expect(headerRequest({ ...base, nameEn: 'a'.repeat(101) }, 4, null).ok).toBe(false);
+    expect(headerRequest({ ...translated, nameEn: '잘못된\t이름' }, 4, original)).toEqual({
+      ok: false,
+      errors: { nameEn: [NAME_CHARACTER] },
     });
   });
 
@@ -130,6 +160,7 @@ describe('updateFailure', () => {
   it('칸 검증은 그 칸, 모르는 칸(version 등)은 폼 전체다', () => {
     const cause = new ApiError('validation', 400, 'PRODUCT_100', null, [
       field('PRODUCT_074', 'name'),
+      field('PRODUCT_076', 'nameEn'),
       field('PRODUCT_077', 'summary'),
       field('PRODUCT_100', 'version'),
     ]);
@@ -137,6 +168,7 @@ describe('updateFailure', () => {
       kind: 'errors',
       errors: {
         name: [NAME_REQUIRED],
+        nameEn: [NAME_CHARACTER],
         summary: [SUMMARY_INVALID],
         form: ['입력값을 확인해 주세요.'],
       },

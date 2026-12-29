@@ -104,6 +104,7 @@ export type AdminProductDetail = {
   categoryId: string;
   categoryIds: string[];
   name: string;
+  nameEn?: string | null;
   summary: string | null;
   /** 서버가 정제하지 않은 원문 — 서버 컴포넌트에서 `sanitizeProductHtml` 을 거쳐서만 넣는다 */
   descriptionHtml: string | null;
