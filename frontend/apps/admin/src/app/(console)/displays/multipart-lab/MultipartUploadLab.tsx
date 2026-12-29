@@ -24,6 +24,27 @@ const SESSION_STATUS: Record<MultipartSession['status'], string> = {
   EXPIRED: '만료',
 };
 
+const SCAN_STATUS = {
+  READY: '검사 통과 (READY)',
+  REJECTED: '검사 거부 (REJECTED)',
+};
+
+export function MultipartUploadStatus({ session }: { session: MultipartSession }) {
+  const { status, scanStatus } = session;
+  return (
+    <>
+      <p>{SESSION_STATUS[status]}</p>
+      {status === 'UPLOADED' && (
+        <p>
+          {scanStatus === 'READY' || scanStatus === 'REJECTED'
+            ? SCAN_STATUS[scanStatus]
+            : '검사 결과 미확인'}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function MultipartUploadLab() {
   const [file, setFile] = useState<File | null>(null);
   const [idInput, setIdInput] = useState('');
@@ -239,7 +260,7 @@ export function MultipartUploadLab() {
         </div>
       </div>
       <div aria-live="polite" className="space-y-2 text-sm text-fg">
-        {session && <p>{SESSION_STATUS[session.status]}</p>}
+        {session && <MultipartUploadStatus session={session} />}
         {activity && <p>{activity}</p>}
         {session && progress !== null && (
           <p>
