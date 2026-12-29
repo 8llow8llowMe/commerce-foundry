@@ -103,6 +103,8 @@ describe.each([
     expect(notice).toBeLessThan(html.indexOf('type="submit"'));
     expect(links(html)).toEqual([
       [`${prefix}/login?next=%2Fmypage%2Fsocial`, text.consentMemberLogin],
+      [`${prefix}/terms`, locale === 'ko' ? '보기 (새 탭)' : 'View (new tab)'],
+      [`${prefix}/privacy`, locale === 'ko' ? '보기 (새 탭)' : 'View (new tab)'],
       [`${prefix}/login?next=%2Fcart`, text.consentCancel],
     ]);
   });
