@@ -21,10 +21,14 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.out.
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort.Tier;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantModelProcessor;
 import com.commercefoundry.shared.commerce.CurrencyCode;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -33,6 +37,9 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -60,6 +67,16 @@ class AssistantResponsesMeteringTest {
 
     @Autowired private JdbcTemplate jdbc;
     @Autowired private AssistantModelProcessor processor;
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class MeteringClockConfiguration {
+
+        @Bean
+        @Primary
+        Clock meteringTestClock() {
+            return Clock.fixed(Instant.parse("2026-12-15T00:00:00Z"), ZoneOffset.UTC);
+        }
+    }
 
     @DynamicPropertySource
     static void configuration(DynamicPropertyRegistry registry) {
@@ -92,7 +109,9 @@ class AssistantResponsesMeteringTest {
 
         var classification = request(TERRA, "medium");
         assertThat(classification.at("/input/0/content/0/text").asText()).isEqualTo(task.name());
+        assertThat(classification.path("max_output_tokens").asInt()).isEqualTo(512);
         var selection = request(model, effort);
+        assertThat(selection.path("max_output_tokens").asInt()).isEqualTo(tier == Tier.ROUTINE ? 1024 : 2048);
         assertThat(input(selection).path("task").asText()).isEqualTo(task.name());
         assertCompleted(jobId, "assistant-classification", TERRA);
         assertCompleted(jobId, "assistant-" + tier.name().toLowerCase(Locale.ROOT), model);
@@ -107,6 +126,7 @@ class AssistantResponsesMeteringTest {
 
         request(TERRA, "medium");
         var request = request(ASTRA, "high");
+        assertThat(request.path("max_output_tokens").asInt()).isEqualTo(2048);
         var input = input(request);
         assertThat(input.path("task").asText()).isEqualTo("NET_SALES");
         assertThat(input.path("facts").size()).isEqualTo(2);
@@ -127,6 +147,63 @@ class AssistantResponsesMeteringTest {
         request(TERRA, "medium");
         assertSettled(jobId, "assistant-classification", "UNUSABLE", TERRA_COST);
         assertThat(financialCalls(jobId)).isZero();
+    }
+
+    @Test
+    void supportClassificationRejectsWrongTierAndChargesOnlyTerra() {
+        long jobId = 451;
+        long settledBefore = month("settled_micros");
+        long reservedBefore = month("reserved_micros");
+        STUB.reply(success(TERRA, "{\"tier\":\"ROUTINE\"}"));
+
+        assertJobFailure(() -> processor.select(Task.SUPPORT_DRAFT, List.of(new Fact("fact-1", "synthetic")), execution(jobId)),
+            "INVALID_CLASSIFICATION", false);
+
+        request(TERRA, "medium");
+        assertSettled(jobId, "assistant-classification", "UNUSABLE", TERRA_COST);
+        assertThat(jdbc.queryForList("select feature from operations.ai_usage_call where caller_ref = ?", String.class,
+            "job:" + jobId)).containsExactly("assistant-classification");
+        assertThat(month("settled_micros")).isEqualTo(settledBefore + TERRA_COST);
+        assertThat(month("reserved_micros")).isEqualTo(reservedBefore + TERRA_COST);
+    }
+
+    @Test
+    void supportClassificationUnavailableLeavesNoSelectionOrCharge() {
+        long jobId = 452;
+        long settledBefore = month("settled_micros");
+        long reservedBefore = month("reserved_micros");
+        STUB.reply(503, "{\"error\":{\"type\":\"synthetic_error\",\"message\":\"synthetic failure\"}}", 0);
+
+        assertJobFailure(() -> processor.select(Task.SUPPORT_DRAFT, List.of(new Fact("fact-1", "synthetic")), execution(jobId)),
+            "UNAVAILABLE", true);
+
+        request(TERRA, "medium");
+        assertSettled(jobId, "assistant-classification", "FAILED", 0);
+        assertThat(jdbc.queryForList("select feature from operations.ai_usage_call where caller_ref = ?", String.class,
+            "job:" + jobId)).containsExactly("assistant-classification");
+        assertThat(month("settled_micros")).isEqualTo(settledBefore);
+        assertThat(month("reserved_micros")).isEqualTo(reservedBefore);
+    }
+
+    @Test
+    void operationsSelectionTimeoutSettlesSolEstimateWithoutFallback() {
+        long jobId = 453;
+        long settledBefore = month("settled_micros");
+        long reservedBefore = month("reserved_micros");
+        STUB.reply(success(TERRA, "{\"tier\":\"IMPORTANT\"}"));
+        STUB.reply(200, "{}", 2500);
+
+        assertJobFailure(() -> processor.select(Task.OPERATIONS_ANALYSIS, List.of(new Fact("fact-1", "synthetic")), execution(jobId)),
+            "UNAVAILABLE", true);
+
+        request(TERRA, "medium");
+        request(SOL, "high");
+        assertCompleted(jobId, "assistant-classification", TERRA);
+        assertThat(row(jobId, "assistant-important")).containsEntry("requested_model", SOL).containsEntry("period", "2026-12");
+        long solEstimate = estimate(jobId, "assistant-important");
+        assertSettled(jobId, "assistant-important", "TIMEOUT", solEstimate);
+        assertThat(month("settled_micros")).isEqualTo(settledBefore + TERRA_COST + solEstimate);
+        assertThat(month("reserved_micros")).isEqualTo(reservedBefore + TERRA_COST + solEstimate);
     }
 
     @Test
@@ -361,7 +438,11 @@ class AssistantResponsesMeteringTest {
     }
 
     private void assertJobFailure(long jobId, String errorCode, boolean retryable) {
-        assertThatThrownBy(() -> processor.selectSalesFacts(salesEvidence(), execution(jobId)))
+        assertJobFailure(() -> processor.selectSalesFacts(salesEvidence(), execution(jobId)), errorCode, retryable);
+    }
+
+    private static void assertJobFailure(ThrowingCallable call, String errorCode, boolean retryable) {
+        assertThatThrownBy(call)
             .isInstanceOfSatisfying(JobExecutionException.class, failure -> {
                 assertThat(failure.getErrorCode()).isEqualTo("ASSISTANT_AI_" + errorCode);
                 assertThat(failure.isRetryable()).isEqualTo(retryable);
@@ -411,7 +492,7 @@ class AssistantResponsesMeteringTest {
     }
 
     private long month(String column) {
-        return jdbc.queryForObject("select " + column + " from operations.ai_usage_month", Long.class);
+        return jdbc.queryForObject("select coalesce(sum(" + column + "), 0) from operations.ai_usage_month where period = '2026-12'", Long.class);
     }
 
     private Map<String, Object> row(long jobId, String feature) {
