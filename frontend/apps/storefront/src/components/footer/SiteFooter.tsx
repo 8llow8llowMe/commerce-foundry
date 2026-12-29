@@ -7,10 +7,9 @@ import type { Dictionary } from '@/lib/i18n/dictionaries';
 import type { StoreFooterLink, StoreFooterState } from '@/lib/store-footer';
 import type { StoreProfile, StoreProfileState } from '@/lib/store-profile';
 import { FooterSurface } from './FooterSurface';
-import { Wordmark } from './Wordmark';
 
 export type SiteFooterProps = {
-  /** 워드마크(브랜드 패키지 — 로고와 같은 층) */
+  /** 등록된 쇼핑몰 이름이 없을 때 저작권에 쓰는 브랜드 이름 */
   brandName: string;
   links: FooterLink[];
   /** 쇼핑몰 공개 정보(#566). 저작권 표시 이름은 등록된 쇼핑몰 이름, 없으면 brandName */
@@ -28,7 +27,7 @@ export type SiteFooterProps = {
 
 /**
  * 스토어프론트 공통 푸터(#59 푸터). 위 줄: 고객 안내 링크(브랜드 설정) · 고객센터 연락처,
- * 비메인 가운데: 화면 폭 가득 워드마크, 아래: 법정 표시 정보(쇼핑몰 공개 정보 API, #568) 13px. 모바일은 링크 1열 → 워드마크 → 법정 정보.
+ * 아래: 법정 표시 정보와 저작권(쇼핑몰 공개 정보 API, #568).
  * 미등록이면 사업자 · 고객센터 블록을 그리지 않고, 장애면 지난 값 대신 안내 한 줄만 둔다 — 어느 쪽도 푸터가 깨지지 않는다.
  * 등록번호 이름 · 확인 링크는 국가 코드로 고른다(`lib/business-info.ts`).
  * 채널 · 링크와 저작권 문구는 어드민이 게시한 푸터(#600)다. 미게시 · 장애면 채널 줄을 숨기고 기본 저작권 표기(© 연도 이름)를 둔다.
@@ -67,52 +66,43 @@ export function SiteFooter({
   const copyright = published?.copyrightText ?? `© ${year} ${displayName}`;
 
   return (
-    <FooterSurface
-      backdrop={backdrop}
-      navigation={
-        (links.length > 0 || analyticsEnabled || profile || channelLinks.length > 0) && (
-          <div className="flex flex-col gap-8 lg:flex-row lg:items-start lg:justify-between">
-            {/* 고객 안내 링크 끝에 "방문 분석 설정"(#227)을 둔다 — 푸터 맨 아래가 아니라 위쪽이라 모바일 하단 고정 바(구매 · 필터)에 가리지 않는다 */}
-            {(links.length > 0 || analyticsEnabled) && (
-              <nav aria-label={labels.customerLinks}>
-                <ul className="flex flex-col gap-3 text-sm lg:flex-row lg:gap-x-8">
-                  {links.map((link) => (
-                    <li key={`${link.href}-${link.label}`}>
-                      <Link
-                        href={link.href}
-                        className={cx('hover:underline', link.emphasis ? 'font-semibold' : subtle)}
-                      >
-                        {link.label}
-                      </Link>
-                    </li>
-                  ))}
-                  {analyticsEnabled && (
-                    <AnalyticsSettingsButton
-                      label={labels.analyticsSettings}
-                      className={cx(
-                        'text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current',
-                        subtle,
-                      )}
-                    />
-                  )}
-                </ul>
-              </nav>
-            )}
-            {(profile || channelLinks.length > 0) && (
-              <div className="flex flex-col gap-6 lg:items-end">
-                {profile && <CustomerService profile={profile} labels={labels} subtle={subtle} />}
-                {channelLinks.length > 0 && <Channels links={channelLinks} labels={labels} />}
-              </div>
-            )}
-          </div>
-        )
-      }
-      wordmark={
-        <Link href="/" aria-label={brandName} className="block">
-          <Wordmark text={brandName} />
-        </Link>
-      }
-    >
+    <FooterSurface backdrop={backdrop}>
+      {(links.length > 0 || analyticsEnabled || profile || channelLinks.length > 0) && (
+        <div className="flex flex-col gap-8 lg:flex-row lg:items-start lg:justify-between">
+          {/* 고객 안내 링크 끝에 "방문 분석 설정"(#227)을 둔다 — 푸터 맨 아래가 아니라 위쪽이라 모바일 하단 고정 바(구매 · 필터)에 가리지 않는다 */}
+          {(links.length > 0 || analyticsEnabled) && (
+            <nav aria-label={labels.customerLinks}>
+              <ul className="flex flex-col gap-3 text-sm lg:flex-row lg:gap-x-8">
+                {links.map((link) => (
+                  <li key={`${link.href}-${link.label}`}>
+                    <Link
+                      href={link.href}
+                      className={cx('hover:underline', link.emphasis ? 'font-semibold' : subtle)}
+                    >
+                      {link.label}
+                    </Link>
+                  </li>
+                ))}
+                {analyticsEnabled && (
+                  <AnalyticsSettingsButton
+                    label={labels.analyticsSettings}
+                    className={cx(
+                      'text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current',
+                      subtle,
+                    )}
+                  />
+                )}
+              </ul>
+            </nav>
+          )}
+          {(profile || channelLinks.length > 0) && (
+            <div className="flex flex-col gap-6 lg:items-end">
+              {profile && <CustomerService profile={profile} labels={labels} subtle={subtle} />}
+              {channelLinks.length > 0 && <Channels links={channelLinks} labels={labels} />}
+            </div>
+          )}
+        </div>
+      )}
       <div className={cx('flex flex-col gap-3 text-xs leading-6', subtle)}>
         {store.kind === 'unavailable' && <p role="status">{labels.businessUnavailable}</p>}
         {shown.length > 0 && (

@@ -1,6 +1,6 @@
 'use client';
 
-import { cx, type HomeMediaSlot } from '@cf/ui';
+import type { HomeMediaSlot } from '@cf/ui';
 import { useSelectedLayoutSegment } from 'next/navigation';
 import type { ReactNode } from 'react';
 
@@ -14,13 +14,9 @@ import type { ReactNode } from 'react';
  */
 export function FooterSurface({
   backdrop,
-  navigation,
-  wordmark,
   children,
 }: {
   backdrop: HomeMediaSlot | null;
-  navigation: ReactNode;
-  wordmark: ReactNode;
   children: ReactNode;
 }) {
   const onHome = useSelectedLayoutSegment() === null;
@@ -45,14 +41,7 @@ export function FooterSurface({
           className="absolute inset-0 -z-10 size-full object-cover brightness-[0.62]"
         />
       )}
-      <div
-        className={cx(
-          'mx-auto flex max-w-screen-2xl flex-col gap-12 px-4 pt-14 pb-8 lg:px-8 lg:pt-24',
-          !onHome && 'lg:gap-20',
-        )}
-      >
-        {navigation}
-        {!onHome && wordmark}
+      <div className="mx-auto flex max-w-screen-2xl flex-col gap-12 px-4 pt-14 pb-8 lg:px-8 lg:pt-24">
         {children}
       </div>
     </footer>
