@@ -28,16 +28,18 @@ const TOKENS = {
   refreshTokenExpiresIn: 3600,
 };
 
-const SIGN_UP_BODY = {
+const LEGACY_SIGN_UP_BODY = {
   email: 'a@test.com',
   password: 'abcd1234',
-  emailVerificationToken: 'signup-proof-fixture',
   name: '홍길동',
   phone: null,
   agreements: { termsOfService: true, privacyPolicy: true, marketing: false },
 };
 
-const { emailVerificationToken: _proof, ...LEGACY_SIGN_UP_BODY } = SIGN_UP_BODY;
+const SIGN_UP_BODY = {
+  ...LEGACY_SIGN_UP_BODY,
+  emailVerificationToken: 'signup-proof-fixture',
+};
 
 const signUp = (
   headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' },
