@@ -1,5 +1,5 @@
 import type { Currency, SliceResponse } from '@cf/api-client';
-import type { ProductPickSection as ProductPickSectionData } from '@cf/ui';
+import { cx, type ProductPickSection as ProductPickSectionData } from '@cf/ui';
 import { Link } from '@/components/i18n/Link';
 import { ProductCard } from '@/components/product/ProductCard';
 import { productsApiPath } from '@/lib/catalog/shop-query';
@@ -7,6 +7,13 @@ import type { ProductListItem } from '@/lib/catalog/types';
 import { linkRel, type DisplayProductPickSection } from '@/lib/display/home-sections';
 import { serverFetch } from '@/lib/server-api';
 import { SectionHeading, sectionLabel } from './SectionHeading';
+
+// 4열의 카드 및 gap-6 폭을 기준으로 제목과 상품 묶음의 양쪽 끝을 맞춘다.
+const compactWidths: Readonly<Record<number, string>> = {
+  1: 'lg:max-w-[calc(25%-1.125rem)]',
+  2: 'lg:max-w-[calc(50%-0.75rem)]',
+  3: 'lg:max-w-[calc(75%-0.375rem)]',
+};
 
 /** 브랜드 설정의 상품 픽 — 상품 목록 API 에서 고른다. 못 받으면 ApiError 를 던진다 */
 async function fetchPickProducts(
@@ -33,7 +40,7 @@ async function fetchPickProducts(
  * 02 대표 상품. 메인 전시 API 의 상품 픽은 응답의 상품 카드(목록 항목과 같은 모양)를 그대로 그리고,
  * 브랜드 설정(기본)이면 상품 목록 API 에서 고른다 — 어느 쪽이든 이름 · 가격을 설정에 적지 않는다.
  * 못 받았거나 비었으면 메인을 깨뜨리지 않고 섹션을 그리지 않는다.
- * PC 4열은 짝수 번째를 80px 내려 같은 카드가 줄지어 있는 느낌을 피하고, 모바일은 72vw 가로 스와이프(다음 카드가 보이게)다(#59).
+ * PC는 꽉 찬 행에서만 짝수 카드를 내리고, 모바일은 여러 장일 때만 가로 탐색을 제공한다.
  */
 export async function ProductPickSection({
   section,
@@ -57,35 +64,51 @@ export async function ProductPickSection({
   }
   if (products.length === 0) return null;
 
+  const count = products.length;
+  const fullRowEnd = count - (count % 4);
   const headingId = `${section.id}-title`;
   return (
     <section
       aria-labelledby={sectionLabel(headingId, section.title)}
       className="mx-auto w-full max-w-screen-xl px-4 lg:px-8"
     >
-      <div className="mb-8 flex items-end justify-between gap-4 lg:mb-12">
-        <SectionHeading id={headingId} title={section.title} />
-        {section.viewAll && (
-          <Link
-            href={section.viewAll.href}
-            rel={linkRel(section.viewAll.href)}
-            className="ml-auto shrink-0 border-b border-current pb-1 text-xs tracking-[0.2em] uppercase hover:opacity-70"
-          >
-            {section.viewAll.label} <span aria-hidden>→</span>
-          </Link>
-        )}
+      <div className={cx('mx-auto min-w-0', compactWidths[count])}>
+        <div className="mb-8 flex items-end justify-between gap-4 lg:mb-12 [&>div]:min-w-0 [&>div]:wrap-anywhere">
+          <SectionHeading id={headingId} title={section.title} />
+          {section.viewAll && (
+            <Link
+              href={section.viewAll.href}
+              rel={linkRel(section.viewAll.href)}
+              className="ml-auto max-w-[45%] shrink-0 border-b border-current pb-1 text-right text-xs wrap-anywhere tracking-[0.2em] uppercase hover:opacity-70"
+            >
+              {section.viewAll.label} <span aria-hidden>→</span>
+            </Link>
+          )}
+        </div>
+        {/* relative: 카드 안 sr-only(absolute)가 스크롤 상자 밖으로 새어 페이지 가로 스크롤을 만들지 않게 */}
+        <ul
+          data-reveal="media"
+          className={cx(
+            'relative flex lg:flex-wrap lg:items-start lg:justify-center lg:gap-6',
+            count > 1 &&
+              '-mx-4 snap-x snap-mandatory gap-4 overflow-x-auto px-4 lg:mx-0 lg:snap-none lg:overflow-visible lg:px-0',
+          )}
+        >
+          {products.map((product, index) => (
+            <li
+              key={product.productId}
+              className={cx(
+                'min-w-0',
+                count === 1 ? 'w-full' : 'w-[72vw] shrink-0 snap-start',
+                count < 4 ? 'lg:w-0 lg:grow' : 'lg:w-[calc((100%-4.5rem)/4)]',
+                index < fullRowEnd && index % 2 === 1 && 'lg:mt-20',
+              )}
+            >
+              <ProductCard product={product} />
+            </li>
+          ))}
+        </ul>
       </div>
-      {/* relative: 카드 안 sr-only(absolute)가 스크롤 상자 밖으로 새어 페이지 가로 스크롤을 만들지 않게 */}
-      <ul
-        data-reveal="media"
-        className="relative -mx-4 flex snap-x snap-mandatory scroll-px-4 gap-4 overflow-x-auto px-4 lg:mx-0 lg:grid lg:grid-cols-4 lg:gap-x-6 lg:overflow-visible lg:px-0 lg:[&>li:nth-child(even)]:mt-20"
-      >
-        {products.map((product) => (
-          <li key={product.productId} className="w-[72vw] shrink-0 snap-start lg:w-auto">
-            <ProductCard product={product} />
-          </li>
-        ))}
-      </ul>
     </section>
   );
 }

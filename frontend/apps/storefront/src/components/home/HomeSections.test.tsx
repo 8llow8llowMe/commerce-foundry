@@ -397,6 +397,28 @@ describe('메인 전시 API 블록', () => {
     expect(html).toMatch(/<a rel="noopener noreferrer"[^>]*href="https:\/\/example.com\/lookbook"/);
   });
 
+  it.each([1, 2, 3, 4, 5, 7, 8])(
+    '합성 상품 %i장의 탐색과 채워진 행의 오프셋을 적용한다',
+    async (count) => {
+      const html = renderToStaticMarkup(
+        await ProductPickSection({
+          section: {
+            type: 'PRODUCT_PICK',
+            id: 'responsive-pick',
+            title: 'The Edit',
+            viewAll: { label: 'VIEW ALL', href: '/shop' },
+            products: Array.from({ length: count }, (_, index) => listItem(String(index + 1))),
+          },
+        }),
+      );
+
+      expect(html.match(/href="\/products\//g)).toHaveLength(count);
+      expect(html.match(/lg:mt-20/g) ?? []).toHaveLength(Math.floor(count / 4) * 2);
+      expect(html.includes('overflow-x-auto')).toBe(count > 1);
+      expect(html.includes('lg:max-w-[')).toBe(count < 4);
+    },
+  );
+
   it('상품 픽(API) 카드도 두 번째 이미지(hoverImage)가 있으면 hover · 포커스 때 겹쳐 보인다', async () => {
     const image = (imageId: string) => ({
       imageId,

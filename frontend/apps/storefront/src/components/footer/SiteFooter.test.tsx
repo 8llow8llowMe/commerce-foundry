@@ -80,9 +80,13 @@ describe('SiteFooter', () => {
   });
 
   it('저작권 표시 이름은 등록된 쇼핑몰 이름이고, 워드마크는 브랜드 이름 그대로다', () => {
-    const html = render().replace(/<!-- -->/g, '');
-    expect(html).toContain('© 2026 테스트몰');
-    expect(html).toContain('aria-label="ACME"');
+    const home = render().replace(/<!-- -->/g, '');
+    expect(home).toContain('© 2026 테스트몰');
+    expect(home).not.toContain('aria-label="ACME"');
+    segment.mockReturnValue('products');
+    const detail = render().replace(/<!-- -->/g, '');
+    expect(detail).toContain('© 2026 테스트몰');
+    expect(detail).toContain('aria-label="ACME"');
   });
 
   it('한국이 아닌 국가는 일반 이름으로 번호만 보이고 공정위 링크를 만들지 않는다', () => {
@@ -138,7 +142,26 @@ describe('SiteFooter', () => {
     expect(html).not.toContain('사업자등록번호');
   });
 
+  it.each([ko.footer, en.footer])('메인에서 장식만 빼고 안내와 저작권을 유지한다', (labels) => {
+    for (const backdrop of [null, BACKDROP]) {
+      segment.mockReturnValue(null);
+      const home = render(FULL, LINKS, labels, backdrop);
+      expect(home).not.toContain('aria-label="ACME"');
+      expect(home).not.toContain('lg:gap-20');
+      expect(home).toContain(labels.customerLinks);
+      expect(home).toContain('mailto:help@example.com');
+      expect(home).toContain('테스트몰');
+
+      segment.mockReturnValue('products');
+      const detail = render(FULL, LINKS, labels, backdrop);
+      expect(detail).toContain('aria-label="ACME"');
+      expect(detail).toContain('lg:gap-20');
+      expect(detail).toContain(labels.customerLinks);
+    }
+  });
+
   it('워드마크는 브랜드 이름을 대문자로 폭에 맞춰 그리고, 홈 링크의 이름은 원래 이름이다', () => {
+    segment.mockReturnValue('products');
     const html = render();
     expect(html).toContain('aria-label="ACME"');
     expect(html).toMatch(/<text[^>]*textLength="1000" lengthAdjust="spacing"[^>]*>ACME<\/text>/);
