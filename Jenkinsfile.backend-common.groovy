@@ -821,6 +821,7 @@ VALUES_JSON="${WORK_DIR}/values.json"
 MASKS_JSON="${WORK_DIR}/masks.json"
 vault_token=''
 compose_started=0
+collect_failure_logs=1
 
 # 이전 실행이 SIGKILL 등으로 trap 없이 끝났을 때 남은 시크릿 파일부터 지운다
 rm -rf "${WORK_DIR}"
@@ -853,7 +854,7 @@ on_exit() {
   status=$?
   set +e
   revoke_token
-  if [ "${status}" -ne 0 ] && [ "${compose_started}" = 1 ]; then
+  if [ "${status}" -ne 0 ] && [ "${compose_started}" = 1 ] && [ "${collect_failure_logs}" = 1 ]; then
     print_masked_logs
   fi
   # .env.runtime 은 성공 · 실패와 무관하게 지운다(deploy-guide.md §1). 워크스페이스 사본은 Groovy finally 의 deleteDir 도 지운다
@@ -862,6 +863,31 @@ on_exit() {
   exit "${status}"
 }
 trap on_exit EXIT
+
+# dev 배포에서 레지스트리와 대표 GET을 함께 확인할 서비스다.
+dev_services=()
+dev_deploy_service="${COMPOSE_SERVICE%-dev}"
+if [ "${DEPLOY_ENV}" = dev ]; then
+  case "${dev_deploy_service}" in
+    api-gateway) dev_services=(auth-service product-service order-service payment-service delivery-service operations-service support-service) ;;
+    auth-service|product-service|order-service|payment-service|delivery-service|operations-service|support-service)
+      dev_services=("${dev_deploy_service}") ;;
+  esac
+fi
+
+gateway_admin_header=''
+case "${DEPLOY_ENV}:${dev_deploy_service}" in
+  dev:api-gateway|dev:auth-service|dev:order-service|dev:payment-service|dev:operations-service)
+    # 자격 파일은 교체 실행 전에 확인한다. 값은 셸 내부와 curl 표준 입력에서만 쓴다.
+    if [ ! -r "${DEV_GATEWAY_PROBE_HEADER_FILE:-}" ] || ! gateway_admin_header="$(jq -Rser '
+        split("\\n") | if .[-1] == "" then .[:-1] else . end | select(length == 1) | .[0]
+        | select(test("^Authorization: Bearer [-A-Za-z0-9._~+/]+=*$"))
+      ' "${DEV_GATEWAY_PROBE_HEADER_FILE}" 2>/dev/null)"; then
+      echo "개발 Gateway 조회 실패 (대상 ${dev_services[*]}, CREDENTIAL_MISSING_OR_INVALID: commerce-dev-gateway-probe-header)."
+      exit 1
+    fi
+    ;;
+esac
 
 # ── Vault: AppRole 로그인 → secret 전체 읽기 → 토큰 폐기
 login_json="$(jq -n '{role_id: env.VAULT_ROLE_ID, secret_id: env.VAULT_SECRET_ID}' \
@@ -1018,21 +1044,16 @@ if [ "${after_status:-}" != running ] || [ "${after_health:-}" != healthy ] || [
 fi
 # 컨테이너 health와 별도로 실제 dev 레지스트리에서 게이트웨이 하류 서비스의 UP 등록을 확인한다.
 verifyDevRegistry() {
-  [ "${DEPLOY_ENV}" = dev ] || return 0
-  local -a expected
-  local service_name="${COMPOSE_SERVICE%-dev}" registry_client=commerce-api-gateway-dev expected_ip=''
-  case "${service_name}" in
-    api-gateway) expected=(AUTH-SERVICE PRODUCT-SERVICE ORDER-SERVICE PAYMENT-SERVICE DELIVERY-SERVICE OPERATIONS-SERVICE SUPPORT-SERVICE) ;;
-    auth-service|product-service|order-service|payment-service|delivery-service|operations-service|support-service)
-      expected=("${service_name^^}")
-      registry_client=commerce-service-discovery-dev
-      if ! expected_ip="$(docker inspect -f '{{with index .NetworkSettings.Networks "'"${DOCKER_NETWORK}"'"}}{{.IPAddress}}{{end}}' "${CONTAINER_NAME}")" || [ -z "${expected_ip}" ]; then
-        echo "개발 컨테이너의 배포 네트워크 IP를 확인하지 못했습니다 (${expected[*]})."
-        return 1
-      fi
-      ;;
-    *) return 0 ;;
-  esac
+  [ -n "${dev_services[0]:-}" ] || return 0
+  local -a expected=("${dev_services[@]^^}")
+  local registry_client=commerce-api-gateway-dev expected_ip=''
+  if [ "${dev_deploy_service}" != api-gateway ]; then
+    registry_client=commerce-service-discovery-dev
+    if ! expected_ip="$(docker inspect -f '{{with index .NetworkSettings.Networks "'"${DOCKER_NETWORK}"'"}}{{.IPAddress}}{{end}}' "${CONTAINER_NAME}")" || [ -z "${expected_ip}" ]; then
+      echo "개발 컨테이너의 배포 네트워크 IP를 확인하지 못했습니다 (${expected[*]})."
+      return 1
+    fi
+  fi
 
   local header response status missing attempt app
   if ! header="$(jq -er '.EUREKA_PASSWORD | select(type == "string" and length > 0) | "Authorization: Basic " + (("eureka:" + .) | @base64)' "${VALUES_JSON}")"; then
@@ -1073,7 +1094,85 @@ verifyDevRegistry() {
   return 1
 }
 
+# Gateway 컨테이너의 루프백으로 기존 GET을 호출한다. 대상과 진단은 고정하고 본문은 출력하지 않는다.
+probeDevGatewayRoute() {
+  local service="$1" path header='' response status reason attempt
+  case "${service}" in
+    auth-service)       path='/api/v1/admin/me/otp' ;;
+    product-service)    path='/api/v1/categories' ;;
+    order-service)      path='/api/v1/admin/orders?size=1' ;;
+    payment-service)    path='/api/v1/admin/payments?size=1' ;;
+    delivery-service)   path='/api/v1/shipping-fees/policy' ;;
+    operations-service) path='/api/v1/admin/notifications/unread-count' ;;
+    support-service)    path='/api/v1/support/faqs?locale=KO&size=1' ;;
+  esac
+  local -a curl_args=(-q --noproxy '*' --silent --connect-timeout 2 --max-time 5 --max-filesize 1048576
+    --request GET --header 'Accept: application/json' --write-out '\\n%{http_code}')
+  if [[ "${path}" == /api/v1/admin/* ]]; then
+    header="${gateway_admin_header}"
+    curl_args+=(--header @-)
+  fi
+
+  for attempt in 1 2 3; do
+    if response="$(printf '%s\\n' "${header}" | docker exec -i commerce-api-gateway-dev curl "${curl_args[@]}" \
+        "http://127.0.0.1:8000${path}" 2>/dev/null)"; then
+      status="${response##*$'\\n'}"
+      case "${status}" in
+        200)
+          if printf '%s\\n' "${response}" | sed '$d' | jq -es --arg service "${service}" '
+            length == 1 and (.[0] | has("dataBody") and (.dataHeader |
+              has("resultCode") and .success == true and .resultCode == null) and (
+              .dataBody |
+              if $service == "delivery-service" then type == "object" or . == null
+              elif $service == "auth-service" then (.enrolled | type == "boolean")
+              elif $service == "product-service" then (.categories | type == "array")
+              elif $service == "operations-service" then
+                .count | type == "number" and . >= 0 and . == floor
+              else (.contents | type == "array")
+              end
+            ))
+          ' >/dev/null 2>&1; then
+            echo "개발 Gateway 조회 확인 — ${service} HTTP_200"
+            return 0
+          fi
+          reason='INVALID_RESPONSE HTTP_200'; break ;;
+        401) reason='AUTHENTICATION_FAILED HTTP_401'; break ;;
+        403) reason='AUTHORIZATION_FAILED HTTP_403'; break ;;
+        503)
+          reason='HTTP_ERROR HTTP_503'
+          if printf '%s\\n' "${response}" | sed '$d' | jq -es '
+            length == 1 and (.[0].dataHeader | .success == false and .resultCode == "GATEWAY_002")
+          ' >/dev/null 2>&1; then
+            reason='ROUTE_UNAVAILABLE HTTP_503 GATEWAY_002'
+          fi
+          ;;
+        5[0-9][0-9]) reason="HTTP_ERROR HTTP_${status}" ;;
+        [1-4][0-9][0-9]) reason="HTTP_ERROR HTTP_${status}"; break ;;
+        *) reason='INVALID_STATUS'; break ;;
+      esac
+    else
+      reason='TRANSPORT_FAILED'
+    fi
+    if [ "${attempt}" != 3 ]; then sleep 5; fi
+  done
+  echo "개발 Gateway 조회 실패 — ${service} ${reason}"
+  return 1
+}
+
+verifyDevGatewayRoutes() {
+  local service failed=0
+  for service in "${dev_services[@]}"; do
+    if ! probeDevGatewayRoute "${service}"; then failed=1; fi
+  done
+  return "${failed}"
+}
+
 verifyDevRegistry
+if [ -n "${dev_services[0]:-}" ]; then
+  # 이 시점부터 외부 인증으로 조회하므로 실패해도 컨테이너 로그 원문을 수집하지 않는다.
+  collect_failure_logs=0
+  verifyDevGatewayRoutes
+fi
 compose ps "${COMPOSE_SERVICE}"
 '''
 }
@@ -1408,10 +1507,17 @@ chmod +x gradlew
                     String containerName = "${config.containerNamePrefix}-${ctx.deployEnv}".toString()
 
                     int status = 0
-                    withCredentials([
+                    List bindings = [
                         string(credentialsId: credentialIds.roleId as String, variable: 'VAULT_ROLE_ID'),
                         string(credentialsId: credentialIds.secretId as String, variable: 'VAULT_SECRET_ID')
+                    ]
+                    if (ctx.deployEnv == 'dev' && config.composeServiceName in [
+                        'api-gateway', 'auth-service', 'order-service', 'payment-service', 'operations-service'
                     ]) {
+                        bindings.add(file(credentialsId: 'commerce-dev-gateway-probe-header',
+                            variable: 'DEV_GATEWAY_PROBE_HEADER_FILE'))
+                    }
+                    withCredentials(bindings) {
                         withEnv([
                             "VAULT_BASE=${vaultAddr.replaceAll('/+$', '')}",
                             "VAULT_AUTH_PATH=${env.VAULT_AUTH_PATH?.trim() ?: 'approle'}",
