@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from codex_cloud_dispatch import apply_plan, plan, run_slot
 from codex_cloud_environment import (
-    PLUGINS, candidates, codex_home, gate_worker, identity, operations, preferences, profile, put_profile,
+    PLUGINS, candidates, codex_home, gate_worker, identity, operations, preferences, profile, put_operation, put_profile,
     read_db, slot_busy, table_exists, update, workers,
 )
 from codex_cloud_reconcile import reconcile_merged_assignment, verified_merge
@@ -89,15 +89,18 @@ class SupervisorEnvironmentTest(unittest.TestCase):
             return provision(self.team, self.actor, SimpleNamespace(key=name, slot=slot,
                              idle_confirmed=idle, timeout=5), self.root, self.artifacts)
 
-    def attest(self, name="probe-r1", idle=True, **fields):
+    def attest(self, name="probe-r1", idle=True, recovered=False, slot=None, **fields):
         path = self.root / "evidence.json"
         data = dict(thread=THREAD, origin=ORIGIN, model="gpt-6.2-sol", effort="high",
                     status_evidence="합성 /status 관측", revision="r1", marker="commerce-foundry", plugins=PROOFS)
-        data.update(fields)
-        write(path, data)
         with update(self.team, self.actor) as db:
-            return attest(db, SimpleNamespace(key=name, slot=None, evidence_file=path,
-                                              idle_confirmed=idle, recovered=False), self.artifacts)
+            expected = operations(db).get(name, {}).get("expected_title")
+            if expected:
+                data.update(title=expected, title_evidence="합성 Cloud 화면 관측")
+            data.update(fields)
+            write(path, data)
+            return attest(db, SimpleNamespace(key=name, slot=slot, evidence_file=path,
+                                              idle_confirmed=idle, recovered=recovered), self.artifacts)
 
     def test_home_respects_override_and_default(self):
         self.assertEqual(self.root.resolve(), codex_home({"CODEX_HOME": str(self.root)}))
@@ -168,6 +171,54 @@ class SupervisorEnvironmentTest(unittest.TestCase):
         self.assertEqual(["codex", "exec", "--cloud", "--env", ENV, "--model", "gpt-6.2-sol",
                           "--json", "-o", "result", "-"], new)
         self.assertEqual(["codex", "exec", "resume", "--cloud", "--json", "-o", "result", THREAD, "-"], reuse)
+
+    def test_provision_uses_korean_creation_date_for_full_probe_and_replacement(self):
+        self.approve(slots=10)
+        with patch("codex_cloud_supervisor.utc_now", return_value="2026-12-28T14:59:59+00:00"):
+            first = self.launch()
+        self.assertEqual("Commerce Foundry S1 - 20261228", first["expected_title"])
+        self.assertEqual(first["expected_title"], (self.artifacts / "probe-r1" / "message.txt")
+                         .read_text(encoding="utf-8").splitlines()[0])
+        with patch("codex_cloud_supervisor.utc_now", return_value="2026-12-28T15:00:00+00:00"):
+            self.attest()
+            self.queue["slots"]["S10"] = "01900000-0000-8000-8000-000000000010"
+            self.set_runtime()
+            replacement = self.launch(name="replacement", slot="S10", idle=True)
+        self.assertEqual("Commerce Foundry S1 - 20261228", workers(self.team.db)["S1"]["title"])
+        self.assertEqual("Commerce Foundry S10 - 20261229", replacement["expected_title"])
+        self.assertFalse(operations(self.team.db)["replacement"]["full"])
+        self.assertEqual(replacement["expected_title"], operations(self.team.db)["replacement"]["expected_title"])
+
+    def test_new_title_needs_official_evidence_for_same_session(self):
+        self.approve()
+        expected = self.launch()["expected_title"]
+        for fields in (
+            {"title": None},
+            {"title": "Commerce Foundry S1"},
+            {"title_evidence": "  "},
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, expected):
+                self.attest(**fields)
+        with self.assertRaisesRegex(ValueError, "검증 키"):
+            self.attest(name=None, slot="S1", environment=ENV, environment_evidence="합성 환경")
+        with self.assertRaisesRegex(ValueError, "UUID"):
+            self.attest(recovered=True, thread=OLD_THREAD)
+        self.assertEqual("UNKNOWN", operations(self.team.db)["probe-r1"]["state"])
+        self.assertNotIn("S1", workers(self.team.db))
+        self.attest(recovered=True, environment=ENV, environment_evidence="합성 환경")
+        worker = workers(self.team.db)["S1"]
+        self.assertEqual(expected, worker["title"])
+        self.assertEqual("합성 Cloud 화면 관측", worker["title_evidence"])
+
+    def test_legacy_launch_can_keep_its_existing_title(self):
+        self.approve()
+        self.launch()
+        with update(self.team, self.actor) as db:
+            record = operations(db)["probe-r1"]
+            del record["expected_title"]
+            put_operation(db, "probe-r1", record)
+        self.attest(title="기존 Cloud 제목")
+        self.assertEqual("기존 Cloud 제목", workers(self.team.db)["S1"]["title"])
 
     def test_takeover_reuses_profile_without_resetting_slot_or_history(self):
         self.approve()
@@ -293,8 +344,9 @@ class SupervisorEnvironmentTest(unittest.TestCase):
     def test_full_and_light_probe_check_workspace_using_cloud_approval(self):
         self.approve()
         current = profile(self.team.db)
-        full = probe_prompt("full-probe", current, full=True).decode("utf-8")
-        light = probe_prompt("light-probe", current, full=False).decode("utf-8")
+        title = "Commerce Foundry S1 - 20261229"
+        full = probe_prompt("full-probe", current, full=True, title=title).decode("utf-8")
+        light = probe_prompt("light-probe", current, full=False, title=title).decode("utf-8")
         self.assertIn("고유한 임시 파일 하나", full)
         self.assertIn("파일 생성·읽기·수정·삭제와 fetch 각각의 결과", full)
         self.assertIn("고유한 임시 파일 하나", light)
