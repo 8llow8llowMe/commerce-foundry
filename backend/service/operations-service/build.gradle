@@ -1,3 +1,5 @@
+import org.gradle.api.logging.Logging
+
 dependencies {
     implementation project(':core:common-core')
     implementation project(':core:shared-commerce')
@@ -127,14 +129,14 @@ tasks.named('test') {
             if (miss.find() && (miss.group(1) as int) > lastContextMiss) {
                 lastContextMiss = miss.group(1) as int
                 def stats = event.message.substring(event.message.indexOf('[DefaultContextCache')).stripTrailing()
-                logger.lifecycle("CONTEXT_CACHE ${descriptor.className}: ${stats}")
+                Logging.getLogger(Test).lifecycle("CONTEXT_CACHE ${descriptor.className}: ${stats}")
             }
         }
         if (event.message.startsWith('SIZE_CHART_RACE ')) {
-            logger.lifecycle("${descriptor.name}: ${event.message.stripTrailing()}")
+            Logging.getLogger(Test).lifecycle("${descriptor.name}: ${event.message.stripTrailing()}")
         }
         if (descriptor.className == 'com.commercefoundry.global.messaging.OutboxIndexExplainTest' && event.message.startsWith('OUTBOX_INDEX_')) {
-            logger.lifecycle(event.message.stripTrailing())
+            Logging.getLogger(Test).lifecycle(event.message.stripTrailing())
         }
         if (descriptor.className in [
             'com.commercefoundry.domainlayer.notification.adapter.out.persistence.AnomalyStorageProbeH2Test',
@@ -142,7 +144,7 @@ tasks.named('test') {
             'com.commercefoundry.domainlayer.notification.adapter.out.persistence.PaymentAnomalyPersistenceH2Test',
             'com.commercefoundry.domainlayer.notification.adapter.out.persistence.PaymentAnomalyPersistencePostgresTest'
         ] && event.message.startsWith('ANOMALY_STORAGE_PROBE ')) {
-            logger.lifecycle(event.message.stripTrailing())
+            Logging.getLogger(Test).lifecycle(event.message.stripTrailing())
         }
     }
 }
@@ -159,7 +161,7 @@ def anomalySaturationTest = tasks.register('anomalySaturationTest', Test) {
     mustRunAfter tasks.named('test')
     onOutput { descriptor, event ->
         if (descriptor.className == saturationProbe && event.message.startsWith('ANOMALY_SATURATION_PROBE ')) {
-            logger.lifecycle(event.message.stripTrailing())
+            Logging.getLogger(Test).lifecycle(event.message.stripTrailing())
         }
     }
 }
