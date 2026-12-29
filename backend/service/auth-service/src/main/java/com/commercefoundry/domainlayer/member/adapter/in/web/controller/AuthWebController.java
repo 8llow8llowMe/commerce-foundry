@@ -44,7 +44,8 @@ public class AuthWebController {
 
     @Operation(
         summary = "회원가입",
-        description = "고객(CUSTOMER)으로 가입한다. 이용약관 · 개인정보 동의가 true 가 아니면 400(AUTH_111 · AUTH_112), 이미 가입된 이메일이면 409(AUTH_002)다. "
+        description = "고객(CUSTOMER)으로 가입한다. 이메일 인증 활성화 시 emailVerificationToken이 필요하며 무효 증표는 400(AUTH_080), 저장소 장애는 503(AUTH_013)이다. "
+            + "이용약관 · 개인정보 동의가 true 가 아니면 400(AUTH_111 · AUTH_112), 이미 가입된 이메일이면 증표 확인 뒤 409(AUTH_002)다. "
             + "동의 3종은 서버가 정한 약관 버전과 함께 이력으로 남는다. 토큰은 주지 않는다 — 로그인을 따로 한다. "
             + "같은 이메일의 가입 시도가 창(기본 10분)의 허용 횟수(기본 5회)를 넘으면 429(AUTH_041) + Retry-After(초)다. 로그인 없이 호출한다."
     )

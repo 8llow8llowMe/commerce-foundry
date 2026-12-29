@@ -12,8 +12,8 @@ final class PasswordResetMailSettings {
 
     /** 화면 주소는 호스트가 있는 HTTPS 이고 userinfo · query · fragment 가 없어야 한다 — 링크의 fragment 는 서버가 붙인다. */
     static void require(String resetUrl, String smtpHost, int smtpPort, String smtpUsername, String smtpPassword, String sender) {
-        if (blank(resetUrl) || blank(smtpHost) || smtpPort < 1 || smtpPort > 65535 || blank(smtpUsername)
-            || blank(smtpPassword) || blank(sender) || !sender.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) {
+        requireTransport(smtpHost, smtpPort, smtpUsername, smtpPassword, sender);
+        if (blank(resetUrl)) {
             throw invalid();
         }
         URI uri;
@@ -24,6 +24,13 @@ final class PasswordResetMailSettings {
         }
         if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
             || uri.getRawQuery() != null || uri.getRawFragment() != null) {
+            throw invalid();
+        }
+    }
+
+    static void requireTransport(String smtpHost, int smtpPort, String smtpUsername, String smtpPassword, String sender) {
+        if (blank(smtpHost) || smtpPort < 1 || smtpPort > 65535 || blank(smtpUsername)
+            || blank(smtpPassword) || blank(sender) || !sender.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) {
             throw invalid();
         }
     }

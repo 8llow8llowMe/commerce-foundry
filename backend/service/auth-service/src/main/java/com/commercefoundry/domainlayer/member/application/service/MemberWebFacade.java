@@ -9,6 +9,7 @@ import com.commercefoundry.domainlayer.member.application.port.in.MemberWebUseCa
 import com.commercefoundry.domainlayer.member.application.service.processor.LoginGuardProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.MemberProfileProcessor;
 import com.commercefoundry.domainlayer.member.application.service.processor.MemberSignUpProcessor;
+import com.commercefoundry.domainlayer.member.application.service.processor.SignupEmailVerificationProcessor;
 import com.commercefoundry.domainlayer.member.domain.model.AttemptKind;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -23,6 +24,7 @@ public class MemberWebFacade implements MemberWebUseCase {
     private final MemberProfileProcessor memberProfileProcessor;
     private final MemberWebPresenter memberWebPresenter;
     private final com.commercefoundry.domainlayer.member.application.service.processor.MarketingConsentProcessor marketingConsentProcessor;
+    private final SignupEmailVerificationProcessor signupEmailVerificationProcessor;
 
     /**
      * 트랜잭션을 여기에 걸지 않고 {@link MemberSignUpProcessor#register} 로 좁힌다 — 시도 계수(Redis)는 외부 I/O 이고 비밀번호 해시(BCrypt)는 의도적으로 느린 작업이라
@@ -31,12 +33,13 @@ public class MemberWebFacade implements MemberWebUseCase {
      *
      * <p>시도 제한(#66, {@code security-guide.md} §14)은 BCrypt · 중복 확인보다 먼저 본다 — 초과면 둘 다 없이 429 {@code AUTH_041} 이라 가입된 이메일이든
      * 아니든 같다. 이메일은 받은 그대로 넘긴다 — {@link LoginGuardProcessor} 가 {@code Member.signUp} 이 저장할 이메일과 같은 형태
-     * ({@code Member.canonicalEmail})로 바꿔 센다. 계수기 장애는 통과시킨다(fail-open).
+     * ({@code Member.canonicalEmail})로 바꿔 센다. 기존 계수기 장애는 통과시킨다. 활성화된 이메일 증표 검증은 실패 시 가입을 거절한다.
      */
     @Override
     public SignUpResponse signUp(SignUpCommand command) {
         loginGuardProcessor.admitSignUpClient(command.clientSubject());
         loginGuardProcessor.admit(AttemptKind.SIGN_UP, command.email());
+        signupEmailVerificationProcessor.requireProofForSignup(command.email(), command.emailVerificationToken());
         String passwordHash = memberSignUpProcessor.hashPassword(command.rawPassword());
         return memberWebPresenter.toSignUpResponse(memberSignUpProcessor.register(command, passwordHash));
     }

@@ -119,6 +119,10 @@ public enum MemberErrorCode {
     /** 소셜로 처음 가입한 계정이 비밀번호가 있어야 하는 일을 하려 했다 (#1894). 요청 값이 아니라 계정 종류가 막으므로 409 다. 로그인한 본인에게만 답한다. */
     SOCIAL_ONLY_ACCOUNT("AUTH_070", "간편 로그인 전용 계정에서는 사용할 수 없습니다.", HttpStatus.CONFLICT),
 
+    SIGNUP_EMAIL_CODE_INVALID("AUTH_079", "인증 코드가 올바르지 않거나 만료되었습니다.", HttpStatus.BAD_REQUEST),
+    SIGNUP_EMAIL_PROOF_INVALID("AUTH_080", "회원가입 이메일 인증이 필요합니다. 인증을 다시 진행해 주세요.", HttpStatus.BAD_REQUEST),
+    SIGNUP_EMAIL_VERIFICATION_UNAVAILABLE("AUTH_081", "지금은 회원가입 이메일 인증을 사용할 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),
+
     INVALID_REQUEST("AUTH_100", "요청 값이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     PARAMETER_TYPE_INVALID("AUTH_198", "요청 파라미터 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     PARAMETER_REQUIRED("AUTH_199", "필수 요청 파라미터가 없습니다.", HttpStatus.BAD_REQUEST);

@@ -560,7 +560,7 @@ return ResponseEntity.ok().body(Response.success(response));
 - 토큰을 보냈는데 틀리면 **비로그인으로 되는 공개 API 여도 401** 이다. 틀린 토큰을 익명으로 취급하지 않는다.
 - **401 은 토큰(access · refresh) 거절에만 쓴다.** 로그인 실패(이메일 없음 · 비밀번호 틀림 · 관리자 계정)는 400 `AUTH_001` 이다 (#4 결정 5) —
   BFF 가 401 을 "재발급 후 재시도" 신호로 쓰므로 자격 증명 오류가 그 경로에 섞이지 않게 한다. refresh 거절은 401 `AUTH_010~012`, 토큰 저장소 장애는 503 `AUTH_013` (§2-4).
-- **429 는 요청 수 제한에만 쓴다** — 게이트웨이 `GATEWAY_006`, 로그인 · 가입 시도 제한 `AUTH_040` · `AUTH_041`(#66). 모두 `Retry-After`(초)를 싣고,
+- **429 는 요청 수 제한에만 쓴다** — 게이트웨이 `GATEWAY_006`, 로그인 · 가입 시도 제한 `AUTH_040` · `AUTH_041`(#66), 가입 이메일 인증의 재발송 대기 · 시도 한도(#1957). 모두 `Retry-After`(초)를 싣고,
   재발급 · 로그아웃 신호가 아니다. 클라이언트는 그 초만큼 버튼을 막고 안내한다.
 
 #### 공통 오류 코드 (서비스)
@@ -645,7 +645,9 @@ return ResponseEntity.ok().body(Response.success(response));
 
 | API | 인가 | 성공 | 주요 오류 |
 |-----|------|------|-----------|
-| `POST /api/v1/auth/sign-up` | `permitAll()` | 201 `{memberId}` — 토큰은 주지 않는다(로그인을 따로 한다) | 400 `AUTH_1xx` · 409 `AUTH_002` · 429 `AUTH_041` + `Retry-After` |
+| `POST /api/v1/auth/sign-up` | `permitAll()` | 201 `{memberId}` — 로그인 토큰은 별도 로그인으로 받는다. 이메일 인증 활성화 시 기존 본문에 `emailVerificationToken` 필수 | 400 `AUTH_1xx` · `AUTH_080` · 증표 확인 뒤 409 `AUTH_002` · 429 `AUTH_041` + `Retry-After` · 503 `AUTH_013` |
+| `POST /api/v1/auth/sign-up/email-verification-requests` (#1957) | `permitAll()` | 202 `dataBody: null` · `Cache-Control: no-store` — 본문 `{email}`; 계정 존재와 발송 결과에 무관한 접수 응답 | 400 `AUTH_100~103` · 429 `AUTH_041` + `Retry-After` · 503 `AUTH_013` · `AUTH_081` |
+| `POST /api/v1/auth/sign-up/email-verifications` (#1957) | `permitAll()` | 200 `{emailVerificationToken, expiresIn}` · `Cache-Control: no-store` — 본문 `{email, code}`. 코드는 6자리 문자열, `expiresIn`은 초다 | 400 `AUTH_100~103` · `AUTH_167` · `AUTH_079` · 429 `AUTH_041` + `Retry-After` · 503 `AUTH_013` · `AUTH_081` |
 | `GET /api/v1/members/me` | `isAuthenticated()` | 200 `{memberId, email, name, phone, marketingAgreed}` | 401 `SECURITY_001` · 404 `AUTH_003` |
 | `PATCH /api/v1/members/me` | `isAuthenticated()` | 200 바뀐 내 정보 — `{name?, phone?, marketingAgreed?}` 중 보낸 칸만 바꾼다. `marketingAgreed:false` 면 야간 수신 동의도 철회된다(#230 C2) | 400 `AUTH_1xx` · 404 `AUTH_003` · 409 `AUTH_004` |
 | `PUT /api/v1/members/me/marketing-consent` (#230 C2) | `isAuthenticated()` | 200 `{marketingAgreed, nightAgreed, changed, processedAt}` — 본문 `{marketing, night}`(둘 다 필수). 바뀐 항목만 동의 이력을 남기고 같은 값이면 `changed:false` · `processedAt:null`. 야간은 마케팅 동의가 있어야 한다 | 400 `AUTH_113` · `AUTH_162` · `AUTH_163` · 404 `AUTH_003` · 409 `AUTH_004` |
@@ -720,6 +722,9 @@ return ResponseEntity.ok().body(Response.success(response));
 | `AUTH_073` | 400 | 간편 로그인 전용 회원이 최근 로그인을 증명하지 못했다 — refresh 가 없음 · 모양 오류 · 남의 것 · 이미 회전함 · 최초 로그인이 10분을 넘음을 구분하지 않는다. 다시 로그인한 뒤 바로 시도한다 |
 | `AUTH_074` | 409 | 같은 회원의 다른 변경과 겹쳐 잠금 대기 · 교착 · 5초 상한에 걸렸다. 되돌려졌으므로 다시 보내도 된다. 결과를 알 수 없는 커밋 실패는 `AUTH_075` 다 |
 | `AUTH_075` | 500 | 커밋하는 중에 실패해 탈퇴했는지 알 수 없다 (#884). 다시 로그인해 확인하게 안내한다 |
+| `AUTH_079` | 400 | 가입 코드가 틀렸거나, 만료·교체·소비됐거나, 아직 발송 확인이 끝나지 않았다. 코드 상태를 응답에서 구분하지 않는다 |
+| `AUTH_080` | 400 | 가입 증표가 없거나 형식·주소가 맞지 않거나, 만료·소비됐다. 가입 폼의 인증 완료를 지우고 다시 인증한다 |
+| `AUTH_081` | 503 | 가입 이메일 인증이 준비되지 않았다. 기능이 꺼져 있거나, 게이트웨이 주체 식별자를 확인할 수 없다 |
 | `AUTH_100` | 400 | 깨진 JSON · 본문 없음 · 타입 불일치 (필드는 `fieldErrors` 로 밝힌다) |
 | `AUTH_101~115` | 400 | 필드별 검증 — 이메일 101~103 · 비밀번호 104~106 · 이름 107 · 108 · 114 · 전화 109 · 동의 110~113 · 수정 칸 없음 115. 로그인은 같은 뜻의 101 · 102 · 104 만 본다(비밀번호 형식은 보지 않는다 — 틀리면 `AUTH_001`) |
 | `AUTH_116~119` | — | 예약 없음 (비워 둔다) |
@@ -728,6 +733,7 @@ return ResponseEntity.ok().body(Response.success(response));
 | `AUTH_159` · `AUTH_160` | 400 | 운영자 계정 (#236 PR-B1) — 159 역할이 없거나 `OWNER` · `MANAGER` · `STAFF` 가 아니다(운영자 추가의 선택 `role` 도 같다, `ADMIN` · `CUSTOMER` · 소문자 거절) · 160 사용 여부(`active`) 없음. 154~158 은 마케팅 동의 · 알림 수신자 internal 조회가 쓴다 |
 | `AUTH_162~165` | 400 | 광고성 정보 수신 동의 (#230 C2) — 162 야간 수신 동의 여부 없음 · 163 마케팅 동의 없이 야간 수신 선택, 재확인 대상 internal 조회의 164 `afterMemberId` 음수 · 165 `size` 1~100 밖 |
 | `AUTH_166` | 400 | 고객 비밀번호 재설정(#1879)의 `token` 없음 |
+| `AUTH_167` | 400 | 가입 코드 누락 또는 6자리 숫자 문자열 형식 오류 |
 | `AUTH_198` · `AUTH_199` | 400 | 파라미터 타입 불일치(`page=x` · 없는 `role`) · 필수 파라미터 누락 |
 
 코드 대역 — 회원 `001~009` · 토큰 `010~019` · 배송지 `020~029` · 관리자(#6) `030~033` · 관리자 OTP(#238) `034~039` · 시도 제한(#66) `040~049`(OTP 시도 `043` · OTP 잠금 대기 `044` — `045` 동료 OTP 본인 대상 · `046~049` 운영자 계정 관리(#236)는 관리자 대역이 차서 이 대역 끝을 빌려 쓴다), 검증은 회원 `101~115` · 배송지 `120~129` · 관리자(#6) `130~` 이다.
@@ -843,6 +849,13 @@ FE는 메일 링크 `#token=...`을 읽은 뒤 URL에서 제거하고 JSON 본�
 컷오프 성공 후 DB 커밋 실패·결과 불명이어도 컷오프는 보상 삭제하지 않는다. 오류 응답만으로 DB 반영 여부를 단정하지 않는다.
 관리자 access의 `iat`는 로그인 조회 전 시작 시각, `exp = iat + accessTokenTtl`이다. OTP 대기·서명 지연만큼 `accessTokenExpiresIn`이 줄어든다.
 설정·장애 표는 [재설정 문서](../service/auth-service/docs/admin-password-reset.md), 보안 경계는 `security-guide.md` §11을 따른다.
+
+#### 회원가입 이메일 인증 (#1957 · #1958)
+
+- 같은 정규화 주소로 발송·확인·가입한다. 주소 또는 증표 유효기간이 바뀌면 BFF와 국문·영문 폼은 인증 완료 상태와 증표를 지운다. 증표는 현재 가입 요청에만 사용한다. 익명으로 두 API를 호출하고 실패한 발송·확인 요청을 자동 재시도하지 않는다.
+- `429 AUTH_041`의 `Retry-After`는 다시 시도할 수 있을 때까지의 양의 정수 초다. BFF에서 전달한다. 발송과 확인은 독립 한도이므로 코드 오입력 한도에 걸려도 발송 대기가 끝난 뒤 새 코드를 요청할 수 있다.
+- 증표는 회원 저장 전에 한 번 소비한다. 이후 저장이 실패하거나 결과를 확인할 수 없으면 인증을 다시 진행한다. 가입된 계정은 증표 확인 뒤에만 기존 `409 AUTH_002`를 받는다. 동시 제출로 같은 증표에서 두 가입이 진행되지 않는다.
+- 같은 릴리스에서 #1958 BFF·화면과 auth 인스턴스 전체를 교체하고 발송·확인과 주체 전달 준비를 확인한다. 이메일 가입 공개를 잠시 중단한 상태에서 `AUTH_SIGNUP_EMAIL_VERIFICATION_ENABLED=true`를 전체 auth 인스턴스에 적용하고, 합성 주소로 증표 없는 가입 거절과 정상 가입을 확인한 뒤 공개한다. 상세 순서는 [보안 가이드](security-guide.md#10-1-회원가입-이메일-인증-1957)를 따른다.
 
 #### 고객 비밀번호 재설정 (#1879)
 

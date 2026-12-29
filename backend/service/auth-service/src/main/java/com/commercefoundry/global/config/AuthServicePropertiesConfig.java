@@ -10,6 +10,7 @@ import com.commercefoundry.global.properties.AuthTokenProperties;
 import com.commercefoundry.global.properties.CustomerPasswordResetProperties;
 import com.commercefoundry.global.properties.OperatorRoleProperties;
 import com.commercefoundry.global.properties.ShippingAddressProperties;
+import com.commercefoundry.global.properties.SignupEmailVerificationProperties;
 import com.commercefoundry.global.properties.WithdrawalProperties;
 import com.commercefoundry.messaging.config.MessagingPropertiesConfig;
 import com.commercefoundry.persistence.config.SnowflakePropertiesConfig;
@@ -42,6 +43,7 @@ import org.springframework.context.annotation.Import;
     OperatorRoleProperties.class,
     com.commercefoundry.global.properties.SocialLoginProperties.class,
     ShippingAddressProperties.class,
+    SignupEmailVerificationProperties.class,
     WithdrawalProperties.class
 })
 public class AuthServicePropertiesConfig {

@@ -86,6 +86,8 @@ public final class MemberValidationMessage {
     /** 고객 비밀번호 재설정 (#1879). 이메일은 101~103, 새 비밀번호는 104~106 을 다시 쓴다. */
     public static final String CUSTOMER_PASSWORD_RESET_TOKEN_REQUIRED = "AUTH_166:재설정 링크의 토큰은 필수입니다.";
 
+    public static final String SIGNUP_EMAIL_CODE_FORMAT = "AUTH_167:인증 코드는 6자리 숫자로 입력해 주세요.";
+
     private MemberValidationMessage() {
     }
 }

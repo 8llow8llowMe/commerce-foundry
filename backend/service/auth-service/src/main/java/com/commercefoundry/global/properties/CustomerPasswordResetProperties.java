@@ -31,6 +31,11 @@ public record CustomerPasswordResetProperties(
         }
     }
 
+    /** 회원가입 이메일 인증도 기존 SMTP 접속 설정과 발신자를 사용한다. */
+    public void requireMailTransport() {
+        PasswordResetMailSettings.requireTransport(smtpHost, smtpPort, smtpUsername, smtpPassword, sender);
+    }
+
     /** 이메일 HMAC 키 바이트. 규칙에 맞지 않으면 {@link IllegalArgumentException} — 값 자체는 메시지에 넣지 않는다. */
     public byte[] emailHashKeyBytes() {
         return AuthLoginGuardProperties.decodedKey(emailHashKey);

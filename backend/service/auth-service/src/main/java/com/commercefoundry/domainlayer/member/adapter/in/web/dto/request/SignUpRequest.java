@@ -40,11 +40,14 @@ public record SignUpRequest(
     @Schema(description = "약관 동의")
     @NotNull(message = MemberValidationMessage.AGREEMENTS_REQUIRED)
     @Valid
-    SignUpAgreementsRequest agreements
+    SignUpAgreementsRequest agreements,
+
+    @Schema(description = "가입 이메일 인증이 활성화된 환경에서 필요한 일회용 증표")
+    String emailVerificationToken
 ) {
 
     public SignUpCommand toCommand() {
-        return new SignUpCommand(email, password, name, phone, agreements.toDomain());
+        return new SignUpCommand(email, password, name, phone, agreements.toDomain(), null, emailVerificationToken);
     }
 
     /** 비밀번호 원문 · 개인정보를 싣지 않는다 — 로그 · 예외 메시지로 새지 않게 ({@code coding-conventions.md} §8). */
