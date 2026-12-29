@@ -126,6 +126,7 @@ Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` �
 | `KAKAO_CLIENT_ID` · `NAVER_CLIENT_ID` · `KAKAO_REDIRECT_URI` · `NAVER_REDIRECT_URI` | - | `:-` 빈 값 | | | O | | | | | |
 | `KAKAO_CLIENT_SECRET` · `NAVER_CLIENT_SECRET` | O | `:-` 빈 값 | | | O | | | | | |
 | `STORE_FEATURES_CUSTOM_ORDER` · `STORE_FEATURES_PREORDER` · `STORE_FEATURES_PRODUCT_VIDEO` · `STORE_FEATURES_LOOKS` | - | `:-false` | | | | O | | | | |
+| `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED` | - | `:-false` (켜기 전 조건은 아래 #678 설명) | | | | O | | | | |
 | `STORE_FEATURES_INTERNATIONAL_SHIPPING` | - | `:-false` | | | | | | | O | |
 | `TIME_ZONE` | - | `:-UTC` | O | O | O | O | O | O | O | O |
 | `COMMERCE_DOCKER_NETWORK` · 포트 · 메모리 (§3) | - | 네트워크 · 포트 `:?`, 메모리 `:-` | O | O | O | O | O | O | O | O |
@@ -195,12 +196,11 @@ compose 가 `:-false` 로 넘긴다(비밀 아님). 추가 통화 편집은 FE �
 
 `SUPPORT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1932 고객 탈퇴 → 열린 상담 종료 · 실시간 연결 끊기)도 compose 가 `:-false` 로 넘긴다(비밀 아님). 켜는 순서는 "탈퇴 회원 상담 종료 켜기 (#1932)".
 
-product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 이미지 교체 internal API, 비밀 아님)도 `application.yml` 이 `${…:false}` 로 읽고 **compose 가 넘기지 않는다** —
-모든 환경에서 꺼짐(두 API 409 `PRODUCT_DETAIL_IMAGE_001`)이다. 켜려면 이관 리허설 승인과 함께 product-service 의 `STORAGE_*` 주입이
-필요하고, 호출자가 교체를 겹쳐 부르지 않아야 한다(동시 실행 1). `STORAGE_PUBLIC_BASE_URL` 은 `store.media.public-base-url` 도 채운다 — 비면 출처 조회(GET)도 503 `PRODUCT_DETAIL_IMAGE_002` 다. 스토리지가 꺼져 있으면
+product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 이미지 교체 internal API, 비밀 아님)도 compose 가 `:-false` 로 넘긴다. dev·prod 모두 값을 생략하면 꺼짐(두 API 409 `PRODUCT_DETAIL_IMAGE_001`)이다.
+켜려면 이관 리허설 승인과 함께 product-service 의 `STORAGE_*` 주입이 필요하고, 호출자가 교체를 겹쳐 부르지 않아야 한다(동시 실행 1). `STORAGE_PUBLIC_BASE_URL` 은 `store.media.public-base-url` 도 채운다 — 비면 출처 조회(GET)도 503 `PRODUCT_DETAIL_IMAGE_002` 다. 스토리지가 꺼져 있으면
 본문에 맞는 승인이 있는 교체만 503 이고, 출처 조회와 맞는 승인이 없는 교체는 그대로 200 이다(`migration-guide.md` D5).
 
-operations-service 의 `CAFE24_DETAIL_IMAGE_*`(#678 상세 이미지 취득 · 반영 작업)도 **compose 가 넘기지 않는다** — 모든 환경에서 꺼짐(등록 409 `MIGRATION_017`)이다.
+operations-service 의 `CAFE24_DETAIL_IMAGE_*`(#678 상세 이미지 취득 · 반영 작업)는 **compose 가 넘기지 않는다** — 모든 환경에서 꺼짐(등록 409 `MIGRATION_017`)이다.
 켜려면 위 product-service 플래그와 함께 허용 호스트 · 미디어 기준 주소 · 전용 스토리지 키 다섯을 operations-service 의 compose environment 에 더하고 작업 결과 저장소(`STORAGE_ENABLED` 와 `STORAGE_*`)를 켠다.
 하나라도 비었거나 결과 저장소가 꺼져 있으면 기동하지 않는다.
 
