@@ -283,6 +283,8 @@
         owner_id bigint not null,
         part_size bigint not null,
         pinned_parts varchar(6144) not null,
+        quarantine_released_at timestamp(6) with time zone,
+        scan_finalized_at timestamp(6) with time zone,
         scan_request_event_id uuid,
         scan_result_fingerprint varchar(128),
         scan_status varchar(16) check ((scan_status in ('READY','REJECTED'))),
@@ -336,6 +338,12 @@
 
     comment on column product.multipart_upload_session.pinned_parts is
         '조각별 고정 SHA-256 체크섬과 주소 발급 횟수';
+
+    comment on column product.multipart_upload_session.quarantine_released_at is
+        '격리 원본이 사라진 것이 확인된 시각';
+
+    comment on column product.multipart_upload_session.scan_finalized_at is
+        '검사 결과 확정 시각';
 
     comment on column product.multipart_upload_session.scan_request_event_id is
         '업로드 조립 트랜잭션과 함께 저장된 검사 요청 이벤트 ID';
@@ -2118,6 +2126,9 @@
 
     create index idx_multipart_upload_session_status_expires_at
        on product.multipart_upload_session (status, expires_at);
+
+    create index idx_multipart_upload_session_status_scan_status_release_final
+       on product.multipart_upload_session (status, scan_status, quarantine_released_at, scan_finalized_at);
 
     create index idx_outbox_published_at_available_at
        on product.outbox (published_at, available_at);

@@ -215,13 +215,14 @@ public class MultipartUploadSessionProcessor {
         if (!result.sourceEventId().equals(session.getScanRequestEventId()) || !result.fingerprint().equals(session.getScanResultFingerprint())) {
             throw new MultipartUploadException(PROCESSING);
         }
+        Instant now = clock.instant();
         if (approval == null) {
-            session.finishScan(null, null, null);
+            session.finishScan(null, null, null, now);
         } else {
-            session.finishScan(result.sha256(), approval.etag(), approval.versionId());
+            session.finishScan(result.sha256(), approval.etag(), approval.versionId(), now);
         }
         sessions.save(session);
-        scanEvents.recordResult(result.sourceEventId(), clock.instant());
+        scanEvents.recordResult(result.sourceEventId(), now);
     }
 
     @Transactional(timeout = 5)
@@ -231,6 +232,29 @@ public class MultipartUploadSessionProcessor {
                 session.releaseScan();
                 sessions.save(session);
             });
+    }
+
+    @Transactional(timeout = 5)
+    public Optional<MultipartUploadSession> claimQuarantineRelease(Duration readyRetention, Duration rejectedRetention) {
+        Instant now = clock.instant();
+        Instant readyCutoff = now.minus(readyRetention);
+        Instant rejectedCutoff = now.minus(rejectedRetention);
+        return sessions.quarantineReleaseCandidates(readyCutoff, rejectedCutoff, now, 1).stream().findFirst()
+            .flatMap(sessions::lock)
+            .filter(session -> session.quarantineReleaseDue(readyCutoff, rejectedCutoff, now))
+            .map(session -> {
+                // 승인본과 원본의 회수 여부를 확인하는 동안 다른 인스턴스가 같은 세션을 검사하지 않는다.
+                session.claimQuarantineRelease(UUID.randomUUID(), now.plus(Duration.ofMinutes(5)));
+                sessions.save(session);
+                return session;
+            });
+    }
+
+    @Transactional(timeout = 5)
+    public void finishQuarantineRelease(UUID id, UUID token) {
+        var session = leased(id, token);
+        session.quarantineReleased(clock.instant());
+        sessions.save(session);
     }
 
     @Transactional(timeout = 5)

@@ -152,6 +152,10 @@ multipart-upload:
   scan-request-enabled: ${MULTIPART_UPLOAD_SCAN_REQUEST_ENABLED:false}
   scan-result-enabled: ${MULTIPART_UPLOAD_SCAN_RESULT_ENABLED:false}
   scan-storage-timeout: ${MULTIPART_UPLOAD_SCAN_STORAGE_TIMEOUT:120s}
+  quarantine-retention:
+    enabled: ${MULTIPART_UPLOAD_QUARANTINE_RETENTION_ENABLED:false}
+    ready: ${MULTIPART_UPLOAD_QUARANTINE_READY_RETENTION:24h}
+    rejected: ${MULTIPART_UPLOAD_QUARANTINE_REJECTED_RETENTION:7d}
   endpoint: ${MULTIPART_UPLOAD_ENDPOINT:}
   presign-endpoint: ${MULTIPART_UPLOAD_PRESIGN_ENDPOINT:}
   region: ${MULTIPART_UPLOAD_REGION:}

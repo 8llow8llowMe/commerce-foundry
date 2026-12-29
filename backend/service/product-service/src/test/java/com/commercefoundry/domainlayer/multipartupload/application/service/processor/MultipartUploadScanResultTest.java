@@ -60,6 +60,8 @@ class MultipartUploadScanResultTest {
         assertThat(session.getApprovedSha256()).isEqualTo(SHA256);
         assertThat(session.getApprovedEtag()).isEqualTo("approval-etag");
         assertThat(session.getApprovedVersionId()).isEqualTo("approval-version");
+        assertThat(session.getScanFinalizedAt()).isEqualTo(NOW);
+        assertThat(session.getQuarantineReleasedAt()).isNull();
         verify(events).recordResult(request, NOW);
         verify(approvals).approve(session.objectKey(), session.approvedObjectKey(), BYTES, MIME, SHA256);
     }
@@ -89,6 +91,7 @@ class MultipartUploadScanResultTest {
         assertThat(unexpected.getScanStatus()).isEqualTo(REJECTED);
         assertThat(denied.getApprovedSha256()).isNull();
         assertThat(unexpected.getApprovedSha256()).isNull();
+        assertThat(denied.getScanFinalizedAt()).isEqualTo(NOW);
         verifyNoInteractions(approvals);
     }
 
@@ -102,6 +105,7 @@ class MultipartUploadScanResultTest {
 
         assertThatThrownBy(() -> results.accept(pass)).hasMessage("temporary");
         assertThat(session.getScanStatus()).isNull();
+        assertThat(session.getScanFinalizedAt()).isNull();
         assertThat(session.getLeaseToken()).isNull();
         verifyNoInteractions(events);
         assertThat(results.accept(reject(session, request))).isEqualTo(CONFLICT);

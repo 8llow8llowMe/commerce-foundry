@@ -1,5 +1,9 @@
 package com.commercefoundry.domainlayer.multipartupload.adapter.out.persistence;
 
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadScanStatus.READY;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadScanStatus.REJECTED;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADED;
+
 import com.commercefoundry.domainlayer.multipartupload.adapter.out.persistence.entity.MultipartUploadSessionEntity;
 import com.commercefoundry.domainlayer.multipartupload.adapter.out.persistence.repository.MultipartUploadQuotaRepository;
 import com.commercefoundry.domainlayer.multipartupload.adapter.out.persistence.repository.MultipartUploadSessionRepository;
@@ -27,7 +31,7 @@ public class MultipartUploadSessionAdapter implements MultipartUploadSessionPort
 
     @Override
     public long environmentReservedBytes() {
-        return sessions.environmentReservedBytes(MultipartUploadStatus.RELEASED);
+        return sessions.environmentReservedBytes(MultipartUploadStatus.RELEASED, READY);
     }
 
     @Override
@@ -63,5 +67,10 @@ public class MultipartUploadSessionAdapter implements MultipartUploadSessionPort
     @Override
     public List<UUID> cleanupCandidates(Instant now, int limit) {
         return sessions.findCleanupCandidates(now, MultipartUploadStatus.OPEN, MultipartUploadStatus.CANCELING, PageRequest.ofSize(limit));
+    }
+
+    @Override
+    public List<UUID> quarantineReleaseCandidates(Instant readyCutoff, Instant rejectedCutoff, Instant now, int limit) {
+        return sessions.findQuarantineReleaseCandidates(UPLOADED, READY, readyCutoff, REJECTED, rejectedCutoff, now, PageRequest.ofSize(limit));
     }
 }

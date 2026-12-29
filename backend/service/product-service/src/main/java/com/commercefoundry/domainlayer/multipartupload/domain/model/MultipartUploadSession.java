@@ -38,11 +38,13 @@ public class MultipartUploadSession {
     private String approvedSha256;
     private String approvedEtag;
     private String approvedVersionId;
+    private Instant scanFinalizedAt;
+    private Instant quarantineReleasedAt;
 
     public static MultipartUploadSession create(long ownerId, UUID idempotencyKey, String contentType, long contentLength,
                                                 long partSize, Instant expiresAt) {
         return new MultipartUploadSession(UUID.randomUUID(), ownerId, idempotencyKey, contentType, contentLength, partSize, expiresAt,
-            CREATING, null, "", null, null, null, false, null, null, null, null, null, null);
+            CREATING, null, "", null, null, null, false, null, null, null, null, null, null, null, null);
     }
 
     public String objectKey() {
@@ -140,13 +142,43 @@ public class MultipartUploadSession {
         lease(token, until);
     }
 
-    public void finishScan(String sha256, String etag, String versionId) {
+    public void finishScan(String sha256, String etag, String versionId, Instant now) {
         requirePendingScan();
         scanStatus = sha256 == null ? MultipartUploadScanStatus.REJECTED : MultipartUploadScanStatus.READY;
         approvedSha256 = sha256;
         approvedEtag = etag;
         approvedVersionId = versionId;
+        scanFinalizedAt = now;
         releaseLease();
+    }
+
+    public boolean quarantineReleaseDue(Instant readyCutoff, Instant rejectedCutoff, Instant now) {
+        if (status != UPLOADED || scanStatus == null || scanFinalizedAt == null || quarantineReleasedAt != null || leaseActive(now)) {
+            return false;
+        }
+        Instant cutoff = switch (scanStatus) {
+            case READY -> readyCutoff;
+            case REJECTED -> rejectedCutoff;
+        };
+        return !scanFinalizedAt.isAfter(cutoff);
+    }
+
+    public void claimQuarantineRelease(UUID token, Instant until) {
+        requireUnreleasedFinalizedQuarantine();
+        lease(token, until);
+    }
+
+    public void quarantineReleased(Instant now) {
+        requireUnreleasedFinalizedQuarantine();
+        quarantineReleasedAt = now;
+        releaseLease();
+    }
+
+    private void requireUnreleasedFinalizedQuarantine() {
+        requireStatus(UPLOADED);
+        if (scanStatus == null || scanFinalizedAt == null || quarantineReleasedAt != null) {
+            throw new IllegalStateException("격리 원본을 회수할 수 없는 세션입니다.");
+        }
     }
 
     public void releaseScan() {
