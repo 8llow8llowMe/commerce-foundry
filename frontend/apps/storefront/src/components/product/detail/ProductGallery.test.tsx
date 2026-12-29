@@ -73,6 +73,30 @@ describe('ProductGallery', () => {
     expect(html).not.toContain('다음 이미지');
   });
 
+  it('대표를 첫 장에 한 번 두고 추가 사진과 영상의 순서를 보존한다', () => {
+    const thumbnail = image('t', 0, '대표');
+    const html = renderToStaticMarkup(
+      <ProductGallery
+        name="윤금 드레스"
+        thumbnail={thumbnail}
+        images={[
+          image('a', 3, '추가 A'),
+          { ...video('v', 1, '착용'), posterUrl: thumbnail.url },
+          { ...image('t', 2, '같은 ID'), url: 'https://img.test/other-t.jpg' },
+          { ...image('duplicate', 4, '같은 URL'), url: thumbnail.url },
+          image('b', 0, '추가 B'),
+        ]}
+      />,
+    );
+
+    const gallery = html.slice(html.indexOf('<ul'), html.indexOf('</ul>'));
+    expect(
+      [...gallery.matchAll(/<button[^>]+aria-label="([^"]+)"/g)].map((match) => match[1]),
+    ).toEqual(['대표 크게 보기', '추가 A 크게 보기', '착용 영상 재생', '추가 B 크게 보기']);
+    expect(html.replace(/<!-- -->/g, '')).toMatch(/lg:hidden">1 \/ 4<\/p>/);
+    expect(html.replace(/<!-- -->/g, '')).toMatch(/aria-live="polite">[\s\S]*?1 \/ 3<\/p>/);
+  });
+
   it('이미지가 하나도 없으면 자리 표시만 한다', () => {
     const html = renderToStaticMarkup(<ProductGallery name="x" thumbnail={null} images={[]} />);
     expect(html).toContain('이미지 준비 중');

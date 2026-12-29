@@ -10,7 +10,7 @@ import { ProductVideo } from './ProductVideo';
 /**
  * 상세 이미지(#60). 고정 4:5 비율 · 각진 모서리. 모바일은 전폭으로 가로로 넘기고(scroll-snap) 아래에 `1 / 6` 을
  * 글자로 보인다(점 금지). PC 는 썸네일 슬라이더 없이 한 장씩 세로로 크게 이어 붙인다.
- * 갤러리가 비면 대표 이미지 하나를 쓴다. 누르면 전체 화면으로 크게 본다(#60) — 네이티브 모달 <dialog> 라
+ * 대표 이미지가 있으면 첫 칸에 한 번만 넣고 나머지 미디어는 기존 순서를 따른다. 누르면 전체 화면으로 크게 본다(#60) — 네이티브 모달 <dialog> 라
  * ESC 닫기 · 포커스 가두기 · 닫은 뒤 포커스 복귀를 브라우저가 한다.
  *
  * 착용 영상(VIDEO, BE #61)은 같은 4:5 칸에 노출 순서대로 섞여 온다. 포스터를 먼저 보이고 누르면 그 자리에서 재생한다
@@ -25,8 +25,16 @@ export function ProductGallery({
   thumbnail: ProductThumbnail | null;
   images: ProductImage[];
 }) {
-  const list: ProductImage[] =
-    images.length > 0 ? images : thumbnail ? [asGalleryImage(thumbnail)] : [];
+  const list = thumbnail
+    ? [
+        asGalleryImage(thumbnail),
+        ...images.filter(
+          (media) =>
+            media.mediaType === 'VIDEO' ||
+            (media.imageId !== thumbnail.imageId && media.url !== thumbnail.url),
+        ),
+      ]
+    : images;
   // 크게 보기로 넘겨 보는 것은 이미지만이다
   const zoomable = list.filter((media) => media.mediaType !== 'VIDEO');
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -165,7 +173,7 @@ export function ProductGallery({
   );
 }
 
-/** 갤러리가 비었을 때 쓰는 대표 이미지를 갤러리 한 칸 모양으로 */
+/** 대표 이미지를 갤러리 한 칸 모양으로 */
 function asGalleryImage(thumbnail: ProductThumbnail): ProductImage {
   return { ...thumbnail, mediaType: 'IMAGE', posterUrl: null, displayOrder: 0 };
 }
