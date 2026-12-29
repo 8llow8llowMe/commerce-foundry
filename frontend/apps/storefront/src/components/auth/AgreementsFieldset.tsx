@@ -4,6 +4,7 @@ import { Checkbox } from '@cf/ui';
 import type { ChangeEvent } from 'react';
 import { useDictionary } from '@/components/i18n/LocaleProvider';
 import type { SignUpAgreements } from '@/lib/auth/agreements';
+import { SignupLegalLink } from './SignupLegalLinks';
 
 export type AgreementErrors = {
   agreements: string[];
@@ -43,22 +44,28 @@ export function AgreementsFieldset({
         errors={errors.agreements}
       />
       <div className="flex flex-col gap-3 pl-7">
-        <Checkbox
-          label={t.termsOfService}
-          name="termsOfService"
-          checked={value.termsOfService}
-          onChange={toggle('termsOfService')}
-          required
-          errors={errors.termsOfService}
-        />
-        <Checkbox
-          label={t.privacyPolicy}
-          name="privacyPolicy"
-          checked={value.privacyPolicy}
-          onChange={toggle('privacyPolicy')}
-          required
-          errors={errors.privacyPolicy}
-        />
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3">
+          <Checkbox
+            label={t.termsOfService}
+            name="termsOfService"
+            checked={value.termsOfService}
+            onChange={toggle('termsOfService')}
+            required
+            errors={errors.termsOfService}
+          />
+          <SignupLegalLink document="terms" />
+        </div>
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3">
+          <Checkbox
+            label={t.privacyPolicy}
+            name="privacyPolicy"
+            checked={value.privacyPolicy}
+            onChange={toggle('privacyPolicy')}
+            required
+            errors={errors.privacyPolicy}
+          />
+          <SignupLegalLink document="privacy" />
+        </div>
         <Checkbox
           label={t.marketing}
           name="marketing"
