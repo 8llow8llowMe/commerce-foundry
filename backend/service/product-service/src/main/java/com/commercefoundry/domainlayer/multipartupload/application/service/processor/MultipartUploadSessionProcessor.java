@@ -16,13 +16,17 @@ import static com.commercefoundry.domainlayer.multipartupload.domain.model.Multi
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADED;
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADING;
 
+import com.commercefoundry.domainlayer.multipartupload.application.command.MultipartUploadScanResultCommand;
 import com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadException;
+import com.commercefoundry.domainlayer.multipartupload.application.port.in.MultipartUploadScanResultEventUseCase.Outcome;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadScanEventPort;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadSessionPort;
 import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadSession;
+import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadSession.ApprovedObject;
 import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus;
 import com.commercefoundry.global.properties.MultipartUploadProperties;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -36,6 +40,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 @RequiredArgsConstructor
 public class MultipartUploadSessionProcessor {
+    // 승인 저장소의 호출·본문 읽기 한도(각각 최대 120초)보다 길게 잡는다.
+    private static final Duration SCAN_APPROVAL_LEASE = Duration.ofMinutes(5);
+
     private final MultipartUploadSessionPort sessions;
     private final MultipartUploadProperties properties;
     private final Clock clock;
@@ -172,12 +179,58 @@ public class MultipartUploadSessionProcessor {
     @Transactional(timeout = 5)
     public MultipartUploadSession uploaded(UUID id, UUID token) {
         var session = leased(id, token);
-        session.uploaded();
+        UUID requestEventId = properties.scanRequestEnabled()
+            ? scanEvents.requestScan(id, session.objectKey(), session.getContentType(), session.getContentLength()) : null;
+        session.uploaded(requestEventId);
         sessions.save(session);
-        if (properties.scanRequestEnabled()) {
-            scanEvents.requestScan(id, session.objectKey(), session.getContentType(), session.getContentLength());
-        }
         return session;
+    }
+
+    @Transactional(timeout = 5)
+    public ScanClaim claimScanResult(MultipartUploadScanResultCommand result) {
+        var session = sessions.lock(result.sessionId()).orElse(null);
+        if (session == null || session.getScanRequestEventId() == null) {
+            return new ScanClaim(Outcome.UNTRACKED, null);
+        }
+        if (session.getStatus() != UPLOADED || !result.sourceEventId().equals(session.getScanRequestEventId())) {
+            return new ScanClaim(Outcome.CONFLICT, null);
+        }
+        String fingerprint = result.fingerprint();
+        if (session.getScanResultFingerprint() != null && !fingerprint.equals(session.getScanResultFingerprint())) {
+            return new ScanClaim(Outcome.CONFLICT, null);
+        }
+        if (session.getScanStatus() != null) {
+            return new ScanClaim(Outcome.DUPLICATE, null);
+        }
+        Instant now = clock.instant();
+        requireAvailableLease(session, now);
+        session.claimScan(UUID.randomUUID(), now.plus(SCAN_APPROVAL_LEASE), fingerprint);
+        sessions.save(session);
+        return new ScanClaim(Outcome.APPLIED, session);
+    }
+
+    @Transactional(timeout = 5)
+    public void finishScanResult(MultipartUploadScanResultCommand result, UUID token, ApprovedObject approval) {
+        var session = leased(result.sessionId(), token);
+        if (!result.sourceEventId().equals(session.getScanRequestEventId()) || !result.fingerprint().equals(session.getScanResultFingerprint())) {
+            throw new MultipartUploadException(PROCESSING);
+        }
+        if (approval == null) {
+            session.finishScan(null, null, null);
+        } else {
+            session.finishScan(result.sha256(), approval.etag(), approval.versionId());
+        }
+        sessions.save(session);
+        scanEvents.recordResult(result.sourceEventId(), clock.instant());
+    }
+
+    @Transactional(timeout = 5)
+    public void releaseScanResult(UUID id, UUID token) {
+        sessions.lock(id).filter(session -> session.getStatus() == UPLOADED && session.getScanStatus() == null
+            && token.equals(session.getLeaseToken())).ifPresent(session -> {
+                session.releaseScan();
+                sessions.save(session);
+            });
     }
 
     @Transactional(timeout = 5)
@@ -232,6 +285,9 @@ public class MultipartUploadSessionProcessor {
         if (session.leaseActive(now)) {
             throw new MultipartUploadException(PROCESSING);
         }
+    }
+
+    public record ScanClaim(Outcome outcome, MultipartUploadSession session) {
     }
 
     public record Operation(MultipartUploadSession session, boolean created) {

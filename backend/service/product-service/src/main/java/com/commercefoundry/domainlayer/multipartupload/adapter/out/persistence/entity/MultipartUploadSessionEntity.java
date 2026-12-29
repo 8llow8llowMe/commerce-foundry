@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.multipartupload.adapter.out.persistence.entity;
 
+import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadScanStatus;
 import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadSession;
 import com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus;
 import jakarta.persistence.Column;
@@ -68,6 +69,25 @@ public class MultipartUploadSessionEntity {
     @Column(nullable = false, comment = "저장소 조립 호출이 시작됐는지 여부")
     private boolean completionAttempted;
 
+    @Column(comment = "업로드 조립 트랜잭션과 함께 저장된 검사 요청 이벤트 ID")
+    private UUID scanRequestEventId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 16, comment = "비공개 승인본 검증 또는 격리 거부 결과")
+    private MultipartUploadScanStatus scanStatus;
+
+    @Column(length = 128, comment = "동일한 검사 결과 재전달과 충돌을 구분하는 값")
+    private String scanResultFingerprint;
+
+    @Column(length = 64, comment = "비공개 승인본의 검증된 전체 SHA-256")
+    private String approvedSha256;
+
+    @Column(length = 256, comment = "비공개 승인본을 검증할 때의 ETag")
+    private String approvedEtag;
+
+    @Column(length = 1024, comment = "비공개 승인본을 검증할 때의 스토리지 버전 ID")
+    private String approvedVersionId;
+
     public MultipartUploadSessionEntity(MultipartUploadSession session) {
         id = session.getId();
         ownerId = session.getOwnerId();
@@ -83,10 +103,17 @@ public class MultipartUploadSessionEntity {
         leaseUntil = session.getLeaseUntil();
         cleanupTarget = session.getCleanupTarget();
         completionAttempted = session.isCompletionAttempted();
+        scanRequestEventId = session.getScanRequestEventId();
+        scanStatus = session.getScanStatus();
+        scanResultFingerprint = session.getScanResultFingerprint();
+        approvedSha256 = session.getApprovedSha256();
+        approvedEtag = session.getApprovedEtag();
+        approvedVersionId = session.getApprovedVersionId();
     }
 
     public MultipartUploadSession toDomain() {
         return new MultipartUploadSession(id, ownerId, idempotencyKey, contentType, contentLength, partSize, expiresAt,
-            status, uploadId, pinnedParts, leaseToken, leaseUntil, cleanupTarget, completionAttempted);
+            status, uploadId, pinnedParts, leaseToken, leaseUntil, cleanupTarget, completionAttempted,
+            scanRequestEventId, scanStatus, scanResultFingerprint, approvedSha256, approvedEtag, approvedVersionId);
     }
 }

@@ -32,15 +32,25 @@ public class MultipartUploadSession {
     private Instant leaseUntil;
     private MultipartUploadStatus cleanupTarget;
     private boolean completionAttempted;
+    private UUID scanRequestEventId;
+    private MultipartUploadScanStatus scanStatus;
+    private String scanResultFingerprint;
+    private String approvedSha256;
+    private String approvedEtag;
+    private String approvedVersionId;
 
     public static MultipartUploadSession create(long ownerId, UUID idempotencyKey, String contentType, long contentLength,
                                                 long partSize, Instant expiresAt) {
         return new MultipartUploadSession(UUID.randomUUID(), ownerId, idempotencyKey, contentType, contentLength, partSize, expiresAt,
-            CREATING, null, "", null, null, null, false);
+            CREATING, null, "", null, null, null, false, null, null, null, null, null, null);
     }
 
     public String objectKey() {
         return "quarantine/" + id;
+    }
+
+    public String approvedObjectKey() {
+        return "approved/v1/" + id;
     }
 
     public int partCount() {
@@ -114,13 +124,41 @@ public class MultipartUploadSession {
         lease(token, until);
     }
 
-    public void uploaded() {
+    public void uploaded(UUID requestEventId) {
         if (!completionAttempted || (status != COMPLETING && status != CANCELING)) {
             throw new IllegalStateException("조립을 확인할 수 없는 상태입니다.");
         }
         status = UPLOADED;
+        scanRequestEventId = requestEventId;
         uploadId = null;
         releaseLease();
+    }
+
+    public void claimScan(UUID token, Instant until, String fingerprint) {
+        requirePendingScan();
+        scanResultFingerprint = fingerprint;
+        lease(token, until);
+    }
+
+    public void finishScan(String sha256, String etag, String versionId) {
+        requirePendingScan();
+        scanStatus = sha256 == null ? MultipartUploadScanStatus.REJECTED : MultipartUploadScanStatus.READY;
+        approvedSha256 = sha256;
+        approvedEtag = etag;
+        approvedVersionId = versionId;
+        releaseLease();
+    }
+
+    public void releaseScan() {
+        requirePendingScan();
+        releaseLease();
+    }
+
+    private void requirePendingScan() {
+        requireStatus(UPLOADED);
+        if (scanRequestEventId == null || scanStatus != null) {
+            throw new IllegalStateException("검사 결과를 기록할 수 없는 세션입니다.");
+        }
     }
 
     public void cleaned() {
@@ -165,5 +203,8 @@ public class MultipartUploadSession {
     }
 
     public record PinnedPart(String checksum, int issueCount) {
+    }
+
+    public record ApprovedObject(String etag, String versionId) {
     }
 }

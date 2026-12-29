@@ -29,6 +29,14 @@ public final class ObjectStorageClients {
         return properties.enabled() ? S3CompatibleObjectStorageClient.create(properties) : new DisabledObjectStorageClient(properties.publicBaseUrl());
     }
 
+    /** 비공개 승인 저장소 전용 연결. 일반 요청·브라우저 서명과 별도 타임아웃을 사용한다. */
+    public static PrivateObjectApprovalClient createPrivateApproval(StorageProperties internal) {
+        if (!internal.enabled() || !internal.violations().isEmpty()) {
+            throw new IllegalArgumentException("승인 저장소의 endpoint, 버킷, 자격 증명, 타임아웃을 확인하세요.");
+        }
+        return new S3PrivateObjectApprovalClient(internal);
+    }
+
     /** 내부 제어 요청과 브라우저 part 서명을 독립적인 endpoint에서 수행한다. */
     public static MultipartObjectStorageClient createMultipart(StorageProperties internal, StorageProperties browser) {
         if (!internal.enabled() || !browser.enabled() || !internal.violations().isEmpty() || !browser.violations().isEmpty()) {

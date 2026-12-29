@@ -11,6 +11,7 @@ public record MultipartUploadProperties(
     @DefaultValue("false") boolean enabled,
     @DefaultValue("false") boolean issueEnabled,
     @DefaultValue("false") boolean scanRequestEnabled,
+    @DefaultValue("120s") Duration scanStorageTimeout,
     String endpoint,
     String presignEndpoint,
     String region,

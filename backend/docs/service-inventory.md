@@ -58,7 +58,8 @@ product-service는 전시 · 룩 공용 이미지 업로드(#508)와 메인 전�
 기존 전시 · 룩 저장은 공개 URL 계약을 유지한다. DB/참조 원장/파일 GC는 추가하지 않으며 보관과 운영 한계는
 [display-media-upload-guide.md](display-media-upload-guide.md)를 따른다.
 별도 어드민 멀티파트 경로(`/api/v1/admin/displays/multipart-uploads`, #1820)는 사용자 소유 세션과 quota를 관리하고 part 서명과 만료 Abort를 수행한다.
-완료 객체는 비공개 격리 상태로 보관한다. 개발 설정과 API는 [대용량 멀티파트 안내](display-media-upload-guide.md#대용량-멀티파트-업로드-1820)를 따른다.
+완료 객체는 비공개 격리 상태로 보관한다. 상품 서비스는 검사 요청과 일치하는 Worker 결과를 소비하고, 별도 비공개 승인본의 바이트를 검증한 뒤 세션에 승인 상태를 기록한다(#1946).
+개발 설정과 API는 [대용량 멀티파트 안내](display-media-upload-guide.md#대용량-멀티파트-업로드-1820)를 따른다.
 
 "골격" 은 실행·Eureka 등록·헬스 체크·Swagger 그룹까지 갖추고 도메인 코드는 없는 상태다 (`bootstrap-conventions.md`).
 "Resource Server" 는 JWT 검증 · `/api/v1/admin/**` ADMIN 규칙 · 보안 오류 봉투가 걸려 있고 인가 스모크가 도는 상태다 (`security-guide.md` §5).

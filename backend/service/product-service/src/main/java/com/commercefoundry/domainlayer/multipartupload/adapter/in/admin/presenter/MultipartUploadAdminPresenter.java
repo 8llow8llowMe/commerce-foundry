@@ -14,7 +14,7 @@ public class MultipartUploadAdminPresenter {
 
     public MultipartUploadResponse.Session session(MultipartUploadInfo info) {
         return new MultipartUploadResponse.Session(info.sessionId().toString(), info.status().name(), info.contentType(), info.contentLength(),
-            info.partSize(), info.partCount(), info.expiresAt());
+            info.partSize(), info.partCount(), info.expiresAt(), info.scanStatus() == null ? null : info.scanStatus().name());
     }
 
     public MultipartUploadResponse.UploadedParts uploadedParts(List<MultipartUploadInfo.UploadedPart> parts) {
