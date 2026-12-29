@@ -78,13 +78,16 @@ codex exec resume --cloud --json -o response.txt SESSION_UUID -
 
 CLI 0.179.0의 Native Cloud는 신규 모델 지정에는 `--model`을 사용하고 `-c model_reasoning_effort=...`는 거부한다. 세션에서 지원되는 `/model` 설정과 `/status`를 사용해 실제 모델과 추론 수준을 확인한다. 관측값이 정책과 다르면 신규 업무를 배정하지 않는다. [Native Cloud 옵션 검증](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/utils/cli/src/cloud_options.rs) · [Native Cloud 실행 구현](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/exec/src/remote.rs)
 
+신규 생성이나 유휴 교체의 `expected_title`은 생성 요청 시점의 한국 표준시로 고정한다. `status`의 `pending_titles`로 미확정 시도를 다시 찾을 수 있다. `codex exec --cloud`의 JSONL에는 실제 제목 확인 결과가 없으므로, 원본 UUID로 공식 화면에서 제목을 조회하고 필요하면 [Cloud 제목 변경 절차](../.agents/skills/cloud-supervisor/references/setup.md#세션-생성과-연결)를 따른다. 실제 제목이 `expected_title`과 일치하고 `title_evidence`가 있을 때 그 신규 검증 시도를 등록한다. 기존 슬롯과 전환 전 생성된 검증 시도는 기존의 제목 증거 정책을 유지한다.
+
 전체 검증과 경량 검증의 세부 항목은 [플러그인 온보딩과 실측](codex-cloud-environment-onboarding.md)을 따른다. 현재 Hosted 세션에서 실제 관측한 값을 아래 구조의 로컬 UTF-8 JSON으로 기록한다. 다음 값은 합성 예시다.
 
 ```json
 {
   "thread": "01900000-0000-8000-8000-000000000001",
   "origin": "https://github.com/8llow8llowMe/commerce-foundry.git",
-  "title": "Commerce Foundry S1",
+  "title": "Commerce Foundry S1 - 20261229",
+  "title_evidence": "같은 UUID의 Cloud 세션을 다시 열어 확인한 실제 제목의 로컬 참조",
   "marker": "commerce-foundry",
   "revision": "2026-12-22-v1",
   "model": "gpt-6.2-sol",
@@ -102,7 +105,7 @@ CLI 0.179.0의 Native Cloud는 신규 모델 지정에는 `--model`을 사용하
 python -B -X utf8 scripts/codex_cloud_supervisor.py attest '<로컬-근거-파일>' --key probe-first
 ```
 
-신규 검증용 세션에서는 명시적 `--env`와 원본 완료 이벤트·응답 키·UUID를 대조한다. 기존 작업자 직접 지정이나 실행 원본을 잃어버린 시도의 복구(`--recovered`)에는 공식 원격 메타데이터에서 확인한 `environment`와 `environment_evidence`를 추가한다. 이름과 같은 origin만 확인한 세션은 유휴 후보 표시까지 가능하며 신규 배정은 보류한다. 확인된 기존 작업자는 `attest --slot S<N>`으로 등록한다.
+신규 검증용 세션에서는 명시적 `--env`와 원본 완료 이벤트·응답 키·UUID, 공식 제목을 대조한다. 기존 작업자 직접 지정이나 실행 원본을 잃어버린 시도의 복구(`--recovered`)에는 공식 원격 메타데이터에서 확인한 `environment`와 `environment_evidence`를 추가한다. 이름과 같은 origin만 확인한 세션은 유휴 후보 표시까지 가능하며 신규 배정은 보류한다. 확인된 기존 작업자는 `attest --slot S<N>`으로 등록한다.
 
 원격 생성이 확인됐지만 검증에 실패하면 `reject-probe <키> --evidence '<근거>'`로 UUID와 실패를 보존한다. JSONL이 불완전하면 공식 화면에서 확인한 UUID를 `--thread`로 지정한다. 원격 미생성이 확인됐을 때만 `release-unsubmitted <키> --evidence '<근거>'`를 사용한다. 시간 초과·접근 오류만으로 미생성을 판정하지 않는다.
 

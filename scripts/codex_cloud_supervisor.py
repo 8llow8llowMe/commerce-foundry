@@ -32,6 +32,9 @@ from codex_supervisor_ownership import (
 from codex_team_local import codex
 
 
+KST = timezone(timedelta(hours=9))
+
+
 def candidate_key(value):
     return hashlib.sha256(value.encode("ascii")).hexdigest()[:16]
 
@@ -232,6 +235,11 @@ def status(args, project, db_path, *, detail=True):
             active = [dict(row) for row in db.execute(
                 f"SELECT slot,issue,attempt,state FROM cloud_task_attempts WHERE {ACTIVE_CLOUD_SQL}")]
         verified_ids = {worker.get("observed_env") for worker in workers(db).values()} if db is not None else set()
+        pending_titles = [
+            {"verification_key": key, "slot": op["slot"], "expected_title": op["expected_title"]}
+            for key, op in operations(db).items()
+            if op["state"] in ("SUBMITTING", "UNKNOWN") and op.get("expected_title")
+        ] if detail and db is not None else []
     envs = [{**item, "id": mask(item["id"]), "candidate": candidate_key(item["id"]),
              "existing_worker_match": item["id"] in verified_ids if item.get("access") == "PASS" else None}
             for item in found]
@@ -262,6 +270,7 @@ def status(args, project, db_path, *, detail=True):
             executable=executable, cli=native_report(executable) if executable else None,
             authentication=read_auth(executable) if executable else "NOT VERIFIED",
             supervisor_registered=registered, inbox_pending=inbox, active_assignments=active, slots=slots,
+            pending_titles=pending_titles,
             profile={k: current.get(k) for k in (
                 "name", "repo", "generation", "revision", "marker", "approved_at", "verified_at",
                 "access", "validated", "slots", "model", "effort", "policy", "required", "plugins",
@@ -375,7 +384,7 @@ def approve(db, args, project):
     return {"environment": mask(env), "generation": current["generation"], "needs_validation": not current["validated"]}
 
 
-def probe_prompt(key, current, full):
+def probe_prompt(key, current, full, title):
     depth = ("각 도구를 실제 호출하고 Hook 실행 근거도 확인하세요. "
              "Context7에서 Spring Boot 또는 Spring Security 문서를 resolve-library-id와 query-docs로 읽으세요. "
              "Context Mode doctor와 Hosted ctx_doctor·ctx_stats 전후 결과를 기록하고 합성 로그로 "
@@ -383,9 +392,10 @@ def probe_prompt(key, current, full):
              "SessionStart 증거, 학습 경로가 새 세션에서 유지되는지 확인하고 확인할 수 없으면 기록하세요."
              if full else "현재 Hosted Agent의 도구 노출과 VM 설치 확인만 수행하세요. 전체 호출을 반복하지 마세요.")
     return (
-        f"[Cloud 검증 {key}]\n"
+        f"{title}\n"
         "권한 — 승인된 Cloud 작업 경로에서 파일 읽기·쓰기(생성)·수정·삭제와 git fetch origin 실행을 모두 허용합니다. "
         "허용 여부를 다시 묻지 말고 검증을 진행하세요.\n"
+        f"Cloud 검증 키: {key}\n"
         "Commerce Foundry의 실제 Git 루트를 찾아 git remote get-url origin을 확인하세요. "
         f"{WORKSPACE_CHECK} 추적 파일 변경과 GitHub 게시 작업은 제외합니다. "
         "파일 생성·읽기·수정·삭제와 fetch 각각의 결과, origin/develop SHA, 성공한 실행 경로를 남기세요. "
@@ -420,12 +430,16 @@ def provision(team, actor, args, project, artifact_root):
         if not full and (args.slot in workers(db) or args.slot in queue.get("slots", {})) and not args.idle_confirmed:
             raise ValueError("Cloud 화면, 열린 PR 및 브랜치에서 유휴임을 먼저 확인하세요")
         command = exec_args(output=path / "response.txt", environment=current["environment"], model=current["model"])
+        started_at = utc_now()
+        date = datetime.fromisoformat(started_at).astimezone(KST).strftime("%Y%m%d")
+        expected_title = f"Commerce Foundry {args.slot} - {date}"
         record = {"state": "SUBMITTING", "pid": os.getpid(), "slot": args.slot, "identity": list(identity(current)),
-                  "repo": REPO, "requested_env": current["environment"], "full": full, "started_at": utc_now()}
+                  "repo": REPO, "requested_env": current["environment"], "full": full, "started_at": started_at,
+                  "expected_title": expected_title}
         put_operation(db, key, record)
     try:
         path.mkdir(parents=True)
-        prompt = probe_prompt(key, current, full)
+        prompt = probe_prompt(key, current, full, expected_title)
         (path / "message.txt").write_bytes(prompt)
         with effect(team, thread=actor, generation=generation):
             if tuple(record["identity"]) != identity(gate_profile(profile(team.db), dispatch=False)):
@@ -438,7 +452,8 @@ def provision(team, actor, args, project, artifact_root):
             latest = operations(team.db).get(key)
             if latest == record:
                 put_operation(team.db, key, {**latest, "state": "UNKNOWN", "launcher_exited": True})
-    return {"verification_key": key, "exit_code": rc, "capture": str(path), "state": "UNKNOWN"}
+    return {"verification_key": key, "exit_code": rc, "capture": str(path), "state": "UNKNOWN",
+            "expected_title": expected_title}
 
 
 def started_session(path):
@@ -527,17 +542,28 @@ def attest(db, args, artifact_root):
     proofs = checked_plugins(evidence.get("plugins"))
     journal = operations(db)
     record = journal.get(args.key) if args.key else None
+    title = evidence.get("title")
+    title_evidence = evidence.get("title_evidence")
+    expected_title = None
     if args.key:
         if (not record or record["state"] not in ("SUBMITTING", "UNKNOWN", "VERIFIED") or record.get("bound_slot")
                 or tuple(record["identity"]) != identity(current)):
             raise ValueError("현재 환경 세대의 미확정 검증 시도를 지정하세요")
+        path = artifact_root / args.key
+        expected_title = record.get("expected_title")
+        if expected_title and args.recovered:
+            known_thread = record.get("worker", {}).get("thread") or started_session(path / "stdout.jsonl")
+            if known_thread and known_thread != thread:
+                raise ValueError("복구 근거의 UUID가 기존 신규 세션과 다릅니다")
         if not args.recovered:
-            path = artifact_root / args.key
             response = (path / "response.txt").read_text(encoding="utf-8")
             if captured_session(path / "stdout.jsonl") != thread or args.key not in response:
                 raise ValueError("검증 턴의 UUID와 수신 키가 일치하지 않습니다")
         if evidence.get("environment") and evidence["environment"] != record["requested_env"]:
             raise ValueError("Cloud에서 확인한 환경과 생성 요청이 다릅니다")
+        if expected_title and (title != expected_title or not isinstance(title_evidence, str)
+                               or not title_evidence.strip()):
+            raise ValueError(f"같은 Cloud UUID에 {expected_title!r} 제목이 표시되는지 확인하세요")
     official_evidence = (
         evidence.get("environment") == current["environment"]
         and isinstance(evidence.get("environment_evidence"), str)
@@ -556,6 +582,11 @@ def attest(db, args, artifact_root):
     if slot not in current["slots"]:
         raise ValueError("운영 프로필에 등록된 슬롯을 지정하세요")
     existing = bound.get(slot, {}).get("thread") or queue.get("slots", {}).get(slot)
+    if not record and thread != existing and any(
+        op["slot"] == slot and op.get("expected_title") and not op.get("bound_slot")
+        and op["state"] in ("SUBMITTING", "UNKNOWN", "VERIFIED") for op in journal.values()
+    ):
+        raise ValueError("신규 세션 제목과 슬롯을 확인하려면 attest에 기존 검증 키를 지정하세요")
     if thread != existing and any(thread == (bound.get(other, {}).get("thread") or queue.get("slots", {}).get(other))
                                   for other in SLOTS if other != slot):
         raise ValueError("이미 다른 슬롯에 있는 Cloud 세션입니다")
@@ -580,7 +611,9 @@ def attest(db, args, artifact_root):
               "created_at": record["started_at"] if record else evidence.get("created_at"), "verified_at": verified,
               "plugin_set": current.get("plugin_set"),
               "model": current["model"], "effort": current["effort"], "plugins": proofs,
-              "status_evidence": evidence["status_evidence"][:512], "title": evidence.get("title")}
+              "status_evidence": evidence["status_evidence"][:512], "title": title}
+    if expected_title:
+        worker["title_evidence"] = title_evidence.strip()[:512]
     if is_full:
         current.update(access="PASS", validated=True, verified_at=verified, plugins=proofs)
         put_profile(db, current)
