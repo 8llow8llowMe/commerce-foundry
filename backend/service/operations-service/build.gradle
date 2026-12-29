@@ -220,3 +220,25 @@ tasks.named('test') {
     systemProperty 'refund.roundtrip.orderDdl', roundtripOrderDdl.absolutePath
     systemProperty 'refund.roundtrip.paymentDdl', roundtripPaymentDdl.absolutePath
 }
+
+// #226 Gateway의 WebFlux와 Operations의 MVC를 섞지 않고 별도 테스트 JVM에서 실제 HTTP로 연결한다.
+abstract class VisitCountryGatewayArguments implements CommandLineArgumentProvider {
+    @Classpath
+    abstract ConfigurableFileCollection getGatewayClasspath()
+
+    @Override
+    Iterable<String> asArguments() {
+        return ["-Dvisit.country.gateway.classpath=${gatewayClasspath.asPath}".toString()]
+    }
+}
+
+if (operationsCiTestPartition != 'notification-aiusage') {
+    def visitCountryGateway = project(':cloud:api-gateway')
+    def visitCountryGatewayClasspath = visitCountryGateway.extensions.getByType(SourceSetContainer)
+        .named('test').map { it.runtimeClasspath }
+    def visitCountryGatewayArguments = objects.newInstance(VisitCountryGatewayArguments)
+    visitCountryGatewayArguments.gatewayClasspath.from(visitCountryGatewayClasspath)
+    tasks.named('test') {
+        jvmArgumentProviders.add(visitCountryGatewayArguments)
+    }
+}
