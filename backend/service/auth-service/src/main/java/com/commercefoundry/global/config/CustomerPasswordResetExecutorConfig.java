@@ -32,12 +32,16 @@ public class CustomerPasswordResetExecutorConfig {
      */
     @Bean(defaultCandidate = false)
     public ThreadPoolTaskExecutor customerPasswordResetExecutor() {
+        return mailExecutor(THREADS, QUEUE_CAPACITY, "customer-password-reset-");
+    }
+
+    static ThreadPoolTaskExecutor mailExecutor(int threads, int queueCapacity, String threadNamePrefix) {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(THREADS);
-        executor.setMaxPoolSize(THREADS);
-        executor.setQueueCapacity(QUEUE_CAPACITY);
+        executor.setCorePoolSize(threads);
+        executor.setMaxPoolSize(threads);
+        executor.setQueueCapacity(queueCapacity);
         executor.setAllowCoreThreadTimeOut(true);
-        executor.setThreadNamePrefix("customer-password-reset-");
+        executor.setThreadNamePrefix(threadNamePrefix);
         executor.setDaemon(true);
         executor.setAcceptTasksAfterContextClose(true);
         return executor;
@@ -60,7 +64,12 @@ public class CustomerPasswordResetExecutorConfig {
         static final int PHASE = 1000;
 
         private final ThreadPoolTaskExecutor executor;
+        private final int shutdownWaitSeconds;
         private volatile boolean running;
+
+        DeliveryShutdown(ThreadPoolTaskExecutor executor) {
+            this(executor, SHUTDOWN_WAIT_SECONDS);
+        }
 
         @Override
         public void start() {
@@ -73,7 +82,7 @@ public class CustomerPasswordResetExecutorConfig {
             ThreadPoolExecutor pool = executor.getThreadPoolExecutor();
             pool.shutdown();
             try {
-                if (pool.awaitTermination(SHUTDOWN_WAIT_SECONDS, TimeUnit.SECONDS)) {
+                if (pool.awaitTermination(shutdownWaitSeconds, TimeUnit.SECONDS)) {
                     return;
                 }
             } catch (InterruptedException interrupted) {
@@ -81,7 +90,7 @@ public class CustomerPasswordResetExecutorConfig {
             }
             int active = pool.getActiveCount();
             int queued = pool.shutdownNow().size();
-            log.warn("customer password reset delivery stopped before finishing: active={}, queued={}", active, queued);
+            log.warn("auth mail delivery stopped before finishing: pool={}, active={}, queued={}", executor.getThreadNamePrefix(), active, queued);
         }
 
         @Override

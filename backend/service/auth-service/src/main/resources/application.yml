@@ -140,6 +140,8 @@ security:
     previous-secret: ${INTERNAL_JWT_SECRET_PREVIOUS:}
 
 auth:
+  signup-email-verification:
+    enabled: ${AUTH_SIGNUP_EMAIL_VERIFICATION_ENABLED:false}
   admin-password-reset:
     enabled: ${AUTH_ADMIN_PASSWORD_RESET_ENABLED:false}
     reset-url: ${AUTH_ADMIN_PASSWORD_RESET_URL:}
