@@ -269,6 +269,9 @@
 
     create table product.multipart_upload_session (
         id uuid not null,
+        approved_etag varchar(256),
+        approved_sha256 varchar(64),
+        approved_version_id varchar(1024),
         cleanup_target varchar(16) check ((cleanup_target in ('CREATING','UPLOADING','COMPLETING','CANCELING','UPLOADED','CANCELED','EXPIRED'))),
         completion_attempted boolean not null,
         content_length bigint not null,
@@ -280,6 +283,9 @@
         owner_id bigint not null,
         part_size bigint not null,
         pinned_parts varchar(6144) not null,
+        scan_request_event_id uuid,
+        scan_result_fingerprint varchar(128),
+        scan_status varchar(16) check ((scan_status in ('READY','REJECTED'))),
         status varchar(16) not null check ((status in ('CREATING','UPLOADING','COMPLETING','CANCELING','UPLOADED','CANCELED','EXPIRED'))),
         upload_id varchar(1024),
         primary key (id),
@@ -288,6 +294,15 @@
 
     comment on column product.multipart_upload_session.id is
         '업로드 세션 ID';
+
+    comment on column product.multipart_upload_session.approved_etag is
+        '비공개 승인본을 검증할 때의 ETag';
+
+    comment on column product.multipart_upload_session.approved_sha256 is
+        '비공개 승인본의 검증된 전체 SHA-256';
+
+    comment on column product.multipart_upload_session.approved_version_id is
+        '비공개 승인본을 검증할 때의 스토리지 버전 ID';
 
     comment on column product.multipart_upload_session.cleanup_target is
         '정리 성공 시 전이할 상태';
@@ -321,6 +336,15 @@
 
     comment on column product.multipart_upload_session.pinned_parts is
         '조각별 고정 SHA-256 체크섬과 주소 발급 횟수';
+
+    comment on column product.multipart_upload_session.scan_request_event_id is
+        '업로드 조립 트랜잭션과 함께 저장된 검사 요청 이벤트 ID';
+
+    comment on column product.multipart_upload_session.scan_result_fingerprint is
+        '동일한 검사 결과 재전달과 충돌을 구분하는 값';
+
+    comment on column product.multipart_upload_session.scan_status is
+        '비공개 승인본 검증 또는 격리 거부 결과';
 
     comment on column product.multipart_upload_session.status is
         '업로드 상태';

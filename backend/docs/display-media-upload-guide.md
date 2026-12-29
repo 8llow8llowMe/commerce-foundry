@@ -154,7 +154,7 @@ target은 `media-upload:<UUID>`이고 식별자가 없는 실패는 `-`다. URL,
 
 ## 대용량 멀티파트 업로드 (#1820)
 
-어드민 전용 경로는 `/api/v1/admin/displays/multipart-uploads`다. 모든 요청에 카탈로그 관리 권한(`CATALOG_MANAGE`)을 요구하고, 세션 단위 요청은 JWT의 사용자와 세션 소유자가 일치해야 한다. 멀티파트 완료 결과는 비공개 격리 상태 `UPLOADED`이며 조회 응답은 세션 메타데이터를 제공한다. 검사 Worker와 검사 통과 후 파일 제공은 후속 계약이다.
+어드민 전용 경로는 `/api/v1/admin/displays/multipart-uploads`다. 모든 요청에 카탈로그 관리 권한(`CATALOG_MANAGE`)을 요구하고, 세션 단위 요청은 JWT의 사용자와 세션 소유자가 일치해야 한다. 멀티파트 완료 직후에는 비공개 격리 상태인 `UPLOADED`를 반환한다. 조회와 완료 재요청에서 기존 `status`와 함께 `scanStatus`로 검사 상태 `READY` 또는 `REJECTED`를 확인할 수 있다.
 
 | 방법과 하위 경로 | 요청 | 응답과 동작 |
 | --- | --- | --- |
@@ -205,7 +205,7 @@ Docker 없는 로컬은 건너뛰고 CI에서는 Docker가 필수다. 스토리�
 
 ### 멀티파트 API와 실제 스토리지
 
-`MultipartUploadRoundTripTest`는 PostgreSQL 17, 기존 테스트에 고정한 MinIO 이미지, 테스트용 서명 JWT로 어드민 API를 검증한다. 세션과 URL을 발급하고 5 MiB 조각과 작은 마지막 조각을 서명된 PUT으로 전송한다. 첫 조각을 전송한 뒤 조회에서 받은 ETag로 업로드를 재개하고, 완료·재완료·상태 조회, 조립 바이트, 격리 객체 익명 조회 403, 요청 권한과 세션 소유자, 취소 후 MinIO Abort와 할당량 재사용을 확인한다.
+`MultipartUploadRoundTripTest`는 PostgreSQL 17, 기존 테스트에 고정한 MinIO 이미지, 내장 Kafka, 테스트용 서명 JWT로 어드민 API와 결과 소비를 검증한다. 세션과 URL을 발급하고 5 MiB 조각과 작은 마지막 조각을 서명된 PUT으로 전송한다. 첫 조각을 전송한 뒤 조회에서 받은 ETag로 업로드를 재개한다. 완료·재완료·상태 조회, 조립 바이트, 취소된 결과 무시, 커밋된 결과의 승인본 바이트와 익명 조회 403, 요청 권한과 세션 소유자, 취소 후 MinIO Abort와 할당량 재사용을 확인한다.
 
 Docker가 있는 환경에서 `./gradlew :service:product-service:test --tests '*MultipartUploadRoundTripTest' --no-build-cache`로 실행한다. 개발 배포에서는 브라우저의 CORS·ETag 노출·중단 재개와 800 MiB·1 GiB 실제 미디어 전송을 게이트웨이 경유로 확인한다.
 
@@ -222,4 +222,19 @@ Docker가 있는 환경에서 `./gradlew :service:product-service:test --tests '
 
 Worker는 실행 환경의 격리 버킷 설정으로 객체를 찾는다. 예상 타입은 업로드 시 검증한 선언 값으로, Worker가 검사한 실제 파일 형식을 보장하지 않는다. 중복 전달은 세션 UUID로 멱등 처리한다. 서명 URL, S3 multipart upload ID, 사용자 식별자나 인증정보는 전송하지 않는다.
 
-활성화 전 같은 환경의 토픽과 DLT, 쓰기 ACL, 메시징 릴레이를 확인한다. Worker 소비·재처리 및 `READY` 공개는 [Infra #84](https://github.com/8llow8llowMe/infra/issues/84)의 후속 범위다. 이 플래그는 활성화 전 완료 세션을 역발행하지 않는다. 비활성화 후에도 이미 커밋된 Outbox 행은 릴레이 정책에 따라 전달된다.
+이 플래그는 활성화 전 완료 세션을 역발행하지 않는다. 비활성화 후에도 이미 커밋된 Outbox 행은 릴레이 정책에 따라 전달된다.
+
+### 격리 검사 결과와 승인 상태 (#1946)
+
+- 검사 요청 이벤트 UUID를 Outbox·세션과 한 트랜잭션으로 저장한다. 결과는 `commerce-foundry.<env>.product.multipart-upload-scan-result`의 커밋된 레코드만 소비한다. 그룹 이름은 결과 토픽 이름과 같다. 스키마와 정책 버전은 1이며, Kafka 키·세션 UUID·원래 요청 이벤트 UUID가 연결된 결과만 사용한다.
+- Worker 결과는 `schemaVersion`, `policyVersion`, `sessionId`, `sourceEventId`, `decision`, `reason`, `attempts`를 담은 JSON이다. `PASS`에는 `bytes`, `contentType`, 소문자 16진수 `contentSha256`이 추가된다. 최종 판정과 `product.processed_event`는 함께 커밋한다. 같은 결과는 재처리해도 한 번만 반영하며 기존 판정과 충돌하면 DLT로 보낸다.
+- `PASS`일 때 선언된 크기와 MIME을 확인하고, 전용 비공개 버킷의 `approved/v1/<sessionId>`로 복사한다. 서비스는 승인본을 읽으면서 크기·MIME·전체 SHA-256을 검증하고 DB에 승인 상태를 기록한다. 확인에 실패한 바이트는 비공개로 남긴다. 검사에서 거부됐거나 무결성이 일치하지 않는 세션은 `REJECTED` 상태로 조회할 수 있다. 저장소 장애 등 재처리 가능한 실패는 결과 토픽의 재시도·DLT 정책을 따른다.
+- `READY`는 승인본 검증과 DB 반영을 마쳤다는 뜻이다. 응답은 세션 상태를 제공한다. 다운로드 URL 발급과 전시·룩 게시 연결에는 승인본 불변성 및 제공 권한을 검증하는 후속 기능이 필요하다.
+- 격리 원본과 승인본이 남는 동안 기존 quota 예약이 유지된다. 승인본을 세션별로 하나씩 저장할 때 최대 논리 예약량의 두 배를 계획하고, 실제 사용량에는 multipart 잔여분·스토리지 버저닝·복제 및 여유 공간을 별도로 반영한다. 기존 기본 환경 한도 20 GiB면 이 경로의 현재 객체는 최대 40 GiB까지 차지할 수 있다. 삭제·보존 기간을 운영하기 전 격리 및 승인 prefix의 사용량을 따로 확인한다.
+
+#### 개발 활성화와 장애 대응
+
+1. PR에 포함된 PostgreSQL DDL을 먼저 적용한다. 요청 토픽 `Write`는 상품 서비스의 Outbox principal에, 결과 토픽 `Write`는 검사 Worker principal에 한정한다. 환경 접두사에 부여된 공용 `Write` ACL에서 두 토픽을 제외한다. Worker에는 요청 읽기·그룹·요청 DLT 발행 권한을, 상품 서비스에는 결과 읽기·그룹·결과 DLT 발행 권한을 준다. 기존 상품 서비스 메시징의 토픽 권한도 전용 자격증명으로 확인한다.
+2. 기존 개발 백엔드 Vault 경로에 `MULTIPART_UPLOAD_SCAN_RESULT_ENABLED`를 준비한다. `MULTIPART_UPLOAD_SCAN_STORAGE_TIMEOUT`의 기본값은 120초다. 이 값은 SDK 호출 및 소켓 읽기의 상한으로 적용되며 서비스는 복사·검증 도중에도 누적 경과 시간을 확인한다. 이미 진행 중인 호출이 반환될 때까지 전체 처리 시간이 이 값을 넘을 수 있으므로 800 MiB·1 GiB 객체를 실제로 시험한다. 상품 계정에만 승인 prefix의 `s3:GetObject`와 `s3:PutObject` 권한을 추가한다. 버저닝을 사용하는 경우 실제 요청에 필요한 `s3:GetObjectVersion`을 상품 계정의 격리·승인 prefix로 제한한다. 실제 상품 계정으로 HEAD·조건부 복사·스트리밍 GET을 확인하고 승인본의 익명 접근을 검증한다. Worker는 격리 원본 읽기만 수행한다. 승인 prefix는 게이트웨이에 열지 않고, 격리 prefix에 허용된 기존 part 업로드와 CORS 정책을 확인한다.
+3. 개발에서만 결과 소비를 먼저 켜고 구독 상태와 정상 처리 시간을 확인한다. 다음으로 요청 발행을 켜고 새 세션에서 정상·거부·재전달·복사 후 DB 반영 실패·권한 거부를 시험한다. 운영 Compose에서는 요청·결과 스위치를 모두 `false`로 고정한다.
+4. 장애 시 신규 요청 발행을 중지한다. ACL 위반 가능성이나 잘못된 결과가 있으면 소비도 중지한다. 적용한 DDL과 객체를 유지한다. 상품 서비스가 비정상 종료된 경우 5분 승인 작업 락이 만료되기 전에 Kafka 재시도가 소진되어 DLT로 갈 수 있다. 락 만료 및 원인 해결 후 권한 있는 환경에서 DLT와 세션의 요청 UUID·검사 결과를 대조하고, 동일한 결과 레코드만 재전송한다. 예상하지 못한 결과는 [Infra #84](https://github.com/8llow8llowMe/infra/issues/84)의 배포 전 점검 항목으로 기록한다. Kafka 페이로드 전문과 S3 서명 URL은 운영 로그에 남기지 않는다.

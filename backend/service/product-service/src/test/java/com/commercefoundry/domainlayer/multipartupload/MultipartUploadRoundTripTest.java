@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.multipartupload;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 import com.commercefoundry.domainlayer.multipartupload.application.service.processor.MultipartUploadSessionProcessor;
 import com.commercefoundry.security.principal.MemberRole;
@@ -19,9 +20,15 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +42,8 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.kafka.test.EmbeddedKafkaBroker;
+import org.springframework.kafka.test.context.EmbeddedKafka;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -63,6 +72,10 @@ import tools.jackson.databind.json.JsonMapper;
     "multipart-upload.enabled=true",
     "multipart-upload.issue-enabled=true",
     "multipart-upload.scan-request-enabled=true",
+    "multipart-upload.scan-result-enabled=true",
+    "commerce.messaging.enabled=true",
+    "commerce.messaging.namespace=commerce-foundry.test",
+    "commerce.messaging.outbox.relay.enabled=false",
     "multipart-upload.part-size=5242880",
     "multipart-upload.image-max-bytes=6291456",
     "multipart-upload.video-max-bytes=6291456",
@@ -74,8 +87,23 @@ import tools.jackson.databind.json.JsonMapper;
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @EnabledWithDockerOrOnCi
 @Testcontainers
+@EmbeddedKafka(
+    partitions = 1,
+    bootstrapServersProperty = "spring.kafka.bootstrap-servers",
+    topics = {
+        MultipartUploadRoundTripTest.RESULT_TOPIC, MultipartUploadRoundTripTest.RESULT_TOPIC + ".dlt",
+        "commerce-foundry.test.order.order-expired", "commerce-foundry.test.order.order-expired.dlt",
+        "commerce-foundry.test.order.order-canceled", "commerce-foundry.test.order.order-canceled.dlt",
+        "commerce-foundry.test.product.marketing-trigger", "commerce-foundry.test.product.marketing-trigger.dlt"
+    },
+    brokerProperties = {
+        "offsets.topic.num.partitions=1", "offsets.topic.replication.factor=1", "group.initial.rebalance.delay.ms=0",
+        "transaction.state.log.num.partitions=1", "transaction.state.log.replication.factor=1", "transaction.state.log.min.isr=1"
+    }
+)
 class MultipartUploadRoundTripTest {
 
+    static final String RESULT_TOPIC = "commerce-foundry.test.product.multipart-upload-scan-result";
     private static final String PATH = "/api/v1/admin/displays/multipart-uploads";
     private static final String BUCKET = "multipart-roundtrip-quarantine";
     private static final String ACCESS = "fixture-" + UUID.randomUUID().toString().substring(0, 8);
@@ -105,6 +133,7 @@ class MultipartUploadRoundTripTest {
     @Autowired private MockMvcTester mvc;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private MultipartUploadSessionProcessor sessions;
+    @Autowired private EmbeddedKafkaBroker kafka;
 
     @DynamicPropertySource
     static void storageProperties(DynamicPropertyRegistry registry) {
@@ -137,7 +166,7 @@ class MultipartUploadRoundTripTest {
     }
 
     @Test
-    void twoSignedPartsResumeAndCompleteWhileTheObjectStaysPrivate() throws Exception {
+    void twoSignedPartsResumeAndCommittedScanApprovesAStillPrivateCopy() throws Exception {
         byte[] first = new byte[PART_BYTES];
         Arrays.fill(first, (byte) 0x21);
         byte[] last = {0x09, 0x10, 0x22, 0x31};
@@ -208,6 +237,61 @@ class MultipartUploadRoundTripTest {
 
             var anonymous = HttpRequest.newBuilder(URI.create(endpoint() + "/" + BUCKET + "/" + key)).timeout(IO_TIMEOUT).GET().build();
             assertThat(http.send(anonymous, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(403);
+
+            confirmPrivateApproval(http, storage, sessionPath, completion, session.path("sessionId").asString(),
+                envelope.path("eventId").asString(), expected);
+        }
+    }
+
+    private void confirmPrivateApproval(HttpClient http, S3Client storage, String sessionPath, String completion, String sessionId,
+                                        String eventId, byte[] expected) throws Exception {
+        String approvedKey = "approved/v1/" + sessionId;
+        String sha256 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(expected));
+        assertThat(jdbc.queryForObject("select scan_request_event_id from product.multipart_upload_session where id = ?",
+            UUID.class, UUID.fromString(sessionId))).isEqualTo(UUID.fromString(eventId));
+        publishScanResults(sessionId, eventId, expected.length, sha256);
+
+        await().atMost(Duration.ofSeconds(45)).untilAsserted(() -> {
+            var ownerRead = exchange(HttpMethod.GET, sessionPath, null, OWNER, MemberRole.ADMIN);
+            assertThat(ownerRead).hasStatusOk();
+            assertThat(data(ownerRead).path("status").asString()).isEqualTo("UPLOADED");
+            assertThat(data(ownerRead).path("scanStatus").asString()).isEqualTo("READY");
+            assertThat(data(ownerRead).path("publicUrl").isMissingNode()).isTrue();
+        });
+        var approved = storage.getObjectAsBytes(request -> request.bucket(BUCKET).key(approvedKey));
+        assertThat(approved.response().contentType()).isEqualTo("video/mp4");
+        assertThat(approved.asByteArray()).containsExactly(expected);
+        var anonymous = HttpRequest.newBuilder(URI.create(endpoint() + "/" + BUCKET + "/" + approvedKey)).timeout(IO_TIMEOUT).GET().build();
+        assertThat(http.send(anonymous, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(403);
+        assertThat(exchange(HttpMethod.GET, sessionPath, null, OWNER + 1, MemberRole.ADMIN)).hasStatus(HttpStatus.NOT_FOUND);
+        var replay = exchange(HttpMethod.POST, sessionPath + "/complete", completion, OWNER, MemberRole.ADMIN);
+        assertThat(replay).hasStatusOk();
+        assertThat(data(replay).path("scanStatus").asString()).isEqualTo("READY");
+        assertThat(scanEvents(sessionId)).hasSize(1);
+        assertThat(jdbc.queryForObject("""
+            select count(*) from product.processed_event where consumer_group = ? and event_id = ?
+            """, Long.class, RESULT_TOPIC, UUID.fromString(eventId))).isEqualTo(1L);
+    }
+
+    private void publishScanResults(String sessionId, String eventId, int bytes, String sha256) throws Exception {
+        try (var producer = new KafkaProducer<>(Map.of(
+            ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBrokersAsString(),
+            ProducerConfig.TRANSACTIONAL_ID_CONFIG, "multipart-result-fixture-" + sessionId,
+            ProducerConfig.MAX_BLOCK_MS_CONFIG, IO_TIMEOUT.toMillis()
+        ), new StringSerializer(), new StringSerializer())) {
+            producer.initTransactions();
+            producer.beginTransaction();
+            var aborted = JSON.writeValueAsString(Map.of("schemaVersion", 1, "policyVersion", 1, "decision", "REJECT",
+                "reason", "detection", "sourceEventId", eventId, "sessionId", sessionId, "attempts", 1));
+            producer.send(new ProducerRecord<>(RESULT_TOPIC, sessionId, aborted)).get(IO_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            producer.abortTransaction();
+
+            producer.beginTransaction();
+            var accepted = JSON.writeValueAsString(Map.of("schemaVersion", 1, "policyVersion", 1, "decision", "PASS",
+                "reason", "clean", "sourceEventId", eventId, "sessionId", sessionId, "attempts", 1,
+                "contentSha256", sha256, "bytes", bytes, "contentType", "video/mp4"));
+            producer.send(new ProducerRecord<>(RESULT_TOPIC, sessionId, accepted)).get(IO_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            producer.commitTransaction();
         }
     }
 
@@ -228,6 +312,8 @@ class MultipartUploadRoundTripTest {
                 .hasStackTraceContaining("multipart_test_reject_scan");
             assertThat(jdbc.queryForObject("select status from product.multipart_upload_session where id = ?", String.class, sessionId))
                 .isEqualTo("COMPLETING");
+            assertThat(jdbc.queryForObject("select scan_request_event_id from product.multipart_upload_session where id = ?", UUID.class, sessionId))
+                .isNull();
             assertThat(scanEvents(sessionId.toString())).isEmpty();
         } finally {
             jdbc.execute("alter table product.outbox drop constraint multipart_test_reject_scan");

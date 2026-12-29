@@ -284,7 +284,7 @@ class MultipartUploadProcessorTest {
 
     private MultipartUploadProcessor configuredProcessor(boolean enabled, boolean issueEnabled, boolean scanRequestEnabled,
         int ownerSessions, long environmentMax) {
-        var properties = new MultipartUploadProperties(enabled, issueEnabled, scanRequestEnabled, null, null, null, null, null, null,
+        var properties = new MultipartUploadProperties(enabled, issueEnabled, scanRequestEnabled, Duration.ofSeconds(120), null, null, null, null, null, null,
             800 * MIB, 1024 * MIB, PART_SIZE, Duration.ofMinutes(10), Duration.ofHours(24), ownerSessions, 3 * 1024 * MIB, environmentMax, 2);
         return new MultipartUploadProcessor(new MultipartUploadSessionProcessor(sessions, properties, clock, scanEvents), storage, properties, clock);
     }

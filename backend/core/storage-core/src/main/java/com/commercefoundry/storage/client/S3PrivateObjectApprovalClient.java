@@ -1,0 +1,159 @@
+package com.commercefoundry.storage.client;
+
+import com.commercefoundry.storage.client.StorageException.Operation;
+import com.commercefoundry.storage.client.StorageException.Reason;
+import com.commercefoundry.storage.properties.StorageProperties;
+import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.util.HexFormat;
+import java.util.Objects;
+import java.util.Optional;
+import software.amazon.awssdk.core.exception.SdkException;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.MetadataDirective;
+
+final class S3PrivateObjectApprovalClient implements PrivateObjectApprovalClient {
+    private static final int READ_BUFFER_BYTES = 64 * 1024;
+
+    private final S3Client client;
+    private final String bucket;
+    private final Duration timeout;
+
+    S3PrivateObjectApprovalClient(StorageProperties properties) {
+        this(S3CompatibleObjectStorageClient.s3Client(properties, 1), properties.bucket(), properties.apiCallTimeout());
+    }
+
+    S3PrivateObjectApprovalClient(S3Client client, String bucket, Duration timeout) {
+        this.client = client;
+        this.bucket = bucket;
+        this.timeout = timeout;
+    }
+
+    @Override
+    public Optional<VerifiedObject> approve(String sourceKey, String destinationKey, long bytes, String contentType, String contentSha256) {
+        ObjectKeys.requireValid(sourceKey);
+        ObjectKeys.requireValid(destinationKey);
+        long deadline = System.nanoTime() + timeout.toNanos();
+        try {
+            var approved = findDestination(destinationKey);
+            if (approved.isEmpty()) {
+                checkDeadline(deadline);
+                var source = head(sourceKey);
+                if (!matches(source.contentLength(), source.contentType(), bytes, contentType)) {
+                    return Optional.empty();
+                }
+                checkDeadline(deadline);
+                // 완료 응답을 잃으면 다음 시도에서 목적지를 그대로 검증한다. 확인한 원본 버전과 ETag로 복사 대상을 제한한다.
+                var copy = CopyObjectRequest.builder().sourceBucket(bucket).sourceKey(sourceKey).sourceVersionId(version(source.versionId()))
+                    .copySourceIfMatch(requireEtag(source.eTag())).destinationBucket(bucket).destinationKey(destinationKey).ifNoneMatch("*")
+                    .metadataDirective(MetadataDirective.REPLACE).contentType(contentType).cacheControl("private, no-store").build();
+                client.copyObject(copy);
+                checkDeadline(deadline);
+                approved = Optional.of(head(destinationKey));
+            }
+            return verify(destinationKey, approved.orElseThrow(), bytes, contentType, contentSha256, deadline);
+        } catch (SdkException exception) {
+            // SDK 원문에는 버킷·키·요청 정보가 포함될 수 있다.
+            throw new StorageException(S3CompatibleObjectStorageClient.reasonOf(exception), Operation.VERIFY_COPY);
+        }
+    }
+
+    private Optional<HeadObjectResponse> findDestination(String key) {
+        try {
+            return Optional.of(head(key));
+        } catch (SdkException exception) {
+            if (S3CompatibleObjectStorageClient.reasonOf(exception) == Reason.NOT_FOUND) {
+                return Optional.empty();
+            }
+            throw exception;
+        }
+    }
+
+    private HeadObjectResponse head(String key) {
+        return client.headObject(HeadObjectRequest.builder().bucket(bucket).key(key).build());
+    }
+
+    private Optional<VerifiedObject> verify(String key, HeadObjectResponse head, long bytes, String contentType, String contentSha256, long deadline) {
+        if (!matches(head.contentLength(), head.contentType(), bytes, contentType)) {
+            return Optional.empty();
+        }
+        checkDeadline(deadline);
+        String etag = requireEtag(head.eTag());
+        String versionId = version(head.versionId());
+        var request = GetObjectRequest.builder().bucket(bucket).key(key).ifMatch(etag).versionId(versionId).build();
+        try (var stream = client.getObject(request)) {
+            boolean consumed = false;
+            try {
+                if (!matches(stream.response().contentLength(), stream.response().contentType(), bytes, contentType)
+                    || !etag.equals(stream.response().eTag()) || !Objects.equals(versionId, version(stream.response().versionId()))) {
+                    return Optional.empty();
+                }
+
+                var digest = sha256();
+                byte[] buffer = new byte[READ_BUFFER_BYTES];
+                long count = 0;
+                for (int read; (read = stream.read(buffer)) != -1; ) {
+                    checkDeadline(deadline);
+                    count += read;
+                    if (count > bytes) {
+                        return Optional.empty();
+                    }
+                    digest.update(buffer, 0, read);
+                }
+                consumed = true;
+                checkDeadline(deadline);
+                if (count != bytes) {
+                    throw new StorageException(Reason.UNAVAILABLE, Operation.VERIFY_COPY);
+                }
+                String actual = HexFormat.of().formatHex(digest.digest());
+                return actual.equals(contentSha256) ? Optional.of(new VerifiedObject(etag, versionId)) : Optional.empty();
+            } finally {
+                if (!consumed) {
+                    stream.abort();
+                }
+            }
+        } catch (IOException exception) {
+            throw new StorageException(Reason.UNAVAILABLE, Operation.VERIFY_COPY);
+        }
+    }
+
+    private static boolean matches(Long actualBytes, String actualType, long bytes, String contentType) {
+        return actualBytes != null && actualBytes == bytes && contentType.equals(actualType);
+    }
+
+    private static String requireEtag(String etag) {
+        if (etag == null || etag.isBlank() || etag.length() > 256) {
+            throw new StorageException(Reason.UNAVAILABLE, Operation.VERIFY_COPY);
+        }
+        return etag;
+    }
+
+    private static String version(String versionId) {
+        return "null".equals(versionId) ? null : versionId;
+    }
+
+    private static MessageDigest sha256() {
+        try {
+            return MessageDigest.getInstance("SHA-256");
+        } catch (NoSuchAlgorithmException exception) {
+            throw new IllegalStateException("SHA-256을 사용할 수 없습니다.", exception);
+        }
+    }
+
+    private static void checkDeadline(long deadline) {
+        if (System.nanoTime() - deadline >= 0) {
+            throw new StorageException(Reason.UNAVAILABLE, Operation.VERIFY_COPY);
+        }
+    }
+
+    @Override
+    public void close() {
+        client.close();
+    }
+}

@@ -33,7 +33,11 @@ public final class MultipartUploadResponse {
         int partCount,
 
         @Schema(description = "새 조각을 전송하거나 완료할 수 있는 세션 만료 시각")
-        Instant expiresAt
+        Instant expiresAt,
+
+        @Schema(description = "검사 결과. 처리 전에는 null이고, READY는 비공개 승인본 검증 완료, REJECTED는 격리 유지다.",
+            allowableValues = {"READY", "REJECTED"}, nullable = true)
+        String scanStatus
     ) {
     }
 
