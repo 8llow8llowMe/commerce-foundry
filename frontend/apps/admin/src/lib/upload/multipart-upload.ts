@@ -15,6 +15,7 @@ export type MultipartSession = {
   partSize: number;
   partCount: number;
   expiresAt: string;
+  scanStatus?: 'READY' | 'REJECTED' | null;
 };
 
 export type CompletedPart = { partNumber: number; etag: string };
