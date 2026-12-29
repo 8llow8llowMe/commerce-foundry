@@ -24,16 +24,19 @@ import com.commercefoundry.global.config.ProductServiceFeaturesConfig;
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.ProductInventoryTestPostgres;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -47,7 +50,6 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -55,6 +57,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @DataJpaTest
 @Testcontainers
 @EnabledWithDockerOrOnCi
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(ProductInventoryTestPostgres.RESOURCE_LOCK)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {"spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=product"})
@@ -64,9 +68,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class SkuReorderSettingRepositoryAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/product-schema.sql");
+    static final PostgreSQLContainer POSTGRES = ProductInventoryTestPostgres.container();
 
     @TestConfiguration
     static class ClockConfig {
@@ -79,10 +82,11 @@ class SkuReorderSettingRepositoryAdapterTest {
     @Autowired private SkuReorderSettingRepository settings;
     @Autowired private StockReorderAdminFacade facade;
     @Autowired private TransactionTemplate transactions;
-    @Autowired private DataSource dataSource;
+    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {
+        ProductInventoryTestPostgres.assertNoCommittedFixtures(jdbc);
         products.saveAllAndFlush(List.of(product(1, false), product(2, true)));
         for (long id = 1; id <= 3; id++) {
             skus.saveAndFlush(SkuEntity.builder().id(id).productId(id == 3 ? 2L : 1L).optionValueKey(String.valueOf(id))
@@ -97,6 +101,7 @@ class SkuReorderSettingRepositoryAdapterTest {
         stocks.deleteAllInBatch();
         skus.deleteAllInBatch();
         products.deleteAllInBatch();
+        ProductInventoryTestPostgres.assertNoCommittedFixtures(jdbc);
     }
 
     @Test
@@ -122,7 +127,6 @@ class SkuReorderSettingRepositoryAdapterTest {
 
     @Test
     void databaseChecksRejectRowsOutsideTheDomainRules() {
-        var jdbc = new JdbcTemplate(dataSource);
         facade.setSetting(1, 14, 30L, 7);
         for (String update : List.of(
             "update product.sku_reorder_setting set lead_time_days = 0",

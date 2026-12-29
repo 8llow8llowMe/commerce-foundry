@@ -143,3 +143,30 @@ PY
 - 준비 회차는 상품 시험에서 MinIO 이미지를 내려받았다. 이후 Gradle 종료 직후 남아 있던 테스트 컨테이너 두 개가 자체 정리될 때까지 기다렸으며, 정리 전 시작을 막은 다음 시도는 Gradle에 진입하지 않았다.
 - 변경 후 실패 두 회차와 변경 전 실패 한 회차에서 `ProductImagesUpdateIntegrationTest.simultaneousSameVersionHasExactlyOneWinner`가 예상 `PRODUCT_010` 대신 `PRODUCT_018`을 반환했다. 실패가 관측된 상품 코드는 두 스냅샷에서 동일하다.
 - 변경 후 두 번째 실패에서는 `ProductDeletePostgresIntegrationTest`의 PostgreSQL 초기화가 RootlessKit 포트 바인딩 충돌로 실패했다. XML에 남은 시작 요청 하나에는 실제 Docker `start`가 없어 기동 횟수에 포함하지 않았다. 변경 전 실패에서는 `PriceBackfillPostgresIntegrationTest.backfillWaitsForWriterLockAndSkipsAsConflictWithoutOverwriting`도 기대 집계 1과 실제 0이 달라 실패했다.
+
+## #151 상품 재고 저장소 표적 비교
+
+기준은 develop `71eee1f16693d1f3d3d4b4a031fc7b7aa44dc38c`다. 배송 저장소 공유 [#1596](https://github.com/8llow8llowMe/commerce-foundry/pull/1596)와 배송 실측 [#1810](https://github.com/8llow8llowMe/commerce-foundry/pull/1810)에 이어 상품 재고의 독립 컨테이너 두 개를 대상으로 삼았다. [#1833](https://github.com/8llow8llowMe/commerce-foundry/pull/1833)의 JVM 단위 수동 시작과 JUnit 잠금 방식을 참고했다. [#1860](https://github.com/8llow8llowMe/commerce-foundry/pull/1860)의 변경 범위는 페이지 빌더 문서다.
+
+`SkuReorderSettingRepositoryAdapterTest` 5건과 `StockAlertPolicyRepositoryAdapterTest` 8건은 같은 `postgres:17-alpine`과 `ddl/product-schema.sql`을 사용한다. JVM마다 재고 전용 컨테이너를 한 번 시작한다. 두 Spring 슬라이스는 각자 연결을 구성하고 닫는다. 테스트 트랜잭션을 끈 기존 설정과 커밋·잠금 검증을 유지한다. 두 클래스에 같은 JUnit 자원 잠금을 적용하고 기존 자식 우선 정리 전후의 격리를 확인한다. 각 테스트의 픽스처 준비 전과 정리 후에 상품·SKU·재고·재발주 설정·경보 정책·추천·스냅숏 상태 테이블이 비어 있는지 조회한다.
+
+Cloud 러너 한 대(4 CPU, 16 GiB)에서 Temurin 21.0.13.1, Gradle 9.7.1, Docker 29.9.2를 사용했다. 두 버전에서 각각 예열을 마친 뒤 같은 워크트리와 Gradle 홈을 사용했다. `CI=true`, Gradle 워커 최대 4개와 테스트 최대 1 fork를 적용했다. 임시 init 스크립트에서 두 클래스의 이름 순서와 `forkEvery=0`을 지정했다. 별도 JVM 확인 회차는 대상 클래스 파일 두 개만 포함하고 `forkEvery=1`로 실행했다. 클래스 파일 제한 없이 `forkEvery=1`을 적용한 시도에서는 빈 Gradle 워커가 반복되어 중단했다.
+
+```sh
+gradle :service:product-service:cleanTest :service:product-service:test \
+  --tests '*SkuReorderSettingRepositoryAdapterTest' \
+  --tests '*StockAlertPolicyRepositoryAdapterTest' \
+  --no-build-cache --no-configuration-cache --max-workers=4 --console=plain --info \
+  -I /path/to/temporary-fork-settings.gradle
+```
+
+| 회차 | 실제 JVM | 실행 | 실패 / 오류 / 건너뜀 / FROM-CACHE | PostgreSQL 기동 / 삭제 | 명령 벽시간(초) |
+| --- | ---: | ---: | --- | --- | ---: |
+| 변경 전 | 1 | 13 | 0 / 0 / 0 / 0 | 2 / 2 | 33.579 |
+| 변경 후 | 1 | 13 | 0 / 0 / 0 / 0 | 1 / 1 | 35.863 |
+| 변경 후 재실행 | 1 | 13 | 0 / 0 / 0 / 0 | 1 / 1 | 33.606 |
+| 변경 후 클래스별 별도 JVM | 2 | 13 | 0 / 0 / 0 / 0 | 2 / 2 | 63.869 |
+
+JUnit XML의 클래스·메서드 목록은 모든 회차에서 같았다. Gradle 테스트 워커와 Testcontainers 로그의 PostgreSQL ID를 Docker `start`·`destroy` 이벤트에 대조했다. 별도 JVM 회차의 두 PostgreSQL ID는 서로 달랐고, 재실행을 포함해 회차 사이에도 ID가 겹치지 않았다.
+
+이 표본에서 같은 JVM의 PostgreSQL 기동은 2회에서 1회로 줄었다. 표적 벽시간과 전체 CI 그룹 성능은 각각 별도 비교가 필요하다. #151은 계속 열린 상태다.
