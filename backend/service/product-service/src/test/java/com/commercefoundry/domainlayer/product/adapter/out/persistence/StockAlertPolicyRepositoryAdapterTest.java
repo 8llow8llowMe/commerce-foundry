@@ -32,6 +32,7 @@ import com.commercefoundry.global.properties.StockAlertVelocityThresholdProperti
 import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import com.commercefoundry.support.ProductInventoryTestPostgres;
 import jakarta.persistence.EntityManagerFactory;
 import java.time.Clock;
 import java.time.Duration;
@@ -43,6 +44,9 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.hibernate.SessionFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -52,12 +56,12 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -65,6 +69,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @DataJpaTest
 @Testcontainers
 @EnabledWithDockerOrOnCi
+@Execution(ExecutionMode.SAME_THREAD)
+@ResourceLock(ProductInventoryTestPostgres.RESOURCE_LOCK)
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {"spring.jpa.hibernate.ddl-auto=validate", "spring.jpa.properties.hibernate.default_schema=product",
@@ -76,9 +82,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class StockAlertPolicyRepositoryAdapterTest {
 
-    @Container
     @ServiceConnection
-    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17-alpine").withInitScript("ddl/product-schema.sql");
+    static final PostgreSQLContainer POSTGRES = ProductInventoryTestPostgres.container();
 
     @TestConfiguration
     @EnableConfigurationProperties(StockAlertVelocityThresholdProperties.class)
@@ -96,9 +101,11 @@ class StockAlertPolicyRepositoryAdapterTest {
     @Autowired private StockAlertAdminFacade facade;
     @Autowired private TransactionTemplate transactions;
     @Autowired private EntityManagerFactory entityManagerFactory;
+    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void setUp() {
+        ProductInventoryTestPostgres.assertNoCommittedFixtures(jdbc);
         products.saveAllAndFlush(List.of(product(1, true, false), product(2, false, false), product(3, false, true)));
         for (long id = 1; id <= 7; id++) {
             skus.saveAndFlush(SkuEntity.builder().id(id).productId(id == 5 ? 2L : id == 6 ? 3L : 1L).optionValueKey(String.valueOf(id))
@@ -121,6 +128,7 @@ class StockAlertPolicyRepositoryAdapterTest {
         stocks.deleteAllInBatch();
         skus.deleteAllInBatch();
         products.deleteAllInBatch();
+        ProductInventoryTestPostgres.assertNoCommittedFixtures(jdbc);
     }
 
     @Test
