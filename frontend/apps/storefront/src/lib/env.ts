@@ -51,6 +51,11 @@ export function publicPageRendererEnabled(): boolean {
   return isFlagOn(process.env.STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED);
 }
 
+/** 서버 런타임 플래그. 가입 화면·BFF와 auth-service를 함께 전환한다(#1957, #1958). */
+export function signUpEmailVerificationEnabled(): boolean {
+  return isFlagOn(process.env.AUTH_SIGNUP_EMAIL_VERIFICATION_ENABLED);
+}
+
 /** 서버 런타임 설정. 상품 서비스와 같은 허용 목록을 설정하며, 비어 있거나 유효하지 않으면 기본값만 사용한다. */
 export function storeSelectableCurrencies(): Currency[] {
   const values = (process.env.STORE_SELECTABLE_CURRENCIES ?? '').split(',').map((v) => v.trim());
