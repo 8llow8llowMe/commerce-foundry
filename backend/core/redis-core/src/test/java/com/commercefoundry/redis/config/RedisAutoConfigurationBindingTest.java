@@ -3,6 +3,7 @@ package com.commercefoundry.redis.config;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.lettuce.core.ClientOptions;
+import io.lettuce.core.ReadFrom;
 import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -49,6 +50,29 @@ class RedisAutoConfigurationBindingTest {
                     .hasValueSatisfying(socket -> assertThat(socket.getConnectTimeout()).isEqualTo(Duration.ofSeconds(2)));
                 assertThat(factory.getStandaloneConfiguration().getHostName()).isEqualTo("localhost");
                 assertThat(factory.getStandaloneConfiguration().getPassword().map(String::new)).hasValue("test-password");
+            });
+    }
+
+    @Test
+    void bindsSentinelAndKeepsDataAndSentinelCredentialsSeparate() {
+        runner.withPropertyValues(
+                "spring.data.redis.password=test-data-password",
+                "spring.data.redis.timeout=1s", "spring.data.redis.connect-timeout=2s",
+                "spring.data.redis.sentinel.master=test-primary",
+                "spring.data.redis.sentinel.nodes[0]=sentinel-a:26379",
+                "spring.data.redis.sentinel.nodes[1]=sentinel-b:26379",
+                "spring.data.redis.sentinel.username=test-sentinel-user",
+                "spring.data.redis.sentinel.password=test-sentinel-password")
+            .run(context -> {
+                assertThat(context).hasNotFailed();
+                LettuceConnectionFactory factory = context.getBean(LettuceConnectionFactory.class);
+                assertThat(factory.getClientConfiguration().getReadFrom()).contains(ReadFrom.MASTER);
+                var sentinel = factory.getSentinelConfiguration();
+                assertThat(sentinel.getMaster().getName()).isEqualTo("test-primary");
+                assertThat(sentinel.getSentinels()).extracting("host").containsExactlyInAnyOrder("sentinel-a", "sentinel-b");
+                assertThat(sentinel.getPassword().map(String::new)).hasValue("test-data-password");
+                assertThat(sentinel.getSentinelUsername()).isEqualTo("test-sentinel-user");
+                assertThat(sentinel.getSentinelPassword().map(String::new)).hasValue("test-sentinel-password");
             });
     }
 

@@ -95,7 +95,10 @@ Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` �
 | `EUREKA_PASSWORD` | O | `:?` 필수 | O | O | O | O | O | O | O | O |
 | `DB_URL` · `DB_USERNAME` | - | `:?` 필수 | | | O | O | O | O | O | O |
 | `DB_PASSWORD` | O | `:?` 필수 | | | O | O | O | O | O | O |
-| `REDIS_HOST` · `REDIS_PORT` | - | `:?` 필수 | | O | O | | | | | O |
+| `REDIS_PORT` | - | `:?` 필수 | | O | O | | | | | O |
+| `REDIS_HOST` | - | `:-` 빈 값, standalone 기동에 필수 | | O | O | | | | | O |
+| `REDIS_CONNECTION_PROFILE` · `REDIS_SENTINEL_MASTER` · `REDIS_SENTINEL_NODES` | - | `:-` 빈 값, Sentinel 선택 시 설정 | | O | O | | | | | O |
+| `REDIS_SENTINEL_USERNAME` · `REDIS_SENTINEL_PASSWORD` | O (인증 사용 시) | `:-` 빈 값 | | O | O | | | | | O |
 | `REDIS_PASSWORD` | O | `:?` 필수 | | O | O | | | | | O |
 | `SNOWFLAKE_DATACENTER_ID` | - | `:?` 필수 | | | O | O | O | O | O | O |
 | `JWT_PUBLIC_KEY` | - (Vault 배포) | `:?` 필수 | | O | O | O | O | O | O | O |
@@ -320,7 +323,8 @@ python3 -B -X utf8 scripts/test_order_deploy_compose_inputs.py -v
 | `EUREKA_HOST` | compose 해석 실패 |
 | `EUREKA_PASSWORD` | compose 해석 실패. 9개 모듈 같은 값, 형식이 틀리면 Eureka 가 기동하지 않는다: `security-guide.md` §12 |
 | `DB_URL` · `DB_USERNAME` · `DB_PASSWORD` | compose 해석 실패. dev 와 prod 는 다른 DB 서버라 값은 환경별 secret 에서 갈라 넣는다(키 이름은 같다). 서비스 전부은 한 DB 의 서비스별 스키마(`auth` · `product` · `orders` · `payment` · `delivery` · `support`, yml `hibernate.default_schema`)를 쓰므로 URL 은 환경당 하나다. 스키마는 미리 만들어 둔다 — JPA 는 스키마를 만들지 않는다. 정본은 [`docker/postgres/init/01-create-schemas.sql`](../docker/postgres/init/01-create-schemas.sql) 이다. 환경 분리 · 계정 원칙은 [`service-inventory.md`](service-inventory.md) §4-2 |
-| `REDIS_*` | compose 해석 실패. auth 와 gateway 는 같은 Redis 여야 한다. support 도 같은 Redis 를 쓰고 키 접두어(`support:`)로 가른다 |
+| `REDIS_PORT` · `REDIS_PASSWORD` | compose 해석 실패. auth 와 gateway 는 같은 Redis 여야 한다. support 도 같은 Redis 를 쓰고 키 접두어(`support:`)로 가른다 |
+| `REDIS_HOST` 또는 Sentinel 마스터 그룹 · 노드 | 선택한 모드의 필수 값이 없으면 앱의 기동 가드가 연결을 막는다. 전환 설정은 [bootstrap-conventions.md](bootstrap-conventions.md#redis-쓰는-서비스만) 를 따른다 |
 | `SNOWFLAKE_DATACENTER_ID` | compose 해석 실패. 0~31 |
 | `JWT_PUBLIC_KEY` · `JWT_PRIVATE_KEY` | compose 해석 실패. 만들기 · 교체: `security-guide.md` §6 |
 | `INTERNAL_JWT_SECRET` | compose 해석 실패. 서비스 전부 같은 값: `security-guide.md` §9-6 |

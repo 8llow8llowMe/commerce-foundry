@@ -296,7 +296,23 @@ spring:
 ```
 
 - 타임아웃 값은 예시다. 서비스가 정하되 비우지 않는다.
-- `url` · `sentinel` · `cluster` · `masterreplica` 는 쓰지 않는다 — standalone 만 지원하고 가드가 막는다.
+- 기본은 standalone 이다. `url` · `cluster` · `masterreplica` 는 기동 가드가 막는다.
+- auth-service · api-gateway · support-service 의 Sentinel 연결은 `redis-sentinel` 프로파일을 추가한다.
+  배포 compose 에서는 `REDIS_CONNECTION_PROFILE=redis-sentinel` 로 추가한다. 기본 환경 프로파일(dev/prod)은 그대로 둔다.
+  `REDIS_SENTINEL_MASTER` 에 Sentinel 마스터 그룹 이름, `REDIS_SENTINEL_NODES` 에 쉼표로 구분한 DNS 이름(또는 IPv4)과 포트 목록을 넣는다.
+  Sentinel 자체가 인증을 요구하면 `REDIS_SENTINEL_USERNAME` · `REDIS_SENTINEL_PASSWORD` 를 별도로 주입한다.
+  데이터 노드 비밀번호는 두 모드 모두 `REDIS_PASSWORD` 다. 배포 compose 의 `REDIS_PORT` 필수 입력은 유지하지만
+  Sentinel 접속에 쓰는 포트는 노드 목록과 Sentinel 응답에서 얻는다.
+- 인프라 담당자가 모든 앱 컨테이너에서 Sentinel 주소와 Sentinel 이 알리는 데이터 노드 주소에 접근할 수 있는지 확인한다.
+  auth-service 와 api-gateway 는 같은 마스터 그룹, 데이터 노드 인증 및 DB 번호를 사용한다.
+  운영에서는 여러 Sentinel 주소를 사용한다. Sentinel 인증 계정은 마스터 조회(`SENTINEL MASTER` · `REPLICAS` 및 주소 조회),
+  토폴로지 이벤트 구독(`PSUBSCRIBE *`)과 클라이언트 연결 초기화가 가능해야 한다.
+  인프라 담당자가 실제 마스터 전환, 복제 내구성 기준과 dev 인증 흐름을 배포 전에 별도로 검증한다.
+- Sentinel 프로파일에서 Redis 쓰기 점검이 실패하면 로그의 `REDIS_WRITE_PROBE_DOWN` 을 경보로 수집한다.
+  컨테이너 헬스는 Redis 점검과 분리한다. 장애 후 `REDIS_WRITE_PROBE_RECOVERED` 로 복구를 확인한다.
+- 로컬 합성 전환 시험은 JVM 과 Docker 데몬이 같은 호스트 네트워크를 공유하는 Linux 에서 실행한다.
+  `backend/` 에서 `CF_TEST_REDIS_SENTINEL=true ./gradlew :core:redis-core:test --tests '*RedisSentinelFailoverTest'` 를 실행하면
+  임시 루프백 포트에 Redis 7.4 마스터 · 복제본 · Sentinel 을 띄우고 테스트 종료 시 컨테이너를 정리한다.
 - 키 TTL 은 서비스 프로퍼티로 둔다 (근거는 `coding-conventions.md` §9-7 TTL 표).
 
 ## Storage (오브젝트 스토리지를 쓰는 서비스만)
