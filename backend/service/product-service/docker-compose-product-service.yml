@@ -118,6 +118,8 @@ services:
       - "127.0.0.1:${PRODUCT_SERVICE_PORT_DEV:?deploy-guide.md 4절}:8082" # host:container
     environment:
       <<: [*product_service_environment, *multipart_upload_dev_environment]
+      KAFKA_SASL_USERNAME: ${PRODUCT_DEV_KAFKA_SASL_USERNAME:-${KAFKA_SASL_USERNAME:-}}
+      KAFKA_SASL_PASSWORD: ${PRODUCT_DEV_KAFKA_SASL_PASSWORD:-${KAFKA_SASL_PASSWORD:-}}
       # 서비스 이름에 환경을 묶는다. env 파일 값에 맡기면 prod 컨테이너가 dev 프로파일(ddl-auto update · Swagger 열림)로 뜰 수 있다
       SPRING_PROFILES_ACTIVE: dev
     # 컨테이너 메모리 상한. JVM 힙은 Dockerfile 의 MaxRAMPercentage 가 이 값을 기준으로 정한다
