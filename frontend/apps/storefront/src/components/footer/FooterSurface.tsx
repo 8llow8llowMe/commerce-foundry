@@ -5,7 +5,7 @@ import { useSelectedLayoutSegment } from 'next/navigation';
 import type { ReactNode } from 'react';
 
 /**
- * 푸터 바탕. 메인에서만 전폭 화보를 밝기 0.62 로 깔고 글을 Porcelain 으로 바꾼다(#59 푸터).
+ * 푸터 바탕. 메인에서만 전폭 화보를 어두운 면과 합성하고 글을 Porcelain 으로 바꾼다(#59 푸터).
  * 목록 · 상세는 지금처럼 muted 면이다.
  *
  * 메인 판별은 [locale] 레이아웃 바로 아래 세그먼트가 없는지(=그 레이아웃의 page)로 한다.
@@ -29,7 +29,7 @@ export function FooterSurface({
       className="group/footer relative isolate overflow-hidden bg-muted text-fg data-backdrop:bg-fg data-backdrop:text-bg"
     >
       {image && (
-        // 장식 배경 — 내용은 글로 다 있다. 푸터는 맨 아래라 lazy
+        // 장식 배경 — 밝은 부분에서도 보조 글자가 읽히도록 바탕 토큰 위에 합성한다.
         // eslint-disable-next-line @next/next/no-img-element
         <img
           src={image.src}
@@ -38,7 +38,7 @@ export function FooterSurface({
           height={image.height}
           loading="lazy"
           decoding="async"
-          className="absolute inset-0 -z-10 size-full object-cover brightness-[0.62]"
+          className="absolute inset-0 -z-10 size-full object-cover opacity-40 brightness-[0.62]"
         />
       )}
       <div className="mx-auto flex max-w-screen-2xl flex-col gap-12 px-4 pt-14 pb-8 lg:px-8 lg:pt-24">

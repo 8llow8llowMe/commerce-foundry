@@ -120,7 +120,7 @@ export function SiteFooter({
                 href={verifyUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="underline underline-offset-4 hover:opacity-80"
+                className="underline underline-offset-4 hover:decoration-2"
               >
                 {labels.verify}
               </a>
