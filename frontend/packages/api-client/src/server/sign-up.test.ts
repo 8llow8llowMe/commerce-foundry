@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AuthCookieConfig } from './cookies';
 import { LOGIN_PATH } from './login';
-import { SIGN_UP_PATH, createSignUpHandler } from './sign-up';
+import { SIGN_UP_PATH, createSignUpEmailVerificationHandler, createSignUpHandler } from './sign-up';
 
 const GATEWAY = 'http://gateway.test:8000';
 const COOKIES: AuthCookieConfig = {
@@ -31,16 +31,20 @@ const TOKENS = {
 const SIGN_UP_BODY = {
   email: 'a@test.com',
   password: 'abcd1234',
+  emailVerificationToken: 'signup-proof-fixture',
   name: '홍길동',
   phone: null,
   agreements: { termsOfService: true, privacyPolicy: true, marketing: false },
 };
 
-const signUp = (headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' }) =>
+const signUp = (
+  headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' },
+  body: object = SIGN_UP_BODY,
+) =>
   new Request(`http://localhost:3000${SIGN_UP_PATH}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'accept-language': 'en', ...headers },
-    body: JSON.stringify(SIGN_UP_BODY),
+    body: JSON.stringify(body),
   });
 
 const handlerWith = (fetchImpl: typeof fetch) =>
@@ -193,5 +197,96 @@ describe('createSignUpHandler', () => {
     for (const [, init] of fetchImpl.mock.calls) {
       expect(new Headers(init?.headers).get('x-forwarded-for')).toBe('203.0.113.7');
     }
+  });
+});
+
+describe('sign-up verification contract', () => {
+  it('rejects missing proof before calling the gateway and relays a rejected proof without login', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(envelope(400, false, null, 'AUTH_080'));
+    const handler = handlerWith(fetchImpl);
+    const missing = await handler(
+      signUp(undefined, { ...SIGN_UP_BODY, emailVerificationToken: '' }),
+    );
+    expect(missing.status).toBe(400);
+    expect((await missing.json()).dataHeader.resultCode).toBe('AUTH_080');
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const rejected = await handler(
+      signUp(undefined, { ...SIGN_UP_BODY, email: 'different@example.test' }),
+    );
+    expect(rejected.status).toBe(400);
+    expect((await rejected.json()).dataHeader.resultCode).toBe('AUTH_080');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(rejected.headers.getSetCookie()).toEqual([]);
+  });
+
+  it.each([
+    ['request', 'email-verification-requests', 202, { email: 'a@example.test' }, null],
+    [
+      'verify',
+      'email-verifications',
+      200,
+      { email: 'a@example.test', code: '123456' },
+      { emailVerificationToken: 'signup-proof-fixture', expiresIn: 300 },
+    ],
+  ] as const)(
+    'forwards %s with no session and returns the no-store contract',
+    async (op, suffix, status, body, result) => {
+      const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(envelope(status, true, result));
+      const handler = createSignUpEmailVerificationHandler(
+        { gatewayUrl: GATEWAY, cookies: COOKIES, fetch: fetchImpl },
+        op,
+      );
+      const req = new Request(`https://shop.example.test${SIGN_UP_PATH}/${suffix}`, {
+        method: 'POST',
+        headers: {
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          'accept-language': 'en',
+          cookie: 'cf_at=old',
+        },
+        body: JSON.stringify(body),
+      });
+      const res = await handler(req);
+      expect(res.status).toBe(status);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect(res.headers.getSetCookie()).toEqual([]);
+      expect((await res.json()).dataBody).toEqual(result);
+      expect(fetchImpl.mock.calls[0]?.[0]).toBe(`${GATEWAY}${SIGN_UP_PATH}/${suffix}`);
+      expect(JSON.parse(bodyOf(fetchImpl.mock.calls[0]?.[1]))).toEqual(body);
+      const headers = new Headers(fetchImpl.mock.calls[0]?.[1]?.headers);
+      expect(headers.get('cookie')).toBeNull();
+      expect(headers.get('accept-language')).toBe('en');
+    },
+  );
+
+  it('rejects cross-site requests, preserves Retry-After and fails closed on an invalid proof response', async () => {
+    const limited = envelope(429, false, null, 'AUTH_041');
+    limited.headers.set('Retry-After', '90');
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(limited)
+      .mockResolvedValueOnce(
+        envelope(200, true, { emailVerificationToken: 'proof', expiresIn: 0 }),
+      );
+    const handler = createSignUpEmailVerificationHandler(
+      { gatewayUrl: GATEWAY, cookies: COOKIES, fetch: fetchImpl },
+      'verify',
+    );
+    const request = (origin: string) =>
+      new Request(`https://shop.example.test${SIGN_UP_PATH}/email-verifications`, {
+        method: 'POST',
+        headers: { origin },
+        body: '{}',
+      });
+    expect((await handler(request('https://other.example.test'))).status).toBe(403);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const rateLimited = await handler(request('https://shop.example.test'));
+    expect(rateLimited.status).toBe(429);
+    expect(rateLimited.headers.get('Retry-After')).toBe('90');
+    expect((await rateLimited.json()).dataHeader.resultCode).toBe('AUTH_041');
+    expect((await handler(request('https://shop.example.test'))).status).toBe(503);
   });
 });

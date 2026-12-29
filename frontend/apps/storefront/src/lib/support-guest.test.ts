@@ -25,7 +25,11 @@ const request = (path: string, site = 'same-origin') =>
   new Request(`http://localhost:3000/api/v1/auth/${path}`, {
     method: 'POST',
     headers: { 'sec-fetch-site': site, 'content-type': 'application/json' },
-    body: JSON.stringify({ email: 'guest@example.test', password: 'synthetic' }),
+    body: JSON.stringify({
+      email: 'guest@example.test',
+      password: 'synthetic',
+      ...(path === 'sign-up' ? { emailVerificationToken: 'signup-proof-fixture' } : {}),
+    }),
   });
 
 const login = async (site?: string) =>

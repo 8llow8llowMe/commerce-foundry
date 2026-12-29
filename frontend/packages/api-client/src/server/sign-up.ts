@@ -1,4 +1,4 @@
-import { isApiEnvelope } from '../envelope';
+import { errorEnvelope, isApiEnvelope } from '../envelope';
 import { parseRetryAfter } from '../retry-after';
 import { isSameOrigin } from './proxy';
 import {
@@ -13,6 +13,58 @@ import {
 import { joinUrl } from './url';
 
 export const SIGN_UP_PATH = '/api/v1/auth/sign-up';
+const VERIFICATION_REQUEST_PATH = `${SIGN_UP_PATH}/email-verification-requests`;
+const VERIFICATION_PATH = `${SIGN_UP_PATH}/email-verifications`;
+
+/** 가입 증표 발급은 공개 요청이며 기존 세션 쿠키를 전달하거나 변경하지 않는다. */
+export function createSignUpEmailVerificationHandler(
+  options: LoginHandlerOptions,
+  operation: 'request' | 'verify',
+): (request: Request) => Promise<Response> {
+  const fetchImpl = options.fetch ?? fetch;
+  const requesting = operation === 'request';
+  const path = requesting ? VERIFICATION_REQUEST_PATH : VERIFICATION_PATH;
+  const expectedStatus = requesting ? 202 : 200;
+
+  return async (request) => {
+    if (!isSameOrigin(request, new URL(request.url))) return crossSite();
+    let upstream: Response;
+    let payload: unknown;
+    try {
+      upstream = await fetchImpl(joinUrl(options.gatewayUrl, path), {
+        method: 'POST',
+        headers: forwardedHeaders(request, options.clientIpHeader),
+        body: await request.text(),
+        redirect: 'manual',
+        cache: 'no-store',
+      });
+      payload = await upstream.json();
+    } catch {
+      return unavailable();
+    }
+    if (!isApiEnvelope(payload)) return unavailable();
+    if (!upstream.ok) return relayFailure(upstream, payload);
+    if (upstream.status !== expectedStatus || !payload.dataHeader.success) return unavailable();
+
+    const proof = requesting ? null : readVerificationProof(payload.dataBody);
+    if (!requesting && !proof) return unavailable();
+    return noStore(
+      Response.json(
+        { dataHeader: payload.dataHeader, dataBody: proof },
+        { status: expectedStatus },
+      ),
+    );
+  };
+}
+
+function readVerificationProof(body: unknown) {
+  if (typeof body !== 'object' || body === null) return null;
+  const { emailVerificationToken, expiresIn } = body as Record<string, unknown>;
+  if (typeof emailVerificationToken !== 'string' || !emailVerificationToken.trim()) return null;
+  if (typeof expiresIn !== 'number' || !Number.isSafeInteger(expiresIn) || expiresIn <= 0)
+    return null;
+  return { emailVerificationToken, expiresIn };
+}
 
 /**
  * BFF 가입 응답 dataBody. 회원 아이디는 화면에 쓰지 않아 넘기지 않는다.
@@ -44,6 +96,12 @@ export function createSignUpHandler(
     if (!isSameOrigin(request, new URL(request.url))) return crossSite();
 
     const raw = await request.text();
+    const body = readSignUpBody(raw);
+    if (typeof body?.emailVerificationToken !== 'string' || !body.emailVerificationToken.trim()) {
+      return noStore(
+        Response.json(errorEnvelope('AUTH_080', '이메일을 다시 인증해 주세요.'), { status: 400 }),
+      );
+    }
     const headers = forwardedHeaders(request, options.clientIpHeader);
 
     let upstream: Response;
@@ -63,11 +121,12 @@ export function createSignUpHandler(
     if (!isApiEnvelope(payload)) return unavailable();
     if (!upstream.ok || !payload.dataHeader.success) return relayFailure(upstream, payload);
 
-    const credentials = readCredentials(raw);
-    const attempt = credentials
-      ? await attemptLogin(login, headers, JSON.stringify(credentials))
-      : null;
-    const body: SignUpResult = {
+    const { email, password } = body;
+    const attempt =
+      typeof email === 'string' && typeof password === 'string'
+        ? await attemptLogin(login, headers, JSON.stringify({ email, password }))
+        : null;
+    const result: SignUpResult = {
       signedIn: attempt?.ok === true,
       loginRateLimit:
         attempt?.ok === false && attempt.response.status === 429
@@ -78,7 +137,7 @@ export function createSignUpHandler(
           : null,
     };
     const response = noStore(
-      Response.json({ dataHeader: payload.dataHeader, dataBody: body }, { status: 201 }),
+      Response.json({ dataHeader: payload.dataHeader, dataBody: result }, { status: 201 }),
     );
     if (attempt?.ok) {
       for (const cookie of attempt.cookies) response.headers.append('set-cookie', cookie);
@@ -87,13 +146,11 @@ export function createSignUpHandler(
   };
 }
 
-/** 가입이 받아들인 본문에서 로그인에 쓸 두 칸만 꺼낸다. BE 가 이미 검증했으니 모양만 본다 */
-function readCredentials(raw: string): { email: string; password: string } | null {
+/** 업스트림 호출 전 증표의 존재만 확인한다. 이메일 일치·만료·사용 여부는 BE가 판정한다. */
+function readSignUpBody(raw: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(raw);
-    if (typeof value !== 'object' || value === null) return null;
-    const { email, password } = value as Record<string, unknown>;
-    return typeof email === 'string' && typeof password === 'string' ? { email, password } : null;
+    return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
   } catch {
     return null;
   }

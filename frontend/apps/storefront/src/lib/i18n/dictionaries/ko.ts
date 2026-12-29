@@ -138,6 +138,21 @@ export const ko = {
     signUp: {
       title: '회원가입',
       email: '이메일',
+      verification: {
+        required: '가입하려면 이메일을 인증해 주세요.',
+        send: '인증 코드 보내기',
+        sending: '코드 보내는 중…',
+        sent: '메일을 확인하고 인증 코드를 입력해 주세요.',
+        code: '이메일 인증 코드',
+        verify: '코드 확인',
+        checking: '코드 확인 중…',
+        resend: '코드 다시 보내기',
+        verified: '이메일 인증을 완료했습니다.',
+        invalidCode: '코드가 올바르지 않거나 만료되었습니다. 코드를 확인하거나 다시 보내 주세요.',
+        expired:
+          '이메일 인증이 만료되었거나 사용할 수 없습니다. 새 코드를 받아 다시 인증해 주세요.',
+        failed: '이메일 인증 요청을 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.',
+      },
       password: '비밀번호',
       passwordHint: '영문과 숫자를 포함해 8~64자',
       passwordConfirm: '비밀번호 확인',

@@ -132,6 +132,21 @@ export const en: Dictionary = {
     signUp: {
       title: 'Create an account',
       email: 'Email',
+      verification: {
+        required: 'Verify your email to create an account.',
+        send: 'Send verification code',
+        sending: 'Sending code…',
+        sent: 'Check your email and enter the verification code.',
+        code: 'Email verification code',
+        verify: 'Verify code',
+        checking: 'Verifying code…',
+        resend: 'Resend code',
+        verified: 'Email verified.',
+        invalidCode: 'This code is incorrect or expired. Check the code or request a new one.',
+        expired:
+          'Your email verification has expired or is no longer valid. Request a new code to continue.',
+        failed: 'We could not process your email verification request. Please try again shortly.',
+      },
       password: 'Password',
       passwordHint: '8–64 characters with letters and numbers',
       passwordConfirm: 'Confirm password',
