@@ -393,7 +393,7 @@ export function ProductCreateForm({
           <Section title="이미지" tour={tourAnchor('product-images')}>
             <ProductImagesField
               value={form}
-              onChange={({ thumbnail, gallery }) => set({ thumbnail, gallery })}
+              onChange={(update) => setForm((current) => ({ ...current, ...update(current) }))}
               errorsOf={errorsOf}
               disabled={saving}
               onUploadingChange={changeUploading}
