@@ -61,6 +61,51 @@ describe('loadHomeBlocks', () => {
     expect(blocks.map((block) => block.id)).toEqual(['display-1']);
   });
 
+  it('국·영문 상품 픽에 공개 API가 고른 이름을 그대로 표시한다', async () => {
+    let englishName: string | null = 'Indigo Jeogori';
+    serverFetch.mockImplementation(async (path: string) =>
+      path === DISPLAY_MAIN_PATH
+        ? {
+            sections: [
+              {
+                sectionId: '1',
+                sectionType: { code: 'PRODUCT_PICK', name: '상품 픽', description: '' },
+                title: '상품 픽',
+                subtitle: null,
+                body: null,
+                link: null,
+                items: [
+                  {
+                    itemType: 'PRODUCT',
+                    product: {
+                      productId: '42',
+                      name: (locale === 'en' && englishName) || '쪽빛 저고리',
+                    },
+                  },
+                ],
+              },
+            ],
+          }
+        : [],
+    );
+    const expectName = async (name: string) => {
+      expect(await loadHomeBlocks()).toEqual([
+        expect.objectContaining({
+          type: 'PRODUCT_PICK',
+          products: [expect.objectContaining({ productId: '42', name })],
+        }),
+      ]);
+    };
+
+    await expectName('Indigo Jeogori');
+    locale = 'ko';
+    await expectName('쪽빛 저고리');
+    locale = 'en';
+    await expectName('Indigo Jeogori');
+    englishName = null;
+    await expectName('쪽빛 저고리');
+  });
+
   it.each([
     ['장애(503)', new ApiError('unavailable', 503, 'GATEWAY_002', null)],
     ['연결 실패', new ApiError('network', null, null, null)],

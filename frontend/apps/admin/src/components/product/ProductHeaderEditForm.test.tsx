@@ -15,6 +15,7 @@ describe('ProductHeaderEditForm', () => {
       <ProductHeaderEditForm
         product={adminProduct({
           name: '쪽빛 저고리',
+          nameEn: '  Indigo Jeogori  ',
           visible: true,
           descriptionHtml: '<p onclick="bad()">소재 <strong>면</strong></p>',
         })}
@@ -22,6 +23,9 @@ describe('ProductHeaderEditForm', () => {
       />,
     );
     expect(html).toContain('value="쪽빛 저고리"');
+    expect(html).toContain('value="  Indigo Jeogori  "');
+    expect(html).toContain('영문 상품명 (선택, 100자 이하)');
+    expect(html).toContain('비워두면 영문 스토어에도 기본 상품명이 표시됩니다.');
     expect(html).toContain('value="가볍게 입는 저고리"');
     expect(html).toContain(initialDescription);
     expect(html).toContain('contentEditable="false"');

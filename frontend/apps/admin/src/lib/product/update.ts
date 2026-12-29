@@ -35,6 +35,7 @@ export const productEditHref = (productId: string) => `/products/${productId}/ed
 
 export type ProductHeaderForm = {
   name: string;
+  nameEn: string;
   summary: string;
   descriptionHtml: string;
   saleStatus: SaleStatusCode;
@@ -45,6 +46,7 @@ export type ProductHeaderForm = {
 export type ProductHeaderUpdateRequest = {
   version: number;
   name: string;
+  nameEn?: string;
   summary: string | null;
   descriptionHtml: string | null;
   saleStatus: SaleStatusCode;
@@ -66,6 +68,7 @@ const saleStatusOf = (code: string): SaleStatusCode =>
 export function headerFormOf(product: AdminProductDetail): ProductHeaderForm {
   return {
     name: product.name,
+    nameEn: product.nameEn ?? '',
     summary: product.summary ?? '',
     descriptionHtml: product.descriptionHtml ?? '',
     saleStatus: saleStatusOf(product.saleStatus.code),
@@ -76,13 +79,30 @@ export function headerFormOf(product: AdminProductDetail): ProductHeaderForm {
 export type BuildHeader =
   { ok: true; request: ProductHeaderUpdateRequest } | { ok: false; errors: FormErrors };
 
+/** 빈 입력으로 기존 값이 지워졌을 때만 빈 문자열을 보낸다. */
+function changedEnglishName(value: string | undefined, original?: string | null) {
+  if (value === '' && original) return '';
+  const trimmed = value?.trim();
+  return trimmed && trimmed !== original?.trim() ? trimmed : undefined;
+}
+
 /** 폼 → PUT 본문. 등록과 같은 칸 규칙이다(문자 검사는 앞뒤 공백을 뺀 값으로) */
-export function headerRequest(form: ProductHeaderForm, version: number): BuildHeader {
+export function headerRequest(
+  form: Omit<ProductHeaderForm, 'nameEn'> & { nameEn?: string },
+  version: number,
+  originalNameEn?: string | null,
+): BuildHeader {
   const errors: FormErrors = {};
   const name = form.name.trim();
   if (name === '') errors.name = [NAME_REQUIRED];
   else if (!isPlainText(name)) errors.name = [NAME_CHARACTER];
   else if (name.length > NAME_MAX) errors.name = [NAME_TOO_LONG];
+
+  const nameEn = changedEnglishName(form.nameEn, originalNameEn);
+  if (nameEn !== undefined) {
+    if (!isPlainText(nameEn)) errors.nameEn = [NAME_CHARACTER];
+    else if (nameEn.length > NAME_MAX) errors.nameEn = [NAME_TOO_LONG];
+  }
 
   const summary = form.summary.trim();
   if (!isPlainText(summary) || summary.length > SUMMARY_MAX) errors.summary = [SUMMARY_INVALID];
@@ -95,6 +115,7 @@ export function headerRequest(form: ProductHeaderForm, version: number): BuildHe
     request: {
       version,
       name,
+      ...(nameEn === undefined ? {} : { nameEn }),
       summary: summary === '' ? null : summary,
       descriptionHtml: form.descriptionHtml.trim() === '' ? null : form.descriptionHtml,
       saleStatus: form.saleStatus,
@@ -107,6 +128,7 @@ export function headerRequest(form: ProductHeaderForm, version: number): BuildHe
 export function sameHeader(a: ProductHeaderForm, b: ProductHeaderForm): boolean {
   return (
     a.name === b.name &&
+    changedEnglishName(a.nameEn, b.nameEn) === undefined &&
     a.summary === b.summary &&
     a.descriptionHtml === b.descriptionHtml &&
     a.saleStatus === b.saleStatus &&
@@ -136,7 +158,7 @@ const VALIDATION: Record<string, string> = {
   PRODUCT_082: SALE_STATUS_REQUIRED,
   PRODUCT_083: VISIBLE_REQUIRED,
 };
-const FIELDS = new Set(['name', 'summary', 'descriptionHtml', 'saleStatus', 'visible']);
+const FIELDS = new Set(['name', 'nameEn', 'summary', 'descriptionHtml', 'saleStatus', 'visible']);
 /** 이 코드가 기본 정보 칸 검증 코드인가 — 같은 칸 규칙을 쓰는 다른 흐름(AI 초안 기존 상품 적용)이 모르는 코드를 가를 때 쓴다 */
 export const isHeaderValidationCode = (code: string | null): boolean =>
   code !== null && Object.hasOwn(VALIDATION, code);
