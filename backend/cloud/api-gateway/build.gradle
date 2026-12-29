@@ -68,3 +68,13 @@ tasks.register('gatewayDeployRouteProbe', JavaExec) {
     environment.remove('JDK_JAVA_OPTIONS')
     environment.remove('_JAVA_OPTIONS')
 }
+
+// #226 Operations의 별도 JVM에 제공하는 Gateway 테스트 진입점과 런타임 의존성.
+def visitCountryGatewayTestJar = tasks.register('visitCountryGatewayTestJar', Jar) {
+    archiveClassifier = 'visit-country-test'
+    from sourceSets.main.output, sourceSets.test.output
+}
+configurations.consumable('visitCountryGatewayTestRuntime') {
+    extendsFrom configurations.testImplementation, configurations.testRuntimeOnly
+    outgoing.artifact(visitCountryGatewayTestJar)
+}

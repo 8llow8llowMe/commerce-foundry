@@ -235,9 +235,13 @@ abstract class VisitCountryGatewayArguments implements CommandLineArgumentProvid
 }
 
 if (operationsCiTestPartition != 'notification-aiusage') {
-    def visitCountryGateway = project(':cloud:api-gateway')
-    def visitCountryGatewayClasspath = visitCountryGateway.extensions.getByType(SourceSetContainer)
-        .named('test').map { it.runtimeClasspath }
+    def visitCountryGatewayDependency = configurations.dependencyScope('visitCountryGatewayDependency')
+    def visitCountryGatewayClasspath = configurations.resolvable('visitCountryGatewayClasspath') {
+        extendsFrom visitCountryGatewayDependency.get()
+        attributes.attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage, Usage.JAVA_RUNTIME))
+    }
+    dependencies.add('visitCountryGatewayDependency',
+        dependencies.project(path: ':cloud:api-gateway', configuration: 'visitCountryGatewayTestRuntime'))
     def visitCountryGatewayArguments = objects.newInstance(VisitCountryGatewayArguments)
     visitCountryGatewayArguments.gatewayClasspath.from(visitCountryGatewayClasspath)
     tasks.named('test') {
