@@ -6,6 +6,7 @@ import { productsApiPath } from '@/lib/catalog/shop-query';
 import type { ProductListItem } from '@/lib/catalog/types';
 import { linkRel, type DisplayProductPickSection } from '@/lib/display/home-sections';
 import { serverFetch } from '@/lib/server-api';
+import { ProductPickList } from './ProductPickList';
 import { SectionHeading, sectionLabel } from './SectionHeading';
 
 // 4열의 카드 및 gap-6 폭을 기준으로 제목과 상품 묶음의 양쪽 끝을 맞춘다.
@@ -86,12 +87,12 @@ export async function ProductPickSection({
           )}
         </div>
         {/* relative: 카드 안 sr-only(absolute)가 스크롤 상자 밖으로 새어 페이지 가로 스크롤을 만들지 않게 */}
-        <ul
-          data-reveal="media"
+        {/* 가로 스크롤 중에도 모바일 카드 포커스 윤곽은 스크롤 상자 안쪽에 표시한다. */}
+        <ProductPickList
           className={cx(
             'relative flex lg:flex-wrap lg:items-start lg:justify-center lg:gap-6',
             count > 1 &&
-              '-mx-4 snap-x snap-mandatory gap-4 overflow-x-auto px-4 lg:mx-0 lg:snap-none lg:overflow-visible lg:px-0',
+              '-mx-4 snap-x snap-mandatory gap-4 overflow-x-auto px-4 lg:mx-0 lg:snap-none lg:overflow-visible lg:px-0 max-lg:[&_a:focus-visible]:outline-2 max-lg:[&_a:focus-visible]:-outline-offset-2 max-lg:[&_a:focus-visible]:outline-fg',
           )}
         >
           {products.map((product, index) => (
@@ -107,7 +108,7 @@ export async function ProductPickSection({
               <ProductCard product={product} />
             </li>
           ))}
-        </ul>
+        </ProductPickList>
       </div>
     </section>
   );
