@@ -15,6 +15,7 @@ import unittest
 
 TEST_FILE = Path(__file__).resolve()
 JENKINSFILE = TEST_FILE.parents[1] / "Jenkinsfile.backend-common.groovy"
+PRODUCT_COMPOSE = TEST_FILE.parents[1] / "backend/service/product-service/docker-compose-product-service.yml"
 ROLE = "synthetic-role"
 APPROLE_SECRET = "synthetic-approle-secret"
 TOKEN = "synthetic-vault-token"
@@ -52,6 +53,40 @@ GATEWAY_APPS = (
 GATEWAY_ENDPOINT = "https://gateway.invalid/api/v1/admin/notifications/unread-count"
 GATEWAY_BEARER = "synthetic-admin-bearer"
 GATEWAY_HEADER = f"Authorization: Bearer {GATEWAY_BEARER}"
+PRODUCT_KAFKA_USERNAME = "PRODUCT_DEV_KAFKA_SASL_USERNAME"
+PRODUCT_KAFKA_PASSWORD = "PRODUCT_DEV_KAFKA_SASL_PASSWORD"
+SCAN_REQUEST = "MULTIPART_UPLOAD_SCAN_REQUEST_ENABLED"
+SCAN_RESULT = "MULTIPART_UPLOAD_SCAN_RESULT_ENABLED"
+SHARED_KAFKA = {"KAFKA_SASL_USERNAME": "synthetic-shared-user", "KAFKA_SASL_PASSWORD": "synthetic-shared-kafka"}
+PRODUCT_KAFKA_SECRET = "synthetic-product-kafka"
+PRODUCT_KAFKA_VALUES = {
+    "product_kafka_shared": {SCAN_REQUEST: "false", SCAN_RESULT: "off"},
+    "product_kafka_dedicated": {
+        PRODUCT_KAFKA_USERNAME: "commerce-foundry-dev-product-service",
+        PRODUCT_KAFKA_PASSWORD: PRODUCT_KAFKA_SECRET,
+        SCAN_REQUEST: "true",
+        SCAN_RESULT: "true",
+    },
+    "product_kafka_user_only": {PRODUCT_KAFKA_USERNAME: "commerce-foundry-dev-product-service"},
+    "product_kafka_password_only": {PRODUCT_KAFKA_PASSWORD: PRODUCT_KAFKA_SECRET},
+    "product_kafka_blank_password": {
+        PRODUCT_KAFKA_USERNAME: "commerce-foundry-dev-product-service", PRODUCT_KAFKA_PASSWORD: "  ",
+    },
+    "product_kafka_wrong_identity": {
+        PRODUCT_KAFKA_USERNAME: SHARED_KAFKA["KAFKA_SASL_USERNAME"], PRODUCT_KAFKA_PASSWORD: PRODUCT_KAFKA_SECRET,
+    },
+    "product_kafka_request_shared": {SCAN_REQUEST: " YES "},
+    "product_kafka_result_shared": {SCAN_RESULT: "1"},
+    "product_kafka_prod": {PRODUCT_KAFKA_PASSWORD: PRODUCT_KAFKA_SECRET, SCAN_REQUEST: "true"},
+    "product_kafka_other": {SCAN_RESULT: "true"},
+}
+KAFKA_SHELL_OVERRIDE = "synthetic-shell-override"
+
+
+def kafka_fixture(case):
+    if case not in PRODUCT_KAFKA_VALUES:
+        return {}
+    return {**SHARED_KAFKA, **PRODUCT_KAFKA_VALUES[case]}
 
 
 def deploy_shell():
@@ -62,13 +97,31 @@ def deploy_shell():
     )
     if len(literals) != 1:
         raise ValueError("Expected one deployShellScript method returning a shell literal")
+    # Evaluate only the literal-producing method, never the Jenkins pipeline.
+    return run_groovy(f"print({literals[0]})")
+
+
+def run_groovy(script, *args):
     if lib_dir := os.environ.get("GROOVY_LIB_DIR"):
         groovy = ["java", "-cp", f"{lib_dir}/*", "groovy.ui.GroovyMain"]
     else:
         groovy = ["groovy"]
-    # Evaluate only the literal-producing method, never the Jenkins pipeline.
-    script = f"print({literals[0]})"
-    return subprocess.check_output([*groovy, "-e", script], encoding="utf-8", timeout=30)
+    return subprocess.check_output([*groovy, "-e", script, *args], encoding="utf-8", timeout=30)
+
+
+def product_deploy_keys():
+    source = JENKINSFILE.read_text(encoding="utf-8")
+    methods = re.findall(r"^(?:(?:Map|String) (?:composeInterpolation|modulePortKey|planRuntimeKeys)\(.*?^})",
+                         source, re.MULTILINE | re.DOTALL)
+    if len(methods) != 3:
+        raise ValueError("Expected three Compose key planning methods")
+    script = "\n".join(methods) + """
+def compose = new File(args[0]).getText('UTF-8')
+print(groovy.json.JsonOutput.toJson(['dev', 'prod'].collectEntries { env ->
+    [env, planRuntimeKeys('product-service', env, compose)]
+}))
+"""
+    return json.loads(run_groovy(script, str(PRODUCT_COMPOSE)))
 
 
 def mode(path):
@@ -121,7 +174,9 @@ def curl_stub(args, root, case):
     record(root, "read")
     if case == "read_failure":
         return 22
-    data = {**VALUES, "APP_PASSWORD": "   "} if case == "missing_required" else VALUES
+    data = {**VALUES, **kafka_fixture(case)}
+    if case == "missing_required":
+        data["APP_PASSWORD"] = "   "
     print(json.dumps({"data": {"data": data}}))
     return 0
 
@@ -139,7 +194,11 @@ def docker_stub(args, root, case):
         if case == "registry_forbidden":
             print('{"message": "untrusted diagnostic"}\n403')
         else:
-            app = "WRONG-SERVICE" if case == "registry_missing" else "OPERATIONS-SERVICE"
+            app = "OPERATIONS-SERVICE"
+            if case == "registry_missing":
+                app = "WRONG-SERVICE"
+            elif case.startswith("product_kafka_"):
+                app = "PRODUCT-SERVICE"
             ip = "172.20.0.3" if case == "registry_stale" else "172.20.0.2"
             down_app = None
             names = [app]
@@ -166,7 +225,7 @@ def docker_stub(args, root, case):
             return 0
         if ".State.Status" in args[2]:
             record(root, "health")
-            health = "healthy" if case == "success" or case.startswith("registry_") else "unhealthy"
+            health = "healthy" if case == "success" or case.startswith(("registry_", "product_kafka_")) else "unhealthy"
             print(f"synthetic-container-id 0 running {health}")
         return 0
     if args == ["logs", "--tail", "100", "synthetic-container"]:
@@ -185,7 +244,12 @@ def docker_stub(args, root, case):
     if operation == "config":
         assert args[8:] == ["-q"]
         assert mode(Path(".env.runtime")) == 0o600
-        assert Path(".env.runtime").read_text(encoding="utf-8") == RUNTIME_ENV
+        expected_env = RUNTIME_ENV.splitlines() + [f"{key}='{value}'" for key, value in kafka_fixture(case).items()]
+        assert Path(".env.runtime").read_text(encoding="utf-8").splitlines() == sorted(expected_env)
+        if case in ("product_kafka_shared", "product_kafka_dedicated"):
+            assert PRODUCT_KAFKA_PASSWORD not in os.environ
+            assert "KAFKA_SASL_PASSWORD" not in os.environ
+            assert SCAN_REQUEST not in os.environ
         work = root / ".deploy-secrets"
         assert mode(work) == 0o700
         assert mode(work / "values.json") == mode(work / "masks.json") == 0o600
@@ -283,6 +347,17 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
                 "WAIT_TIMEOUT": "1",
                 "SETTLE_SECONDS": "0",
             }
+            if case in PRODUCT_KAFKA_VALUES:
+                env["KEEP_KEYS"] += " " + " ".join(kafka_fixture(case))
+                if case == "product_kafka_prod":
+                    env.update(DEPLOY_ENV="prod", OPPOSITE_ENV="dev", COMPOSE_SERVICE="product-service-prod")
+                elif case != "product_kafka_other":
+                    env["COMPOSE_SERVICE"] = "product-service-dev"
+                    env.update({
+                        PRODUCT_KAFKA_PASSWORD: KAFKA_SHELL_OVERRIDE,
+                        "KAFKA_SASL_PASSWORD": KAFKA_SHELL_OVERRIDE,
+                        SCAN_REQUEST: "true",
+                    })
             # Simulate a tracing shell and check both output streams without printing secret values.
             run = subprocess.run(
                 [str(bin_dir / "bash"), "-x", "-c", self.shell],
@@ -290,7 +365,8 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
             )
             output = run.stdout + run.stderr
             hidden_values = [ROLE, APPROLE_SECRET, TOKEN, *LOG_LINES.values(), str(VALUES["COMMERCE_DOCKER_NETWORK"]),
-                             VALUES["EUREKA_PASSWORD"], registry_header(), GATEWAY_BEARER]
+                             VALUES["EUREKA_PASSWORD"], registry_header(), GATEWAY_BEARER, PRODUCT_KAFKA_SECRET,
+                             *SHARED_KAFKA.values(), KAFKA_SHELL_OVERRIDE]
             self.assertFalse(any(value in output for value in hidden_values), "Synthetic secret appeared in shell output")
             self.assertFalse(runtime.exists(), "Runtime env persisted after the shell exited")
             self.assertFalse(secrets_dir.exists(), "Vault work directory persisted after the shell exited")
@@ -398,6 +474,45 @@ class JenkinsVaultLogContractTest(unittest.TestCase):
     def test_compose_config_failure_removes_runtime_env_without_collecting_logs(self):
         _, calls = self.run_case("config_failure", 19)
         self.assertEqual(calls, AFTER_VAULT + ["rsync", "config"])
+
+    def test_dev_product_accepts_complete_credentials_or_shared_fallback_with_scanning_off(self):
+        for case in ("product_kafka_dedicated", "product_kafka_shared"):
+            with self.subTest(case=case):
+                _, calls = self.run_case(case, 0)
+                self.assertEqual(calls, AFTER_START + ["registry", "ps"])
+
+    def test_dev_product_rejects_invalid_dedicated_credentials_before_compose(self):
+        for case in ("product_kafka_user_only", "product_kafka_password_only",
+                     "product_kafka_blank_password", "product_kafka_wrong_identity"):
+            with self.subTest(case=case):
+                output, calls = self.run_case(case, 1)
+                self.assertEqual(calls, AFTER_VAULT)
+                self.assertIn("dev 상품 Kafka 전용 계정 이름과 비밀번호", output)
+
+    def test_dev_product_requires_dedicated_credentials_when_either_scan_is_enabled(self):
+        for case in ("product_kafka_request_shared", "product_kafka_result_shared"):
+            with self.subTest(case=case):
+                output, calls = self.run_case(case, 1)
+                self.assertEqual(calls, AFTER_VAULT)
+                self.assertIn(PRODUCT_KAFKA_PASSWORD, output)
+
+    def test_dev_product_guard_does_not_apply_to_prod_product_or_other_services(self):
+        for case in ("product_kafka_prod", "product_kafka_other"):
+            with self.subTest(case=case):
+                _, calls = self.run_case(case, 0)
+                self.assertEqual(calls, AFTER_START + ["ps"])
+
+    def test_prod_product_runtime_key_plan_excludes_dev_credentials(self):
+        plans = product_deploy_keys()
+        for key in (PRODUCT_KAFKA_USERNAME, PRODUCT_KAFKA_PASSWORD):
+            self.assertIn(key, plans["dev"]["keep"])
+            self.assertNotIn(key, plans["dev"]["required"])
+            self.assertNotIn(key, plans["prod"]["keep"])
+        for key in SHARED_KAFKA:
+            self.assertIn(key, plans["dev"]["keep"])
+            self.assertIn(key, plans["prod"]["keep"])
+        self.assertFalse(plans["dev"]["errors"])
+        self.assertFalse(plans["prod"]["errors"])
 
 
 if __name__ == "__main__":

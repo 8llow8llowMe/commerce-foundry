@@ -784,6 +784,9 @@ Map planRuntimeKeys(String serviceName, String deployEnv, String composeText) {
     Map interpolation = composeInterpolation(composeText)
     List<String> referenced = interpolation.referenced as List<String>
     List<String> required = interpolation.required as List<String>
+    if (serviceName == 'product-service' && deployEnv == 'prod') {
+        referenced = referenced.findAll { !it.startsWith('PRODUCT_DEV_KAFKA_') }
+    }
     for (String key : [ownPort, oppositePort, 'COMMERCE_DOCKER_NETWORK']) {
         if (!required.contains(key)) {
             errors.add("compose 가 ${key} 를 필수(:?)로 보간하지 않습니다 — deploy-guide.md §3 · §6 규칙과 다릅니다".toString())
@@ -904,6 +907,32 @@ bad_values="$(jq -r --arg keep "${KEEP_KEYS}" '($keep | split(" ") | map(select(
 if [ -n "${bad_values}" ]; then
   echo "값에 작은따옴표 · 줄바꿈이 있어 .env.runtime 에 쓸 수 없는 키: $(printf '%s' "${bad_values}" | tr '\\n' ' ')"
   exit 1
+fi
+if [ "${DEPLOY_ENV}" = dev ] && [ "${COMPOSE_SERVICE}" = product-service-dev ]; then
+  # dev 상품만 전용 Kafka 계정을 쓴다. 부분 설정과 공용 계정으로의 검사 활성화는 배포 전에 차단한다.
+  product_kafka_check="$(jq -r '
+    def enabled: test("^[[:space:]]*(true|on|yes|1)[[:space:]]*$"; "i");
+    (.PRODUCT_DEV_KAFKA_SASL_USERNAME // "") as $username
+    | (.PRODUCT_DEV_KAFKA_SASL_PASSWORD // "") as $password
+    | ((.MULTIPART_UPLOAD_SCAN_REQUEST_ENABLED // "" | enabled)
+       or (.MULTIPART_UPLOAD_SCAN_RESULT_ENABLED // "" | enabled)) as $scan_enabled
+    | if $username == "" and $password == "" then
+        if $scan_enabled then "missing" else "ok" end
+      elif $username != "commerce-foundry-dev-product-service" or ($password | test("^[[:space:]]*$")) then
+        "invalid"
+      else "ok" end' "${VALUES_JSON}")"
+  case "${product_kafka_check}" in
+    ok) ;;
+    missing)
+      echo 'dev 상품 멀티파트 검사를 켜려면 Vault에 PRODUCT_DEV_KAFKA_SASL_USERNAME과 PRODUCT_DEV_KAFKA_SASL_PASSWORD를 함께 등록해야 합니다.'
+      exit 1 ;;
+    *)
+      echo 'dev 상품 Kafka 전용 계정 이름과 비밀번호를 Vault에 함께 올바르게 등록해야 합니다.'
+      exit 1 ;;
+  esac
+  # Compose가 셸 환경을 먼저 읽으므로 검사한 Vault 값을 실제 배포에도 사용한다.
+  unset PRODUCT_DEV_KAFKA_SASL_USERNAME PRODUCT_DEV_KAFKA_SASL_PASSWORD KAFKA_SASL_USERNAME KAFKA_SASL_PASSWORD \
+    MULTIPART_UPLOAD_SCAN_REQUEST_ENABLED MULTIPART_UPLOAD_SCAN_RESULT_ENABLED
 fi
 own_port="$(jq -r --arg k "${OWN_PORT_KEY}" '.[$k] // ""' "${VALUES_JSON}")"
 if ! [[ "${own_port}" =~ ^[1-9][0-9]{0,4}$ ]] || [ "${own_port}" -gt 65535 ]; then

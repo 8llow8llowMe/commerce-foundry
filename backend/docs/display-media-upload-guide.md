@@ -234,7 +234,8 @@ Worker는 실행 환경의 격리 버킷 설정으로 객체를 찾는다. 예�
 
 #### 개발 활성화와 장애 대응
 
-1. PR에 포함된 PostgreSQL DDL을 먼저 적용한다. 요청 토픽 `Write`는 상품 서비스의 Outbox principal에, 결과 토픽 `Write`는 검사 Worker principal에 한정한다. 환경 접두사에 부여된 공용 `Write` ACL에서 두 토픽을 제외한다. Worker에는 요청 읽기·그룹·요청 DLT 발행 권한을, 상품 서비스에는 결과 읽기·그룹·결과 DLT 발행 권한을 준다. 기존 상품 서비스 메시징의 토픽 권한도 전용 자격증명으로 확인한다.
+1. PR에 포함된 PostgreSQL DDL을 먼저 적용한다. 기존 `kv/commerce-foundry/backend/dev/env`에 `PRODUCT_DEV_KAFKA_SASL_USERNAME`과 `PRODUCT_DEV_KAFKA_SASL_PASSWORD`를 함께 등록한다. 전용 계정 이름은 `commerce-foundry-dev-product-service`다. dev 상품 배포는 두 키가 모두 비어 있고 검사 요청·결과 소비도 꺼져 있으면 공용 Kafka 설정으로 기동한다. 일부 키만 등록하거나 공용 설정으로 검사를 활성화하면 Jenkins가 컨테이너 재생성 전에 중단한다.
+   요청 토픽 `Write`는 상품 서비스의 Outbox principal에, 결과 토픽 `Write`는 검사 Worker principal에 한정한다. 환경 접두사에 부여된 공용 `Write` ACL에서 두 토픽을 제외한다. Worker에는 요청 읽기·그룹·요청 DLT 발행 권한을, 상품 서비스에는 결과 읽기·그룹·결과 DLT 발행 권한을 준다. 기존 상품 서비스 메시징의 토픽 권한도 전용 자격증명으로 확인한다.
 2. 기존 개발 백엔드 Vault 경로에 `MULTIPART_UPLOAD_SCAN_RESULT_ENABLED`를 준비한다. `MULTIPART_UPLOAD_SCAN_STORAGE_TIMEOUT`의 기본값은 120초다. 이 값은 SDK 호출 및 소켓 읽기의 상한으로 적용되며 서비스는 복사·검증 도중에도 누적 경과 시간을 확인한다. 이미 진행 중인 호출이 반환될 때까지 전체 처리 시간이 이 값을 넘을 수 있으므로 800 MiB·1 GiB 객체를 실제로 시험한다. 상품 계정에만 승인 prefix의 `s3:GetObject`와 `s3:PutObject` 권한을 추가한다. 버저닝을 사용하는 경우 실제 요청에 필요한 `s3:GetObjectVersion`을 상품 계정의 격리·승인 prefix로 제한한다. 실제 상품 계정으로 HEAD·조건부 복사·스트리밍 GET을 확인하고 승인본의 익명 접근을 검증한다. Worker는 격리 원본 읽기만 수행한다. 승인 prefix는 게이트웨이에 열지 않고, 격리 prefix에 허용된 기존 part 업로드와 CORS 정책을 확인한다.
 3. 개발에서만 결과 소비를 먼저 켜고 구독 상태와 정상 처리 시간을 확인한다. 다음으로 요청 발행을 켜고 새 세션에서 정상·거부·재전달·복사 후 DB 반영 실패·권한 거부를 시험한다. 운영 Compose에서는 요청·결과 스위치를 모두 `false`로 고정한다.
 4. 장애 시 신규 요청 발행을 중지한다. ACL 위반 가능성이나 잘못된 결과가 있으면 소비도 중지한다. 적용한 DDL과 객체를 유지한다. 상품 서비스가 비정상 종료된 경우 5분 승인 작업 락이 만료되기 전에 Kafka 재시도가 소진되어 DLT로 갈 수 있다. 락 만료 및 원인 해결 후 권한 있는 환경에서 DLT와 세션의 요청 UUID·검사 결과를 대조하고, 동일한 결과 레코드만 재전송한다. 예상하지 못한 결과는 [Infra #84](https://github.com/8llow8llowMe/infra/issues/84)의 배포 전 점검 항목으로 기록한다. Kafka 페이로드 전문과 S3 서명 URL은 운영 로그에 남기지 않는다.
