@@ -29,7 +29,7 @@ export function ProductImagesField({
   onAccessDenied,
 }: {
   value: Images;
-  onChange: (value: Images) => void;
+  onChange: (update: (current: Images) => Partial<Images>) => void;
   errorsOf: (key: string) => string[];
   disabled: boolean;
   /** 칸 id 별 올리는 중 — 화면은 올리는 동안 등록을 막는다(키 없이 보내면 이미지가 조용히 빠진다) */
@@ -39,9 +39,13 @@ export function ProductImagesField({
   const indexOf = new Map(imageEntries(value).map((entry) => [entry.slot.id, entry.index]));
   const full = 1 + value.gallery.length >= IMAGES_MAX;
 
-  const setGallery = (gallery: ImageSlot[]) => onChange({ ...value, gallery });
+  // 파일을 골랐을 때의 값 대신 업로드가 끝날 때의 칸에 필요한 필드만 반영한다.
+  const updateGallery = (update: (gallery: ImageSlot[]) => ImageSlot[]) =>
+    onChange(({ gallery }) => ({ gallery: update(gallery) }));
   const patchGallery = (id: string, patch: Partial<ImageSlot>) =>
-    setGallery(value.gallery.map((slot) => (slot.id === id ? { ...slot, ...patch } : slot)));
+    updateGallery((gallery) =>
+      gallery.map((slot) => (slot.id === id ? { ...slot, ...patch } : slot)),
+    );
 
   const slot = (item: ImageSlot, label: string, patch: (patch: Partial<ImageSlot>) => void) => {
     const index = indexOf.get(item.id);
@@ -72,7 +76,9 @@ export function ProductImagesField({
   return (
     <div className="flex flex-col gap-6">
       {slot(value.thumbnail, '대표 이미지 (선택)', (patch) =>
-        onChange({ ...value, thumbnail: { ...value.thumbnail, ...patch } }),
+        onChange(({ thumbnail }) =>
+          thumbnail.id === value.thumbnail.id ? { thumbnail: { ...thumbnail, ...patch } } : {},
+        ),
       )}
       {value.gallery.map((item, order) => (
         <div key={item.id} className="flex flex-col gap-2 border-t border-border pt-4">
@@ -82,7 +88,7 @@ export function ProductImagesField({
             disabled={disabled}
             onClick={() => {
               onUploadingChange(item.id, false);
-              setGallery(value.gallery.filter((other) => other.id !== item.id));
+              updateGallery((gallery) => gallery.filter((other) => other.id !== item.id));
             }}
             className="w-fit text-sm text-muted-fg underline underline-offset-4 disabled:opacity-50"
           >
@@ -94,7 +100,12 @@ export function ProductImagesField({
         <Button
           variant="secondary"
           disabled={disabled || full}
-          onClick={() => setGallery([...value.gallery, emptyImageSlot(crypto.randomUUID())])}
+          onClick={() => {
+            const item = emptyImageSlot(crypto.randomUUID());
+            updateGallery((gallery) =>
+              1 + gallery.length >= IMAGES_MAX ? gallery : [...gallery, item],
+            );
+          }}
           className="w-fit"
         >
           추가 이미지 칸 더하기
