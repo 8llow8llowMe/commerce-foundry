@@ -23,11 +23,9 @@ NOT_FORWARDED = {
         "STORE_SELECTABLE_CURRENCIES",
         # dev 는 docker-compose-product-service-dev-storage.yml 오버레이가 넣는다 (#451)
         "STORAGE_ENABLED",
-        # 이관 이미지는 비공개 준비 · 승인 뒤 공개 방식이 구현된 뒤에 연결한다 (#678)
-        "PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED",
     },
     "operations": {
-        # 위와 같다 (#678)
+        # Operations의 이관 실행 설정은 별도 연결 범위다 (#678)
         "CAFE24_DETAIL_IMAGE_ENABLED",
         "CAFE24_DETAIL_IMAGE_ALLOWED_HOSTS",
         "CAFE24_DETAIL_IMAGE_MEDIA_BASE_URL",
@@ -83,6 +81,18 @@ class DeployComposeFeatureSettingsTest(unittest.TestCase):
                     continue
                 with self.subTest(module=module, name=name):
                     self.assertEqual(defaults[name], matched.group(2))
+
+    def test_product_switches_forward_the_same_variable_with_an_off_default(self):
+        defaults = application_variables("product")
+        entries = compose_entries("product")
+        for name in (
+            "REORDER_SUGGESTION_ENABLED",
+            "ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED",
+            "PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual("false", defaults[name])
+                self.assertEqual("${" + name + ":-false}", entries[name])
 
     def test_support_ai_client_follows_the_support_switch(self):
         # ai.enabled 만 켜지면 support 는 계량 인터셉터가 없어 기동하지 않는다. operations 용 AI_ENABLED 를 그대로 넘기지 않는다.
