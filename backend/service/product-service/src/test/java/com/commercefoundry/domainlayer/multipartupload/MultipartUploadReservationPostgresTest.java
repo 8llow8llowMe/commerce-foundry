@@ -1,10 +1,13 @@
 package com.commercefoundry.domainlayer.multipartupload;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadException;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadSessionPort;
 import com.commercefoundry.domainlayer.multipartupload.application.service.processor.MultipartUploadSessionProcessor;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -38,6 +41,9 @@ class MultipartUploadReservationPostgresTest {
 
     @Autowired
     private MultipartUploadSessionProcessor sessions;
+
+    @Autowired
+    private MultipartUploadSessionPort storage;
 
     @Autowired
     private JdbcTemplate jdbc;
@@ -78,6 +84,69 @@ class MultipartUploadReservationPostgresTest {
         assertThat(replay.session().getStatus().name()).isEqualTo("CANCELED");
         assertThat(sessions.cleanupCandidates(1)).isEmpty();
         assertThat(sessions.reserve(2, UUID.randomUUID(), "video/mp4", 1073741824L, 1073741824L).created()).isTrue();
+    }
+
+    @Test
+    void terminalQuarantineReleaseRetainsApprovalAndItsShareOfEnvironmentCapacity() {
+        var legacy = insertCompleted(11, "READY", null);
+        var approved = insertCompleted(13, "READY", 48);
+        var held = insertCompleted(17, "REJECTED", 36);
+        var rejected = insertCompleted(19, "REJECTED", 180);
+        var readyRetention = Duration.ofDays(1);
+        var rejectedRetention = Duration.ofDays(7);
+        assertThat(storage.ownerReservedBytes(1)).isEqualTo(60);
+        assertThat(storage.environmentReservedBytes()).isEqualTo(60);
+
+        var claimedRejection = sessions.claimQuarantineRelease(readyRetention, rejectedRetention).orElseThrow();
+        assertThat(claimedRejection.getId()).isEqualTo(rejected);
+        var claimedApproval = sessions.claimQuarantineRelease(readyRetention, rejectedRetention).orElseThrow();
+        assertThat(claimedApproval.getId()).isEqualTo(approved);
+        assertThat(sessions.claimQuarantineRelease(readyRetention, rejectedRetention)).isEmpty();
+        assertThatThrownBy(() -> sessions.finishQuarantineRelease(approved, claimedRejection.getLeaseToken()))
+            .isInstanceOf(MultipartUploadException.class);
+        assertThat(storage.ownerReservedBytes(1)).isEqualTo(60);
+
+        sessions.finishQuarantineRelease(rejected, claimedRejection.getLeaseToken());
+        sessions.finishQuarantineRelease(approved, claimedApproval.getLeaseToken());
+
+        assertThat(storage.ownerReservedBytes(1)).isEqualTo(28);
+        assertThat(storage.environmentReservedBytes()).isEqualTo(41);
+        var approval = storage.find(approved, 1).orElseThrow();
+        assertThat(approval.getApprovedEtag()).isEqualTo("approved-etag");
+        assertThat(approval.getScanResultFingerprint()).isEqualTo("scan-result");
+        assertThat(approval.getScanRequestEventId()).isNotNull();
+        assertThat(approval.getQuarantineReleasedAt()).isNotNull();
+        assertThat(storage.find(legacy, 1).orElseThrow().getQuarantineReleasedAt()).isNull();
+        assertThat(storage.find(held, 1).orElseThrow().getQuarantineReleasedAt()).isNull();
+    }
+
+    @Test
+    void aCrashedWorkerKeepsQuotaUntilTheNextLeaseConfirmsRelease() {
+        var rejected = insertCompleted(19, "REJECTED", 180);
+        var readyRetention = Duration.ofDays(1);
+        var rejectedRetention = Duration.ofDays(7);
+        var first = sessions.claimQuarantineRelease(readyRetention, rejectedRetention).orElseThrow();
+        assertThat(sessions.claimQuarantineRelease(readyRetention, rejectedRetention)).isEmpty();
+        assertThat(storage.ownerReservedBytes(1)).isEqualTo(19);
+
+        jdbc.update("update product.multipart_upload_session set lease_until = current_timestamp - interval '1 second' where id = ?", rejected);
+        var retry = sessions.claimQuarantineRelease(readyRetention, rejectedRetention).orElseThrow();
+        assertThat(retry.getLeaseToken()).isNotEqualTo(first.getLeaseToken());
+        assertThatThrownBy(() -> sessions.finishQuarantineRelease(rejected, first.getLeaseToken())).isInstanceOf(MultipartUploadException.class);
+        sessions.finishQuarantineRelease(rejected, retry.getLeaseToken());
+        assertThat(storage.ownerReservedBytes(1)).isZero();
+    }
+
+    private UUID insertCompleted(long bytes, String verdict, Integer hoursAgo) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+            insert into product.multipart_upload_session
+            (id, approved_etag, completion_attempted, content_length, content_type, expires_at, idempotency_key, owner_id,
+                part_size, pinned_parts, scan_request_event_id, scan_result_fingerprint, scan_status, scan_finalized_at, status)
+            values (?, ?, true, ?, 'image/png', current_timestamp, ?, 1,
+                ?, '', ?, 'scan-result', ?, current_timestamp - cast(? as integer) * interval '1 hour', 'UPLOADED')
+            """, id, "READY".equals(verdict) ? "approved-etag" : null, bytes, UUID.randomUUID(), bytes, UUID.randomUUID(), verdict, hoursAgo);
+        return id;
     }
 
     private Callable<String> reserve(long owner, CountDownLatch ready, CountDownLatch start) {

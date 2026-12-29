@@ -230,7 +230,7 @@ Worker는 실행 환경의 격리 버킷 설정으로 객체를 찾는다. 예�
 - Worker 결과는 `schemaVersion`, `policyVersion`, `sessionId`, `sourceEventId`, `decision`, `reason`, `attempts`를 담은 JSON이다. `PASS`에는 `bytes`, `contentType`, 소문자 16진수 `contentSha256`이 추가된다. 최종 판정과 `product.processed_event`는 함께 커밋한다. 같은 결과는 재처리해도 한 번만 반영하며 기존 판정과 충돌하면 DLT로 보낸다.
 - `PASS`일 때 선언된 크기와 MIME을 확인하고, 전용 비공개 버킷의 `approved/v1/<sessionId>`로 복사한다. 서비스는 승인본을 읽으면서 크기·MIME·전체 SHA-256을 검증하고 DB에 승인 상태를 기록한다. 확인에 실패한 바이트는 비공개로 남긴다. 검사에서 거부됐거나 무결성이 일치하지 않는 세션은 `REJECTED` 상태로 조회할 수 있다. 저장소 장애 등 재처리 가능한 실패는 결과 토픽의 재시도·DLT 정책을 따른다.
 - `READY`는 승인본 검증과 DB 반영을 마쳤다는 뜻이다. 응답은 세션 상태를 제공한다. 다운로드 URL 발급과 전시·룩 게시 연결에는 승인본 불변성 및 제공 권한을 검증하는 후속 기능이 필요하다.
-- 격리 원본과 승인본이 남는 동안 기존 quota 예약이 유지된다. 승인본을 세션별로 하나씩 저장할 때 최대 논리 예약량의 두 배를 계획하고, 실제 사용량에는 multipart 잔여분·스토리지 버저닝·복제 및 여유 공간을 별도로 반영한다. 기존 기본 환경 한도 20 GiB면 이 경로의 현재 객체는 최대 40 GiB까지 차지할 수 있다. 삭제·보존 기간을 운영하기 전 격리 및 승인 prefix의 사용량을 따로 확인한다.
+- 격리 원본과 승인본이 함께 남을 수 있으므로 최대 논리 예약량의 두 배를 계획한다. 실제 사용량에는 multipart 잔여분·스토리지 버저닝·복제 및 여유 공간을 별도로 반영한다. 기본 환경 한도 20 GiB라면 이 경로의 현재 객체는 최대 40 GiB까지 차지할 수 있다. 격리 및 승인 prefix의 사용량을 따로 확인한다.
 
 #### 개발 활성화와 장애 대응
 
@@ -239,3 +239,35 @@ Worker는 실행 환경의 격리 버킷 설정으로 객체를 찾는다. 예�
 2. 기존 개발 백엔드 Vault 경로에 `MULTIPART_UPLOAD_SCAN_RESULT_ENABLED`를 준비한다. `MULTIPART_UPLOAD_SCAN_STORAGE_TIMEOUT`의 기본값은 120초다. 이 값은 SDK 호출 및 소켓 읽기의 상한으로 적용되며 서비스는 복사·검증 도중에도 누적 경과 시간을 확인한다. 이미 진행 중인 호출이 반환될 때까지 전체 처리 시간이 이 값을 넘을 수 있으므로 800 MiB·1 GiB 객체를 실제로 시험한다. 상품 계정에만 승인 prefix의 `s3:GetObject`와 `s3:PutObject` 권한을 추가한다. 버저닝을 사용하는 경우 실제 요청에 필요한 `s3:GetObjectVersion`을 상품 계정의 격리·승인 prefix로 제한한다. 실제 상품 계정으로 HEAD·조건부 복사·스트리밍 GET을 확인하고 승인본의 익명 접근을 검증한다. Worker는 격리 원본 읽기만 수행한다. 승인 prefix는 게이트웨이에 열지 않고, 격리 prefix에 허용된 기존 part 업로드와 CORS 정책을 확인한다.
 3. 개발에서만 결과 소비를 먼저 켜고 구독 상태와 정상 처리 시간을 확인한다. 다음으로 요청 발행을 켜고 새 세션에서 정상·거부·재전달·복사 후 DB 반영 실패·권한 거부를 시험한다. 운영 Compose에서는 요청·결과 스위치를 모두 `false`로 고정한다.
 4. 장애 시 신규 요청 발행을 중지한다. ACL 위반 가능성이나 잘못된 결과가 있으면 소비도 중지한다. 적용한 DDL과 객체를 유지한다. 상품 서비스가 비정상 종료된 경우 5분 승인 작업 락이 만료되기 전에 Kafka 재시도가 소진되어 DLT로 갈 수 있다. 락 만료 및 원인 해결 후 권한 있는 환경에서 DLT와 세션의 요청 UUID·검사 결과를 대조하고, 동일한 결과 레코드만 재전송한다. 예상하지 못한 결과는 [Infra #84](https://github.com/8llow8llowMe/infra/issues/84)의 배포 전 점검 항목으로 기록한다. Kafka 페이로드 전문과 S3 서명 URL은 운영 로그에 남기지 않는다.
+
+#### 완료 세션의 격리 원본 보존과 quota 회수 (#1960)
+
+- 검사 결과 확정부터 `READY`는 24시간, `REJECTED`는 7일 뒤 회수 대상으로 조회한다. 보존 기간은 dev 설정에서 각각 5분 이상 90일 이하로 조절할 수 있다. 확정 시각이 없는 기존 세션은 일괄 정리하지 않는다. 기존 dev 시험 세션을 정리하려면 객체·승인 근거를 별도로 확인해야 한다.
+- 독립 스케줄러가 한 번에 한 세션의 격리 원본만 확인한다. `READY`이면 승인본의 크기·MIME·기록된 ETag·버전과 전체 SHA-256을 확인한다. `REJECTED`라도 승인 경로에 객체가 남아 있으면 예약량 정산을 보류한다.
+- 버저닝이 설정된 적 없는 전용 버킷에서 격리 원본 HEAD 404를 재확인한 뒤 정산한다. 오류·접근 제한·조건 변경 시 예약량을 유지한다. 중간 종료 뒤에는 동일한 격리 키와 승인 상태를 다시 확인한다. 완료·검사 상태, 원래 요청 ID와 승인 정보는 유지한다.
+- 회수 확인 후에는 해당 원본이 사용하던 사용자별 예약량이 반환된다. 환경 전체 한도에는 승인본이 남은 `READY`의 용량을 계속 포함한다. 승인본이 없고 원본도 회수된 `REJECTED`는 사용자별·환경 전체 합계에서 빠진다.
+
+서비스는 정산 스위치가 꺼져도 두 컬럼을 읽는다. dev 자동 재배포가 시작되기 전에 아래 DDL을 적용한다. `develop` 머지가 자동으로 dev 배포를 시작하면 DDL을 머지 전에 적용한다. 기존 행의 두 컬럼은 NULL로 유지된다.
+
+```sql
+SET client_encoding = 'UTF8';
+BEGIN;
+
+ALTER TABLE product.multipart_upload_session
+    ADD COLUMN IF NOT EXISTS scan_finalized_at timestamp(6) with time zone,
+    ADD COLUMN IF NOT EXISTS quarantine_released_at timestamp(6) with time zone;
+
+COMMENT ON COLUMN product.multipart_upload_session.scan_finalized_at IS '검사 결과 확정 시각';
+COMMENT ON COLUMN product.multipart_upload_session.quarantine_released_at IS '격리 원본이 사라진 것이 확인된 시각';
+
+COMMIT;
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_multipart_upload_session_status_scan_status_release_final
+    ON product.multipart_upload_session (status, scan_status, quarantine_released_at, scan_finalized_at);
+```
+
+인덱스 문장은 트랜잭션 블록 밖에서 실행한다. 개발 정산 스위치 `MULTIPART_UPLOAD_QUARANTINE_RETENTION_ENABLED` 기본값은 false다. 정산에 필요한 버저닝 조회는 전용 버킷의 `s3:GetBucketVersioning`으로 제한한다.
+
+현재와 동일한 MinIO Community 릴리스의 격리 호환 시험에서 잘못된 ETag를 지정한 조건부 삭제가 204를 반환하고 객체가 사라졌다. 따라서 상품 서비스 정산은 스토리지를 읽기만 하며 일반 삭제 권한을 추가하지 않는다. 예정 삭제는 격리 prefix와 태그로 범위를 제한한 수명주기 또는 정확한 버전 ID를 사용한 회수 절차를 별도로 설계·검증한 다음 연결한다. 개발 Compose에는 기존 Vault 경로를 통해 `MULTIPART_UPLOAD_QUARANTINE_READY_RETENTION`과 `MULTIPART_UPLOAD_QUARANTINE_REJECTED_RETENTION`을 조정할 수 있다. 정산을 멈출 때는 정산 스위치를 끄고 완료 세션 상태와 승인본을 보존한다. [조건부 삭제 규약](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html)
+
+이전 애플리케이션 버전으로 복귀할 때도 새 컬럼과 정산 기록을 보존한다. 이전 버전의 합계는 정산된 세션의 용량을 다시 포함하므로 복귀 직후 dev 예약 여유를 확인한다.

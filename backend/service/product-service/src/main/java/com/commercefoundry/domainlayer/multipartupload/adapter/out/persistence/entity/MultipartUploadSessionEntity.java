@@ -18,7 +18,9 @@ import lombok.NoArgsConstructor;
 
 @Entity
 @Table(name = "multipart_upload_session", indexes = {
-    @Index(name = "idx_multipart_upload_session_status_expires_at", columnList = "status, expires_at")
+    @Index(name = "idx_multipart_upload_session_status_expires_at", columnList = "status, expires_at"),
+    @Index(name = "idx_multipart_upload_session_status_scan_status_release_final",
+        columnList = "status, scan_status, quarantine_released_at, scan_finalized_at")
 }, uniqueConstraints = {
     @UniqueConstraint(name = "uk_multipart_upload_session_owner_id_idempotency_key", columnNames = {"owner_id", "idempotency_key"})
 })
@@ -88,6 +90,12 @@ public class MultipartUploadSessionEntity {
     @Column(length = 1024, comment = "비공개 승인본을 검증할 때의 스토리지 버전 ID")
     private String approvedVersionId;
 
+    @Column(comment = "검사 결과 확정 시각")
+    private Instant scanFinalizedAt;
+
+    @Column(comment = "격리 원본이 사라진 것이 확인된 시각")
+    private Instant quarantineReleasedAt;
+
     public MultipartUploadSessionEntity(MultipartUploadSession session) {
         id = session.getId();
         ownerId = session.getOwnerId();
@@ -109,11 +117,13 @@ public class MultipartUploadSessionEntity {
         approvedSha256 = session.getApprovedSha256();
         approvedEtag = session.getApprovedEtag();
         approvedVersionId = session.getApprovedVersionId();
+        scanFinalizedAt = session.getScanFinalizedAt();
+        quarantineReleasedAt = session.getQuarantineReleasedAt();
     }
 
     public MultipartUploadSession toDomain() {
         return new MultipartUploadSession(id, ownerId, idempotencyKey, contentType, contentLength, partSize, expiresAt,
             status, uploadId, pinnedParts, leaseToken, leaseUntil, cleanupTarget, completionAttempted,
-            scanRequestEventId, scanStatus, scanResultFingerprint, approvedSha256, approvedEtag, approvedVersionId);
+            scanRequestEventId, scanStatus, scanResultFingerprint, approvedSha256, approvedEtag, approvedVersionId, scanFinalizedAt, quarantineReleasedAt);
     }
 }

@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import software.amazon.awssdk.core.ResponseInputStream;
@@ -18,6 +19,9 @@ import software.amazon.awssdk.http.AbortableInputStream;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
 import software.amazon.awssdk.services.s3.model.CopyObjectResponse;
+import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetBucketVersioningRequest;
+import software.amazon.awssdk.services.s3.model.GetBucketVersioningResponse;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
@@ -77,6 +81,90 @@ class S3PrivateObjectApprovalClientTest {
         verify(s3, never()).copyObject(any(CopyObjectRequest.class));
     }
 
+    @Test
+    void approvalReleaseVerifiesDataAndTheAbsenceOfTheOriginal() {
+        unversionedBucket();
+        var approved = new PrivateObjectApprovalClient.ApprovalEvidence(SHA256, "approval-etag", null);
+        when(s3.headObject(head(APPROVED))).thenReturn(head("approval-etag", null));
+        when(s3.getObject(any(GetObjectRequest.class))).thenReturn(body("abc", null));
+        when(s3.headObject(head(SOURCE))).thenThrow(missing());
+
+        assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.of(approved))).isTrue();
+        verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+    }
+
+    @Test
+    void releaseHoldsWhenTheApprovedCopyHasDifferentBytes() {
+        unversionedBucket();
+        when(s3.headObject(head(SOURCE))).thenThrow(missing());
+        var approved = new PrivateObjectApprovalClient.ApprovalEvidence(SHA256, "approval-etag", null);
+        when(s3.headObject(head(APPROVED))).thenReturn(head("approval-etag", null));
+        when(s3.getObject(any(GetObjectRequest.class))).thenReturn(body("xyz", null));
+
+        assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.of(approved))).isFalse();
+        verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+    }
+
+    @Test
+    void rejectedQuarantineWithAnApprovedCopyIsHeld() {
+        unversionedBucket();
+        when(s3.headObject(head(SOURCE))).thenThrow(missing());
+        when(s3.headObject(head(APPROVED))).thenReturn(head("approval-etag", null));
+
+        assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isFalse();
+        verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+    }
+
+    @Test
+    void permissionAndTransientFailuresKeepReleasePendingUntilConfirmed() {
+        unversionedBucket();
+        when(s3.headObject(head(APPROVED))).thenThrow(missing());
+        when(s3.headObject(head(SOURCE))).thenThrow(S3Exception.builder().statusCode(403).build())
+            .thenThrow(S3Exception.builder().statusCode(503).build()).thenThrow(missing());
+
+        assertThatThrownBy(() -> client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isInstanceOf(StorageException.class);
+        assertThatThrownBy(() -> client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isInstanceOf(StorageException.class);
+        assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isTrue();
+    }
+
+    @Test
+    void aSuspendedBucketCanStillContainOldVersionsAndIsHeld() {
+        when(s3.getBucketVersioning(any(GetBucketVersioningRequest.class)))
+            .thenReturn(GetBucketVersioningResponse.builder().status("Suspended").build());
+
+        assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isFalse();
+        verify(s3, never()).headObject(any(HeadObjectRequest.class));
+        verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+    }
+
+    @Test
+    void reconciliationOnlyAccountsForAnAlreadyMissingOriginal() {
+        unversionedBucket();
+        when(s3.headObject(head(SOURCE))).thenReturn(head("source-etag", null)).thenThrow(missing());
+        when(s3.headObject(head(APPROVED))).thenThrow(missing());
+
+        assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isFalse();
+        assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isTrue();
+        verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
+    }
+
+    @Test
+    void anOriginalRecreatedDuringReconciliationKeepsItsReservation() {
+        unversionedBucket();
+        when(s3.headObject(head(SOURCE))).thenThrow(missing()).thenReturn(head("source-etag", null));
+        when(s3.headObject(head(APPROVED))).thenThrow(missing());
+
+        assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isFalse();
+    }
+
+    private void unversionedBucket() {
+        when(s3.getBucketVersioning(any(GetBucketVersioningRequest.class))).thenReturn(GetBucketVersioningResponse.builder().build());
+    }
+
+    private static S3Exception missing() {
+        return NoSuchKeyException.builder().statusCode(404).build();
+    }
+
     private static HeadObjectRequest head(String key) {
         return HeadObjectRequest.builder().bucket(BUCKET).key(key).build();
     }
@@ -86,7 +174,11 @@ class S3PrivateObjectApprovalClientTest {
     }
 
     private static ResponseInputStream<GetObjectResponse> body(String body) {
-        var response = GetObjectResponse.builder().contentLength(3L).contentType(MIME).eTag("approval-etag").versionId("approval-version").build();
+        return body(body, "approval-version");
+    }
+
+    private static ResponseInputStream<GetObjectResponse> body(String body, String version) {
+        var response = GetObjectResponse.builder().contentLength(3L).contentType(MIME).eTag("approval-etag").versionId(version).build();
         return new ResponseInputStream<>(response, AbortableInputStream.create(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8))));
     }
 }

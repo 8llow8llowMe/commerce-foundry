@@ -20,4 +20,8 @@ public class MultipartUploadApprovalProcessor {
         }
         return approvals.approve(session.objectKey(), session.approvedObjectKey(), result.bytes(), result.contentType(), result.sha256());
     }
+
+    public boolean confirmQuarantineRelease(MultipartUploadSession session) {
+        return approvals.confirmQuarantineRelease(session);
+    }
 }

@@ -1,6 +1,7 @@
 package com.commercefoundry.global.config;
 
 import com.commercefoundry.global.properties.MultipartUploadProperties;
+import com.commercefoundry.global.properties.MultipartUploadRetentionProperties;
 import com.commercefoundry.storage.client.MultipartObjectStorageClient;
 import com.commercefoundry.storage.client.ObjectStorageClients;
 import com.commercefoundry.storage.properties.StorageProperties;
@@ -11,7 +12,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 @Configuration
-@EnableConfigurationProperties(MultipartUploadProperties.class)
+@EnableConfigurationProperties({MultipartUploadProperties.class, MultipartUploadRetentionProperties.class})
 public class MultipartUploadConfig {
 
     @Bean(defaultCandidate = false)
@@ -20,6 +21,15 @@ public class MultipartUploadConfig {
         var scheduler = new ThreadPoolTaskScheduler();
         scheduler.setPoolSize(1);
         scheduler.setThreadNamePrefix("multipart-upload-cleanup-");
+        return scheduler;
+    }
+
+    @Bean(defaultCandidate = false)
+    @ConditionalOnProperty(name = MultipartUploadRetentionProperties.ENABLED, havingValue = "true")
+    public ThreadPoolTaskScheduler multipartUploadRetentionTaskScheduler() {
+        var scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(1);
+        scheduler.setThreadNamePrefix("multipart-upload-retention-");
         return scheduler;
     }
 

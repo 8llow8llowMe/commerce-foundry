@@ -13,6 +13,7 @@ import java.util.Optional;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetBucketVersioningRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
@@ -62,6 +63,56 @@ final class S3PrivateObjectApprovalClient implements PrivateObjectApprovalClient
             // SDK 원문에는 버킷·키·요청 정보가 포함될 수 있다.
             throw new StorageException(S3CompatibleObjectStorageClient.reasonOf(exception), Operation.VERIFY_COPY);
         }
+    }
+
+    @Override
+    public boolean confirmQuarantineRelease(String sourceKey, String approvedKey, long bytes, String contentType, Optional<ApprovalEvidence> evidence) {
+        ObjectKeys.requireValid(sourceKey);
+        ObjectKeys.requireValid(approvedKey);
+        if (sourceKey.equals(approvedKey)) {
+            throw new IllegalArgumentException("격리 원본과 승인본의 키가 같을 수 없습니다.");
+        }
+        long deadline = System.nanoTime() + timeout.toNanos();
+        try {
+            if (!unversioned()) {
+                return false;
+            }
+            checkDeadline(deadline);
+            if (findDestination(sourceKey).isPresent()) {
+                return false;
+            }
+            checkDeadline(deadline);
+            return safeToRelease(approvedKey, bytes, contentType, evidence, deadline) && confirmedErased(sourceKey, deadline);
+        } catch (SdkException exception) {
+            throw new StorageException(S3CompatibleObjectStorageClient.reasonOf(exception), Operation.HEAD);
+        }
+    }
+
+    private boolean unversioned() {
+        return client.getBucketVersioning(GetBucketVersioningRequest.builder().bucket(bucket).build()).statusAsString() == null;
+    }
+
+    private boolean confirmedErased(String key, long deadline) {
+        checkDeadline(deadline);
+        if (findDestination(key).isPresent()) {
+            return false;
+        }
+        checkDeadline(deadline);
+        return unversioned();
+    }
+
+    private boolean safeToRelease(String key, long bytes, String contentType, Optional<ApprovalEvidence> evidence, long deadline) {
+        var approved = findDestination(key);
+        if (evidence.isEmpty()) {
+            return approved.isEmpty();
+        }
+        if (approved.isEmpty()) {
+            return false;
+        }
+        var proof = evidence.orElseThrow();
+        var head = approved.orElseThrow();
+        return proof.sha256() != null && proof.etag() != null && proof.etag().equals(head.eTag()) && Objects.equals(proof.versionId(), version(head.versionId()))
+            && verify(key, head, bytes, contentType, proof.sha256(), deadline).isPresent();
     }
 
     private Optional<HeadObjectResponse> findDestination(String key) {

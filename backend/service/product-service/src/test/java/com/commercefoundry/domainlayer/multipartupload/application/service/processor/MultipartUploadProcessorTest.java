@@ -352,6 +352,12 @@ class MultipartUploadProcessorTest {
                 .map(MultipartUploadSession::getId).limit(limit).toList();
         }
 
+        @Override
+        public List<UUID> quarantineReleaseCandidates(Instant readyCutoff, Instant rejectedCutoff, Instant now, int limit) {
+            return values.values().stream().filter(session -> session.quarantineReleaseDue(readyCutoff, rejectedCutoff, now))
+                .map(MultipartUploadSession::getId).limit(limit).toList();
+        }
+
         private static MultipartUploadSession copy(MultipartUploadSession session) {
             return new MultipartUploadSessionEntity(session).toDomain();
         }

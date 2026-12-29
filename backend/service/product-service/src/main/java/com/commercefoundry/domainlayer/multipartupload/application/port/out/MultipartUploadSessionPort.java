@@ -25,4 +25,5 @@ public interface MultipartUploadSessionPort {
     void save(MultipartUploadSession session);
 
     List<UUID> cleanupCandidates(Instant now, int limit);
+    List<UUID> quarantineReleaseCandidates(Instant readyCutoff, Instant rejectedCutoff, Instant now, int limit);
 }
