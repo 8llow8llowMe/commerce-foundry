@@ -40,15 +40,19 @@ class GatewayDeploymentEnvironmentTest {
     @DisplayName("dev·prod 배포는 중복 키 없이 앱의 환경변수를 같은 이름으로 전달하고 필수 값의 빈 문자열도 거절한다")
     void deployedContainersForwardApplicationVariables(String profile) throws IOException {
         Map<?, ?> environment = deploymentEnvironment(profile);
-        Map<String, Boolean> variables = applicationVariables(profile);
+        Map<String, Boolean> variables = applicationVariables(List.of("application.yml", "application-" + profile + ".yml"));
+        Map<String, Boolean> sentinelVariables = applicationVariables(List.of("application-redis-sentinel.yml"));
+        sentinelVariables.forEach((name, required) -> variables.merge(name, required, Boolean::logicalOr));
         assertThat(variables).as("앱 환경변수 추출이 비어 있으면 검증을 생략할 수 없다").isNotEmpty();
 
         Set<String> allowed = new LinkedHashSet<>(variables.keySet());
-        // JVM의 시간대와 Compose에서 고정하는 프로파일은 application.yml 플레이스홀더 밖의 계약이다.
-        allowed.addAll(Set.of("TIME_ZONE", "SPRING_PROFILES_ACTIVE"));
+        // JVM 시간대와 Compose가 정하는 Spring 프로파일은 앱의 환경변수 플레이스홀더 밖의 계약이다.
+        allowed.addAll(Set.of("TIME_ZONE", "SPRING_PROFILES_ACTIVE", "SPRING_PROFILES_INCLUDE"));
         assertThat(environment.keySet().stream().map(Object::toString).toList())
             .as("%s 컨테이너에 필요한 키만 전달한다", profile).containsExactlyInAnyOrderElementsOf(allowed);
         assertThat(environment.get("SPRING_PROFILES_ACTIVE")).isEqualTo(profile);
+        assertThat("${REDIS_CONNECTION_PROFILE:-}".equals(environment.get("SPRING_PROFILES_INCLUDE")))
+            .as("%s 컨테이너는 선택적인 Redis 접속 프로파일을 Spring에 전달한다", profile).isTrue();
 
         for (Map.Entry<String, Boolean> variable : variables.entrySet()) {
             String name = variable.getKey();
@@ -56,7 +60,12 @@ class GatewayDeploymentEnvironmentTest {
             // 잘못된 설정에 리터럴 시크릿이 들어 있어도 assertion에 값 원문을 출력하지 않는다.
             boolean sameVariable = expression instanceof String text && text.matches("\\$\\{" + name + "(?::?[-?][^}]*)?}");
             assertThat(sameVariable).as("%s 컨테이너의 %s는 같은 이름의 배포 값을 전달해야 한다", profile, name).isTrue();
-            if (variable.getValue()) {
+            boolean optionalSentinelVariable = sentinelVariables.containsKey(name) && !variable.getValue();
+            if ("REDIS_HOST".equals(name) || optionalSentinelVariable) {
+                // 선택하지 않은 Redis 모드의 입력은 비워 둘 수 있고, 선택한 모드의 필수 값은 기동 가드가 확인한다.
+                assertThat(("${" + name + ":-}").equals(expression))
+                    .as("%s 컨테이너의 Redis 접속 변수 %s는 미설정 시 빈 값이어야 한다", profile, name).isTrue();
+            } else if (variable.getValue()) {
                 assertThat(((String) expression).startsWith("${" + name + ":?"))
                     .as("필수 키 %s는 미설정·빈 값을 Compose에서 거절해야 한다", name).isTrue();
             }
@@ -75,9 +84,9 @@ class GatewayDeploymentEnvironmentTest {
         }
     }
 
-    private Map<String, Boolean> applicationVariables(String profile) throws IOException {
+    private Map<String, Boolean> applicationVariables(List<String> files) throws IOException {
         Map<String, Object> properties = new LinkedHashMap<>();
-        for (String file : List.of("application.yml", "application-" + profile + ".yml")) {
+        for (String file : files) {
             ClassPathResource resource = new ClassPathResource(file);
             if (!resource.exists()) {
                 // 현재 prod는 별도 파일 없이 공통 설정을 쓴다.
