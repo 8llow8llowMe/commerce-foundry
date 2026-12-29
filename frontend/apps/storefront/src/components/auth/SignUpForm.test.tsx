@@ -1,6 +1,9 @@
+// @vitest-environment jsdom
 import { ApiError } from '@cf/api-client';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '@/lib/i18n/dictionaries/en';
 import { ko } from '@/lib/i18n/dictionaries/ko';
 import { LocaleProvider } from '@/components/i18n/LocaleProvider';
@@ -37,7 +40,7 @@ describe('SignUpForm', () => {
     expect(html).toContain(t.social.signUpHeading);
     const formEnd = html.indexOf('</form>');
     expect(html.indexOf(t.social.providers.kakao)).toBeGreaterThan(formEnd);
-    expect(html.match(/<button type="button"/g)).toHaveLength(2);
+    expect(html.slice(formEnd).match(/<button type="button"/g)).toHaveLength(2);
   });
 
   // 가입 화면의 간편 가입은 동의를 담아 가서 동의 화면(AUTH_056)을 거치지 않는다
@@ -52,6 +55,9 @@ describe('SignUpForm', () => {
           <SignUpForm returnPath="/cart" />
         </LocaleProvider>,
       );
+      expect(html).toContain(dict.auth.signUp.verification.send);
+      expect(html).toContain(dict.auth.signUp.verification.required);
+      expect(html).toMatch(/<button type="submit"[^>]*disabled=""/);
       const { social } = dict.auth;
       const notice = html.indexOf(social.signUpMemberNotice);
       const login = html.indexOf(`>${social.consentMemberLogin}</a>`);
@@ -151,5 +157,157 @@ describe('signedUpLoginPath', () => {
     expect(
       signedUpLoginPath({ ...result, loginRateLimit: { code: null, retryAfterSec: null } }, '/'),
     ).toBe('/login?signedUp=1&limited=');
+  });
+});
+
+describe('email verification interaction', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+  let host: HTMLDivElement;
+  let root: Root;
+  const lookup = (name: string) => host.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+  const submit = () => host.querySelector<HTMLButtonElement>('button[type=submit]')!;
+  const button = (label: string) =>
+    [...host.querySelectorAll('button')].find((item) => item.textContent === label)!;
+  const type = (name: string, value: string) =>
+    act(() => {
+      const input = lookup(name);
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  const reply = (status: number, body: unknown, code?: string) =>
+    Response.json(
+      {
+        dataHeader: { success: code === undefined, resultCode: code ?? null, resultMessage: null },
+        dataBody: body,
+      },
+      { status },
+    );
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('fetch', fetchMock.mockReset());
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    host.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('ignores a delayed proof after the email changes, prevents duplicates and preserves entered fields', async () => {
+    const copy = en.auth.signUp.verification;
+    await act(() =>
+      root.render(
+        <LocaleProvider locale="en" prefix="/en" dict={en}>
+          <SignUpForm returnPath="/" />
+        </LocaleProvider>,
+      ),
+    );
+    await type('email', 'first@example.test');
+    await type('name', 'Sample shopper');
+    await act(() => lookup('termsOfService').click());
+    expect(submit().disabled).toBe(true);
+    fetchMock.mockResolvedValueOnce(reply(202, null));
+    await act(async () => {
+      const send = button(copy.send);
+      send.click();
+      send.click();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(lookup('emailVerificationCode'));
+    await type('emailVerificationCode', '123456');
+
+    let resolveProof!: (result: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveProof = resolve;
+        }),
+    );
+    await act(() => button(copy.verify).click());
+    await type('email', 'second@example.test');
+    await act(async () => {
+      resolveProof(reply(200, { emailVerificationToken: 'old-proof', expiresIn: 300 }));
+    });
+
+    expect(submit().disabled).toBe(true);
+    expect(host.textContent).not.toContain(copy.verified);
+    expect(lookup('name').value).toBe('Sample shopper');
+    expect(lookup('termsOfService').checked).toBe(true);
+  });
+
+  it('honors resend Retry-After while keeping confirmation of the current code available', async () => {
+    vi.useFakeTimers();
+    const copy = ko.auth.signUp.verification;
+    await act(() => root.render(<SignUpForm returnPath="/" />));
+    await type('email', 'sample@example.test');
+    const limited = reply(429, null, 'AUTH_041');
+    limited.headers.set('Retry-After', '90');
+    fetchMock
+      .mockResolvedValueOnce(reply(202, null))
+      .mockResolvedValueOnce(limited)
+      .mockResolvedValueOnce(reply(200, { emailVerificationToken: 'valid-proof', expiresIn: 300 }));
+    await act(async () => {
+      button(copy.send).click();
+    });
+    await act(async () => {
+      button(copy.resend).click();
+    });
+    expect(button(copy.resend).disabled).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+    expect(button(copy.resend).disabled).toBe(true);
+    await type('emailVerificationCode', '123456');
+    expect(button(copy.verify).disabled).toBe(false);
+    await act(async () => {
+      button(copy.verify).click();
+    });
+    expect(submit().disabled).toBe(false);
+  });
+
+  it('reports a rejected code and expires a verified email without clearing the rest of the form', async () => {
+    vi.useFakeTimers();
+    const copy = ko.auth.signUp.verification;
+    await act(() => root.render(<SignUpForm returnPath="/" />));
+    await type('email', 'sample@example.test');
+    await type('name', '테스트 고객');
+    fetchMock
+      .mockResolvedValueOnce(reply(202, null))
+      .mockResolvedValueOnce(reply(400, null, 'AUTH_079'))
+      .mockResolvedValueOnce(reply(202, null))
+      .mockResolvedValueOnce(reply(200, { emailVerificationToken: 'valid-proof', expiresIn: 1 }));
+    await act(async () => {
+      button(copy.send).click();
+    });
+    await type('emailVerificationCode', '000000');
+    await act(async () => {
+      button(copy.verify).click();
+    });
+    const code = lookup('emailVerificationCode');
+    expect(code.getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById(code.getAttribute('aria-describedby')!)?.textContent).toBe(
+      copy.invalidCode,
+    );
+    await act(async () => {
+      button(copy.resend).click();
+    });
+    expect(lookup('emailVerificationCode').value).toBe('');
+    await type('emailVerificationCode', '123456');
+    await act(async () => {
+      button(copy.verify).click();
+    });
+    expect(submit().disabled).toBe(false);
+    expect(document.activeElement).toBe(lookup('password'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(submit().disabled).toBe(true);
+    expect(host.textContent).toContain(copy.expired);
+    expect(lookup('name').value).toBe('테스트 고객');
   });
 });

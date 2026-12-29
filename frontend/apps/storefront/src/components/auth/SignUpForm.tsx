@@ -3,7 +3,7 @@
 import { ApiError, apiFetch } from '@cf/api-client';
 import { Button, FieldError, TextField, type Locale } from '@cf/ui';
 import { useRouter } from 'next/navigation';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useDictionary, useLocale, useLocalizedHref } from '@/components/i18n/LocaleProvider';
 import { Link } from '@/components/i18n/Link';
 import { NO_AGREEMENTS, type SignUpAgreements } from '@/lib/auth/agreements';
@@ -13,6 +13,7 @@ import { withSessionChange } from '@/lib/auth/session-change';
 import { useRetryCooldown } from '@/lib/use-retry-cooldown';
 import { AgreementsFieldset } from './AgreementsFieldset';
 import { MemberLoginNotice } from './MemberLoginNotice';
+import { SignUpEmailVerification, useSignUpEmailVerification } from './SignUpEmailVerification';
 import { SocialLoginButtons } from './SocialLoginButtons';
 
 type Field =
@@ -67,12 +68,17 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<SignUpErrors>(NO_ERRORS);
   const cooldown = useRetryCooldown();
+  const verification = useSignUpEmailVerification();
+  const submitLock = useRef(false);
   const [agreements, setAgreements] = useState<SignUpAgreements>(NO_AGREEMENTS);
 
   const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitting || cooldown.coolingDown) return;
+    if (submitLock.current || cooldown.coolingDown) return;
     const data = new FormData(event.currentTarget);
+    const email = String(data.get('email') ?? '');
+    const emailVerificationToken = verification.tokenFor(email);
+    if (!emailVerificationToken) return;
     const password = String(data.get('password') ?? '');
     if (password !== String(data.get('passwordConfirm') ?? '')) {
       setErrors({ ...NO_ERRORS, passwordConfirm: [t.signUp.passwordMismatch] });
@@ -80,6 +86,7 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
     }
     const phone = String(data.get('phone') ?? '').trim();
 
+    submitLock.current = true;
     setSubmitting(true);
     setErrors(NO_ERRORS);
     try {
@@ -87,7 +94,8 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
         apiFetch<SignUpResult>('/api/v1/auth/sign-up', {
           method: 'POST',
           json: {
-            email: String(data.get('email') ?? ''),
+            email: email.trim(),
+            emailVerificationToken,
             password,
             name: String(data.get('name') ?? ''),
             phone: phone === '' ? null : phone,
@@ -103,9 +111,14 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
         router.replace(localize(signedUpLoginPath(result, returnPath)));
       }
     } catch (cause) {
+      submitLock.current = false;
       setSubmitting(false);
       cooldown.startFrom(cause);
-      setErrors(signUpErrors(cause, t, locale));
+      if (cause instanceof ApiError && cause.code === 'AUTH_080') {
+        verification.resetProof();
+      } else {
+        setErrors(signUpErrors(cause, t, locale));
+      }
     }
   };
 
@@ -123,7 +136,14 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
           maxLength={254}
           required
           errors={errors.email}
+          value={verification.email}
+          readOnly={submitting}
+          onChange={(event) => {
+            verification.editEmail(event.currentTarget.value);
+            if (errors.email.length > 0) setErrors({ ...errors, email: [] });
+          }}
         />
+        <SignUpEmailVerification verification={verification} disabled={submitting} />
         <div className="flex flex-col gap-1">
           <TextField
             label={t.signUp.password}
@@ -172,7 +192,7 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
         <FieldError messages={errors.form} />
         <Button
           type="submit"
-          disabled={submitting || cooldown.coolingDown}
+          disabled={submitting || cooldown.coolingDown || !verification.verified}
           className="h-12 w-full tracking-[0.15em]"
         >
           {submitting ? t.signUp.submitting : t.signUp.submit}
