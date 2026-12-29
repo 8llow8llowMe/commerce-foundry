@@ -96,3 +96,5 @@ operations-service의 방문 분석 컨텍스트가 수집과 어드민 집계�
 - 잘못된 기간은 `400 VISIT_ANALYTICS_101`, 인증 실패는 공통 `401`, 권한 부족은 `403 SECURITY_005`다. 읽기 경로가 꺼져 있을 때 인증된 어드민은 404를 받는다. 국가 집계 조회 트랜잭션은 5초 제한을 적용한다. 집계 저장소 읽기 실패·타임아웃은 `503 VISIT_ANALYTICS_004` 오류 봉투와 `dataBody: null`을 반환한다.
 
 합성 PostgreSQL 시험에서 한국 날짜 양 끝·보존 범위, 합계와 정렬, 권한, 200 빈 결과와 503을 검증한다. 수집 시험은 단일 코드 집계, 누락·중복·형식 위반의 미확인 처리, 신뢰 플래그 OFF, 미동의·비유입·봇·운영자 제외, 재전송 중복 제거와 주소·HMAC 비저장을 검증하고, PostgreSQL 시험 한 건이 HTTP 수집부터 어드민 상품·국가 조회까지 잇는다. 후속 어드민 브라우저 시험은 기간 전환, 확인·미확인 행, 읽기 실패와 빈 결과, 같은 기간 재조회와 기존 요약의 표시를 검증한다.
+
+`VisitCountryGatewayPostgresE2eTest`는 합성 MMDB를 읽는 게이트웨이의 실제 라우팅에서 시작한다. 동의한 유입 HTTP 요청이 operations-service에 도착해 테스트 PostgreSQL의 한국 날짜별 국가 집계와 관리자 HTTP 조회에서 KR 1건으로 보이는지 확인한다. 다른 국가로 판정되는 주소에서 같은 UUID를 재전송하고 미동의 신규 요청을 보낸 뒤에도 집계와 영수증이 그대로인지 확인한다. `backend/`에서 `./gradlew :service:operations-service:test --tests '*VisitCountryGatewayPostgresE2eTest'`로 실행한다. 게이트웨이는 테스트 클래스패스로 별도 JVM에서 실행되며 Redis 측정과 토큰 차단 조회에만 기존 테스트 스텁을 쓴다. PostgreSQL은 기존 Docker 조건을 따른다.
