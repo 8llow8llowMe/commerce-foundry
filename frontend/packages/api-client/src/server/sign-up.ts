@@ -16,9 +16,13 @@ export const SIGN_UP_PATH = '/api/v1/auth/sign-up';
 const VERIFICATION_REQUEST_PATH = `${SIGN_UP_PATH}/email-verification-requests`;
 const VERIFICATION_PATH = `${SIGN_UP_PATH}/email-verifications`;
 
+type SignUpHandlerOptions = LoginHandlerOptions & {
+  signUpEmailVerificationEnabled: () => boolean;
+};
+
 /** 가입 증표 발급은 공개 요청이며 기존 세션 쿠키를 전달하거나 변경하지 않는다. */
 export function createSignUpEmailVerificationHandler(
-  options: LoginHandlerOptions,
+  options: SignUpHandlerOptions,
   operation: 'request' | 'verify',
 ): (request: Request) => Promise<Response> {
   const fetchImpl = options.fetch ?? fetch;
@@ -28,6 +32,13 @@ export function createSignUpEmailVerificationHandler(
 
   return async (request) => {
     if (!isSameOrigin(request, new URL(request.url))) return crossSite();
+    if (!options.signUpEmailVerificationEnabled()) {
+      return noStore(
+        Response.json(errorEnvelope('AUTH_081', '이메일 인증을 사용할 수 없습니다.'), {
+          status: 503,
+        }),
+      );
+    }
     let upstream: Response;
     let payload: unknown;
     try {
@@ -83,7 +94,7 @@ export type SignUpResult = {
  * `signedIn: false` 로 알리고, 화면이 로그인 화면으로 보낸다. 비밀번호는 이 요청 안에서만 쓰고 어디에도 남기지 않는다.
  */
 export function createSignUpHandler(
-  options: LoginHandlerOptions,
+  options: SignUpHandlerOptions,
 ): (request: Request) => Promise<Response> {
   const login = {
     gatewayUrl: options.gatewayUrl,
@@ -97,7 +108,10 @@ export function createSignUpHandler(
 
     const raw = await request.text();
     const body = readSignUpBody(raw);
-    if (typeof body?.emailVerificationToken !== 'string' || !body.emailVerificationToken.trim()) {
+    if (
+      options.signUpEmailVerificationEnabled() &&
+      (typeof body?.emailVerificationToken !== 'string' || !body.emailVerificationToken.trim())
+    ) {
       return noStore(
         Response.json(errorEnvelope('AUTH_080', '이메일을 다시 인증해 주세요.'), { status: 400 }),
       );
@@ -121,7 +135,8 @@ export function createSignUpHandler(
     if (!isApiEnvelope(payload)) return unavailable();
     if (!upstream.ok || !payload.dataHeader.success) return relayFailure(upstream, payload);
 
-    const { email, password } = body;
+    const email = body?.email;
+    const password = body?.password;
     const attempt =
       typeof email === 'string' && typeof password === 'string'
         ? await attemptLogin(login, headers, JSON.stringify({ email, password }))

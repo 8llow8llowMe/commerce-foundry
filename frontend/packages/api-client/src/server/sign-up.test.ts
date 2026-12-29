@@ -37,6 +37,8 @@ const SIGN_UP_BODY = {
   agreements: { termsOfService: true, privacyPolicy: true, marketing: false },
 };
 
+const { emailVerificationToken: _proof, ...LEGACY_SIGN_UP_BODY } = SIGN_UP_BODY;
+
 const signUp = (
   headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' },
   body: object = SIGN_UP_BODY,
@@ -47,8 +49,15 @@ const signUp = (
     body: JSON.stringify(body),
   });
 
-const handlerWith = (fetchImpl: typeof fetch) =>
-  createSignUpHandler({ gatewayUrl: GATEWAY, cookies: COOKIES, fetch: fetchImpl });
+const optionsWith = (fetchImpl: typeof fetch, enabled = true) => ({
+  gatewayUrl: GATEWAY,
+  cookies: COOKIES,
+  fetch: fetchImpl,
+  signUpEmailVerificationEnabled: () => enabled,
+});
+
+const handlerWith = (fetchImpl: typeof fetch, enabled = true) =>
+  createSignUpHandler(optionsWith(fetchImpl, enabled));
 
 const bodyOf = (init: RequestInit | undefined) =>
   typeof init?.body === 'string' ? init.body : new TextDecoder().decode(init?.body as ArrayBuffer);
@@ -201,6 +210,52 @@ describe('createSignUpHandler', () => {
 });
 
 describe('sign-up verification contract', () => {
+  it('allows legacy signup and automatic login without a proof when disabled', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(envelope(201, true, { memberId: '7' }))
+      .mockResolvedValueOnce(envelope(200, true, TOKENS));
+    const res = await handlerWith(fetchImpl, false)(signUp(undefined, LEGACY_SIGN_UP_BODY));
+
+    expect(res.status).toBe(201);
+    expect((await res.json()).dataBody.signedIn).toBe(true);
+    expect(res.headers.getSetCookie()).toHaveLength(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(bodyOf(fetchImpl.mock.calls[0]?.[1]))).toEqual(LEGACY_SIGN_UP_BODY);
+  });
+
+  it.each(['request', 'verify'] as const)(
+    'gates %s before the gateway when disabled',
+    async (op) => {
+      const fetchImpl = vi.fn<typeof fetch>();
+      const handler = createSignUpEmailVerificationHandler(optionsWith(fetchImpl, false), op);
+      expect((await handler(signUp({ 'sec-fetch-site': 'cross-site' }))).status).toBe(403);
+      const res = await handler(signUp());
+
+      expect(res.status).toBe(503);
+      expect(res.headers.get('cache-control')).toBe('no-store');
+      expect((await res.json()).dataHeader.resultCode).toBe('AUTH_081');
+      expect(fetchImpl).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [400, 'AUTH_080', false],
+    [503, 'AUTH_081', true],
+    [503, 'AUTH_013', true],
+  ] as const)('relays %s %s without retry or login', async (status, code, enabled) => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(envelope(status, false, null, code));
+    const res = await handlerWith(
+      fetchImpl,
+      enabled,
+    )(signUp(undefined, enabled ? SIGN_UP_BODY : LEGACY_SIGN_UP_BODY));
+
+    expect(res.status).toBe(status);
+    expect((await res.json()).dataHeader.resultCode).toBe(code);
+    expect(res.headers.getSetCookie()).toEqual([]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects missing proof before calling the gateway and relays a rejected proof without login', async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
@@ -235,10 +290,7 @@ describe('sign-up verification contract', () => {
     'forwards %s with no session and returns the no-store contract',
     async (op, suffix, status, body, result) => {
       const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(envelope(status, true, result));
-      const handler = createSignUpEmailVerificationHandler(
-        { gatewayUrl: GATEWAY, cookies: COOKIES, fetch: fetchImpl },
-        op,
-      );
+      const handler = createSignUpEmailVerificationHandler(optionsWith(fetchImpl), op);
       const req = new Request(`https://shop.example.test${SIGN_UP_PATH}/${suffix}`, {
         method: 'POST',
         headers: {
@@ -271,10 +323,7 @@ describe('sign-up verification contract', () => {
       .mockResolvedValueOnce(
         envelope(200, true, { emailVerificationToken: 'proof', expiresIn: 0 }),
       );
-    const handler = createSignUpEmailVerificationHandler(
-      { gatewayUrl: GATEWAY, cookies: COOKIES, fetch: fetchImpl },
-      'verify',
-    );
+    const handler = createSignUpEmailVerificationHandler(optionsWith(fetchImpl), 'verify');
     const request = (origin: string) =>
       new Request(`https://shop.example.test${SIGN_UP_PATH}/email-verifications`, {
         method: 'POST',

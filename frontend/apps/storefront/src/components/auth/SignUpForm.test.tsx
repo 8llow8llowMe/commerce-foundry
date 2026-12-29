@@ -15,7 +15,7 @@ const t = ko.auth;
 
 describe('SignUpForm', () => {
   it('새 비밀번호 자동 완성 · 필수 칸 · 약관 체크를 두고, 휴대폰과 마케팅은 선택이다', () => {
-    const html = renderToStaticMarkup(<SignUpForm returnPath="/" />);
+    const html = renderToStaticMarkup(<SignUpForm emailVerificationEnabled returnPath="/" />);
     expect(html).toMatch(/<input[^>]*type="email" autoComplete="email"[^>]*name="email"/);
     expect(html.match(/autoComplete="new-password"/g)).toHaveLength(2);
     const input = (name: string) => html.match(new RegExp(`<input[^>]*name="${name}"[^>]*>`))?.[0];
@@ -31,12 +31,14 @@ describe('SignUpForm', () => {
   });
 
   it('돌아갈 경로가 있으면 로그인 링크에도 실어 보낸다', () => {
-    const html = renderToStaticMarkup(<SignUpForm returnPath="/shop?category=1" />);
+    const html = renderToStaticMarkup(
+      <SignUpForm emailVerificationEnabled returnPath="/shop?category=1" />,
+    );
     expect(html).toContain('href="/login?next=%2Fshop%3Fcategory%3D1"');
   });
 
   it('간편 가입 버튼은 가입 폼 밖의 일반 버튼이다(필수 입력에 막히지 않고 약관 동의만 먼저 본다)', () => {
-    const html = renderToStaticMarkup(<SignUpForm returnPath="/" />);
+    const html = renderToStaticMarkup(<SignUpForm emailVerificationEnabled returnPath="/" />);
     expect(html).toContain(t.social.signUpHeading);
     const formEnd = html.indexOf('</form>');
     expect(html.indexOf(t.social.providers.kakao)).toBeGreaterThan(formEnd);
@@ -52,7 +54,7 @@ describe('SignUpForm', () => {
     (locale, prefix, dict) => {
       const html = renderToStaticMarkup(
         <LocaleProvider locale={locale} prefix={prefix} dict={dict}>
-          <SignUpForm returnPath="/cart" />
+          <SignUpForm emailVerificationEnabled returnPath="/cart" />
         </LocaleProvider>,
       );
       expect(html).toContain(dict.auth.signUp.verification.send);
@@ -198,12 +200,48 @@ describe('email verification interaction', () => {
     vi.unstubAllGlobals();
   });
 
+  it.each([
+    ['ko', '', ko],
+    ['en', '/en', en],
+  ] as const)('submits the legacy form without a proof (%s)', async (locale, prefix, dict) => {
+    await act(() =>
+      root.render(
+        <LocaleProvider locale={locale} prefix={prefix} dict={dict}>
+          <SignUpForm emailVerificationEnabled={false} returnPath="/" />
+        </LocaleProvider>,
+      ),
+    );
+    expect(host.textContent).not.toContain(dict.auth.signUp.verification.send);
+    expect(host.textContent).toContain(dict.auth.social.signUpHeading);
+    expect(submit().disabled).toBe(false);
+    await type('email', 'legacy@example.test');
+    await type('password', 'fixture-pass123');
+    await type('passwordConfirm', 'fixture-pass123');
+    await type('name', 'Sample shopper');
+    await act(() => {
+      lookup('termsOfService').click();
+      lookup('privacyPolicy').click();
+    });
+    fetchMock.mockResolvedValueOnce(reply(201, { signedIn: true }));
+    await act(async () => submit().click());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [path, options] = fetchMock.mock.calls[0]!;
+    expect(path).toBe('/api/v1/auth/sign-up');
+    const body = JSON.parse(String(options?.body));
+    expect(body).not.toHaveProperty('emailVerificationToken');
+    expect(body.agreements).toEqual({
+      termsOfService: true,
+      privacyPolicy: true,
+      marketing: false,
+    });
+  });
+
   it('ignores a delayed proof after the email changes, prevents duplicates and preserves entered fields', async () => {
     const copy = en.auth.signUp.verification;
     await act(() =>
       root.render(
         <LocaleProvider locale="en" prefix="/en" dict={en}>
-          <SignUpForm returnPath="/" />
+          <SignUpForm emailVerificationEnabled returnPath="/" />
         </LocaleProvider>,
       ),
     );
@@ -243,7 +281,7 @@ describe('email verification interaction', () => {
   it('honors resend Retry-After while keeping confirmation of the current code available', async () => {
     vi.useFakeTimers();
     const copy = ko.auth.signUp.verification;
-    await act(() => root.render(<SignUpForm returnPath="/" />));
+    await act(() => root.render(<SignUpForm emailVerificationEnabled returnPath="/" />));
     await type('email', 'sample@example.test');
     const limited = reply(429, null, 'AUTH_041');
     limited.headers.set('Retry-After', '90');
@@ -273,7 +311,7 @@ describe('email verification interaction', () => {
   it('reports a rejected code and expires a verified email without clearing the rest of the form', async () => {
     vi.useFakeTimers();
     const copy = ko.auth.signUp.verification;
-    await act(() => root.render(<SignUpForm returnPath="/" />));
+    await act(() => root.render(<SignUpForm emailVerificationEnabled returnPath="/" />));
     await type('email', 'sample@example.test');
     await type('name', '테스트 고객');
     fetchMock

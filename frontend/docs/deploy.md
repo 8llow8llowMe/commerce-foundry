@@ -73,6 +73,7 @@ standalone 의 `node_modules` 에는 `sharp`(이미지 최적화) 네이티브 �
 | `ADMIN_PAGE_IMAGE_BLOCK_ENABLED` | admin | - | `:-false` | 정확히 `true`일 때만 페이지 편집기(`/displays/pages/{pageId}`)에 이미지 블록 추가 · 교체 · 장식 여부 · 국문 · 영문 대체 텍스트 편집을 보인다(#75 FE-2). 꺼져 있어도 스키마 2 문서 열기 · 이미지 미리보기는 동작하고 이미지는 읽기 전용 정보로 보인다. 저장 · 게시는 product-service 스키마 2 쓰기 게이트(`page-document.schema-v2-write-enabled`)가 따로 정하므로 게이트를 연 환경에서만 켠다 — 게이트가 닫힌 채 켜면 업로드는 되지만 저장이 400 `PAGE_DOCUMENT_105`다. 끌 때는 재시작만 하면 되고 저장된 이미지 블록은 그대로 읽힌다. 화면 표시 플래그일 뿐 권한 · 업로드 차단 경계가 아니다. 플래그가 꺼져도 발급 · 확정 API는 BFF로 부를 수 있고, 권한은 product-service `CATALOG_MANAGE`, 스키마 2 저장 허용은 `page-document.schema-v2-write-enabled`가 정본이다. 추가한 이미지는 편집기의 블록 삭제(FE-3, 플래그와 무관)로 빼고 새 버전을 게시해 회수한다. 게이트를 닫은 상태에서는 이미지를 지운 문서도 스키마 2라 저장이 400 `PAGE_DOCUMENT_105`로 거절된다. 그때 회수는 스키마 1 게시본 복원이다 |
 | `VISIT_ANALYTICS_ENABLED` | storefront | - | `:-false` | 방문 분석 수집(#227) — 동의 배너 · 푸터 "방문 분석 설정" · 상품 조회 전송 · BFF 수집 경로. **정확히 `true` 일 때만 켜고 그 밖은 꺼짐**(기본 꺼짐). 서버가 요청 시점에 쓰는 런타임 키라 다시 빌드하지 않고 재시작으로 켜고 끈다. BE `visit-analytics.enabled` 와 짝이며, 켜기 전에 개인정보처리방침의 방문 분석 항목과 운영 동의 · 보존 정책을 확인한다(`architecture.md` §12) |
 | `MIGRATED_MEMBER_NOTICE_ENABLED` | storefront | - | `:-false` | 로그인 화면의 이관 회원 비밀번호 재설정 안내(#1880, 모든 방문자에게 같은 문구). **정확히 `true` 일 때만 켜고 그 밖은 꺼짐**(기본 꺼짐). 요청마다 읽는 런타임 키라 재시작으로 켜고 끈다. BE 고객 비밀번호 재설정을 켜고 `AUTH_CUSTOMER_PASSWORD_RESET_URL`(= 스토어프론트 origin + `/password-reset`)을 넣은 뒤에 켠다(`architecture.md` §3-3) |
+| `AUTH_SIGNUP_EMAIL_VERIFICATION_ENABLED` | storefront | - | `:-false` | 이메일·비밀번호 가입 인증(#1957, #1958). 정확히 `true`일 때만 가입 화면과 BFF에서 증표를 요구하고 발송·확인 BFF를 연다. auth-service와 storefront 런타임에 같은 값을 설정한다. 아래 전환 절차를 따른다. |
 | `STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED` | storefront | - | `:-false` | 게시 페이지 공개 렌더러(#75) — `/pages/{slug}` 화면과 그 이미지 BFF 경로(`/api/v1/pages/{slug}/assets/{assetId}`)를 함께 연다. **정확히 `true` 일 때만 켜고 그 밖은 꺼짐**(기본 꺼짐) — 꺼져 있으면 게이트웨이를 부르기 전에 404다. 서버가 요청마다 읽는 런타임 키라 다시 빌드하지 않고 재시작으로 켜고 끈다. 스키마 2(이미지) 게시본을 공개하려면 이 앱을 product-service 스키마 2 쓰기 게이트(`page-document.schema-v2-write-enabled`)보다 먼저 배포하고, 게시된 뒤에는 스키마 2를 읽지 못하는 이전 이미지로 되돌리지 않는다(`page-builder-public-renderer.md`) |
 | `STOREFRONT_SUPPORT_GUEST_ENABLED` | storefront | - | `:-false` | 비회원 상담 자격(쿠키 `cf_gs`)의 발급 · 사용 BFF(#223). **정확히 `true` 일 때만 켜지고 `STOREFRONT_SUPPORT_WIDGET_ENABLED` 도 `true` 여야 유효하다**(기본 꺼짐). 서버가 요청마다 읽는 런타임 키라 재시작으로 켜고 끈다. 켜기 전에 §7 "비회원 상담"의 조건을 갖춘다. 켜면 로그인하지 않은 고객에게도 상담 위젯이 보이고 발급 경로가 열린다 |
 | `GATEWAY_URL` | 둘 다 | O | **`:?` 필수** | `http://commerce-api-gateway-<env>:8000` (같은 네트워크의 게이트웨이 컨테이너 이름, §3) |
@@ -103,6 +104,13 @@ storefront 의 필수 빌드 키는 `Jenkinsfile-storefront` 의 `buildRequiredK
 개발 제품 서비스의 업로드 발급과 전용 TLS·CORS 경로를 검증한 뒤 화면을 켠다. 브라우저는 제어 요청을 BFF로 보내고 파일 조각만 발급된 URL로 전송한다. 재개에는 세션 ID와 같은 원본 파일을 사용한다. 중단 요청은 현재 전송을 멈추고, 세션 취소는 서버의 저장소 정리를 요청한다. 성공 결과는 비공개 격리 완료로 표시한다. [개발 연결 조건](https://github.com/8llow8llowMe/infra/blob/main/security-gateway/docs/multipart-rollout.md)
 
 완료 요청의 응답이 유실된 경우에는 같은 탭에서 완료 요청을 다시 보낼 수 있다. 새로고침 뒤에도 서버 상태를 조회할 수 있으며, 완료 요청을 복구할 기록이 없으면 서버 세션 취소를 요청할 수 있다.
+
+### 가입 이메일 인증 전환 (#1957, #1958)
+
+1. storefront와 모든 auth-service 인스턴스에 호환 버전을 배치할 때 양쪽 플래그를 `false`로 둔다. 기존 이메일 가입과 자동 로그인을 확인한다. 격리 환경에서 SMTP 수신, Redis 쓰기, `AUTH_LOGIN_GUARD_HASH_KEY`, 신뢰 BFF를 통한 게이트웨이 주체 전달을 검증한다.
+2. 전환 전에 모든 공개 이메일 가입 경로를 잠시 중단한다. 같은 릴리스에서 storefront와 모든 auth-service 인스턴스의 런타임 플래그를 함께 `true`로 바꾸고 재시작한다. 프론트엔드와 백엔드 Vault 설정은 각각 반영해야 한다.
+3. 국·영문 코드 발송·수신·확인 및 증표 포함 가입과 미인증·이메일 변경 거절을 확인한 뒤 공개 경로를 다시 연다. `AUTH_081`이나 SMTP·Redis 장애가 발생해도 증표 없는 가입으로 전환하지 않는다.
+4. 롤백도 공개 이메일 가입을 먼저 중단하고 양쪽 설정을 함께 바꾼 뒤 검증한다. 상세 선행 조건은 [백엔드 보안 가이드 §10-1](../../backend/docs/security-guide.md#10-1-회원가입-이메일-인증-1957)을 따른다.
 
 ## 3. 포트 · 네트워크 · 메모리
 

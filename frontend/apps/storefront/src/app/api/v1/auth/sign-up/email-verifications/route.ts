@@ -1,5 +1,8 @@
 import { createSignUpEmailVerificationHandler } from '@cf/api-client/server';
 import { bffOptions } from '@/lib/bff-options';
+import { signUpEmailVerificationEnabled } from '@/lib/env';
 
-export const POST = createSignUpEmailVerificationHandler(bffOptions, 'verify');
+const options = { ...bffOptions, signUpEmailVerificationEnabled };
+
+export const POST = createSignUpEmailVerificationHandler(options, 'verify');
 export const dynamic = 'force-dynamic';

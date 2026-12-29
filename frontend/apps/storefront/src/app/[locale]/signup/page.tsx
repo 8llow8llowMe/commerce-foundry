@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { SignUpForm } from '@/components/auth/SignUpForm';
 import { safeReturnPath } from '@/lib/auth/return-path';
+import { signUpEmailVerificationEnabled } from '@/lib/env';
 import { getI18n, localeAlternates } from '@/lib/i18n/server';
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -23,7 +24,10 @@ export default async function SignUpPage({ searchParams }: PageProps<'/[locale]/
       <h1 className="text-center font-serif text-[1.75rem] leading-tight">
         {dict.auth.signUp.title}
       </h1>
-      <SignUpForm returnPath={safeReturnPath(next)} />
+      <SignUpForm
+        returnPath={safeReturnPath(next)}
+        emailVerificationEnabled={signUpEmailVerificationEnabled()}
+      />
     </main>
   );
 }

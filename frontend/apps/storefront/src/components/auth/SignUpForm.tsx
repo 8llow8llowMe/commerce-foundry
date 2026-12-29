@@ -60,7 +60,13 @@ const SERVER_FIELDS: Record<string, Field> = {
  * 가입 시도 제한(429 AUTH_041)은 안내와 함께 버튼을 `Retry-After` 동안 막는다.
  * 형식 검증은 BE 가 정본이다 — 화면은 필수 · 길이만 브라우저에 맡기고, 비밀번호 확인 일치만 직접 본다(BE 에 없는 칸).
  */
-export function SignUpForm({ returnPath }: { returnPath: string }) {
+export function SignUpForm({
+  returnPath,
+  emailVerificationEnabled,
+}: {
+  returnPath: string;
+  emailVerificationEnabled: boolean;
+}) {
   const t = useDictionary().auth;
   const locale = useLocale();
   const localize = useLocalizedHref();
@@ -77,8 +83,8 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
     if (submitLock.current || cooldown.coolingDown) return;
     const data = new FormData(event.currentTarget);
     const email = String(data.get('email') ?? '');
-    const emailVerificationToken = verification.tokenFor(email);
-    if (!emailVerificationToken) return;
+    const emailVerificationToken = emailVerificationEnabled ? verification.tokenFor(email) : null;
+    if (emailVerificationEnabled && !emailVerificationToken) return;
     const password = String(data.get('password') ?? '');
     if (password !== String(data.get('passwordConfirm') ?? '')) {
       setErrors({ ...NO_ERRORS, passwordConfirm: [t.signUp.passwordMismatch] });
@@ -95,7 +101,7 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
           method: 'POST',
           json: {
             email: email.trim(),
-            emailVerificationToken,
+            emailVerificationToken: emailVerificationToken ?? undefined,
             password,
             name: String(data.get('name') ?? ''),
             phone: phone === '' ? null : phone,
@@ -114,7 +120,7 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
       submitLock.current = false;
       setSubmitting(false);
       cooldown.startFrom(cause);
-      if (cause instanceof ApiError && cause.code === 'AUTH_080') {
+      if (emailVerificationEnabled && cause instanceof ApiError && cause.code === 'AUTH_080') {
         verification.resetProof();
       } else {
         setErrors(signUpErrors(cause, t, locale));
@@ -143,7 +149,9 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
             if (errors.email.length > 0) setErrors({ ...errors, email: [] });
           }}
         />
-        <SignUpEmailVerification verification={verification} disabled={submitting} />
+        {emailVerificationEnabled && (
+          <SignUpEmailVerification verification={verification} disabled={submitting} />
+        )}
         <div className="flex flex-col gap-1">
           <TextField
             label={t.signUp.password}
@@ -192,7 +200,11 @@ export function SignUpForm({ returnPath }: { returnPath: string }) {
         <FieldError messages={errors.form} />
         <Button
           type="submit"
-          disabled={submitting || cooldown.coolingDown || !verification.verified}
+          disabled={
+            submitting ||
+            cooldown.coolingDown ||
+            (emailVerificationEnabled && !verification.verified)
+          }
           className="h-12 w-full tracking-[0.15em]"
         >
           {submitting ? t.signUp.submitting : t.signUp.submit}
