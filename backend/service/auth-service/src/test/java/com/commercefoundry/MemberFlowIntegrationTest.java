@@ -123,6 +123,28 @@ class MemberFlowIntegrationTest {
     }
 
     @Test
+    @DisplayName("이메일 인증 기능이 비활성이면 발송과 코드 확인은 503이고 증표 없는 기존 가입은 가능하다")
+    void disabledEmailVerificationKeepsLegacySignup() {
+        String email = uniqueEmail();
+        String subject = "A".repeat(22);
+        MvcTestResult send = mvc.post().uri("/api/v1/auth/sign-up/email-verification-requests")
+            .header("X-Client-Subject", subject)
+            .contentType(MediaType.APPLICATION_JSON).content("""
+                {"email":"%s"}
+                """.formatted(email)).exchange();
+        MvcTestResult verify = mvc.post().uri("/api/v1/auth/sign-up/email-verifications")
+            .header("X-Client-Subject", subject)
+            .contentType(MediaType.APPLICATION_JSON).content("""
+                {"email":"%s","code":"123456"}
+                """.formatted(email)).exchange();
+        for (MvcTestResult result : List.of(send, verify)) {
+            assertThat(result).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo("AUTH_081");
+        }
+        assertThat(signUp(email, null, false)).hasStatus(HttpStatus.CREATED);
+    }
+
+    @Test
     @DisplayName("동의 화면(#230 C2) — 마케팅 · 야간 동의 저장은 바뀐 것만 이력을 남기고 처리 시각을 돌려준다. 같은 값은 changed=false, 마케팅 없는 야간은 400, "
         + "내 정보에서 마케팅을 철회하면 야간도 철회된다")
     void marketingConsentScreen() throws Exception {

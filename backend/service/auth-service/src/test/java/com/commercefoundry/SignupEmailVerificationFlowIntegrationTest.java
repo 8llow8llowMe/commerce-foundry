@@ -3,11 +3,11 @@ package com.commercefoundry;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
+import com.commercefoundry.domainlayer.member.adapter.out.client.mail.SignupEmailCodeSmtpAdapter;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
-import com.commercefoundry.domainlayer.member.application.port.out.SignupEmailCodeMailPort;
 import com.commercefoundry.domainlayer.member.application.port.out.SignupEmailVerificationStorePort;
 import com.commercefoundry.domainlayer.member.application.port.out.SignupEmailVerificationStorePort.Outcome;
 import com.commercefoundry.domainlayer.member.domain.model.SignupEmailPolicy;
@@ -23,6 +23,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -36,11 +37,14 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.mail.MailSendException;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.testcontainers.containers.GenericContainer;
@@ -49,6 +53,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 @SpringBootTest(properties = {
     "auth.signup-email-verification.enabled=true",
+    "auth.customer-password-reset.smtp-host=127.0.0.1",
     "spring.datasource.url=jdbc:h2:mem:signup-email-verification;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1;INIT=CREATE SCHEMA IF NOT EXISTS auth"
 })
 @ActiveProfiles("test")
@@ -66,6 +71,8 @@ class SignupEmailVerificationFlowIntegrationTest {
     private static final String REDIS_PASSWORD = "signup-redis-test-only";
     private static final String KEY_PREFIX = "auth:signup-email-verification-";
 
+    private static final Pattern MAIL_CODE = Pattern.compile("Sign-up verification code: ([0-9]{6})");
+
     @Container
     static final GenericContainer<?> REDIS = new GenericContainer<>("redis:7.4-alpine").withExposedPorts(6379)
         .withCommand("redis-server", "--requirepass", REDIS_PASSWORD);
@@ -81,28 +88,40 @@ class SignupEmailVerificationFlowIntegrationTest {
     @Autowired private StringRedisTemplate redis;
     @Autowired private MemberRepositoryPort members;
     @Autowired private SignupEmailVerificationStorePort store;
-    @MockitoBean private SignupEmailCodeMailPort mail;
+    @Autowired private SignupEmailCodeSmtpAdapter mail;
     @Autowired @Qualifier("signupEmailVerificationExecutor") private ThreadPoolTaskExecutor executor;
 
-    private final LinkedBlockingQueue<String> mailbox = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<SimpleMailMessage> mailbox = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<SimpleMailMessage> failedDeliveryAttempts = new LinkedBlockingQueue<>();
+    private JavaMailSender originalSender;
     private final AtomicBoolean mailUnavailable = new AtomicBoolean();
 
     @BeforeEach
     void captureMail() {
         redis.delete(redis.keys(KEY_PREFIX + "*"));
+        JavaMailSender smtp = mock(JavaMailSender.class);
         doAnswer(invocation -> {
-            boolean unavailable = mailUnavailable.get();
-            mailbox.add(invocation.getArgument(1, String.class));
-            if (unavailable) {
-                throw new IllegalStateException("synthetic SMTP failure");
+            var message = new SimpleMailMessage(invocation.getArgument(0, SimpleMailMessage.class));
+            if (mailUnavailable.get()) {
+                failedDeliveryAttempts.add(message);
+                throw new MailSendException("synthetic SMTP failure");
             }
+            mailbox.add(message);
             return null;
-        }).when(mail).send(anyString(), anyString(), any(Duration.class));
+        }).when(smtp).send(any(SimpleMailMessage.class));
+        originalSender = (JavaMailSender) ReflectionTestUtils.getField(mail, "sender");
+        ReflectionTestUtils.setField(mail, "sender", smtp);
     }
 
     @AfterEach
     void drainMail() {
-        await().atMost(Duration.ofSeconds(10)).until(() -> executor.getActiveCount() == 0 && executor.getThreadPoolExecutor().getQueue().isEmpty());
+        try {
+            await().atMost(Duration.ofSeconds(10)).until(() -> executor.getActiveCount() == 0 && executor.getThreadPoolExecutor().getQueue().isEmpty());
+        } finally {
+            if (originalSender != null) {
+                ReflectionTestUtils.setField(mail, "sender", originalSender);
+            }
+        }
     }
 
     @Test
@@ -116,7 +135,7 @@ class SignupEmailVerificationFlowIntegrationTest {
         MvcTestResult sent = send(email.toUpperCase(Locale.ROOT), SUBJECT);
         assertThat(sent).hasStatus(HttpStatus.ACCEPTED);
         assertThat(sent).bodyJson().extractingPath("$.dataBody").isNull();
-        String code = activeCode();
+        String code = activeCode(email);
         assertError(verify(email(), code), HttpStatus.BAD_REQUEST, "AUTH_079");
 
         MvcTestResult verified = verify(email, code);
@@ -137,6 +156,7 @@ class SignupEmailVerificationFlowIntegrationTest {
             assertError(a.getResponse().getStatus() == 400 ? a : b, HttpStatus.BAD_REQUEST, "AUTH_080");
         }
         assertThat(members.findByEmail(email)).isPresent();
+        assertError(signUp(email, proof), HttpStatus.BAD_REQUEST, "AUTH_080");
         assertThat(post("/api/v1/auth/login", """
             {"email":"%s","password":"samplePass1!"}
             """.formatted(email), SUBJECT)).hasStatus(HttpStatus.OK);
@@ -156,7 +176,7 @@ class SignupEmailVerificationFlowIntegrationTest {
     void retriesReplacementAndProofExpiry() throws Exception {
         String email = email();
         assertThat(send(email, SUBJECT)).hasStatus(HttpStatus.ACCEPTED);
-        String original = activeCode();
+        String original = activeCode(email);
         retryAfter(assertError(send(email, SUBJECT), HttpStatus.TOO_MANY_REQUESTS, "AUTH_041"), 60);
         String incorrect = "000000".equals(original) ? "111111" : "000000";
         for (int i = 0; i < SignupEmailPolicy.CODE_ATTEMPTS; i++) {
@@ -165,7 +185,7 @@ class SignupEmailVerificationFlowIntegrationTest {
         retryAfter(assertError(verify(email, original), HttpStatus.TOO_MANY_REQUESTS, "AUTH_041"), 600);
         redis.expire(onlyKey("cooldown"), Duration.ZERO);
         assertThat(send(email, SUBJECT)).hasStatus(HttpStatus.ACCEPTED);
-        String replacement = activeCode();
+        String replacement = activeCode(email);
         assertThat(replacement).isNotEqualTo(original);
         assertError(verify(email, original), HttpStatus.BAD_REQUEST, "AUTH_079");
         String proof = proof(verify(email, replacement));
@@ -182,7 +202,8 @@ class SignupEmailVerificationFlowIntegrationTest {
         String email = email();
         mailUnavailable.set(true);
         assertThat(send(email, SUBJECT)).hasStatus(HttpStatus.ACCEPTED);
-        String code = nextCode();
+        String code = codeFrom(failedDeliveryAttempts, email);
+        assertThat(mailbox).isEmpty();
         assertError(verify(email, code), HttpStatus.BAD_REQUEST, "AUTH_079");
         assertThat(redis.opsForHash().get(onlyKey("code"), "state")).isEqualTo("pending");
         assertError(signUp(email, null), HttpStatus.BAD_REQUEST, "AUTH_080");
@@ -190,7 +211,7 @@ class SignupEmailVerificationFlowIntegrationTest {
         redis.expire(onlyKey("cooldown"), Duration.ZERO);
         mailUnavailable.set(false);
         assertThat(send(email, SUBJECT)).hasStatus(HttpStatus.ACCEPTED);
-        String replacement = activeCode();
+        String replacement = activeCode(email);
         String codeKey = onlyKey("code");
         assertThat(redis.getExpire(codeKey)).isBetween(595L, 600L);
         redis.expire(codeKey, Duration.ZERO);
@@ -219,7 +240,7 @@ class SignupEmailVerificationFlowIntegrationTest {
     void storageFailureIsClosed() throws Exception {
         String email = email();
         assertThat(send(email, SUBJECT)).hasStatus(HttpStatus.ACCEPTED);
-        String proof = proof(verify(email, activeCode()));
+        String proof = proof(verify(email, activeCode(email)));
         String key = onlyKey("proof");
         redis.delete(key);
         redis.opsForHash().put(key, "synthetic", "wrong-type");
@@ -248,17 +269,21 @@ class SignupEmailVerificationFlowIntegrationTest {
         assertThat(Integer.parseInt(response.getResponse().getHeader(HttpHeaders.RETRY_AFTER))).isBetween(1, maximum);
     }
 
-    private String activeCode() throws InterruptedException {
-        String code = nextCode();
+    private String activeCode(String email) throws InterruptedException {
+        String code = codeFrom(mailbox, email);
         await().atMost(Duration.ofSeconds(5)).untilAsserted(() ->
             assertThat(redis.opsForHash().get(onlyKey("code"), "state")).isEqualTo("active"));
         return code;
     }
 
-    private String nextCode() throws InterruptedException {
-        String code = mailbox.poll(5, TimeUnit.SECONDS);
-        assertThat(code).isNotNull();
-        return code;
+    private static String codeFrom(LinkedBlockingQueue<SimpleMailMessage> messages, String email) throws InterruptedException {
+        SimpleMailMessage message = messages.poll(5, TimeUnit.SECONDS);
+        assertThat(message).isNotNull();
+        assertThat(message.getTo()).containsExactly(email);
+        assertThat(message.getText()).isNotNull();
+        var code = MAIL_CODE.matcher(message.getText());
+        assertThat(code.find()).isTrue();
+        return code.group(1);
     }
 
     private String onlyKey(String dimension) {
@@ -278,11 +303,11 @@ class SignupEmailVerificationFlowIntegrationTest {
     }
 
     private MvcTestResult signUp(String email, String proof) {
-        String proofJson = proof == null ? "null" : "\"" + proof + "\"";
+        String proofField = proof == null ? "" : ",\"emailVerificationToken\":\"" + proof + "\"";
         return post(SIGNUP, """
-            {"email":"%s","password":"samplePass1!","name":"홍길동","emailVerificationToken":%s,
+            {"email":"%s","password":"samplePass1!","name":"홍길동"%s,
              "agreements":{"termsOfService":true,"privacyPolicy":true,"marketing":false}}
-            """.formatted(email, proofJson), SUBJECT);
+            """.formatted(email, proofField), SUBJECT);
     }
 
     private MvcTestResult post(String path, String body, String subject) {
