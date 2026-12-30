@@ -50,7 +50,6 @@ public enum PaymentErrorCode {
     APPROVAL_SUMMARY_OVERFLOW("PAYMENT_020", "승인 집계 금액의 허용 범위를 초과했습니다.", HttpStatus.INTERNAL_SERVER_ERROR),
 
     MANUAL_REFUND_CANDIDATES_UNAVAILABLE("PAYMENT_021", "수동 환불 대사 후보를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
-    APPROVED_COHORT_LIMIT_EXCEEDED("PAYMENT_022", "승인 참조 조회 한도를 초과했습니다. 기간 또는 통화 범위를 좁혀 주세요.", HttpStatus.CONFLICT),
     APPROVED_COHORT_SOURCE_MISMATCH("PAYMENT_023", "결제 승인 기록이 조회 조건과 일치하지 않습니다.", HttpStatus.INTERNAL_SERVER_ERROR),
     APPROVED_COHORT_SOURCE_UNAVAILABLE("PAYMENT_024", "결제 승인 기록을 잠시 조회할 수 없습니다.", HttpStatus.SERVICE_UNAVAILABLE),
 
@@ -59,6 +58,7 @@ public enum PaymentErrorCode {
     APPROVAL_SUMMARY_PERIOD_INVALID("PAYMENT_122", "집계 기간은 시작보다 뒤에 끝나야 하며 31일 이하여야 합니다.", HttpStatus.BAD_REQUEST),
     MANUAL_REFUND_CURSOR_INVALID("PAYMENT_127", "수동 환불 대사 조회 범위가 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     APPROVED_COHORT_PERIOD_INVALID("PAYMENT_131", "승인 조회는 마이크로초 정밀도의 종료된 기간으로 최대 31일까지 가능합니다.", HttpStatus.BAD_REQUEST),
+    APPROVED_COHORT_CURSOR_INVALID("PAYMENT_136", "승인 조회 커서는 조회 기간 안의 승인 시각과 결제 아이디를 함께 보내야 합니다.", HttpStatus.BAD_REQUEST),
     /** 경로 변수 · 헤더 형식 오류(바인딩 단계). */
     PARAMETER_TYPE_INVALID("PAYMENT_198", "요청 파라미터 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     /** 필수 요청 파라미터 · 헤더 누락. */
