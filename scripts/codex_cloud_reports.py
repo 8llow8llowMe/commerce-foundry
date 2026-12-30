@@ -19,6 +19,7 @@ def fetch_comments(issue, since):
         ["gh", "api", "--method", "GET", "--paginate", "--slurp",
          f"repos/{REPO}/issues/{issue}/comments", "-f", f"since={since}", "-F", "per_page=100"],
         cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=25,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     if result.returncode:
         raise RuntimeError(f"Cloud 이슈 #{issue} 댓글 조회 실패: {result.stderr.strip()}")

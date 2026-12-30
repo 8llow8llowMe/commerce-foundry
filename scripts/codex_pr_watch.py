@@ -38,7 +38,8 @@ FOLLOWUPS = {
 
 def gh_json(*arguments):
     result = subprocess.run(["gh", "pr", *arguments, "--repo", REPO], cwd=ROOT,
-                            capture_output=True, text=True, encoding="utf-8", timeout=25)
+                            capture_output=True, text=True, encoding="utf-8", timeout=25,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
         raise RuntimeError(f"GitHub PR {arguments[0]} 조회 실패: {result.stderr.strip()}")
     return json.loads(result.stdout)

@@ -22,6 +22,7 @@ def verified_merge(number):
             ["gh", "pr", "view", str(number), "--repo", REPO,
              "--json", "number,state,baseRefName,headRefName,headRefOid,mergeCommit,isCrossRepository"],
             encoding="utf-8", timeout=25,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         pr = json.loads(output)
     except (subprocess.SubprocessError, UnicodeError, ValueError) as error:
