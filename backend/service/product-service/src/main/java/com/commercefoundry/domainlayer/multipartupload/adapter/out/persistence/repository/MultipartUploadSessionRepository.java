@@ -42,6 +42,8 @@ public interface MultipartUploadSessionRepository extends JpaRepository<Multipar
     @Query("""
         select s.id from MultipartUploadSessionEntity s
         where s.status in :open and (s.expiresAt <= :now or s.status = :canceling)
+        and (s.versionedSourceRequired = false or s.completionAttempted = false
+             or (s.sourceVersionId is not null and s.sourceEtag is not null))
         and (s.leaseUntil is null or s.leaseUntil <= :now)
         order by coalesce(s.leaseUntil, s.expiresAt), s.id
         """)
@@ -49,7 +51,7 @@ public interface MultipartUploadSessionRepository extends JpaRepository<Multipar
 
     @Query("""
         select s.id from MultipartUploadSessionEntity s
-        where s.status = :uploaded and s.quarantineReleasedAt is null
+        where s.status = :uploaded and s.quarantineReleasedAt is null and s.versionedSourceRequired = false
         and ((s.scanStatus = :ready and s.scanFinalizedAt <= :readyCutoff)
             or (s.scanStatus = :rejected and s.scanFinalizedAt <= :rejectedCutoff))
         and (s.leaseUntil is null or s.leaseUntil <= :now)

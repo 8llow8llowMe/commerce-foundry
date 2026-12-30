@@ -211,13 +211,13 @@ Docker가 있는 환경에서 `./gradlew :service:product-service:test --tests '
 
 ### 격리 검사 요청 Outbox
 
-`MULTIPART_UPLOAD_SCAN_REQUEST_ENABLED`는 기본값이 `false`이며 현재 운영 Compose는 `false`로 고정한다. 켜면 검증된 객체의 첫 `UPLOADED` 전이와 같은 DB 트랜잭션에서 `product.outbox` 행을 기록한다. 정상 완료와 조립 응답 유실 후 객체 확인은 같은 경로를 쓰며, 이미 완료된 세션을 조회하거나 완료 요청을 재전송해도 새 행을 만들지 않는다. Outbox 기록 실패 시 세션 전이를 롤백한다. MinIO에 이미 조립된 객체는 격리 공간에 남아 이후 재조정에서 처리된다.
+`MULTIPART_UPLOAD_SCAN_REQUEST_ENABLED`는 기본값이 `false`이며 현재 운영 Compose는 `false`로 고정한다. 켜면 검증된 객체의 첫 `UPLOADED` 전이와 같은 DB 트랜잭션에서 `product.outbox` 행을 기록한다. v1은 조립 응답을 잃어도 격리 키의 객체를 확인해 정상 완료와 같은 상태 전이를 사용할 수 있다. v2의 응답 유실은 아래 원본 버전 근거에 따라 처리한다. 이미 완료된 세션을 조회하거나 완료를 재전송해도 새 Outbox 행을 만들지 않는다. Outbox 기록 실패 시 세션 전이를 롤백하고, MinIO에 이미 조립된 객체는 격리 공간에 보존한다.
 
 | 항목 | 값 |
 | --- | --- |
 | Kafka 토픽 | `commerce-foundry.<env>.product.multipart-upload-scan-requested` |
 | Kafka 키 및 집계 ID | 업로드 세션 UUID |
-| 이벤트 | `multipart-upload-scan-requested`, 스키마 버전 `1` |
+| 이벤트 | `multipart-upload-scan-requested`, 기본 스키마 버전 `1`, 원본 버전 지정 세션은 `2` |
 | 페이로드 | `sessionId`, `objectKey` (`quarantine/<sessionId>`), `expectedContentType`, `expectedBytes` |
 
 Worker는 실행 환경의 격리 버킷 설정으로 객체를 찾는다. 예상 타입은 업로드 시 검증한 선언 값으로, Worker가 검사한 실제 파일 형식을 보장하지 않는다. 중복 전달은 세션 UUID로 멱등 처리한다. 서명 URL, S3 multipart upload ID, 사용자 식별자나 인증정보는 전송하지 않는다.
@@ -226,7 +226,7 @@ Worker는 실행 환경의 격리 버킷 설정으로 객체를 찾는다. 예�
 
 ### 격리 검사 결과와 승인 상태 (#1946)
 
-- 검사 요청 이벤트 UUID를 Outbox·세션과 한 트랜잭션으로 저장한다. 결과는 `commerce-foundry.<env>.product.multipart-upload-scan-result`의 커밋된 레코드만 소비한다. 그룹 이름은 결과 토픽 이름과 같다. 스키마와 정책 버전은 1이며, Kafka 키·세션 UUID·원래 요청 이벤트 UUID가 연결된 결과만 사용한다.
+- 검사 요청 이벤트 UUID를 Outbox·세션과 한 트랜잭션으로 저장한다. 결과는 `commerce-foundry.<env>.product.multipart-upload-scan-result`의 커밋된 레코드만 소비한다. 그룹 이름은 결과 토픽 이름과 같다. 검사 정책 버전은 1을 유지한다. Kafka 키·세션 UUID·원래 요청 이벤트 UUID를 대조하고 v2에서는 원본 버전도 일치해야 한다.
 - Worker 결과는 `schemaVersion`, `policyVersion`, `sessionId`, `sourceEventId`, `decision`, `reason`, `attempts`를 담은 JSON이다. `PASS`에는 `bytes`, `contentType`, 소문자 16진수 `contentSha256`이 추가된다. 최종 판정과 `product.processed_event`는 함께 커밋한다. 같은 결과는 재처리해도 한 번만 반영하며 기존 판정과 충돌하면 DLT로 보낸다.
 - `PASS`일 때 선언된 크기와 MIME을 확인하고, 전용 비공개 버킷의 `approved/v1/<sessionId>`로 복사한다. 서비스는 승인본을 읽으면서 크기·MIME·전체 SHA-256을 검증하고 DB에 승인 상태를 기록한다. 확인에 실패한 바이트는 비공개로 남긴다. 검사에서 거부됐거나 무결성이 일치하지 않는 세션은 `REJECTED` 상태로 조회할 수 있다. 저장소 장애 등 재처리 가능한 실패는 결과 토픽의 재시도·DLT 정책을 따른다.
 - `READY`는 승인본 검증과 DB 반영을 마쳤다는 뜻이다. 응답은 세션 상태를 제공한다. 다운로드 URL 발급과 전시·룩 게시 연결에는 승인본 불변성 및 제공 권한을 검증하는 후속 기능이 필요하다.
@@ -239,6 +239,23 @@ Worker는 실행 환경의 격리 버킷 설정으로 객체를 찾는다. 예�
 2. 기존 개발 백엔드 Vault 경로에 `MULTIPART_UPLOAD_SCAN_RESULT_ENABLED`를 준비한다. `MULTIPART_UPLOAD_SCAN_STORAGE_TIMEOUT`의 기본값은 120초다. 이 값은 SDK 호출 및 소켓 읽기의 상한으로 적용되며 서비스는 복사·검증 도중에도 누적 경과 시간을 확인한다. 이미 진행 중인 호출이 반환될 때까지 전체 처리 시간이 이 값을 넘을 수 있으므로 800 MiB·1 GiB 객체를 실제로 시험한다. 상품 계정에만 승인 prefix의 `s3:GetObject`와 `s3:PutObject` 권한을 추가한다. 버저닝을 사용하는 경우 실제 요청에 필요한 `s3:GetObjectVersion`을 상품 계정의 격리·승인 prefix로 제한한다. 실제 상품 계정으로 HEAD·조건부 복사·스트리밍 GET을 확인하고 승인본의 익명 접근을 검증한다. Worker는 격리 원본 읽기만 수행한다. 승인 prefix는 게이트웨이에 열지 않고, 격리 prefix에 허용된 기존 part 업로드와 CORS 정책을 확인한다.
 3. 개발에서만 결과 소비를 먼저 켜고 구독 상태와 정상 처리 시간을 확인한다. 다음으로 요청 발행을 켜고 새 세션에서 정상·거부·재전달·복사 후 DB 반영 실패·권한 거부를 시험한다. 운영 Compose에서는 요청·결과 스위치를 모두 `false`로 고정한다.
 4. 장애 시 신규 요청 발행을 중지한다. ACL 위반 가능성이나 잘못된 결과가 있으면 소비도 중지한다. 적용한 DDL과 객체를 유지한다. 상품 서비스가 비정상 종료된 경우 5분 승인 작업 락이 만료되기 전에 Kafka 재시도가 소진되어 DLT로 갈 수 있다. 락 만료 및 원인 해결 후 권한 있는 환경에서 DLT와 세션의 요청 UUID·검사 결과를 대조하고, 동일한 결과 레코드만 재전송한다. 예상하지 못한 결과는 [Infra #84](https://github.com/8llow8llowMe/infra/issues/84)의 배포 전 점검 항목으로 기록한다. Kafka 페이로드 전문과 S3 서명 URL은 운영 로그에 남기지 않는다.
+
+#### 검사에 원본 버전 지정
+
+- `MULTIPART_UPLOAD_VERSIONED_SOURCE_ENABLED`는 기본값이 false다. 상품 서비스는 이 설정으로 신규 세션의 검사 모드를 고정한다. 기존 세션의 모드와 v1 이벤트 형식은 유지한다. 공유 dev에서 검사 Worker와 상품 서비스를 배치하더라도 버전 지정 모드는 별도 검증 전까지 꺼 둔다. [Infra Worker 계약](https://github.com/8llow8llowMe/infra/pull/139)
+- v2 세션은 멀티파트 완료 응답으로 확인한 MinIO의 원본 버전 UUID와 ETag를 완료 작업에 귀속시킨다. 저장된 버전을 직접 조회해 길이·MIME·ETag·버전을 대조한 경우에만 완료 상태와 v2 검사 요청을 커밋한다. 완료 응답을 받지 못해 버전이 불명확하면 최신 객체를 원본으로 채택하거나 예약 용량을 반환하지 않는다. 이미 확인한 버전이 있으면 해당 버전만 조회해 완료를 재시도한다.
+- v2 Outbox 요청에는 `payload.sourceVersionId`가 들어간다. 결과의 최상위 `sourceVersionId`와 세션에 기록한 원본 버전이 일치해야 통과·거부 판정을 반영한다. 승인 복사는 같은 원본 버전과 ETag를 조건으로 사용하고 승인 사본 전체 SHA-256·길이·MIME을 확인한다. v2 세션은 버전별 회수 절차가 검증될 때까지 자동 quota 정산 대상에서 제외한다.
+- 새 이미지가 실행되기 전에 [원본 버전 선적용 DDL](../service/product-service/src/test/resources/ddl/product-multipart-upload-source-version-migration.sql)을 적용한다. 플래그가 false일 때도 애플리케이션은 세 컬럼을 읽는다. 기존 세션에는 기본 모드만 적용되고 원본 버전이나 ETag는 소급해서 기록하지 않는다.
+
+v2 결과를 읽을 수 있는 상품 서비스와 v2 요청을 읽을 수 있는 Worker를 먼저 배치한다. 시험용 버전 버킷에서 실제 Worker의 원본 버전 읽기와 상품 계정의 버전 조회·조건부 승인 복사를 확인한다. 운영 중인 버킷을 바꾸기 전에 기존 세션과 서명 URL의 접근 경로를 보존할 전환 계획을 확인한다. 롤백할 때는 신규 v2 세션 발급을 먼저 끄고, 남은 v2 요청과 결과를 처리할 수 있는 바이너리를 유지한다. 오래된 바이너리로 돌아가야 하면 v2 입력·결과와 미완료 세션을 처리한 뒤 진행한다. 적용한 컬럼과 근거는 보존한다.
+
+Linux에서 Docker로 격리된 MinIO·PostgreSQL과 내장 Kafka를 사용해 다음 검증을 실행한다. 시험은 동일 크기의 교체 객체를 쓴 뒤 교체 버전의 검사 거부와 원본 버전의 검사 통과를 순서대로 전송한다. 승인 사본의 바이트가 원본과 일치하는지 검증한다.
+
+```bash
+cd backend
+CF_RUN_MULTIPART_VERSIONED=1 ./gradlew :service:product-service:test \
+    --tests '*MultipartUploadRoundTripTest.scansAndApprovesTheRecordedVersionAfterAnEqualSizeReplacement'
+```
 
 #### 완료 세션의 격리 원본 보존과 quota 회수 (#1960)
 

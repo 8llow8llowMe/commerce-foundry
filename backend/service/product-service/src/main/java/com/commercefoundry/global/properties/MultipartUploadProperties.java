@@ -26,7 +26,8 @@ public record MultipartUploadProperties(
     @DefaultValue("3") int ownerMaxActiveSessions,
     @DefaultValue("3221225472") long ownerMaxBytes,
     @DefaultValue("21474836480") long environmentMaxBytes,
-    @DefaultValue("10") int partIssueLimit
+    @DefaultValue("10") int partIssueLimit,
+    @DefaultValue("false") boolean versionedSourceEnabled
 ) {
     public static final int MAX_PARTS = 128;
     public static final Duration OPERATION_LEASE = Duration.ofSeconds(90);

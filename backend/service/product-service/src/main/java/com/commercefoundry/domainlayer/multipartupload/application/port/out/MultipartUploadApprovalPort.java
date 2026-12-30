@@ -8,5 +8,7 @@ public interface MultipartUploadApprovalPort {
 
     Optional<ApprovedObject> approve(String sourceKey, String destinationKey, long expectedBytes, String contentType, String sha256);
 
+    Optional<ApprovedObject> approveVersioned(MultipartUploadSession session, String sha256);
+
     boolean confirmQuarantineRelease(MultipartUploadSession session);
 }

@@ -38,6 +38,19 @@ class MultipartUploadScanResultListenerTest {
     }
 
     @Test
+    void decodesVersionedWorkerResultAndRejectsMixedOrMissingVersion() {
+        UUID version = UUID.randomUUID();
+        String versioned = PASS.replace("\"schemaVersion\":1", "\"schemaVersion\":2,\"sourceVersionId\":\"" + version + "\"");
+        assertInvalid(SESSION.toString(), versioned.replace(version.toString(), "null"));
+        assertInvalid(SESSION.toString(), PASS.replace("\"schemaVersion\":1", "\"schemaVersion\":2"));
+        assertInvalid(SESSION.toString(), versioned.replace("\"schemaVersion\":2", "\"schemaVersion\":1"));
+        verifyNoInteractions(results);
+        when(results.accept(any())).thenReturn(Outcome.APPLIED);
+        listener.onScanResult(record(SESSION.toString(), versioned));
+        verify(results).accept(new MultipartUploadScanResultCommand(SESSION, REQUEST, Decision.PASS, "clean", SHA256, 123, "image/webp", version));
+    }
+
+    @Test
     void rejectsUnsupportedAmbiguousOrMismatchedRecordsBeforeCallingTheUseCase() {
         assertInvalid(UUID.randomUUID().toString(), PASS);
         assertInvalid(SESSION.toString(), PASS.replace("\"policyVersion\":1", "\"policyVersion\":2"));

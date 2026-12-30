@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.UUID;
 import lombok.AccessLevel;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.ColumnDefault;
 
 @Entity
 @Table(name = "multipart_upload_session", indexes = {
@@ -96,6 +97,16 @@ public class MultipartUploadSessionEntity {
     @Column(comment = "격리 원본이 사라진 것이 확인된 시각")
     private Instant quarantineReleasedAt;
 
+    @ColumnDefault("false")
+    @Column(nullable = false, comment = "원본 스토리지 버전의 고정이 필요한 세션 여부")
+    private boolean versionedSourceRequired;
+
+    @Column(comment = "조립 응답에서 확인한 격리 원본 스토리지 버전 ID")
+    private UUID sourceVersionId;
+
+    @Column(length = 1024, comment = "조립 응답에서 확인한 격리 원본 ETag")
+    private String sourceEtag;
+
     public MultipartUploadSessionEntity(MultipartUploadSession session) {
         id = session.getId();
         ownerId = session.getOwnerId();
@@ -119,11 +130,15 @@ public class MultipartUploadSessionEntity {
         approvedVersionId = session.getApprovedVersionId();
         scanFinalizedAt = session.getScanFinalizedAt();
         quarantineReleasedAt = session.getQuarantineReleasedAt();
+        versionedSourceRequired = session.isVersionedSourceRequired();
+        sourceVersionId = session.getSourceVersionId();
+        sourceEtag = session.getSourceEtag();
     }
 
     public MultipartUploadSession toDomain() {
         return new MultipartUploadSession(id, ownerId, idempotencyKey, contentType, contentLength, partSize, expiresAt,
             status, uploadId, pinnedParts, leaseToken, leaseUntil, cleanupTarget, completionAttempted,
-            scanRequestEventId, scanStatus, scanResultFingerprint, approvedSha256, approvedEtag, approvedVersionId, scanFinalizedAt, quarantineReleasedAt);
+            scanRequestEventId, scanStatus, scanResultFingerprint, approvedSha256, approvedEtag, approvedVersionId, scanFinalizedAt,
+            quarantineReleasedAt, versionedSourceRequired, sourceVersionId, sourceEtag);
     }
 }

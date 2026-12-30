@@ -91,18 +91,24 @@ final class S3MultipartObjectStorageClient implements MultipartObjectStorageClie
     }
 
     @Override
-    public void complete(String key, String uploadId, List<Part> parts) {
+    public Completion complete(String key, String uploadId, List<Part> parts) {
         var completed = CompletedMultipartUpload.builder().parts(parts.stream().map(part ->
             CompletedPart.builder().partNumber(part.number()).eTag(part.etag()).checksumSHA256(part.checksumSha256()).build()).toList()).build();
-        request(Operation.MULTIPART_COMPLETE, () -> client.completeMultipartUpload(builder ->
+        var response = request(Operation.MULTIPART_COMPLETE, () -> client.completeMultipartUpload(builder ->
             builder.bucket(bucket).key(key).uploadId(uploadId).multipartUpload(completed)));
+        return new Completion(response.versionId(), response.eTag());
     }
 
     @Override
     public Optional<Head> head(String key) {
+        return head(key, null);
+    }
+
+    @Override
+    public Optional<Head> head(String key, String versionId) {
         try {
-            var head = request(Operation.HEAD, () -> client.headObject(builder -> builder.bucket(bucket).key(key)));
-            return Optional.of(new Head(head.contentLength(), head.contentType()));
+            var head = request(Operation.HEAD, () -> client.headObject(builder -> builder.bucket(bucket).key(key).versionId(versionId)));
+            return Optional.of(new Head(head.contentLength(), head.contentType(), head.versionId(), head.eTag()));
         } catch (StorageException exception) {
             if (exception.reason() == Reason.NOT_FOUND) {
                 return Optional.empty();
