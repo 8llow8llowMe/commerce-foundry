@@ -20,6 +20,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.model.Ass
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingQueryPort;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.security.principal.AdminPermission;
@@ -345,6 +346,23 @@ class AssistantFindingQueryProcessorTest {
         });
     }
 
+    @ParameterizedTest
+    @EnumSource(value = MemberRole.class, names = {"ADMIN", "OWNER", "MANAGER", "STAFF"})
+    @DisplayName("설명할 수 있는 종류는 OPEN 목록에 보이는 종류와 같다 — 꺼진 종류 · 권한 밖 · 모르는 종류는 비어 있다")
+    void explainableTypesMatchTheOpenList(MemberRole role) {
+        var permissions = AdminPermission.grantedTo(role);
+        var processor = processor(true, true, false, true, true, true, false, true);
+
+        processor.search(command(null), permissions);
+
+        var explainable = EnumSet.allOf(AssistantFindingType.class);
+        explainable.removeIf(type -> processor.visibleOpenType(type.name(), permissions).isEmpty());
+        assertThat(port.calls).singleElement().satisfies(call -> assertThat(call.types()).isEqualTo(explainable));
+        assertThat(processor.visibleOpenType("OVERDUE_FULFILLMENT", permissions)).contains(OVERDUE_FULFILLMENT);
+        assertThat(processor.visibleOpenType("FUTURE_KIND", permissions)).isEmpty();
+        assertThat(processor(false, true, true).visibleOpenType("OVERDUE_FULFILLMENT", permissions)).isEmpty();
+    }
+
     private static AssistantFinding finding(long id, AssistantFindingType type, long sourceId, AssistantFinding.Severity severity) {
         var item = new AssistantFindingObservation.Item(sourceId, NOW.minusSeconds(3600), severity == AssistantFinding.Severity.CRITICAL ? 3 : 1, severity);
         return AssistantFinding.open(id, type, item, NOW);
@@ -363,6 +381,11 @@ class AssistantFindingQueryProcessorTest {
         public Page<AssistantFinding> findPage(AssistantFinding.Status status, Set<AssistantFindingType> types, int page, int size) {
             calls.add(new Call(status, EnumSet.copyOf(types), page, size));
             return new PageImpl<>(result, PageRequest.of(page, size), Math.max(total, result.size()));
+        }
+
+        @Override
+        public AssistantFindingOpenCounts countOpen(AssistantFindingType type) {
+            throw new AssertionError("목록은 건수를 세지 않는다");
         }
     }
 }

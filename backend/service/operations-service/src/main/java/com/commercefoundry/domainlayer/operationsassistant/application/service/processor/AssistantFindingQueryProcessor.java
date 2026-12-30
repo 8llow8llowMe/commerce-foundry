@@ -5,10 +5,12 @@ import com.commercefoundry.domainlayer.operationsassistant.application.info.Assi
 import com.commercefoundry.domainlayer.operationsassistant.application.model.AssistantFindingStatusFilter;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantFindingQueryPort;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.util.Arrays;
 import java.util.EnumSet;
+import java.util.Optional;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -41,6 +43,16 @@ public class AssistantFindingQueryProcessor {
             return Page.empty(PageRequest.of(command.page(), command.size()));
         }
         return queryPort.findPage(command.status().toStatus(), types, command.page(), command.size()).map(AssistantFindingQueryProcessor::toInfo);
+    }
+
+    /** 그 이름의 종류를 이 권한으로 확인 필요(OPEN) 목록에서 볼 수 있으면 돌려준다. 모르는 종류 · 권한 밖 · 꺼진 종류는 구분하지 않고 비어 있다. */
+    public Optional<AssistantFindingType> visibleOpenType(String typeName, Set<AdminPermission> permissions) {
+        return visibleTypes(AssistantFindingStatusFilter.OPEN, permissions).stream().filter(type -> type.name().equals(typeName)).findFirst();
+    }
+
+    /** 그 종류에서 지금 확인이 필요한(OPEN) 결과의 심각도별 건수. 권한 · 켜짐은 부르는 쪽이 먼저 본다. */
+    public AssistantFindingOpenCounts countOpen(AssistantFindingType type) {
+        return queryPort.countOpen(type);
     }
 
     /** 역할 권한으로 볼 수 있고, OPEN 조회면 지금 켜져 있기도 한 종류(호출자가 고칠 수 있는 새 집합). */

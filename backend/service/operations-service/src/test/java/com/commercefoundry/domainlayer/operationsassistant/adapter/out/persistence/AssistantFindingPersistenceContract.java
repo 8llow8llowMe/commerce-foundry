@@ -14,6 +14,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding.Severity;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingRecordResult;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingScan;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
@@ -411,6 +412,18 @@ abstract class AssistantFindingPersistenceContract {
         var open = page(AssistantFinding.Status.OPEN, EnumSet.of(OVERDUE_FULFILLMENT), 0, 20).getContent();
         assertThat(open).extracting(AssistantFinding::id).containsExactly(newer, older);
         assertThat(open.get(1).firstDetectedAt()).as("다시 열린 회차의 첫 탐지 시각이 더 늦어도 뒤에 남는다").isAfter(open.get(0).firstDetectedAt());
+    }
+
+    @Test
+    void openCountsGroupOnlyTheTypesOpenFindingsBySeverity() {
+        var critical = AssistantFinding.open(203L, OVERDUE_FULFILLMENT, item(13L, 80, 2), NOW);
+        inTransaction(() -> port.saveAll(List.of(
+            opened(201L, OVERDUE_FULFILLMENT, 11L), opened(202L, OVERDUE_FULFILLMENT, 12L), critical, opened(204L, UNRESOLVED_RETURN, 14L),
+            opened(205L, OVERDUE_FULFILLMENT, 15L).resolve(NOW), AssistantFinding.open(206L, OVERDUE_FULFILLMENT, item(16L, 80, 2), NOW).expire(NOW))));
+
+        assertThat(inTransaction(() -> queries.countOpen(OVERDUE_FULFILLMENT))).isEqualTo(new AssistantFindingOpenCounts(0, 2, 1));
+        assertThat(inTransaction(() -> queries.countOpen(UNRESOLVED_RETURN))).isEqualTo(new AssistantFindingOpenCounts(0, 1, 0));
+        assertThat(inTransaction(() -> queries.countOpen(AssistantFindingType.HIGH_VALUE_ORDER)).total()).isZero();
     }
 
     private Page<AssistantFinding> page(AssistantFinding.Status status, EnumSet<AssistantFindingType> types, int page, int size) {

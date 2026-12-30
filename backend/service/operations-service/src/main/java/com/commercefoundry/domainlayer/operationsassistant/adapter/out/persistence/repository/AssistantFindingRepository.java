@@ -7,6 +7,7 @@ import java.util.List;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 
 public interface AssistantFindingRepository extends JpaRepository<AssistantFindingEntity, Long> {
 
@@ -21,4 +22,19 @@ public interface AssistantFindingRepository extends JpaRepository<AssistantFindi
      * 앞 두 칸(상태 · 종류)으로 거른다. 종류는 비어 있지 않아야 한다(호출자가 빈 집합이면 읽지 않는다).
      */
     Page<AssistantFindingEntity> findByStatusAndTypeInOrderByIdDesc(AssistantFinding.Status status, Collection<String> types, Pageable pageable);
+
+    /** 그 종류 · 상태의 심각도별 건수. 심각도와 건수만 고른다 — 원천 아이디를 메모리에 올리지 않는다. 조건 두 칸은 위와 같은 인덱스의 앞 두 칸이다. */
+    @Query("""
+        select f.severity as severity, count(f.id) as findingCount
+          from AssistantFindingEntity f
+         where f.status = :status and f.type = :type
+         group by f.severity
+        """)
+    List<SeverityCount> countBySeverity(AssistantFinding.Status status, String type);
+
+    interface SeverityCount {
+        AssistantFinding.Severity getSeverity();
+
+        long getFindingCount();
+    }
 }

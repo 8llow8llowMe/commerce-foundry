@@ -52,7 +52,7 @@ public enum ServiceRoute {
     private final List<String> pathPatterns;
 
     // 운영 비서(#224)는 접두어 전체를 열지 않는다 — 질문 컬렉션 POST(접수) · 단건 GET(조회), 매출 문장 문의 컬렉션 POST · 단건 GET,
-    // 탐지 결과 목록 GET(P3-1)만 operations-service 로 보낸다
+    // 탐지 결과 목록 GET(P3-1), 탐지 결과 설명 컬렉션 POST · 단건 GET 만 operations-service 로 보낸다
     private static final PathPattern ASSISTANT_QUESTIONS =
         PathPatternParser.defaultInstance.parse("/api/v1/admin/assistant/questions");
     private static final PathPattern ASSISTANT_QUESTION =
@@ -63,6 +63,10 @@ public enum ServiceRoute {
         PathPatternParser.defaultInstance.parse("/api/v1/admin/assistant/sales-inquiries/{inquiryId}");
     private static final PathPattern ASSISTANT_FINDINGS =
         PathPatternParser.defaultInstance.parse("/api/v1/admin/assistant/findings");
+    private static final PathPattern ASSISTANT_FINDING_EXPLANATIONS =
+        PathPatternParser.defaultInstance.parse("/api/v1/admin/assistant/finding-explanations");
+    private static final PathPattern ASSISTANT_FINDING_EXPLANATION =
+        PathPatternParser.defaultInstance.parse("/api/v1/admin/assistant/finding-explanations/{explanationId}");
 
     /** 일반 경로와 메서드가 지정된 경로를 포함한 서비스별 소유 표의 패턴. */
     public List<String> getOwnedPathPatterns() {
@@ -71,20 +75,24 @@ public enum ServiceRoute {
                 Stream.concat(PublicPageRoutes.pathPatterns().stream(), AdminPageDraftRoutes.pathPatterns().stream())).toList();
             case OPERATIONS -> Stream.concat(pathPatterns.stream(),
                 Stream.of(ASSISTANT_QUESTIONS.getPatternString(), ASSISTANT_QUESTION.getPatternString(), ASSISTANT_SALES_INQUIRIES.getPatternString(),
-                    ASSISTANT_SALES_INQUIRY.getPatternString(), ASSISTANT_FINDINGS.getPatternString())).toList();
+                    ASSISTANT_SALES_INQUIRY.getPatternString(), ASSISTANT_FINDINGS.getPatternString(), ASSISTANT_FINDING_EXPLANATIONS.getPatternString(),
+                    ASSISTANT_FINDING_EXPLANATION.getPatternString())).toList();
             default -> pathPatterns;
         };
     }
 
     /**
      * 운영 비서의 메서드 지정 경로 — 질문 {@code POST /api/v1/admin/assistant/questions} · {@code GET .../{questionId}},
-     * 매출 문장 문의 {@code POST /api/v1/admin/assistant/sales-inquiries} · {@code GET .../{inquiryId}} 와
-     * 탐지 결과 목록 {@code GET /api/v1/admin/assistant/findings}(정확 경로, 질의 문자열은 경로 판정 밖) 만.
+     * 매출 문장 문의 {@code POST /api/v1/admin/assistant/sales-inquiries} · {@code GET .../{inquiryId}},
+     * 탐지 결과 목록 {@code GET /api/v1/admin/assistant/findings}(정확 경로, 질의 문자열은 경로 판정 밖) 와
+     * 탐지 결과 설명 {@code POST /api/v1/admin/assistant/finding-explanations} · {@code GET .../{explanationId}} 만.
      */
     public static boolean matchesAssistant(HttpMethod method, PathContainer path) {
-        return (HttpMethod.POST.equals(method) && (ASSISTANT_QUESTIONS.matches(path) || ASSISTANT_SALES_INQUIRIES.matches(path)))
+        return (HttpMethod.POST.equals(method)
+                && (ASSISTANT_QUESTIONS.matches(path) || ASSISTANT_SALES_INQUIRIES.matches(path) || ASSISTANT_FINDING_EXPLANATIONS.matches(path)))
             || (HttpMethod.GET.equals(method)
-                && (ASSISTANT_QUESTION.matches(path) || ASSISTANT_SALES_INQUIRY.matches(path) || ASSISTANT_FINDINGS.matches(path)));
+                && (ASSISTANT_QUESTION.matches(path) || ASSISTANT_SALES_INQUIRY.matches(path) || ASSISTANT_FINDINGS.matches(path)
+                    || ASSISTANT_FINDING_EXPLANATION.matches(path)));
     }
 
     ServiceRoute(String serviceId, String... pathPatterns) {
