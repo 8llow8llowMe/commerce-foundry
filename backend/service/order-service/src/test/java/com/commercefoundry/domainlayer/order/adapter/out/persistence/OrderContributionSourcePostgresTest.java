@@ -1,11 +1,21 @@
 package com.commercefoundry.domainlayer.order.adapter.out.persistence;
 
+import static com.commercefoundry.domainlayer.order.application.command.OrderContributionObservationQuery.MAX_APPROVALS;
+import static com.commercefoundry.domainlayer.order.support.OrderContributionBulkFixtures.orderId;
+import static com.commercefoundry.domainlayer.order.support.OrderContributionBulkFixtures.orders;
+import static com.commercefoundry.domainlayer.order.support.OrderContributionBulkFixtures.paidApprovals;
+import static com.commercefoundry.domainlayer.order.support.OrderContributionBulkFixtures.paidOrders;
+import static com.commercefoundry.domainlayer.order.support.OrderContributionBulkFixtures.paymentId;
+import static com.commercefoundry.domainlayer.order.support.OrderContributionBulkFixtures.recordedCancellations;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.address;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domesticQuote;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.verify;
 
 import com.commercefoundry.domainlayer.order.application.command.OrderContributionObservationQuery;
 import com.commercefoundry.domainlayer.order.application.command.OrderContributionObservationQuery.Reference;
@@ -33,16 +43,24 @@ import com.commercefoundry.persistence.config.QuerydslConfigurer;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import com.commercefoundry.shared.commerce.Money;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
+import jakarta.persistence.EntityManagerFactory;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntToLongFunction;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
+import org.hibernate.SessionFactory;
+import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -60,6 +78,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 @DataJpaTest
 @Testcontainers
@@ -68,7 +88,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @TestPropertySource(properties = {
     "spring.jpa.properties.hibernate.default_schema=orders", "spring.jpa.hibernate.ddl-auto=validate",
-    "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false", "commerce.messaging.enabled=false"
+    "spring.cloud.discovery.enabled=false", "eureka.client.enabled=false", "commerce.messaging.enabled=false",
+    "spring.jpa.properties.hibernate.generate_statistics=true",
+    "spring.jpa.properties.hibernate.session_factory.statement_inspector="
+        + "com.commercefoundry.domainlayer.order.adapter.out.persistence.OrderContributionSourcePostgresTest$SourceSql"
 })
 @Import({OrderReturnTestConfig.class, QuerydslConfigurer.class, OrderContributionSourceQueryAdapter.class, OrderContributionSourceProcessor.class})
 class OrderContributionSourcePostgresTest {
@@ -80,6 +103,8 @@ class OrderContributionSourcePostgresTest {
     private static final AtomicLong IDS = new AtomicLong(9_000_000_000_000_000L);
     private static final AtomicLong DAYS = new AtomicLong();
     private static final CurrencyCode KRW = CurrencyCode.KRW;
+    private static final int CHUNK = 500;
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Autowired
     private OrderContributionSourceProcessor processor;
@@ -91,8 +116,21 @@ class OrderContributionSourcePostgresTest {
     private JdbcTemplate jdbc;
     @Autowired
     private PlatformTransactionManager transactionManager;
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
     @MockitoSpyBean
     private OrderContributionSourceQueryAdapter queryAdapter;
+
+    /** 저장소가 시험 스레드에서 실제로 보낸 SQL. */
+    public static class SourceSql implements StatementInspector {
+        private static final ThreadLocal<List<String>> SENT = ThreadLocal.withInitial(ArrayList::new);
+
+        @Override
+        public String inspect(String sql) {
+            SENT.get().add(sql);
+            return sql;
+        }
+    }
 
     @Test
     void pagesPaidOrdersAtEqualApprovalTimeAndExcludesUpperBoundaryAndRejected() {
@@ -406,7 +444,7 @@ class OrderContributionSourcePostgresTest {
                 assertThat(payments.markRestored(rejectedRow, restorationTime)).isTrue();
             });
             return approvals;
-        }).doCallRealMethod().when(queryAdapter).findApprovals(scope, 101);
+        }).doCallRealMethod().when(queryAdapter).findApprovals(scope, MAX_APPROVALS + 1);
 
         // 외부 트랜잭션이 기본 격리여도 고정 관측이 그 격리를 상속하지 않는다.
         var before = tx.execute(status -> processor.observe(query));
@@ -429,20 +467,159 @@ class OrderContributionSourcePostgresTest {
     void rejectsInvalidOrOversizedObservationWithoutReturningPartialData() {
         Instant from = window();
         Reference valid = new Reference(id(), id(), from, KRW);
-        var tooMany = IntStream.range(0, 101).mapToObj(i -> new Reference(id(), id(), from, KRW)).toList();
+        var tooMany = IntStream.rangeClosed(0, MAX_APPROVALS).mapToObj(i -> new Reference(id(), id(), from, KRW)).toList();
         for (var query : List.of(observation(from, tooMany), observation(from, List.of(valid, valid)),
             observation(from, List.of(new Reference(id(), id(), from.plus(1, ChronoUnit.DAYS), KRW))),
             observation(from, List.of(new Reference(id(), id(), from, CurrencyCode.USD))))) {
             assertObservationRejected(query);
         }
 
-        var tx = new TransactionTemplate(transactionManager);
-        tx.executeWithoutResult(status -> IntStream.range(0, 100).forEach(i -> paid(from, OrderStatus.PAID)));
-        var query = observation(from, List.of());
-        assertThat(processor.observe(query).paidOrders()).hasSize(100);
+        var query = observation(from, bulkReferences(paidOrders(jdbc, MAX_APPROVALS, 1, from), MAX_APPROVALS, from));
+        var observed = processor.observe(query);
+        assertThat(observed.paidOrders()).extracting(OrderRow::orderId)
+            .isEqualTo(query.expectedApprovals().stream().map(Reference::orderId).toList());
+        assertThat(observed.expectedDecisions()).extracting(Decision::reference).isEqualTo(query.expectedApprovals());
+        assertThat(observed.expectedDecisions()).extracting(Decision::status).containsOnly(Status.APPLIED);
 
         paid(from, OrderStatus.PAID);
         assertObservationRejected(query);
+        assertObservationRejected(observation(from, List.of()));
+    }
+
+    @Test
+    void readsTheWholePeriodInAFixedNumberOfStatements() {
+        Instant from = window();
+        long base = paidOrders(jdbc, CHUNK + 1, 1, from);
+        // 승인 1 + 판정 2 + 묶음 2 × (주문 · 라인 · 환불)
+        assertStatements(9, observation(from, bulkReferences(base, CHUNK + 1, from)));
+        // 두 묶음 모두 환불이 있으면 환불 라인도 읽는다.
+        recordedCancellations(jdbc, base, 1, CHUNK + 1);
+        assertStatements(11, observation(from, bulkReferences(base, CHUNK + 1, from)));
+
+        Instant full = window();
+        long fullBase = paidOrders(jdbc, MAX_APPROVALS, 3, full);
+        recordedCancellations(jdbc, fullBase, 1, MAX_APPROVALS);
+        assertStatements(11, observation(full, bulkReferences(fullBase, MAX_APPROVALS, full)));
+        // 기간에 PAID 가 없으면 승인과 판정만 읽는다.
+        Instant empty = window();
+        assertStatements(3, observation(empty, bulkReferences(id(), MAX_APPROVALS, empty)));
+    }
+
+    @Test
+    void laterChunksKeepTheFirstSnapshotWhenAnotherTransactionCommitsBetweenThem() {
+        Instant from = window();
+        int late = CHUNK + 2;
+        long base = orders(jdbc, late, 1, from);
+        paidApprovals(jdbc, base, 1, CHUNK + 1, 1, from);
+        var query = observation(from, bulkReferences(base, late, from));
+        var writer = new TransactionTemplate(transactionManager);
+        writer.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        doAnswer(invocation -> {
+            var firstChunk = invocation.callRealMethod();
+            // 둘째 묶음의 주문에 환불이 기록되고 새 주문의 승인이 반영된다.
+            writer.executeWithoutResult(status -> {
+                recordedCancellations(jdbc, base, CHUNK + 1, CHUNK + 1);
+                paidApprovals(jdbc, base, late, late, 1, from);
+            });
+            return firstChunk;
+        }).doCallRealMethod().when(queryAdapter).findRecordedRefunds(anyList());
+
+        var before = processor.observe(query);
+        var after = processor.observe(query);
+
+        assertThat(before.paidOrders()).hasSize(CHUNK + 1).allSatisfy(row -> assertThat(row.refunds()).isEmpty());
+        assertThat(before.expectedDecisions().getLast().status()).isEqualTo(Status.UNOBSERVED);
+        assertThat(after.paidOrders()).hasSize(late);
+        assertThat(after.paidOrders().get(CHUNK).refunds()).hasSize(1);
+        assertThat(after.expectedDecisions().getLast().status()).isEqualTo(Status.APPLIED);
+    }
+
+    @Test
+    void rejectsMoreLinesThanTheEvidenceCanHoldBeforeReadingTheNextChunk() {
+        Instant within = window();
+        paidOrders(jdbc, CHUNK, 30, within);
+        assertThat(processor.observe(observation(within, List.of())).paidOrders()).hasSize(CHUNK)
+            .allSatisfy(order -> assertThat(order.lines()).hasSize(30));
+
+        Instant beyond = window();
+        paidOrders(jdbc, CHUNK + 1, 30, beyond);
+        assertObservationRejected(observation(beyond, List.of()));
+
+        Instant firstChunkOver = window();
+        paidOrders(jdbc, CHUNK + 1, 31, firstChunkOver);
+        clearInvocations(queryAdapter);
+        assertObservationRejected(observation(firstChunkOver, List.of()));
+        verify(queryAdapter).findOrders(anyList());
+    }
+
+    /** 승인 목록은 승인 시각 인덱스가 없어 테이블을 훑는다. 그 시간은 합격 기준이 아니라 기록이다. */
+    @Test
+    void looksUpEveryChunkThroughUniqueIndexesAmongOrdersOutsideThePeriod() {
+        Instant from = window();
+        long outside = paidOrders(jdbc, 20_000, 2, Instant.parse("2020-01-01T00:00:00Z"));
+        recordedCancellations(jdbc, outside, 1, 20_000);
+        // 환불 라인은 8만 건에서도 전체를 훑는 해시 조인이 더 싸다. 인덱스를 고르는 규모까지 늘린다.
+        jdbc.update("""
+            insert into orders.claim_item (id, created_at, updated_at, claim_id, order_item_id, quantity, reason)
+            select ? + n, now(), now(), ? + n, ? + n, 1, 'OTHER' from generate_series(20001, 200000) n
+            """, outside, outside, outside);
+        long base = paidOrders(jdbc, MAX_APPROVALS, 2, from);
+        recordedCancellations(jdbc, base, 1, MAX_APPROVALS);
+        for (var table : List.of("orders", "order_item", "order_payment", "claim", "claim_item")) {
+            jdbc.execute("analyze orders." + table);
+        }
+        var query = observation(from, bulkReferences(base, MAX_APPROVALS, from));
+        SourceSql.SENT.get().clear();
+        long started = System.nanoTime();
+        assertThat(processor.observe(query).paidOrders()).hasSize(MAX_APPROVALS);
+        long elapsedMs = Duration.ofNanos(System.nanoTime() - started).toMillis();
+        // 승인, 첫 묶음의 주문 · 라인 · 환불 · 환불 라인, 둘째 묶음, 판정 순서다.
+        var sent = List.copyOf(SourceSql.SENT.get());
+        assertThat(sent).hasSize(11);
+
+        var orderIds = padded(n -> orderId(base, n));
+        var paymentIds = padded(n -> paymentId(base, n));
+        assertIndexLookup(sent.get(1), "orders_pkey", CHUNK, orderIds);
+        assertIndexLookup(sent.get(2), "uk_order_item_order_id_line_no", 2 * CHUNK, orderIds);
+        assertIndexLookup(sent.get(3), "uk_claim_order_id_request_key", CHUNK, withStatuses(orderIds));
+        assertIndexLookup(sent.get(4), "uk_claim_item_claim_id_order_item_id", CHUNK, withStatuses(orderIds));
+        assertIndexLookup(sent.get(9), "uk_order_payment_payment_id", CHUNK, paymentIds);
+
+        var approvals = explain(sent.getFirst(), "PAID", Timestamp.from(from), Timestamp.from(query.to()), "KRW", MAX_APPROVALS + 1);
+        assertThat(approvals.at("/Plan/Actual Rows").asLong()).as(approvals.toString()).isEqualTo(MAX_APPROVALS);
+        System.out.println("#362 주문 관측 rows=1000 table=21000 observeMs=" + elapsedMs
+            + " approvalsExecutionTimeMs=" + approvals.path("Execution Time").asDouble());
+    }
+
+    private void assertIndexLookup(String sql, String index, int rows, Object... arguments) {
+        var plan = explain(sql, arguments);
+        assertThat(plan.at("/Plan/Actual Rows").asLong()).as(plan.toString()).isEqualTo(rows);
+        assertThat(plan.toString()).contains("\"Index Name\":\"" + index + "\"").doesNotContain("Seq Scan");
+    }
+
+    /** 실행된 SQL 을 같은 인자로 EXPLAIN 한다. 인자 순서가 어긋나면 행 수가 맞지 않는다. */
+    private JsonNode explain(String sql, Object... arguments) {
+        return JSON.readTree(jdbc.queryForObject("explain (analyze, format json) " + sql, String.class, arguments)).get(0);
+    }
+
+    /** Hibernate 는 IN 절 인자를 2의 거듭제곱까지 마지막 값으로 채운다. */
+    private static Object[] padded(IntToLongFunction idOf) {
+        return IntStream.rangeClosed(1, 512).mapToObj(n -> idOf.applyAsLong(Math.min(n, CHUNK))).toArray();
+    }
+
+    private static Object[] withStatuses(Object[] orderIds) {
+        return Stream.concat(Arrays.stream(orderIds), Stream.of("REFUNDED", "RESTORATION_FAILED", "COMPLETED", "COMPLETED")).toArray();
+    }
+
+    private void assertStatements(long expected, OrderContributionObservationQuery query) {
+        var statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+        statistics.clear();
+        processor.observe(query);
+        assertThat(statistics.getPrepareStatementCount()).isEqualTo(expected);
+    }
+
+    private static List<Reference> bulkReferences(long base, int count, Instant approvedAt) {
+        return IntStream.rangeClosed(1, count).mapToObj(n -> new Reference(orderId(base, n), paymentId(base, n), approvedAt, KRW)).toList();
     }
 
     private void assertObservationRejected(OrderContributionObservationQuery query) {

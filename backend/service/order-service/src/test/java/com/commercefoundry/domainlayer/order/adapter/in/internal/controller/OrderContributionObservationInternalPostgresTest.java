@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.order.adapter.in.internal.controller;
 
+import static com.commercefoundry.domainlayer.order.application.command.OrderContributionObservationQuery.MAX_APPROVALS;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.address;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.domesticQuote;
 import static com.commercefoundry.domainlayer.order.support.OrderFixtures.quoteLine;
@@ -17,6 +18,7 @@ import com.commercefoundry.domainlayer.order.domain.model.OrderQuoteLine;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatus;
 import com.commercefoundry.domainlayer.order.domain.model.OrderStatusHistory;
 import com.commercefoundry.domainlayer.order.domain.model.ShippingFeeQuote;
+import com.commercefoundry.domainlayer.order.support.OrderContributionBulkFixtures;
 import com.commercefoundry.security.error.SecurityErrorCode;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.SecurityEnvelopeAssertions;
@@ -165,14 +167,16 @@ class OrderContributionObservationInternalPostgresTest {
     }
 
     @Test
-    void rejectsEitherHundredAndFirstReferenceWithoutReturningPartialRows() {
+    void rejectsEitherReferenceBeyondTheLimitWithoutReturningPartialRows() {
         Instant from = window();
-        String references = transactions.execute(status -> IntStream.range(0, 100).mapToObj(i -> paid(from))
-            .map(payment -> reference(payment.order().id(), payment.paymentId(), from)).collect(Collectors.joining(",")));
+        long base = OrderContributionBulkFixtures.paidOrders(jdbc, MAX_APPROVALS, 1, from);
+        String references = IntStream.rangeClosed(1, MAX_APPROVALS)
+            .mapToObj(n -> reference(OrderContributionBulkFixtures.orderId(base, n), OrderContributionBulkFixtures.paymentId(base, n), from))
+            .collect(Collectors.joining(","));
 
         var withinLimit = query(body(from, references));
-        assertThat(withinLimit).hasStatusOk().bodyJson().extractingPath("$.dataBody.paidOrders").asArray().hasSize(100);
-        assertThat(withinLimit).bodyJson().extractingPath("$.dataBody.expectedDecisions").asArray().hasSize(100);
+        assertThat(withinLimit).hasStatusOk().bodyJson().extractingPath("$.dataBody.paidOrders").asArray().hasSize(MAX_APPROVALS);
+        assertThat(withinLimit).bodyJson().extractingPath("$.dataBody.expectedDecisions").asArray().hasSize(MAX_APPROVALS);
         assertError(query(body(from, references + "," + reference(id(), id(), from))), 400, "ORDER_066");
 
         transactions.executeWithoutResult(status -> paid(from));
