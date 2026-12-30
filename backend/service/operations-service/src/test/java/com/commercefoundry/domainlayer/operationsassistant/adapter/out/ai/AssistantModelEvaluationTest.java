@@ -2,6 +2,7 @@ package com.commercefoundry.domainlayer.operationsassistant.adapter.out.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.commercefoundry.domainlayer.operationsassistant.adapter.out.ai.AssistantModelEvaluation.SampleSource;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantModelProcessor;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -39,7 +40,7 @@ class AssistantModelEvaluationTest {
     void evaluateEveryTier() {
         int repeats = Integer.getInteger("operations.assistant.evaluation.repeats", 1);
         var results = new AssistantModelEvaluation(processor, jdbc).run(AssistantModelEvaluation.cases(), repeats, 1);
-        System.out.println(AssistantModelEvaluation.report(results));
+        System.out.println(AssistantModelEvaluation.report(results, SampleSource.CONFIGURED_ENDPOINT));
 
         // 정확도의 합격선은 정하지 않았다 — 여기서는 모든 사례의 비용이 원장에 닫혔는지만 본다
         assertThat(results).filteredOn(result -> result.example().callsModel())

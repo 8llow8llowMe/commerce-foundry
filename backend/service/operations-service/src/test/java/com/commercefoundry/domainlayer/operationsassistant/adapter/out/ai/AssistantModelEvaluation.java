@@ -66,6 +66,9 @@ final class AssistantModelEvaluation {
 
     /** 동시 호출 자리를 기다린 시간이 지연에 섞이지 않게 한 건씩 보낸다. */
     List<Result> run(List<Case> cases, int repeats, long firstJobId) {
+        if (repeats <= 0) {
+            throw new IllegalArgumentException("Evaluation repeats must be positive");
+        }
         List<Result> results = new ArrayList<>();
         for (int round = 0; round < repeats; round++) {
             for (Case example : cases) {
@@ -111,11 +114,13 @@ final class AssistantModelEvaluation {
     }
 
     /**
-     * 등급별 요약과 사례별 결과. 지연 · 비용은 분류와 근거 선택을 더한 값이다. 실패한 표본은 오답으로 세고 P95 에서 뺀다.
-     * P95 는 최근접 순위라 표본이 20 미만이면 최댓값과 같다.
+     * 등급별 요약과 사례별 결과. 지연 · 비용은 분류와 근거 선택을 더한 값이다. 실패한 표본도 오답과 비용에 포함한다.
+     * P95 는 오류 없이 끝난 모델 표본의 최근접 순위다. 이 표본이 20개 미만이면 최댓값과 같다.
      */
-    static String report(List<Result> results) {
+    static String report(List<Result> results, SampleSource source) {
         var lines = new ArrayList<String>();
+        lines.add("sample_source | " + source);
+        lines.add("p95_population | model cases completed without a job error");
         lines.add("tier | samples | correct | accuracy | failed | p95_ms | cost_usd | priced_by");
         for (Tier tier : Tier.values()) {
             var sent = results.stream().filter(result -> result.example().callsModel() && result.example().tier() == tier).toList();
@@ -147,6 +152,10 @@ final class AssistantModelEvaluation {
 
     private static String usd(List<Result> results) {
         return BigDecimal.valueOf(results.stream().mapToLong(Result::costMicros).sum(), 6).toPlainString();
+    }
+
+    enum SampleSource {
+        SYNTHETIC_FIXTURE, SYNTHETIC_LOOPBACK, CONFIGURED_ENDPOINT
     }
 
     enum Situation {

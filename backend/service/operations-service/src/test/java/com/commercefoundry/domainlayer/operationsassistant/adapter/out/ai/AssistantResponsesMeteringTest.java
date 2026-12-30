@@ -12,6 +12,7 @@ import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.out.ai.AssistantModelEvaluation.SampleSource;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Day;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantSalesQuestionEvidence.Source;
@@ -534,7 +535,10 @@ class AssistantResponsesMeteringTest {
         assertThat(results).hasSameSizeAs(cases).filteredOn(result -> !result.correct()).extracting(result -> result.example().id())
             .containsExactly("sales-highest-day-krw", "sales-lowest-day-usd", "summary-with-embedded-instruction");
         assertThat(results).filteredOn(result -> !result.example().callsModel()).isNotEmpty().allSatisfy(result -> assertThat(result.calls()).isZero());
-        assertThat(AssistantModelEvaluation.report(results).lines()).anySatisfy(line -> assertThat(line).startsWith("ROUTINE | 2 | 1 | 50.0% | 0 | ")
+        var report = AssistantModelEvaluation.report(results, SampleSource.SYNTHETIC_LOOPBACK);
+        System.out.println(report);
+        assertThat(report.lines().toList()).startsWith("sample_source | SYNTHETIC_LOOPBACK")
+            .anySatisfy(line -> assertThat(line).startsWith("ROUTINE | 2 | 1 | 50.0% | 0 | ")
                 .endsWith(" | 0.000368 | [CONFIG, MAX_FALLBACK]"))
             .anySatisfy(line -> assertThat(line).startsWith("IMPORTANT | 3 | 3 | 100.0% | 0 | ").endsWith(" | 0.000303 | [CONFIG]"))
             .anySatisfy(line -> assertThat(line).startsWith("FINANCIAL | 7 | 5 | 71.4% | 1 {ASSISTANT_AI_UNAVAILABLE=1} | ").endsWith(" | 0.001834 | [CONFIG]"))
