@@ -1104,7 +1104,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `GET /internal/v1/manual-refund-reconciliations/observation` | `SERVICE_operations-service` | 읽기, 확정된 수동 환불 대사 세 분류별 건수 · 최초 관측 최소시각, 조회 시각 · 커서 세대. 개별 식별자 없음, `no-store` (#910 C1) |
   | `GET /internal/v1/orders/sales-summary` | `SERVICE_operations-service` | 읽기, 최대 31일 결제 승인 코호트의 통화 · 배송 범위별 매출 · 환불 · 클레임 주문 수와 상품별 항목 합만 반환. 주문 · 회원 아이디 · 고객 정보 없음, `no-store` (#220) |
   | `GET /internal/v1/orders/sales-lines` | `SERVICE_operations-service` | 읽기, 승인 주문·라인·확정 환불 원자료 및 재입고 근거 상태. 회원·주소·결제키·관리자 원문 제외, `no-store` (#362 B) |
-  | `POST /internal/v1/orders/contribution-cohort-observations/query` | `SERVICE_operations-service` | 읽기, 단일 주문 관측으로 PAID 주문·라인·기록 환불과 결제별 최초 판정 제공. 각각 최대 100건, 고객 정보·결제키 제외, `no-store` (#362) |
+  | `POST /internal/v1/orders/contribution-cohort-observations/query` | `SERVICE_operations-service` | 읽기, 단일 주문 관측으로 PAID 주문·라인·기록 환불과 결제별 최초 판정 제공. 각각 최대 1,000건, 고객 정보·결제키 제외, `no-store` (#362) |
   | `GET /internal/v1/claims/unresolved-return-review-candidates` | `SERVICE_operations-service` | 읽기, 최대 31일 접수 범위의 미처리 반품 클레임 · 주문 아이디(문자열) · 상태 · 접수 · 승인 시각 · 시도 횟수 · 다음 시각 최대 50건과 잘림 여부. 고객 정보 · 금액 · 실패 원문 없음, `no-store` (#224) |
   | `GET /internal/v1/claims/repeated-cancellation-members` | `SERVICE_operations-service` | 읽기, 최대 31일 접수 범위에서 서로 다른 주문을 하한 이상 결제 후 취소 접수한 회원 아이디(문자열) · 취소 주문 수 · 마지막 접수 시각 최대 50명과 잘림 여부. 고객 정보 · 주문 아이디 · 금액 · 사유 원문 없음, `no-store` (#224) |
   | `GET /internal/v1/orders/high-value-review-candidates` | `SERVICE_operations-service` | 읽기, 최대 31일 주문 생성 범위에서 결제 금액이 통화별 하한 이상인 출고 전 주문 아이디(문자열) · 주문 생성 시각 최대 50건과 잘림 여부. 금액 · 통화 · 회원 · 고객 정보 없음, `no-store` (#224) |
@@ -1133,6 +1133,7 @@ public ResponseEntity<Response<StockReservationResponse>> reserve(@RequestBody @
   | `POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/external-refund` | `SERVICE_order-service` | 쓰기(외부 확인 환불 기록 · PG 채널이면 결제 상태 전이), 회원 필터 없음 — 수동 환불 확정 전 PG 검증 (#693). 운영자 · 사유는 받지 않고, 결제키 · PG 원문 · 관측 잔액은 내리지 않는다 |
   | `POST /internal/v1/payments/{paymentId}/cancellations/{claimId}/manual-no-refund` | `SERVICE_order-service` | 쓰기(대조 불가 결제의 수동 무환불 봉인 · 근거 저장), 회원 필터 없음 (#795 — order 호출부는 대표의 '환불 없음' 수동 확정 `ClaimManualNoRefundProcessor` 하나). 운영자 `actorId`(order 가 JWT 로 인증하고 `SETTLEMENT_MANAGE` 로 인가한 값)와 메모(최대 200자)를 받아 근거로 저장한다. 메모 · 행위자는 로그 · 응답 · `toString` 에 남기지 않는다 |
   | `GET /internal/v1/manual-refund-reconciliations/candidates` | `SERVICE_order-service` | 읽기, 클레임·결제 ID와 외부 확인 상태만 반환. `no-store` (#910) |
+  | `GET /internal/v1/payments/approved-cohort` | `SERVICE_operations-service` | 읽기, 최대 31일의 정상 승인 참조(주문 · 결제 아이디, 승인 시각, 통화)를 500건씩 커서로 제공. 금액 · 결제키 · 회원 정보 없음, `no-store` (#362) |
   | `GET /internal/v1/payments/approval-summary` | `SERVICE_operations-service` | 읽기, 최대 31일의 정상 승인 건수 · 원금 집계만 반환. 식별자 · 결제키 없음, `no-store` (#550) |
   | `POST /internal/v1/settlements/reconcile` | `SERVICE_operations-service` | 쓰기(정산 거래 · 매출일 · 불일치), 회원 필터 없음, 응답에 결제키 · 식별자 없음, `no-store`, 플래그 `payment.settlement.enabled` 기본 OFF (#219) |
   | `GET /internal/v1/settlements/payment-fees` | `SERVICE_operations-service` | 읽기, 결제 아이디 1~100개의 PG 수수료 · 확정 여부만 반환. 결제키 · PG 주문번호 · 거래키 · 회원 정보 · 정산 금액 원문 없음, `no-store`, 플래그 OFF 면 정산 표를 읽지 않음 (#362) |
