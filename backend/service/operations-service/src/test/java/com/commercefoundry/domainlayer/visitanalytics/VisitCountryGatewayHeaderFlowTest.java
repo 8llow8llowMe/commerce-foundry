@@ -93,18 +93,58 @@ class VisitCountryGatewayHeaderFlowTest {
 
     @Test
     void excludedOrNonLandingPageViewsDoNotCountTheirCountry() throws Exception {
+        UUID excludedId = UUID.randomUUID();
+        String landing = pageView(excludedId, true, true);
         Map<String, Long> before = countries();
+        long landingsBefore = homeLandings();
 
         mvc.perform(eventRequest(pageView(UUID.randomUUID(), false, true), BROWSER).header(VISIT_COUNTRY, "KR")).andExpect(status().isNoContent());
-        mvc.perform(eventRequest(pageView(UUID.randomUUID(), true, false), BROWSER).header(VISIT_COUNTRY, "KR")).andExpect(status().isNoContent());
-        mvc.perform(eventRequest(pageView(UUID.randomUUID(), true, true), "ExampleBot/1").header(VISIT_COUNTRY, "KR")).andExpect(status().isNoContent());
-        for (MemberRole operator : List.of(MemberRole.ADMIN, MemberRole.OWNER)) {
-            mvc.perform(eventRequest(pageView(UUID.randomUUID(), true, true), BROWSER).header(VISIT_COUNTRY, "KR")
+        mvc.perform(eventRequest(pageView(excludedId, true, false), BROWSER).header(VISIT_COUNTRY, "KR")).andExpect(status().isNoContent());
+        mvc.perform(eventRequest(landing, "ExampleBot/1").header(VISIT_COUNTRY, "KR")).andExpect(status().isNoContent());
+        for (MemberRole operator : List.of(MemberRole.ADMIN, MemberRole.OWNER, MemberRole.MANAGER, MemberRole.STAFF)) {
+            mvc.perform(eventRequest(landing, BROWSER).header(VISIT_COUNTRY, "KR")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, operator).tokenValue()))
                 .andExpect(status().isNoContent());
         }
 
+        assertThat(receiptCount(excludedId)).isZero();
+        assertThat(homeLandings()).isEqualTo(landingsBefore);
         assertThat(countries()).isEqualTo(before);
+
+        mvc.perform(eventRequest(landing, BROWSER).header(VISIT_COUNTRY, "KR")).andExpect(status().isNoContent());
+        assertThat(receiptCount(excludedId)).isEqualTo(1L);
+        assertThat(homeLandings()).isEqualTo(landingsBefore + 1);
+        assertThat(countries()).isEqualTo(plusOne(before, "KR"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("repeatedUserAgents")
+    void repeatedUserAgentFieldsDoNotConsumeTheEventId(List<String> agents) throws Exception {
+        UUID eventId = UUID.randomUUID();
+        String event = pageView(eventId, true, true);
+        Map<String, Long> countriesBefore = countries();
+        long landingsBefore = homeLandings();
+
+        mvc.perform(eventRequest(event, agents.toArray(String[]::new)).header(VISIT_COUNTRY, "US"))
+            .andExpect(status().isNoContent());
+
+        assertThat(receiptCount(eventId)).isZero();
+        assertThat(homeLandings()).isEqualTo(landingsBefore);
+        assertThat(countries()).isEqualTo(countriesBefore);
+
+        mvc.perform(eventRequest(event, BROWSER).header(VISIT_COUNTRY, "KR")).andExpect(status().isNoContent());
+        assertThat(receiptCount(eventId)).isEqualTo(1L);
+        assertThat(homeLandings()).isEqualTo(landingsBefore + 1);
+        assertThat(countries()).isEqualTo(plusOne(countriesBefore, "KR"));
+
+        mvc.perform(eventRequest(event, BROWSER).header(VISIT_COUNTRY, "US")).andExpect(status().isNoContent());
+        assertThat(receiptCount(eventId)).isEqualTo(1L);
+        assertThat(homeLandings()).isEqualTo(landingsBefore + 1);
+        assertThat(countries()).isEqualTo(plusOne(countriesBefore, "KR"));
+    }
+
+    private static List<List<String>> repeatedUserAgents() {
+        return List.of(List.of(BROWSER, "ExampleBot/1"), List.of("ExampleBot/1", BROWSER), List.of(BROWSER, BROWSER));
     }
 
     private static List<List<String>> unconfirmedHeaders() {
@@ -129,9 +169,13 @@ class VisitCountryGatewayHeaderFlowTest {
             Long.class, TODAY);
     }
 
-    private static MockHttpServletRequestBuilder eventRequest(String body, String agent) {
+    private long receiptCount(UUID eventId) {
+        return jdbc.queryForObject("select count(*) from operations.visit_event_receipt where event_id = ?", Long.class, eventId);
+    }
+
+    private static MockHttpServletRequestBuilder eventRequest(String body, String... agents) {
         return post("/api/v1/analytics/events").contentType(MediaType.APPLICATION_JSON).header("X-Client-Subject", SUBJECT)
-            .header(HttpHeaders.USER_AGENT, agent).content(body);
+            .header(HttpHeaders.USER_AGENT, (Object[]) agents).content(body);
     }
 
     private static String pageView(UUID eventId, boolean landing, boolean consent) {
