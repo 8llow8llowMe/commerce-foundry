@@ -88,6 +88,16 @@ function failure(status: number, code: string, retryAfter?: string) {
   return response;
 }
 
+function deferredResponse() {
+  let resolve!: (response: Response) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<Response>((complete, fail) => {
+    resolve = complete;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
 function message(seq: number, author: 'CUSTOMER' | 'AGENT' | 'AI', content: string) {
   const names = { CUSTOMER: '고객', AGENT: '상담원', AI: '자동 답변' };
   return {
@@ -481,8 +491,8 @@ describe('상담 상세 자동 갱신', () => {
     '답장 결과 확인 중 끊겨도 상세 조회만 복구하고 답장에는 같은 키를 쓴다 (%s)',
     async (interruption) => {
       const beforeDetailRead = interruption === '조회 시작 전';
-      const firstReply = Promise.withResolvers<Response>();
-      const failedDetail = Promise.withResolvers<Response>();
+      const firstReply = deferredResponse();
+      const failedDetail = deferredResponse();
       const sends = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST');
       detailResponse = () => ok(acceptedBy(OPERATOR));
       messagesResponse = (cursor) =>
