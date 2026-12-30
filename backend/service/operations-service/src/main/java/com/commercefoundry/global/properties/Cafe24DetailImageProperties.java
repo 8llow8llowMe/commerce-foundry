@@ -83,6 +83,10 @@ public record Cafe24DetailImageProperties(
         if (!isAbsent(storage.bucket) && storage.bucket.equals(stagingStorage.bucket)) {
             problems.add("staging-storage.bucket 은 공개 버킷인 storage.bucket 과 이름이 달라야 합니다");
         }
+        // 확인 주소에는 준비 키의 access key ID 가 실린다. 공개 버킷에 쓰는 키가 실리지 않게 한다.
+        if (!isAbsent(storage.accessKey) && storage.accessKey.equals(stagingStorage.accessKey)) {
+            problems.add("staging-storage.access-key 는 공개 버킷의 storage.access-key 와 달라야 합니다");
+        }
         if (!isAbsent(storage.bucket) && storage.bucket.equals(strip(resultStorage.bucket()))) {
             problems.add("작업 결과 저장소의 버킷은 공개 버킷인 storage.bucket 과 이름이 달라야 합니다");
         }

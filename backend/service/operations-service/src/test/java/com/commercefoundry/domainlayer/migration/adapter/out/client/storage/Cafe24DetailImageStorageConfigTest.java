@@ -204,6 +204,16 @@ class Cafe24DetailImageStorageConfigTest {
         enabled.withPropertyValues(PREFIX + property).run(context -> assertThat(context).hasNotFailed());
     }
 
+    /** 확인 주소에 access key ID 가 실리므로 공개 버킷의 키를 준비 버킷에 같이 쓰지 못하게 한다. */
+    @Test
+    void refusesToStartWhenTheStagingKeyIsThePublishedKey() {
+        enabled.withPropertyValues("CAFE24_DETAIL_IMAGE_STAGING_STORAGE_ACCESS_KEY=synthetic-access").run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(context.getStartupFailure()).rootCause().hasMessageContaining("staging-storage.access-key");
+            assertThat(messages(context.getStartupFailure())).doesNotContain(PRIVATE_VALUES);
+        });
+    }
+
     /** 결과 파일에는 원본 주소가 들어간다. */
     @Test
     void refusesToStartWhenResultFilesWouldLandInThePublishedBucket() {
