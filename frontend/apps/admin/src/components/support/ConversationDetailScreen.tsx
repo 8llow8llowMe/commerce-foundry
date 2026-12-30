@@ -28,6 +28,7 @@ import {
 import { onHandoffReceived } from '@/lib/support/handoff-events';
 import { ConversationActions, ownsActiveConversation } from './ConversationActions';
 import { ConversationMessages } from './ConversationMessages';
+import { ConversationRetentionHold } from './ConversationRetentionHold';
 
 type LoadResult =
   | { kind: 'ready'; detail: ConversationDetail }
@@ -52,6 +53,7 @@ export function ConversationDetailScreen({
   operatorId,
   inboxHref = CONVERSATIONS_HREF,
   aiAnswers = null,
+  retentionHold = false,
 }: {
   conversationId: string;
   canAssign: boolean;
@@ -60,6 +62,8 @@ export function ConversationDetailScreen({
   inboxHref?: string;
   /** AI 답변 · 피드백(#472). null 이면 대화 이력에 AI 답변을 읽지 않는다 */
   aiAnswers?: { canFeedback: boolean } | null;
+  /** 본문 삭제 보류(BE #470). false 면 보류 상태를 읽지 않는다 */
+  retentionHold?: boolean;
 }) {
   const path = conversationPath(conversationId);
   const [loaded, setLoaded] = useState<{ refresh: Refresh; result: LoadResult } | null>(null);
@@ -89,6 +93,7 @@ export function ConversationDetailScreen({
   const readsBlocked = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const historyRegion = useRef<HTMLElement>(null);
+  const holdRegion = useRef<HTMLElement>(null);
 
   useEffect(() => {
     if (notice) heading.current?.focus();
@@ -110,8 +115,12 @@ export function ConversationDetailScreen({
   useEffect(() => () => clearTimeout(changeNoticeTimer.current), []);
 
   const clearReadData = useCallback(() => {
-    // 권한 확인으로 이력 영역을 제거할 때만 그 안의 키보드 초점을 이어준다.
-    if (historyRegion.current?.contains(document.activeElement)) heading.current?.focus();
+    // 권한 확인으로 이력 · 보류 영역을 제거할 때만 그 안의 키보드 초점을 이어준다.
+    if (
+      [historyRegion, holdRegion].some((region) => region.current?.contains(document.activeElement))
+    ) {
+      heading.current?.focus();
+    }
     readsBlocked.current = true;
     setShowMessages(false);
     setConfirmedEnded(null);
@@ -536,6 +545,18 @@ export function ConversationDetailScreen({
           operatorId={operatorId}
           inquiry={customerInquirySummary(customerInquiry)}
           inboxHref={inboxHref}
+        />
+      )}
+      {showMessages && retentionHold && (
+        <ConversationRetentionHold
+          key={`hold:${conversationId}:${operatorId ?? ''}`}
+          ref={holdRegion}
+          conversationId={conversationId}
+          operatorId={operatorId}
+          canWrite={Boolean(canManage && operatorId && !writeForbidden)}
+          onWriteForbidden={() => setWriteForbidden(true)}
+          onReadDenied={handleReadDenial}
+          onReadMissing={handleReadMissing}
         />
       )}
       {showMessages && (

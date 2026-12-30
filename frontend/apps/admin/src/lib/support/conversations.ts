@@ -9,6 +9,8 @@ export function isConversationMutation(method: string, pathname: string): boolea
     (method === 'POST' && /^\/[^/]+\/messages\/?$/.test(suffix)) ||
     // AI 답변 피드백(#472) — 화면 계정과 쿠키 계정이 다르면 BFF 가 거절한다
     (method === 'POST' && /^\/[^/]+\/messages\/[^/]+\/feedback\/?$/.test(suffix)) ||
+    // 본문 삭제 보류 걸기 · 풀기(BE #470)
+    (method === 'POST' && /^\/[^/]+\/retention-holds(?:\/[^/]+\/release)?\/?$/.test(suffix)) ||
     (method === 'PATCH' && /^\/[^/]+\/status\/?$/.test(suffix))
   );
 }
@@ -17,7 +19,7 @@ export function isConversationDetailRead(method: string, pathname: string): bool
   return (
     method === 'GET' &&
     pathname.startsWith(API + '/') &&
-    /^\/[^/]+(?:\/messages|\/ai-answers)?\/?$/.test(pathname.slice(API.length))
+    /^\/[^/]+(?:\/messages|\/ai-answers|\/retention-holds)?\/?$/.test(pathname.slice(API.length))
   );
 }
 
