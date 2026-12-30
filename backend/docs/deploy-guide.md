@@ -208,11 +208,11 @@ operations-service 의 `CAFE24_DETAIL_IMAGE_*`(#678 상세 이미지 취득 · �
 저장된 비공개 이미지는 운영자가 확인 주소 발급 API(`api-design-guide.md` §7-5)의 서명 주소로 모두 본 뒤 승인한다.
 켜려면 위 product-service 플래그와 함께 허용 호스트 · 미디어 기준 주소 · 공개 버킷 키 다섯(`CAFE24_DETAIL_IMAGE_STORAGE_*`) · 비공개 준비 버킷 키 다섯(`CAFE24_DETAIL_IMAGE_STAGING_STORAGE_*`)을
 operations-service 의 compose environment 에 더하고 작업 결과 저장소(`STORAGE_ENABLED` 와 `STORAGE_*`)를 켠다.
-하나라도 비었거나, 결과 저장소가 꺼져 있거나, 준비 버킷이나 결과 저장소의 버킷 이름이 공개 버킷과 같거나, 실행 시간 예산을 넘으면 기동하지 않는다(`migration-guide.md` D5).
+하나라도 비었거나, 결과 저장소가 꺼져 있거나, 준비 버킷이나 결과 저장소의 버킷 이름이 공개 버킷과 같거나, 준비 버킷과 공개 버킷의 access key 가 같거나, 실행 시간 예산을 넘으면 기동하지 않는다(`migration-guide.md` D5).
 켜기 전에 실제 버킷에서 확인한다.
 
 - 준비 버킷: 익명 GET 이 403 인지, `cafe24-detail-image-staging/` 만료 규칙(기본 4일)이 걸려 있는지, 없는 객체의 HEAD 가 404 인지.
-- 확인 주소: 운영자 브라우저에서 서명 주소가 열리는지. 주소의 호스트가 준비 버킷의 endpoint 라 운영자 망에서 접속할 수 있어야 한다.
+- 확인 주소: 운영자 브라우저에서 서명 주소가 열리고 응답의 `Cache-Control` 이 `private, no-store` 인지. 주소의 호스트가 준비 버킷의 endpoint 라 운영자 망에서 접속할 수 있어야 한다.
 - 되돌리기: #678 의 비공개 준비가 들어가기 전 이미지로 롤백하려면 `CAFE24_DETAIL_IMAGE_ENABLED` 를 먼저 끈다. 이전 버전의 취득 작업은 확인 전 이미지를 공개 버킷에 바로 쓴다.
 - 결과 파일 버킷: compose 는 지금 operations-service 에 product-service 와 같은 `STORAGE_*` 키를 넘긴다. 결과 파일에 원본 주소가 들어가므로 공개 미디어 버킷과 다른 비공개 버킷으로 먼저 나눈다.
 

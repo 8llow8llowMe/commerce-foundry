@@ -392,6 +392,7 @@ operations-service의 `CAFE24_DETAIL_IMAGE_APPLY` 작업은 성공한 취득 작
 **운영에서 지킬 절차**
 
 - 서버는 운영자가 이미지를 실제로 봤는지 확인하지 않는다. `privacyReviewed`는 운영자의 확인 선언이고, 발급 감사(`CAFE24_DETAIL_IMAGE_VIEW`)도 주소를 받았다는 기록일 뿐이다. 취득 결과 파일은 1시간 안에 만료되지만 이미지 확인과 반영 등록은 `staging-retention` 안이면 된다.
+- 확인 주소를 직접 열면 이미지가 파일로 내려받아진다. 60초 만료와 버킷 만료 규칙은 이 사본에 닿지 않으므로, 확인이 끝나면 운영자가 내려받은 파일을 지운다.
 - 503이 반복되고 product-service 로그의 이유가 확인 예산 초과(`CONFIRM_BUDGET_EXCEEDED`)이면 `max-sources`를 줄여 다시 취득하고 나눠 반영한다. 반영된 이미지는 다음 취득 목록에서 빠진다. 계속 취득에 실패하는 원본은 목록 앞자리를 차지하므로 본문에서 먼저 정리한다.
 - `MIGRATION_029`가 반복되면 준비 버킷의 만료 규칙이 `staging-retention`보다 짧은지 확인한다.
 - `MIGRATION_026`이나 `MIGRATION_028`이 여러 상품에서 반복되면 상품마다 고치지 말고 두 서비스의 저장소(버킷·endpoint)와 미디어 기준 주소가 같은지 먼저 확인한다.
@@ -403,8 +404,8 @@ operations-service의 `CAFE24_DETAIL_IMAGE_APPLY` 작업은 성공한 취득 작
 - 이관 실행 전에 원본 URL·호스트 허용 목록과 대상 미디어 설정의 신뢰된 제공 경로를 확정한다. 허가된 리허설에서 DNS·시간 한도, 원래 호스트의 TLS 인증과 HTTP/1.1 응답 호환성(인코딩 없음 또는 `identity`, `Transfer-Encoding` 없음)을 확인한다. 상품별 원본 참조 → 검증된 D5 키의 승인·조회와 현재 초안의 체크포인트 연결, 미해결 참조의 검토·처리 기준이 필요하다. 승인받고 고객 개인정보 여부를 확인한 이미지만 자동 이관 대상으로 삼는다.
 - 취득 작업은 비공개 준비 버킷에만 쓴다(2026-12-25 결정). 준비 버킷은 익명 읽기를 열지 않고 공개 미디어 버킷과 이름이 달라야 한다. 같으면 기동하지 않는다. 이름이 다른 버킷이 정책상 공개인지는 코드가 확인하지 못하므로 켜기 전에 익명 GET이 403인지 실제 버킷에서 확인한다.
 - 준비 버킷에는 `cafe24-detail-image-staging/` 접두어의 만료 규칙을 `staging-retention`을 일 단위로 올린 값 + 1일 이상으로 건다(기본값이면 4일). 규칙이 없어도 공개되지는 않지만 승인하지 않은 이미지가 쌓인다. 규칙이 `staging-retention`보다 먼저 지우면 반영이 `MIGRATION_029`로 끝난다. 버전 관리가 켜진 버킷이면 이전 버전도 만료되게 한다.
-- 준비 키에는 그 접두어의 `s3:GetObject`·`s3:PutObject`와 버킷 수준 `s3:ListBucket`(접두어 조건)만 준다. 삭제 권한은 주지 않는다. 확인 주소에 이 키의 access key ID가 실리므로 다른 용도의 키와 같이 쓰지 않는다.
-- 확인 주소의 호스트는 `staging-storage.endpoint`다. 켜기 전에 운영자 브라우저에서 서명 주소가 열리는지, 응답의 `Content-Type`이 이미지 MIME이고 `Content-Disposition`이 `attachment`인지, 60초가 지나면 거절되는지 실제 버킷에서 확인한다. 루프백 저장소로만 시험했고, 실제 저장소의 응답 헤더 덮어쓰기(`response-*`) 지원은 확인하지 않았다.
+- 준비 키에는 그 접두어의 `s3:GetObject`·`s3:PutObject`와 버킷 수준 `s3:ListBucket`(접두어 조건)만 준다. 삭제 권한은 주지 않는다. 확인 주소에 이 키의 access key ID가 실리므로 다른 용도의 키와 같이 쓰지 않는다. 공개 버킷의 키와 같으면 기동하지 않는다.
+- 확인 주소의 호스트는 `staging-storage.endpoint`다. 켜기 전에 운영자 브라우저에서 서명 주소가 열리는지, 응답의 `Content-Type`이 이미지 MIME이고 `Content-Disposition`이 `attachment`, `Cache-Control`이 `private, no-store`인지, 60초가 지나면 거절되는지 실제 버킷에서 확인한다. 루프백 저장소로만 시험했고, 실제 저장소의 응답 헤더 덮어쓰기(`response-*`) 지원은 확인하지 않았다.
 - **작업 결과 저장소가 공개 미디어 버킷과 분리돼 있어야 한다.** 원본 주소가 든 취득 결과 파일이 `STORAGE_*` 버킷에 놓인다. 지금 operations-service의 compose는 product-service와 같은 Vault 키를 넘기므로, 켜기 전에 두 서비스의 버킷을 나눈다. 결과 버킷이 공개 버킷과 같으면 기동하지 않는다([작업 결과 파일 스토리지](job-result-storage-guide.md)).
 - 공개 버킷의 전용 스토리지 키는 반영 작업만 쓴다. 객체 수준의 `s3:GetObject`·`s3:PutObject`(`products/migrated/*`)와 버킷 수준의 `s3:ListBucket`(`products/migrated/` 접두어 조건)을 준다. `s3:ListBucket`이 없으면 없는 객체의 HEAD가 404가 아니라 403이라 새 이미지가 하나도 저장되지 않는다(`STORAGE_UNCONFIRMED`). HEAD·GET 요청에는 목록 접두어가 실리지 않으므로, 접두어 조건을 건 정책에서도 없는 객체가 404로 오는지 실제 버킷에서 확인한다. 준비 버킷의 키도 같다.
 - 승인한 버킷·endpoint·region에 시간 제한을 둔 전용 클라이언트를 연결한다. 실제 저장소에서 부재 응답과 조건부 쓰기·읽기 의미를 구별할 권한과 접두어 쓰기 제한을 검증한다. URL 사용 기간에는 모든 작성자의 덮어쓰기·삭제와 lifecycle 삭제를 막는다. 상품 미디어 기준 주소는 같은 버킷·접두어를 가리켜야 하며 정규 공개 URL의 실제 읽기, CDN의 MIME·별도 origin 요건도 확인한다.
