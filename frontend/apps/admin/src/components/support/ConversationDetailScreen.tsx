@@ -89,7 +89,7 @@ export function ConversationDetailScreen({
   const shownDetail = useRef<ConversationDetail>(null);
   const focusBeforeBackground = useRef<Element>(null);
   const requestDetailRefresh = useRef<() => void>(() => {});
-  const detailRead = useRef<{ request: AbortController; refresh: Refresh }>(null);
+  const detailRead = useRef<{ cancel: () => void; refresh: Refresh }>(null);
   const readsBlocked = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const historyRegion = useRef<HTMLElement>(null);
@@ -132,7 +132,7 @@ export function ConversationDetailScreen({
   const invalidateDetail = useCallback(
     (result: LoadResult) => {
       const active = detailRead.current;
-      active?.request.abort();
+      active?.cancel();
       clearReadData();
       if (active) {
         setLoaded((previous) =>
@@ -168,10 +168,37 @@ export function ConversationDetailScreen({
 
   useEffect(() => {
     if (sessionChanged) return;
-    const request = new AbortController();
-    detailRead.current = { request, refresh };
+    let attempt: AbortController | null = null;
+    let cancelled = false;
+
+    function cancelAttempt() {
+      attempt?.abort();
+      attempt = null;
+    }
+
+    function cancel() {
+      cancelled = true;
+      cancelAttempt();
+      window.removeEventListener('online', resume);
+      window.removeEventListener('offline', pause);
+    }
+
+    function resume() {
+      void read();
+    }
+
+    function waitForConnection() {
+      window.addEventListener('online', resume, { once: true });
+    }
+
+    function pause() {
+      if (!attempt) return;
+      cancelAttempt();
+      waitForConnection();
+    }
+
+    detailRead.current = { cancel, refresh };
     const save = (result: LoadResult) => {
-      if (request.signal.aborted) return;
       setLoaded({ refresh, result });
       if (result.kind === 'ready') {
         readsBlocked.current = false;
@@ -192,16 +219,34 @@ export function ConversationDetailScreen({
         setMessagesRefresh((value) => value + 1);
       }
     };
-    void apiFetch<ConversationDetail>(path, {
-      signal: request.signal,
-      cache: 'no-store',
-      headers: operatorId ? { [CONVERSATION_OPERATOR_HEADER]: operatorId } : undefined,
-    }).then(
-      (detail) => save({ kind: 'ready', detail }),
-      (cause: unknown) => {
+    async function read() {
+      if (cancelled || attempt) return;
+      if (refresh.afterMutation && !navigator.onLine) {
+        waitForConnection();
+        return;
+      }
+      const request = new AbortController();
+      attempt = request;
+      try {
+        const detail = await apiFetch<ConversationDetail>(path, {
+          signal: request.signal,
+          cache: 'no-store',
+          headers: operatorId ? { [CONVERSATION_OPERATOR_HEADER]: operatorId } : undefined,
+        });
+        if (!request.signal.aborted) save({ kind: 'ready', detail });
+      } catch (cause: unknown) {
         if (request.signal.aborted) return;
         if (cause instanceof ApiError && cause.code === CONVERSATION_SESSION_CHANGED) {
           save({ kind: 'sessionChanged' });
+          return;
+        }
+        if (
+          refresh.afterMutation &&
+          !navigator.onLine &&
+          cause instanceof ApiError &&
+          cause.kind === 'network'
+        ) {
+          waitForConnection();
           return;
         }
         const denied = accessDeniedOf(cause);
@@ -210,9 +255,14 @@ export function ConversationDetailScreen({
         } else if (denied) save({ kind: 'denied', denied });
         else if (cause instanceof ApiError && cause.kind === 'notFound') save({ kind: 'missing' });
         else save({ kind: 'failed' });
-      },
-    );
-    return () => request.abort();
+      } finally {
+        if (attempt === request) attempt = null;
+      }
+    }
+
+    if (refresh.afterMutation) window.addEventListener('offline', pause);
+    void read();
+    return cancel;
   }, [path, refresh, operatorId, clearReadData, sessionChanged]);
 
   const current = loaded && (sessionChanged || loaded.refresh === refresh) ? loaded.result : null;
@@ -256,7 +306,7 @@ export function ConversationDetailScreen({
     let timer: ReturnType<typeof setTimeout> | undefined;
     let active: AbortController | null = null;
     let again = false;
-    let due = false;
+    let due = !navigator.onLine;
     const visible = () => !document.hidden && navigator.onLine;
 
     function schedule(delay: number) {
@@ -352,6 +402,12 @@ export function ConversationDetailScreen({
       due = true;
     }
 
+    function onOffline() {
+      // 조회가 진행 중이지 않아도 끊긴 사이 상담 상태가 바뀌었을 수 있다.
+      due = true;
+      pause();
+    }
+
     function onVisibilityChange() {
       if (document.hidden) pause();
       else resume();
@@ -360,7 +416,7 @@ export function ConversationDetailScreen({
     requestDetailRefresh.current = run;
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('online', resume);
-    window.addEventListener('offline', pause);
+    window.addEventListener('offline', onOffline);
     schedule(DETAIL_REFRESH_INTERVAL);
     return () => {
       requestDetailRefresh.current = () => {};
@@ -369,7 +425,7 @@ export function ConversationDetailScreen({
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('online', resume);
-      window.removeEventListener('offline', pause);
+      window.removeEventListener('offline', onOffline);
     };
   }, [
     backgroundReady,

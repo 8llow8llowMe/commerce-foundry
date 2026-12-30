@@ -388,6 +388,165 @@ describe('상담 상세 자동 갱신', () => {
     expect(detailReads()).toBe(3);
   });
 
+  it('첫 이력 요청 전에 연결이 끊겼으면 온라인 복귀에서 커서 0을 읽는다', async () => {
+    online = false;
+    const cursors: number[] = [];
+    messagesResponse = (cursor) => {
+      cursors.push(cursor);
+      if (!online) throw new TypeError('offline');
+      return page([message(1, 'CUSTOMER', '복구한 첫 문의')], 1);
+    };
+
+    await render();
+    expect(cursors).toEqual([]);
+
+    hidden = true;
+    online = true;
+    await act(async () => window.dispatchEvent(new Event('online')));
+    expect(cursors).toEqual([]);
+
+    hidden = false;
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    expect(cursors).toEqual([0]);
+    expect(target.textContent).toContain('복구한 첫 문의');
+  });
+
+  it('다음 이력 페이지 조회가 오프라인 이벤트보다 먼저 실패해도 같은 커서에서 복구한다', async () => {
+    const cursors: number[] = [];
+    messagesResponse = (cursor) => {
+      cursors.push(cursor);
+      if (cursor === 0) return page([message(1, 'CUSTOMER', '첫 페이지')], 1, true);
+      if (cursors.length === 2) {
+        online = false;
+        throw new TypeError('offline');
+      }
+      return page([message(1, 'CUSTOMER', '첫 페이지'), message(2, 'AGENT', '다음 페이지')], 2);
+    };
+
+    await render();
+    await act(async () => button('다음 메시지 보기')?.click());
+    await act(async () => window.dispatchEvent(new Event('offline')));
+    expect(cursors).toEqual([0, 1]);
+
+    online = true;
+    await act(async () => window.dispatchEvent(new Event('online')));
+    expect(cursors).toEqual([0, 1, 1]);
+    expect(
+      [
+        ...target.querySelectorAll('[aria-labelledby="conversation-messages"] li > p:last-child'),
+      ].map((message) => message.textContent),
+    ).toEqual(['첫 페이지', '다음 페이지']);
+  });
+
+  it.each([
+    ['해결 처리', '해결 확인'],
+    ['상담 종료', '종료 확인'],
+  ])(
+    '짧은 연결 중단 후 담당 변경을 확인하고 담당이 돌아와도 이전 %s 확인을 다시 열지 않는다',
+    async (open, confirm) => {
+      detailResponse = () => ok(acceptedBy(OPERATOR));
+      await render();
+      await enterReply('보내지 않은 답장');
+      await act(async () => button(open)?.click());
+      expect(button(confirm)).toBeDefined();
+
+      online = false;
+      await act(async () => window.dispatchEvent(new Event('offline')));
+      detailResponse = () => ok(acceptedBy(OTHER));
+      await advance(1_000);
+      expect(detailReads()).toBe(1);
+
+      online = true;
+      await act(async () => window.dispatchEvent(new Event('online')));
+      expect(detailReads()).toBe(2);
+      expect(changeNotice()?.textContent).toBe(changed('담당자 다른 운영자 담당'));
+      expect(button(confirm)).toBeUndefined();
+      expect(target.querySelector('textarea')?.value).toBe('보내지 않은 답장');
+      expect(target.querySelector('textarea')?.readOnly).toBe(true);
+
+      detailResponse = () => ok(acceptedBy(OPERATOR));
+      await advance(DETAIL_REFRESH_INTERVAL);
+      expect(button(confirm)).toBeUndefined();
+      expect(button(open)).toBeDefined();
+      expect(button('답장 보내기')?.disabled).toBe(false);
+      expect(target.querySelector('textarea')?.value).toBe('보내지 않은 답장');
+      expect(target.querySelector('textarea')?.readOnly).toBe(false);
+      expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === 'GET')).toBe(
+        true,
+      );
+    },
+  );
+
+  it.each(['조회 시작 전', '오프라인에서 조회 실패', '재연결 뒤 조회 실패'])(
+    '답장 결과 확인 중 끊겨도 상세 조회만 복구하고 답장에는 같은 키를 쓴다 (%s)',
+    async (interruption) => {
+      const beforeDetailRead = interruption === '조회 시작 전';
+      const firstReply = Promise.withResolvers<Response>();
+      const failedDetail = Promise.withResolvers<Response>();
+      const sends = () => fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST');
+      detailResponse = () => ok(acceptedBy(OPERATOR));
+      messagesResponse = (cursor) =>
+        cursor === 0 ? page([message(1, 'CUSTOMER', '처음 문의')], 1) : page([], cursor);
+      writeResponse = () => firstReply.promise;
+      await render();
+      await enterReply('결과를 다시 확인할 답장');
+      await act(async () => button('답장 보내기')?.click());
+      expect(sends()).toHaveLength(1);
+      detailResponse = () => failedDetail.promise;
+
+      if (!beforeDetailRead) {
+        await act(async () => firstReply.resolve(failure(503, 'TEMPORARY')));
+        expect(detailReads()).toBe(2);
+      }
+      const pending = fetchMock.mock.calls.findLast(([input]) => input === PATH)?.[1]?.signal;
+      online = false;
+      if (beforeDetailRead) {
+        await act(async () => window.dispatchEvent(new Event('offline')));
+        await act(async () => firstReply.resolve(failure(503, 'TEMPORARY')));
+        expect(detailReads()).toBe(1);
+      } else if (interruption === '오프라인에서 조회 실패') {
+        await act(async () => failedDetail.reject(new TypeError('offline')));
+        await act(async () => window.dispatchEvent(new Event('offline')));
+      } else {
+        await act(async () => window.dispatchEvent(new Event('offline')));
+        expect(pending?.aborted).toBe(true);
+      }
+      expect(button('같은 답장 다시 보내기')?.disabled).toBe(true);
+      expect(target.querySelector('textarea')?.value).toBe('결과를 다시 확인할 답장');
+
+      const savedReply = message(2, 'AGENT', '결과를 다시 확인할 답장');
+      messagesResponse = () => page([savedReply], 2);
+      detailResponse = () => ok(acceptedBy(OPERATOR));
+      online = true;
+      await act(async () => window.dispatchEvent(new Event('online')));
+      if (interruption === '재연결 뒤 조회 실패') {
+        await act(async () => failedDetail.reject(new TypeError('offline')));
+      }
+      // 복구 후 이력에서 새 답장을 확인하면 상세를 한 번 더 확인한다.
+      expect(detailReads()).toBe(beforeDetailRead ? 3 : 4);
+      expect(button('같은 답장 다시 보내기')?.disabled).toBe(false);
+      expect(target.querySelector('textarea')?.value).toBe(savedReply.content);
+      expect(sends()).toHaveLength(1);
+      const renderedMessages = () =>
+        [
+          ...target.querySelectorAll('[aria-labelledby="conversation-messages"] li > p:last-child'),
+        ].map((message) => message.textContent);
+      expect(renderedMessages()).toEqual(['처음 문의', savedReply.content]);
+
+      writeResponse = () => ok(savedReply);
+      await act(async () => button('같은 답장 다시 보내기')?.click());
+      expect(sends()).toHaveLength(2);
+      const [first, retry] = sends().map(([, init]) => ({
+        key: new Headers(init?.headers).get('idempotency-key'),
+        body: init?.body,
+      }));
+      expect(first?.key).toBeTruthy();
+      expect(retry).toEqual(first);
+      expect(target.querySelector('textarea')?.value).toBe('');
+      expect(renderedMessages()).toEqual(['처음 문의', savedReply.content]);
+    },
+  );
+
   it('오프라인이 되면 진행 중인 재조회를 취소하고 연결이 돌아오면 다시 읽는다', async () => {
     await render();
     let finish!: (response: Response) => void;
