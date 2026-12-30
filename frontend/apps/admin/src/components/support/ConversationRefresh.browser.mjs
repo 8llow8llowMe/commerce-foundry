@@ -140,6 +140,14 @@ async function assertSupportResponse(pending, status, cacheControl = 'private, n
   return response;
 }
 
+/** 상담 목록 · 상세 · 메시지 조회. 따로 읽는 AI 답변(#472) · 본문 삭제 보류는 이 시험의 순서와 관계없다 */
+function isConversationRead(request) {
+  const { pathname } = new URL(request.url());
+  return (
+    pathname.startsWith(CONVERSATIONS_PATH) && !/\/(?:ai-answers|retention-holds)$/.test(pathname)
+  );
+}
+
 async function openConversation(context, expected = [initial], buttonLabel = refreshLabel) {
   const page = await context.newPage();
   page.setDefaultTimeout(8_000);
@@ -147,7 +155,7 @@ async function openConversation(context, expected = [initial], buttonLabel = ref
   await page.clock.pauseAt(new Date('2026-01-01T00:01:00Z'));
   const requests = [];
   page.on('request', (request) => {
-    if (new URL(request.url()).pathname.startsWith(CONVERSATIONS_PATH)) requests.push(request);
+    if (isConversationRead(request)) requests.push(request);
   });
   const detailRead = supportResponse(page, DETAIL_PATH);
   const historyRead = supportResponse(page, messagesTarget(0));
@@ -170,27 +178,41 @@ async function assertHistory(history, expected) {
   );
 }
 
+/**
+ * 처음 상세 조회 뒤의 상세 GET 은 자동 재조회(30초 · 새 메시지)라 메시지 조회와 순서가 섞인다.
+ * 메시지 조회의 커서 순서만 그대로 맞춰 보고, 상세 재조회는 계정 헤더 · 전달 내용만 확인한다.
+ */
+function withoutDetailRefresh(entries, targetOf) {
+  return entries.filter((entry, index) => index === 0 || targetOf(entry) !== DETAIL_PATH);
+}
+
 async function assertTrace(screen, scenario, cursors) {
   const targets = [DETAIL_PATH, ...cursors.map((cursor) => messagesTarget(cursor))];
   assert.deepEqual(
-    screen.requests.map((request) => [request.method(), request.url()]),
+    withoutDetailRefresh(screen.requests, (request) => request.url().slice(origin.length)).map(
+      (request) => [request.method(), request.url()],
+    ),
     targets.map((target) => ['GET', origin + target]),
     'Chromium → 어드민 BFF',
   );
   for (const request of screen.requests) {
     assert.equal(await request.headerValue(OPERATOR_HEADER), OPERATOR_ID);
   }
+  const forwarded = (target) => ({
+    method: 'GET',
+    target,
+    operator: OPERATOR_ID,
+    cookie: null,
+    guard: null,
+  });
   assert.deepEqual(
-    scenario.requests,
-    targets.map((target) => ({
-      method: 'GET',
-      target,
-      operator: OPERATOR_ID,
-      cookie: null,
-      guard: null,
-    })),
+    withoutDetailRefresh(scenario.requests, ({ target }) => target),
+    targets.map(forwarded),
     '어드민 BFF → 합성 게이트웨이',
   );
+  for (const request of scenario.requests.filter(({ target }) => target === DETAIL_PATH)) {
+    assert.deepEqual(request, forwarded(DETAIL_PATH));
+  }
 }
 
 async function assertAutomaticRead(screen, scenario, previousCursors, cursor, wait, status = 200) {
@@ -689,7 +711,7 @@ test(
       const writes = captureGuideWrites(page);
       const requests = [];
       page.on('request', (request) => {
-        if (new URL(request.url()).pathname.startsWith(CONVERSATIONS_PATH)) requests.push(request);
+        if (isConversationRead(request)) requests.push(request);
       });
       const main = page.getByRole('main');
       const overview = main.getByRole('region', { name: '상담 정보' });
@@ -1552,6 +1574,90 @@ test(
   },
 );
 
+test(
+  '좁은 화면에서 이관 세부 사유와 긴 담당 운영자 ID 를 겹치지 않게 보이고 직전 상담으로 옮겨도 목록 조건을 잇는다',
+  { timeout: 35_000 },
+  async () => {
+    const previousId = '474';
+    const longOperatorId = '9007199254740993123';
+    const previous = queueConversation(previousId, OPERATOR_ID);
+    const current = handoffDetail(CONVERSATION_ID, {
+      reason: ['AI_FAILURE', 'AI 응답 실패'],
+      actorType: ['SYSTEM', '자동 처리'],
+      requestedAt: '2026-01-01T00:03:00Z',
+      assigneeMemberId: longOperatorId,
+    });
+    current.events[0].reasonDetail = { code: 'LOW', name: '합성 세부 사유', description: '' };
+    current.previousConversation = previous.conversation;
+    const previousText = '직전 상담의 합성 문의';
+    const scenario = gateway.use(
+      [initialPage, { ...messagePage(0, [[1, previousText]], 1), conversationId: previousId }],
+      { conversations: [current, previous] },
+    );
+    const context = await operatorContext('STAFF', { width: 360, height: 780 });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(8_000);
+      const search = '?status=HUMAN_ACTIVE&page=1';
+      await page.goto(pageUrl + search);
+      const main = page.getByRole('main');
+      const overview = main.getByRole('region', { name: '상담 정보' });
+      const history = main.getByRole('region', { name: '대화 이력' });
+      await assertHistory(history, [initial]);
+      await overview.getByText('AI 응답 실패 (합성 세부 사유)', { exact: true }).waitFor();
+      await main
+        .getByRole('region', { name: '처리 이력' })
+        .getByText(/자동 처리 · AI 응답 실패 \(합성 세부 사유\)/)
+        .waitFor();
+      await overview.getByText(longOperatorId, { exact: true }).waitFor();
+      assert.deepEqual(
+        await overview
+          .locator('dd')
+          .evaluateAll((nodes) =>
+            nodes
+              .filter((node) => node.scrollWidth > node.clientWidth)
+              .map((node) => node.textContent),
+          ),
+        [],
+        '칸을 넘친 값',
+      );
+
+      const earlier = main.getByRole('region', { name: '같은 고객의 직전 상담' });
+      await earlier.getByText('고객 요청', { exact: true }).waitFor();
+      await earlier.getByRole('link', { name: `직전 상담 #${previousId} 열기` }).click();
+      await page.waitForURL(`${origin}/support/conversations/${previousId}${search}`);
+      await assertHistory(history, [previousText]);
+      assert.equal(await earlier.count(), 0);
+      assert.equal(await main.getByText(/합성 세부 사유/).count(), 0);
+      assert.equal(
+        await main
+          .getByRole('link', { name: '상담 인박스', exact: true })
+          .evaluate((link) => new URL(link.href).search),
+        search,
+      );
+      assert.deepEqual(
+        scenario.requests.map(({ target }) => target),
+        [
+          DETAIL_PATH,
+          messagesTarget(0),
+          `${CONVERSATIONS_PATH}/${previousId}`,
+          messagesTarget(0, previousId),
+        ],
+      );
+    } finally {
+      await context.close();
+    }
+  },
+);
+
+/** driver.js 는 안내를 띄운 뒤 첫 프레임이 끝나기 전에 누른 방향키를 버린다. 프레임을 넘기고 누른다 */
+async function pressTourArrow(page, key) {
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  await page.keyboard.press(key);
+}
+
 async function openAreaHelp(page) {
   const summary = page.getByRole('main').getByText('화면 도움말', { exact: true });
   await summary.focus();
@@ -1593,9 +1699,9 @@ test(
       await start.focus();
       await page.keyboard.press('Enter');
       await page.getByRole('dialog', { name: '역할로 회원 찾기', exact: true }).waitFor();
-      await page.keyboard.press('ArrowRight');
+      await pressTourArrow(page, 'ArrowRight');
       await page.getByRole('dialog', { name: '회원 정보와 상태 확인', exact: true }).waitFor();
-      await page.keyboard.press('ArrowLeft');
+      await pressTourArrow(page, 'ArrowLeft');
       await page.getByRole('dialog', { name: '역할로 회원 찾기', exact: true }).waitFor();
       await page.keyboard.press('Escape');
       await tour.waitFor({ state: 'detached' });
@@ -1609,7 +1715,7 @@ test(
       await page.getByText('조건에 맞는 상담이 없습니다.', { exact: true }).waitFor();
       await (await openAreaHelp(page)).click();
       await page.getByRole('dialog', { name: '상태와 담당자로 문의 찾기', exact: true }).waitFor();
-      await page.keyboard.press('ArrowRight');
+      await pressTourArrow(page, 'ArrowRight');
       await page.getByRole('dialog', { name: '상담 상세 열기', exact: true }).waitFor();
       await tour.getByRole('button', { name: '마치기' }).click();
       await tour.waitFor({ state: 'detached' });
@@ -1649,11 +1755,11 @@ test(
       const tour = page.getByRole('dialog');
       await (await openAreaHelp(page)).click();
       await page.getByRole('dialog', { name: '상담 상태와 담당자 확인', exact: true }).waitFor();
-      await page.keyboard.press('ArrowRight');
+      await pressTourArrow(page, 'ArrowRight');
       await page.getByRole('dialog', { name: '고객과 상담원 대화 확인', exact: true }).waitFor();
-      await page.keyboard.press('ArrowRight');
+      await pressTourArrow(page, 'ArrowRight');
       await page.getByRole('dialog', { name: '답장 보내기 전 확인', exact: true }).waitFor();
-      await page.keyboard.press('ArrowRight');
+      await pressTourArrow(page, 'ArrowRight');
       await page.getByRole('dialog', { name: '상담 종료 확인', exact: true }).waitFor();
       await page.keyboard.press('Escape');
       await tour.waitFor({ state: 'detached' });
