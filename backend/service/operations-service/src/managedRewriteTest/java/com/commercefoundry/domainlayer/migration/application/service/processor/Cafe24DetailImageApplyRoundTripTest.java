@@ -15,21 +15,26 @@ import com.commercefoundry.domainlayer.job.domain.model.JobSucceededResult;
 import com.commercefoundry.domainlayer.migration.adapter.out.client.Cafe24DetailImageReplacementClientAdapter;
 import com.commercefoundry.domainlayer.migration.adapter.out.client.Cafe24DetailImageSourceClientAdapter;
 import com.commercefoundry.domainlayer.migration.adapter.out.client.storage.Cafe24ManagedImageS3StorageAdapter;
+import com.commercefoundry.domainlayer.migration.adapter.out.client.storage.Cafe24StagedImageS3StorageAdapter;
 import com.commercefoundry.domainlayer.migration.adapter.out.client.support.Cafe24DetailImageReplacementInternalResponseSupport;
 import com.commercefoundry.domainlayer.migration.adapter.out.client.support.Cafe24DetailImageSourceInternalResponseSupport;
 import com.commercefoundry.domainlayer.migration.application.command.Cafe24DetailImageApplyRegisterCommand;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ManagedImageFetchValidator.RawResponse;
+import com.commercefoundry.domainlayer.migration.application.service.processor.ManagedRewriteObjectGateway.Request;
+import com.commercefoundry.domainlayer.migration.application.service.Cafe24DetailImageApplyExecutionFacade;
 import com.commercefoundry.global.properties.Cafe24DetailImageProperties;
 import com.commercefoundry.storage.client.ObjectStorageClient;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.io.ByteArrayInputStream;
 import java.net.InetAddress;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,7 +42,10 @@ import org.junit.jupiter.api.Timeout;
 import software.amazon.awssdk.services.s3.S3Client;
 import tools.jackson.databind.json.JsonMapper;
 
-/** #678 취득 작업의 결과가 승인을 거쳐 등록된 상품 본문까지 이어지는 합성 왕복. 원본 서버와 상품 저장만 메모리이고 나머지는 두 서비스의 구현이다. */
+/**
+ * #678 취득 작업의 결과가 승인을 거쳐 등록된 상품 본문까지 이어지는 합성 왕복. 원본 서버와 상품 저장만 메모리이고 나머지는 두 서비스의 구현이다.
+ * 비공개 준비 버킷과 공개 버킷은 서로 다른 루프백 서버이고, product-service 는 공개 버킷만 읽는다.
+ */
 @Timeout(30)
 class Cafe24DetailImageApplyRoundTripTest {
 
@@ -48,22 +56,28 @@ class Cafe24DetailImageApplyRoundTripTest {
     private static final String MISSING_SOURCE = "https://" + HOST + "/missing.png";
     private static final String MEDIA = "https://media.example.test";
     private static final String ALREADY_MANAGED = MEDIA + "/products/migrated/" + "b".repeat(64) + ".webp";
+    private static final String STAGING_BUCKET = "d5-staging-fixture";
+    private static final Pattern STAGED_KEY = Pattern.compile("cafe24-detail-image-staging/42/[0-9a-f]{64}\\.(jpg|png|webp)");
     private static final Map<String, byte[]> IMAGES = Map.of(
         "/chart.png", HexFormat.of().parseHex("89504e470d0a1a0a0000000d49484452"), "/detail.jpg", HexFormat.of().parseHex("ffd8ffe000104a464946000101"));
 
     private final CircuitBreakerRegistry circuits = CircuitBreakerRegistry.ofDefaults();
     private final Cafe24DetailImageProperties properties = new Cafe24DetailImageProperties(true, List.of(HOST), MEDIA, 20, Duration.ofMinutes(30),
-        Duration.ofSeconds(3), Duration.ofSeconds(3), Duration.ofSeconds(5), Duration.ofSeconds(20), null);
-    private ManagedRewriteObjectGateway gateway;
-    private S3Client stageClient;
+        Duration.ofMinutes(50), Duration.ofSeconds(3), Duration.ofSeconds(3), Duration.ofSeconds(5), Duration.ofSeconds(20), null, null, Duration.ofHours(72));
+    private ManagedRewriteObjectGateway staging;
+    private ManagedRewriteObjectGateway published;
+    private S3Client stagingClient;
+    private S3Client publishedClient;
     private ObjectStorageClient productStorage;
     private ManagedRewriteProductFixture product;
 
     @BeforeEach
     void start() throws Exception {
-        gateway = new ManagedRewriteObjectGateway();
-        stageClient = stageClient(gateway.endpoint());
-        productStorage = productClient(gateway.endpoint());
+        staging = new ManagedRewriteObjectGateway(STAGING_BUCKET, STAGED_KEY);
+        published = new ManagedRewriteObjectGateway();
+        stagingClient = stageClient(staging.endpoint());
+        publishedClient = stageClient(published.endpoint());
+        productStorage = productClient(published.endpoint());
         product = new ManagedRewriteProductFixture("<p>국문</p>" + img(PNG_SOURCE) + img(MISSING_SOURCE) + img(PNG_SOURCE),
             "<p>English</p>" + img(JPEG_SOURCE) + img(ALREADY_MANAGED), productStorage, MEDIA);
     }
@@ -71,28 +85,50 @@ class Cafe24DetailImageApplyRoundTripTest {
     @AfterEach
     void stop() throws Exception {
         ((AutoCloseable) productStorage).close();
-        stageClient.close();
-        gateway.close();
+        stagingClient.close();
+        publishedClient.close();
+        staging.close();
+        published.close();
     }
 
     @Test
-    void carriesTheTransferResultThroughApprovalIntoTheRegisteredBody() {
+    void carriesPrivateStagingThroughApprovalAndPromotionIntoTheRegisteredBody() {
         String transferred = transfer();
         String payload = approve(transferred);
+        var keys = JSON.readValue(transferred, Cafe24DetailImageTransferResult.class).staged().stream()
+            .map(Cafe24DetailImageTransferResult.Staged::storageKey).toList();
+        assertThat(keys).hasSize(2);
+        assertThat(staging.storedKeys()).containsExactlyInAnyOrderElementsOf(keys.stream()
+            .map(key -> key.replace("products/migrated/", "cafe24-detail-image-staging/42/")).toList());
+        // 승인을 등록했어도 반영 작업이 돌기 전에는 공개 버킷에 아무 요청도 없다.
+        assertThat(published.requests()).isEmpty();
 
-        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(1, "7301", "42", 4, 3, 1, 0, false));
+        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 3, 1, 0, false, 2));
 
-        var managed = JSON.readValue(transferred, Cafe24DetailImageTransferResult.class).staged().stream()
-            .map(image -> MEDIA + "/" + image.storageKey()).toList();
-        assertThat(managed).hasSize(2);
+        assertThat(published.storedKeys()).containsExactlyInAnyOrderElementsOf(keys);
+        assertThat(published.stored(keys.getFirst()).bytes()).isEqualTo(IMAGES.get("/chart.png"));
+        var managed = keys.stream().map(key -> MEDIA + "/" + key).toList();
         assertThat(product.product().descriptionHtml()).containsOnlyOnce(MISSING_SOURCE).contains(managed.getFirst()).doesNotContain(PNG_SOURCE);
         assertThat(product.product().descriptionHtmlEn()).contains(managed.getLast(), ALREADY_MANAGED).doesNotContain(JPEG_SOURCE);
 
-        // 같은 승인을 다시 실행해도 바꿀 참조가 없고 본문은 그대로다.
+        // 같은 승인을 다시 실행해도 바꿀 참조가 없고 본문은 그대로다. 옮길 이미지도 없어 저장소를 부르지 않는다.
         var applied = product.product();
-        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(1, "7301", "42", 4, 0, 1, 0, false));
+        int requests = published.requests().size();
+        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 0, 1, 0, false, 0));
+        assertThat(published.requests()).hasSize(requests);
         assertThat(product.product()).isEqualTo(applied);
         assertThat(product.saves()).isOne();
+    }
+
+    @Test
+    void aTransferThatIsNeverApprovedNeverReachesThePublishedBucket() {
+        String transferred = transfer();
+
+        assertThat(JSON.readValue(transferred, Cafe24DetailImageTransferResult.class).staged()).hasSize(2);
+        assertThat(staging.storedKeys()).hasSize(2);
+        assertThat(published.requests()).isEmpty();
+        assertThat(product.saves()).isZero();
+        assertThat(product.product().descriptionHtml()).contains(PNG_SOURCE);
     }
 
     @Test
@@ -102,24 +138,27 @@ class Cafe24DetailImageApplyRoundTripTest {
         assertRetryable(payload, MigrationErrorCode.DETAIL_IMAGE_PRODUCT_CHANGED);
         assertThat(product.saves()).isZero();
         assertThat(product.product().descriptionHtml()).contains(PNG_SOURCE);
+        assertThat(published.storedKeys()).hasSize(2);
 
         product.loseNextResponse();
         assertRetryable(payload, MigrationErrorCode.DETAIL_IMAGE_REPLACEMENT_UNAVAILABLE);
         assertThat(product.saves()).isOne();
 
-        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(1, "7301", "42", 5, 0, 1, 0, false));
+        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 5, 0, 1, 0, false, 0));
         assertThat(product.saves()).isOne();
+        // 첫 시도가 옮긴 두 이미지를 뒤 시도가 다시 쓰지 않는다.
+        assertThat(published.requests().stream().map(Request::method).filter("PUT"::equals)).hasSize(2);
     }
 
     private String transfer() {
-        var staging = new Cafe24DetailImageStagingProcessor(properties, new Cafe24ManagedImageS3StorageAdapter(stageClient, ManagedRewriteObjectGateway.BUCKET),
+        var processor = new Cafe24DetailImageStagingProcessor(properties, new Cafe24StagedImageS3StorageAdapter(stagingClient, STAGING_BUCKET),
             host -> List.of(InetAddress.getByAddress(HexFormat.of().parseHex("97582c0b"))), request -> respond(request.requestTarget()));
-        var handler = new Cafe24DetailImageTransferJobProcessor(properties, sources(), staging, JSON);
+        var handler = new Cafe24DetailImageTransferJobProcessor(properties, sources(), processor, JSON, Clock.systemUTC());
         return handler.execute(execution(JSON.writeValueAsString(new Cafe24DetailImageTransferJobPayload(12, PRODUCT_ID, "request")))).resultJson();
     }
 
     private String approve(String transferred) {
-        return new Cafe24DetailImageApplyRegistrationProcessor(properties, JSON).prepare(
+        return new Cafe24DetailImageApplyRegistrationProcessor(properties, JSON, Clock.systemUTC()).prepare(
             new Cafe24DetailImageApplyRegisterCommand(12, "detail-image-request-0001", 42),
             Optional.of(new JobSucceededResult(Cafe24DetailImageTransferJobProcessor.TYPE, transferred))).payloadJson();
     }
@@ -135,8 +174,11 @@ class Cafe24DetailImageApplyRoundTripTest {
     }
 
     private Cafe24DetailImageApplyJobProcessor applyHandler() {
+        var promotions = new Cafe24DetailImagePromotionProcessor(properties, new Cafe24StagedImageS3StorageAdapter(stagingClient, STAGING_BUCKET),
+            new Cafe24ManagedImageS3StorageAdapter(publishedClient, ManagedRewriteObjectGateway.BUCKET));
         return new Cafe24DetailImageApplyJobProcessor(properties, sources(),
-            new Cafe24DetailImageReplacementClientAdapter(product, new Cafe24DetailImageReplacementInternalResponseSupport(circuits)), JSON);
+            new Cafe24DetailImageReplacementClientAdapter(product, new Cafe24DetailImageReplacementInternalResponseSupport(circuits)), promotions, mock(Cafe24DetailImageApplyExecutionFacade.class), JSON,
+            Clock.systemUTC());
     }
 
     private Cafe24DetailImageSourceClientAdapter sources() {
@@ -145,6 +187,7 @@ class Cafe24DetailImageApplyRoundTripTest {
 
     private static JobExecution execution(String payload) {
         JobExecution execution = mock(JobExecution.class);
+        given(execution.jobId()).willReturn(42L);
         given(execution.payloadJson()).willReturn(payload);
         return execution;
     }

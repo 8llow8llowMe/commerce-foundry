@@ -8,6 +8,7 @@ import com.commercefoundry.domainlayer.migration.application.exception.Migration
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
 import com.commercefoundry.global.properties.Cafe24DetailImageProperties;
 import com.commercefoundry.security.audit.AdminAuditLog;
+import java.time.Clock;
 import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -21,6 +22,7 @@ public class Cafe24DetailImageApplyRegistrationProcessor {
 
     private final Cafe24DetailImageProperties properties;
     private final ObjectMapper mapper;
+    private final Clock clock;
 
     public void requireAcceptable(Cafe24DetailImageApplyRegisterCommand command) {
         if (command.memberId() < 1 || command.transferJobId() < 1 || command.requestKey() == null) {
@@ -43,9 +45,16 @@ public class Cafe24DetailImageApplyRegistrationProcessor {
         if (approvals.isEmpty()) {
             throw new MigrationException(MigrationErrorCode.DETAIL_IMAGE_NOTHING_TO_APPLY);
         }
+        // 취득 뒤 설정을 줄인 경우다. 반영 실행 상한은 max-sources 건을 기준으로 계산했다.
+        if (approvals.size() > properties.maxSources()) {
+            throw new MigrationException(MigrationErrorCode.DETAIL_IMAGE_TRANSFER_RESULT_INVALID);
+        }
+        if (properties.stagingExpired(result.stagedAt(), clock.instant())) {
+            throw new MigrationException(MigrationErrorCode.DETAIL_IMAGE_STAGING_EXPIRED);
+        }
         long productId = Long.parseLong(result.productId());
         var payload = new Cafe24DetailImageApplyJobPayload(command.memberId(), productId, command.transferJobId(),
-            Cafe24DetailImageTransferRegistrationProcessor.sha256(command.requestKey()), approvals);
+            Cafe24DetailImageTransferRegistrationProcessor.sha256(command.requestKey()), result.stagedAt(), approvals);
         return new JobRequest(Cafe24DetailImageApplyJobProcessor.TYPE, mapper.writeValueAsString(payload),
             "cafe24-detail-image-apply:" + productId, command.memberId(), 0, null);
     }

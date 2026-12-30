@@ -24,13 +24,14 @@ import com.commercefoundry.domainlayer.job.domain.model.JobRegistration;
 import com.commercefoundry.domainlayer.job.domain.model.JobRequest;
 import com.commercefoundry.domainlayer.migration.adapter.in.admin.presenter.Cafe24DetailImageTransferPresenter;
 import com.commercefoundry.domainlayer.migration.adapter.out.client.storage.Cafe24DetailImageStorageConfig;
+import com.commercefoundry.domainlayer.migration.adapter.out.client.storage.Cafe24LoopbackObjectStorage;
 import com.commercefoundry.domainlayer.migration.application.command.Cafe24DetailImageTransferRegisterCommand;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24DetailImageSourceQueryPort;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24DetailImageSourceQueryPort.Source;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24DetailImageSourceQueryPort.Sources;
-import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24ManagedImageStoragePort;
+import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24StagedImageStoragePort;
 import com.commercefoundry.domainlayer.migration.application.service.Cafe24DetailImageTransferAdminFacade;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24DetailImageTransferResult.Failed;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24DetailImageTransferResult.Staged;
@@ -39,70 +40,75 @@ import com.commercefoundry.domainlayer.migration.application.service.processor.C
 import com.commercefoundry.global.properties.Cafe24DetailImageProperties;
 import com.commercefoundry.security.audit.AdminAuditLog;
 import com.commercefoundry.storage.config.StoragePropertiesConfig;
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import tools.jackson.databind.json.JsonMapper;
 
-/** #678 취득 작업의 등록과 실행. 원본 서버는 합성 전송이고 저장소는 설정 클래스가 만든 클라이언트로 루프백 HTTP 에 붙는다. */
+/**
+ * #678 취득 작업의 등록과 실행. 원본 서버는 합성 전송이고 저장소는 설정 클래스가 만든 클라이언트로 루프백 HTTP 에 붙는다.
+ * 공개 저장소도 같은 설정으로 띄워 두고, 모든 실행 시험이 끝날 때 그쪽으로 간 요청이 없었는지 확인한다({@link #run}).
+ */
 @Timeout(60)
 class Cafe24DetailImageTransferJobFlowTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
-    private static final Instant NOW = Instant.parse("2026-12-03T03:00:00Z");
+    private static final Instant NOW = Instant.parse("2026-12-03T03:00:00.987Z");
+    private static final Instant STAGED_AT = Instant.parse("2026-12-03T03:00:00Z");
     private static final long MEMBER_ID = 12L;
     private static final long PRODUCT_ID = 7301L;
     private static final String KEY = "detail-image-request-0001";
     private static final String SOURCE_BASE = "https://images.example.com/detail/";
     private static final String MEDIA_BASE = "https://media.example.com";
-    private static final String BUCKET = "detail-fixture";
+    private static final String PUBLISHED_BUCKET = "detail-fixture";
+    private static final String STAGING_BUCKET = "staging-fixture";
     private static final byte[] PNG = HexFormat.of().parseHex("89504e470d0a1a0a0000000d49484452");
     private static final byte[] JPEG = HexFormat.of().parseHex("ffd8ff01");
     private static final String PNG_KEY = "products/migrated/" + sha256(PNG) + ".png";
     private static final String JPEG_KEY = "products/migrated/" + sha256(JPEG) + ".jpg";
+    private static final String STAGED_PNG = stagedKey(42, PNG_KEY);
+    private static final String STAGED_JPEG = stagedKey(42, JPEG_KEY);
 
     private final JobRegistrationProcessor jobs = mock(JobRegistrationProcessor.class);
     private final Cafe24DetailImageSourceQueryPort products = mock(Cafe24DetailImageSourceQueryPort.class);
     private final Map<String, byte[]> images = new HashMap<>();
     private final Execution execution = new Execution();
-    private LoopbackS3 server;
+    private Cafe24LoopbackObjectStorage staging;
+    private Cafe24LoopbackObjectStorage published;
 
     @BeforeEach
     void start() throws IOException {
-        server = new LoopbackS3();
+        staging = new Cafe24LoopbackObjectStorage(STAGING_BUCKET);
+        published = new Cafe24LoopbackObjectStorage(PUBLISHED_BUCKET);
         images.put("1.png", PNG);
         images.put("2.jpg", JPEG);
     }
 
     @AfterEach
     void stop() {
-        server.close();
+        staging.close();
+        published.close();
     }
 
     @Test
@@ -165,36 +171,86 @@ class Cafe24DetailImageTransferJobFlowTest {
     }
 
     @Test
-    void stagesEachSourceAndSucceedsWithRecordedFailures() {
+    void stagesEverySourceOnlyInThePrivateBucketUnderTheJobPrefix() {
+        givenSources(false, "1.png", "missing.png", "2.jpg");
+
+        run(true, 20, handler -> {
+            handler.execute(execution);
+
+            assertThat(staging.keys()).containsExactlyInAnyOrder(STAGED_PNG, STAGED_JPEG);
+            assertThat(staging.body(STAGED_PNG)).isEqualTo(PNG);
+            assertThat(staging.requests()).allMatch(request -> request.key().startsWith("cafe24-detail-image-staging/42/"));
+            assertThat(execution.messages).contains("이미지 1/3 준비 중", "이미지 3/3 준비 중", "준비 2건 · 실패 1건, 결과 정리 중")
+                .noneMatch(message -> message.contains("http") || message.contains("products/") || message.contains("cafe24-"));
+        });
+        assertThat(published.requests()).isEmpty();
+    }
+
+    @Test
+    void resultCarriesStagedAtAndPublishedKeyNamesButNoAddresses() {
         givenSources(false, "1.png", "missing.png", "2.jpg");
 
         run(true, 20, handler -> {
             var outcome = handler.execute(execution);
 
             var result = JSON.readValue(outcome.resultJson(), Cafe24DetailImageTransferResult.class);
-            assertThat(result).isEqualTo(new Cafe24DetailImageTransferResult(1, "7301", 3,
+            assertThat(result).isEqualTo(new Cafe24DetailImageTransferResult(2, "7301", 3, STAGED_AT,
                 List.of(new Staged(hash("1.png"), PNG_KEY), new Staged(hash("2.jpg"), JPEG_KEY)),
                 List.of(new Failed(hash("missing.png"), "FETCH", "RESPONSE_STATUS")), new Truncated(false, false)));
             assertThat(JSON.readTree(outcome.resultJson()).propertyNames())
-                .containsExactly("schemaVersion", "productId", "productVersion", "staged", "failed", "truncated");
-            assertThat(outcome.resultJson()).doesNotContain("http", "example.com");
+                .containsExactly("schemaVersion", "productId", "productVersion", "stagedAt", "staged", "failed", "truncated");
+            assertThat(JSON.readTree(outcome.resultJson()).path("stagedAt").stringValue()).isEqualTo("2026-12-03T03:00:00Z");
+            assertThat(outcome.resultJson()).doesNotContain("http", "example.com", "cafe24-detail-image-staging");
             assertThat(result.toString() + result.staged() + outcome + outcome.file()).doesNotContain("http", "products/migrated");
+        });
+    }
 
-            assertThat(outcome.file().sensitive()).isTrue();
-            assertThat(outcome.file().fileName()).isEqualTo("cafe24-detail-image-transfer.json");
-            var review = JSON.readTree(outcome.file().bytes());
-            assertThat(review.path("items").get(0).path("source").stringValue()).isEqualTo(SOURCE_BASE + "1.png");
-            assertThat(review.path("items").get(0).path("managedUrl").stringValue()).isEqualTo(MEDIA_BASE + "/" + PNG_KEY);
-            assertThat(review.path("items").get(1).path("status").stringValue()).isEqualTo("FAILED");
-            assertThat(review.path("items").get(1).has("managedUrl")).isFalse();
-            assertThat(execution.messages).contains("이미지 1/3 준비 중", "이미지 3/3 준비 중", "준비 2건 · 실패 1건, 결과 정리 중")
-                .noneMatch(message -> message.contains("http") || message.contains("products/"));
+    @Test
+    void reviewFileCarriesNoManagedUrl() {
+        givenSources(false, "1.png", "missing.png");
 
-            assertThat(server.objects).containsOnlyKeys(PNG_KEY, JPEG_KEY);
-            assertThat(server.requests.stream().filter("PUT"::equals)).hasSize(2);
-            int firstRun = server.requests.size();
-            assertThat(handler.execute(execution).resultJson()).isEqualTo(outcome.resultJson());
-            assertThat(server.requests.subList(firstRun, server.requests.size())).doesNotContain("PUT");
+        run(true, 20, handler -> {
+            var file = handler.execute(execution).file();
+
+            assertThat(file.sensitive()).isTrue();
+            assertThat(file.fileName()).isEqualTo("cafe24-detail-image-transfer.json");
+            var review = JSON.readTree(file.bytes());
+            assertThat(review.path("schemaVersion").intValue()).isEqualTo(2);
+            var staged = review.path("items").get(0);
+            assertThat(staged.propertyNames()).containsExactly("no", "status", "sourceSha256", "source", "storageKey");
+            assertThat(staged.path("source").stringValue()).isEqualTo(SOURCE_BASE + "1.png");
+            assertThat(staged.path("storageKey").stringValue()).isEqualTo(PNG_KEY);
+            var failed = review.path("items").get(1);
+            assertThat(failed.path("status").stringValue()).isEqualTo("FAILED");
+            assertThat(failed.has("storageKey")).isFalse();
+            assertThat(new String(file.bytes(), StandardCharsets.UTF_8)).doesNotContain(MEDIA_BASE, "cafe24-detail-image-staging", STAGING_BUCKET, "127.0.0.1");
+        });
+    }
+
+    @Test
+    void retryOfTheSameJobReusesItsPrivateObjectsWithoutAnotherWrite() {
+        givenSources(false, "1.png", "missing.png", "2.jpg");
+
+        run(true, 20, handler -> {
+            String first = handler.execute(execution).resultJson();
+            assertThat(staging.created()).containsExactly(STAGED_PNG, STAGED_JPEG);
+            staging.clearRequests();
+
+            assertThat(handler.execute(execution).resultJson()).isEqualTo(first);
+            assertThat(staging.methods()).isNotEmpty().doesNotContain("PUT");
+        });
+    }
+
+    @Test
+    void twoJobsStagingTheSameBytesKeepSeparatePrivateObjects() {
+        givenSources(false, "1.png");
+
+        run(true, 20, handler -> {
+            String first = handler.execute(execution).resultJson();
+            execution.jobId = 43L;
+
+            assertThat(handler.execute(execution).resultJson()).isEqualTo(first);
+            assertThat(staging.created()).containsExactly(STAGED_PNG, stagedKey(43, PNG_KEY));
         });
     }
 
@@ -202,13 +258,17 @@ class Cafe24DetailImageTransferJobFlowTest {
     @Test
     void reachesExactlyTheStorageCallCountTheTimeBudgetAssumes() {
         givenSources(false, "1.png");
-        server.anotherWriterWins = true;
-        server.missedHeads = Set.of(2, 4);
+        staging.beforeResponse(request -> {
+            if (request.method().equals("PUT")) {
+                staging.store(request.key(), PNG, "image/png");
+            }
+        });
+        staging.missHeads(2, 4);
 
         run(true, 20, handler -> assertThat(JSON.readValue(handler.execute(execution).resultJson(), Cafe24DetailImageTransferResult.class).staged())
             .containsExactly(new Staged(hash("1.png"), PNG_KEY)));
 
-        assertThat(server.requests).containsExactly("HEAD", "GET", "PUT", "HEAD", "GET", "HEAD", "GET", "HEAD", "GET", "HEAD")
+        assertThat(staging.methods()).containsExactly("HEAD", "GET", "PUT", "HEAD", "GET", "HEAD", "GET", "HEAD", "GET", "HEAD")
             .hasSize(Cafe24DetailImageProperties.STORAGE_CALLS_PER_SOURCE);
     }
 
@@ -223,7 +283,7 @@ class Cafe24DetailImageTransferJobFlowTest {
             assertThat(result.failed()).isEmpty();
             assertThat(result.truncated()).isEqualTo(new Truncated(true, false));
         });
-        assertThat(server.requests).isEmpty();
+        assertThat(staging.requests()).isEmpty();
     }
 
     @Test
@@ -242,7 +302,7 @@ class Cafe24DetailImageTransferJobFlowTest {
     @Test
     void retriesWhenNothingIsStagedAndEveryFailureIsTransient() {
         givenSources(false, "1.png", "2.jpg");
-        server.unavailable = true;
+        staging.failWhen(request -> true);
 
         run(true, 20, handler -> assertThat(logsOf(Cafe24DetailImageTransferJobProcessor.class,
             () -> assertFailed(handler, MigrationErrorCode.DETAIL_IMAGE_NOTHING_STAGED, true)))
@@ -274,16 +334,26 @@ class Cafe24DetailImageTransferJobFlowTest {
             .containsExactly(new Failed(sha256(outside), "FETCH", "HOST_NOT_ALLOWED")));
     }
 
-    @Test
-    void stopsBeforeTheNextSourceOnCancellationOrLeaseLoss() {
+    @ParameterizedTest
+    @EnumSource(JobCancelledException.Reason.class)
+    void cancelledOrLeaseLostAttemptLeavesNothingPublished(JobCancelledException.Reason reason) {
         givenSources(false, "1.png", "2.jpg");
         execution.stopAt = "이미지 2/2 준비 중";
+        execution.stopReason = reason;
 
-        run(true, 20, handler -> assertThat(logsOf(Cafe24DetailImageTransferJobProcessor.class,
-            () -> assertThatThrownBy(() -> handler.execute(execution)).isInstanceOf(JobCancelledException.class)))
-            .containsExactly("cafe24 detail image staged. jobId=42, storageKey=" + PNG_KEY));
+        run(true, 20, handler -> assertThatThrownBy(() -> handler.execute(execution)).isInstanceOf(JobCancelledException.class));
 
-        assertThat(server.objects).containsOnlyKeys(PNG_KEY);
+        assertThat(staging.keys()).containsExactly(STAGED_PNG);
+        assertThat(published.requests()).isEmpty();
+        assertThat(published.keys()).isEmpty();
+    }
+
+    @Test
+    void doesNotLogStorageKeys() {
+        givenSources(false, "1.png", "missing.png", "2.jpg");
+
+        run(true, 20, handler -> assertThat(logsOf("com.commercefoundry", () -> handler.execute(execution)))
+            .containsExactly("cafe24 detail images staged. jobId=42, productId=7301, version=3, staged=2, failed=1, skipped=0"));
     }
 
     @Test
@@ -327,7 +397,7 @@ class Cafe24DetailImageTransferJobFlowTest {
 
     private static Cafe24DetailImageTransferRegistrationProcessor registration(boolean enabled) {
         return new Cafe24DetailImageTransferRegistrationProcessor(
-            new Cafe24DetailImageProperties(enabled, null, null, 0, null, null, null, null, null, null), JSON);
+            new Cafe24DetailImageProperties(enabled, null, null, 0, null, null, null, null, null, null, null, null, null), JSON);
     }
 
     private static JobRequest prepare(long memberId, String key) {
@@ -347,27 +417,32 @@ class Cafe24DetailImageTransferJobFlowTest {
             IntStream.range(0, names.length).mapToObj(i -> new Source(hash(names[i]), SOURCE_BASE + names[i])).toList(), truncated));
     }
 
-    /** 설정 클래스가 만든 저장 어댑터를 그대로 쓰고 이름 해석과 원본 전송만 합성으로 바꾼다. */
+    /** 설정 클래스가 만든 저장 어댑터를 그대로 쓰고 이름 해석과 원본 전송만 합성으로 바꾼다. 어떻게 끝나든 공개 저장소에는 요청이 없어야 한다. */
     private void run(boolean enabled, int maxSources, Consumer<Cafe24DetailImageTransferJobProcessor> scenario) {
         String prefix = Cafe24DetailImageProperties.PREFIX + ".";
         new ApplicationContextRunner().withUserConfiguration(Cafe24DetailImageStorageConfig.class, StoragePropertiesConfig.class).withPropertyValues(
             "storage.enabled=true",
             prefix + "enabled=" + enabled, prefix + "allowed-hosts=images.example.com", prefix + "media-base-url=" + MEDIA_BASE,
-            prefix + "max-sources=" + maxSources, prefix + "max-run-duration=30m",
+            prefix + "max-sources=" + maxSources, prefix + "max-run-duration=30m", prefix + "apply-max-run-duration=50m", prefix + "staging-retention=72h",
             prefix + "dns-timeout=3s", prefix + "connect-timeout=3s", prefix + "read-timeout=5s", prefix + "call-timeout=20s",
-            prefix + "storage.endpoint=" + server.endpoint(), prefix + "storage.region=us-east-1", prefix + "storage.bucket=" + BUCKET,
+            prefix + "storage.endpoint=" + published.endpoint(), prefix + "storage.region=us-east-1", prefix + "storage.bucket=" + PUBLISHED_BUCKET,
             prefix + "storage.access-key=synthetic-access", prefix + "storage.secret-key=synthetic-secret",
-            prefix + "storage.connect-timeout=2s", prefix + "storage.read-timeout=5s", prefix + "storage.api-call-timeout=6s"
+            prefix + "storage.connect-timeout=2s", prefix + "storage.read-timeout=5s", prefix + "storage.api-call-timeout=6s",
+            prefix + "staging-storage.endpoint=" + staging.endpoint(), prefix + "staging-storage.region=us-east-1",
+            prefix + "staging-storage.bucket=" + STAGING_BUCKET,
+            prefix + "staging-storage.access-key=synthetic-staging-access", prefix + "staging-storage.secret-key=synthetic-staging-secret",
+            prefix + "staging-storage.connect-timeout=2s", prefix + "staging-storage.read-timeout=5s", prefix + "staging-storage.api-call-timeout=6s"
         ).run(context -> {
             assertThat(context).hasNotFailed();
             var properties = context.getBean(Cafe24DetailImageProperties.class);
-            var staging = new Cafe24DetailImageStagingProcessor(properties, context.getBeanProvider(Cafe24ManagedImageStoragePort.class).getIfAvailable(),
+            var processor = new Cafe24DetailImageStagingProcessor(properties, context.getBeanProvider(Cafe24StagedImageStoragePort.class).getIfAvailable(),
                 host -> List.of(InetAddress.getByAddress(new byte[]{(byte) 151, 88, 44, 11})), request -> respond(request.requestTarget()));
-            var handler = new Cafe24DetailImageTransferJobProcessor(properties, products, staging, JSON);
+            var handler = new Cafe24DetailImageTransferJobProcessor(properties, products, processor, JSON, Clock.fixed(NOW, ZoneOffset.UTC));
             assertThat(handler.options().maxConcurrencyPerInstance()).isOne();
             assertThat(handler.options().maxRunDuration()).isEqualTo(Duration.ofMinutes(30));
             scenario.accept(handler);
         });
+        assertThat(published.requests()).isEmpty();
     }
 
     private RawResponse respond(String target) throws IOException {
@@ -384,7 +459,11 @@ class Cafe24DetailImageTransferJobFlowTest {
     }
 
     private static List<String> logsOf(Class<?> type, Runnable action) {
-        var logger = (Logger) LoggerFactory.getLogger(type);
+        return logsOf(type.getName(), action);
+    }
+
+    private static List<String> logsOf(String name, Runnable action) {
+        var logger = (Logger) LoggerFactory.getLogger(name);
         var appender = new ListAppender<ILoggingEvent>();
         appender.start();
         logger.addAppender(appender);
@@ -405,22 +484,24 @@ class Cafe24DetailImageTransferJobFlowTest {
     }
 
     private static String sha256(byte[] value) {
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException(impossible);
-        }
+        return Cafe24LoopbackObjectStorage.sha256(value);
+    }
+
+    private static String stagedKey(long jobId, String publishedKey) {
+        return "cafe24-detail-image-staging/" + jobId + "/" + publishedKey.substring("products/migrated/".length());
     }
 
     private static final class Execution implements JobExecution {
 
         private final List<String> messages = new ArrayList<>();
         private String payload = prepare(MEMBER_ID, KEY).payloadJson();
+        private long jobId = 42L;
         private String stopAt;
+        private JobCancelledException.Reason stopReason;
 
         @Override
         public long jobId() {
-            return 42L;
+            return jobId;
         }
 
         @Override
@@ -453,90 +534,13 @@ class Cafe24DetailImageTransferJobFlowTest {
             assertThat(percent).isBetween(0, 100);
             messages.add(message);
             if (message.equals(stopAt)) {
-                throw new JobCancelledException(JobCancelledException.Reason.LEASE_LOST);
+                throw new JobCancelledException(stopReason);
             }
         }
 
         @Override
         public boolean isCancelRequested() {
             return false;
-        }
-    }
-
-    /** 조건부 쓰기와 버전 고정 읽기만 흉내 내는 루프백 저장소. */
-    private static final class LoopbackS3 implements AutoCloseable {
-
-        private final HttpServer http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        private final Map<String, byte[]> objects = new ConcurrentHashMap<>();
-        private final List<String> requests = new CopyOnWriteArrayList<>();
-        private final AtomicInteger heads = new AtomicInteger();
-        private volatile boolean unavailable;
-        private volatile boolean anotherWriterWins;
-        /** 객체가 있어도 404 로 답할 HEAD 의 순번(1부터). */
-        private volatile Set<Integer> missedHeads = Set.of();
-
-        LoopbackS3() throws IOException {
-            http.createContext("/" + BUCKET + "/", this::handle);
-            http.start();
-        }
-
-        String endpoint() {
-            return "http://127.0.0.1:" + http.getAddress().getPort();
-        }
-
-        private void handle(HttpExchange exchange) throws IOException {
-            try (exchange) {
-                String method = exchange.getRequestMethod();
-                String key = exchange.getRequestURI().getPath().substring(BUCKET.length() + 2);
-                requests.add(method);
-                byte[] body = exchange.getRequestBody().readAllBytes();
-                byte[] stored = objects.get(key);
-                if (unavailable) {
-                    error(exchange, method, 503, "SlowDown");
-                } else if (method.equals("PUT")) {
-                    if (anotherWriterWins) {
-                        objects.put(key, body);
-                    }
-                    if (!"*".equals(exchange.getRequestHeaders().getFirst("If-None-Match")) || objects.putIfAbsent(key, body) != null) {
-                        error(exchange, method, 412, "PreconditionFailed");
-                        return;
-                    }
-                    exchange.getResponseHeaders().set("ETag", eTag(body));
-                    exchange.sendResponseHeaders(200, -1);
-                } else if (method.equals("HEAD") && missedHeads.contains(heads.incrementAndGet()) || stored == null) {
-                    error(exchange, method, 404, "NoSuchKey");
-                } else {
-                    exchange.getResponseHeaders().set("ETag", eTag(stored));
-                    exchange.getResponseHeaders().set("Content-Type", key.endsWith(".png") ? "image/png" : "image/jpeg");
-                    if (method.equals("HEAD")) {
-                        exchange.getResponseHeaders().set("Content-Length", Integer.toString(stored.length));
-                        exchange.sendResponseHeaders(200, -1);
-                    } else {
-                        exchange.sendResponseHeaders(200, stored.length);
-                        exchange.getResponseBody().write(stored);
-                    }
-                }
-            }
-        }
-
-        private static String eTag(byte[] body) {
-            return "\"" + sha256(body) + "\"";
-        }
-
-        private static void error(HttpExchange exchange, String method, int status, String code) throws IOException {
-            if (method.equals("HEAD")) {
-                exchange.sendResponseHeaders(status, -1);
-                return;
-            }
-            byte[] body = ("<Error><Code>" + code + "</Code></Error>").getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().set("Content-Type", "application/xml");
-            exchange.sendResponseHeaders(status, body.length);
-            exchange.getResponseBody().write(body);
-        }
-
-        @Override
-        public void close() {
-            http.stop(0);
         }
     }
 }
