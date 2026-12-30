@@ -60,7 +60,8 @@ def git(*arguments):
     try:
         result = subprocess.run(["git", *arguments], stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, encoding="utf-8",
-                                timeout=15, check=True)
+                                timeout=15, check=True,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (subprocess.SubprocessError, UnicodeError) as error:
         raise ValueError(f"Git에서 {arguments[0]} 결과를 확인하지 못했습니다") from error
     return result.stdout.strip()

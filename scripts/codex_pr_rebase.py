@@ -26,7 +26,8 @@ WORKFLOWS = {
 
 def gh_api(path, *arguments):
     result = subprocess.run(["gh", "api", "--hostname", "github.com", path, *arguments], cwd=ROOT,
-                            capture_output=True, text=True, encoding="utf-8", timeout=25)
+                            capture_output=True, text=True, encoding="utf-8", timeout=25,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if result.returncode:
         raise RuntimeError(f"GitHub API 조회 실패: {path} ({result.returncode})")
     return json.loads(result.stdout)
@@ -35,7 +36,8 @@ def gh_api(path, *arguments):
 def merge_pr(number, head):
     return subprocess.run(["gh", "pr", "merge", str(number), "--repo", f"github.com/{REPO}",
                            "--match-head-commit", head, "--rebase"], cwd=ROOT,
-                          capture_output=True, text=True, encoding="utf-8", timeout=25).returncode
+                          capture_output=True, text=True, encoding="utf-8", timeout=25,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode
 
 
 def opt_in(config):

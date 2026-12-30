@@ -39,7 +39,9 @@ def state_path() -> Path:
         return path
     common = Path(subprocess.check_output(
         ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=ROOT, text=True, encoding="utf-8").strip()).resolve()
+        cwd=ROOT, text=True, encoding="utf-8",
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).strip()).resolve()
     repo = common.parent if common.name == ".git" else ROOT
     return repo.parent / f".{repo.name}-codex-team" / "team.sqlite"
 

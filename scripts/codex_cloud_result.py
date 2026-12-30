@@ -27,7 +27,8 @@ def git_environment():
 def git(cwd, *args, env=None, patch=None, check=True):
     return subprocess.run(["git", "--no-optional-locks", "-C", str(cwd), *args],
                           env=git_environment() if env is None else env, input=patch,
-                          capture_output=True, timeout=20, check=check)
+                          capture_output=True, timeout=20, check=check,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 def git_apply(worktree, *args, patch, env=None, check=True):
