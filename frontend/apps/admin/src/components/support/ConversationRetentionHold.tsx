@@ -46,6 +46,7 @@ const READ_FAILED = `보류 상태를 불러오지 못했습니다. ${OTHERS_STI
 const READ_FORBIDDEN = `${FORBIDDEN_TITLE} ${OTHERS_STILL_WORK}`;
 const READ_LIMITED = `${READ_FAILED} 요청이 많아 잠시 뒤에 다시 불러올 수 있습니다.`;
 const REASON_REQUIRED = '사유를 선택해 주세요.';
+const ARIA_DISABLED = 'aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
 
 const ACTIONS = {
   place: { label: '보류 걸기', legend: '보류 사유', reasons: HOLD_REASONS },
@@ -82,6 +83,8 @@ export function ConversationRetentionHold({
   const [reason, setReason] = useState<HoldReason | ReleaseReason | null>(null);
   const [fieldError, setFieldError] = useState<{ text: string } | null>(null);
   const [pending, setPending] = useState(false);
+  /** 새로고침으로 읽은 요청 번호. 결과를 늘 있는 status 영역에 알린다 */
+  const [refreshed, setRefreshed] = useState<number | null>(null);
   const [readCoolingDown, coolDownRead] = useCooldown();
   const [writeCoolingDown, coolDownWrite] = useCooldown();
   const sending = useRef(false);
@@ -143,8 +146,9 @@ export function ConversationRetentionHold({
     return () => controller.abort();
   }, [conversationId, operatorId, request, onReadDenied, onReadMissing, coolDownRead]);
 
+  // 보내는 동안 답장을 쓰기 시작했으면 초점을 빼앗지 않는다. 안내는 role 로 읽힌다
   useEffect(() => {
-    if (notice) noticeRef.current?.focus();
+    if (notice && canMoveFocus(buttonsRef.current)) noticeRef.current?.focus();
   }, [notice]);
 
   useEffect(() => {
@@ -154,7 +158,7 @@ export function ConversationRetentionHold({
   }, [formOpen]);
 
   useEffect(() => {
-    if (fieldError) focusReason(formRef.current);
+    if (fieldError && canMoveFocus(buttonsRef.current)) focusReason(formRef.current);
   }, [fieldError]);
 
   /** 폼을 닫고 처음부터 다시 읽는다. 쓰기 뒤 안내는 지우지 않는다 */
@@ -167,13 +171,16 @@ export function ConversationRetentionHold({
     if (refreshBlocked) return;
     // 새로 읽은 상태와 어긋날 수 있는 이전 안내는 지운다. 읽기 실패를 다시 읽을 때는 쓰기 안내가 아직 필요하다
     if (holds) setNotice(null);
+    setRefreshed(request + 1);
     reload();
   }
 
   function openForm() {
     setReason(null);
     setFieldError(null);
-    setNotice(null);
+    setRefreshed(null);
+    // 전송이 막혀 있는 동안에는 그 이유를 남긴다
+    if (!writeCoolingDown) setNotice(null);
     setFormOpen(true);
   }
 
@@ -271,11 +278,11 @@ export function ConversationRetentionHold({
           {notice.text}
         </p>
       )}
-      {!result && (
-        <p role="status" className="mt-3 text-muted-fg">
-          보류 상태를 불러오는 중…
-        </p>
-      )}
+      {/* 늘 두는 알림 영역 — 문구를 새로 넣을 때 읽힌다. 비어 있으면 자리를 차지하지 않는다 */}
+      <p role="status" className="mt-3 text-muted-fg empty:sr-only">
+        {!result && '보류 상태를 불러오는 중…'}
+        {holds && refreshed === request && refreshedText(holds)}
+      </p>
       {result?.kind === 'failed' && (
         <p role="alert" className="mt-3 text-danger">
           {result.message}
@@ -298,8 +305,9 @@ export function ConversationRetentionHold({
           }}
           className="mt-4 flex flex-col gap-3 rounded-md border border-border p-4"
         >
+          {/* 보내는 동안 disabled 로 바꾸면 초점이 빠진다. 영역이 사라질 때 이어 줄 수 있게 남긴다 */}
           <fieldset
-            disabled={pending}
+            aria-disabled={pending}
             aria-describedby={fieldError ? `${id}-reason-error` : undefined}
           >
             <legend className="font-medium">{action.legend}</legend>
@@ -312,6 +320,7 @@ export function ConversationRetentionHold({
                     value={code}
                     checked={reason === code}
                     onChange={() => {
+                      if (sending.current) return;
                       setReason(code);
                       setFieldError(null);
                     }}
@@ -321,14 +330,19 @@ export function ConversationRetentionHold({
               ))}
             </div>
             {fieldError && (
-              <p id={`${id}-reason-error`} className="mt-2 text-danger">
+              <p id={`${id}-reason-error`} role="alert" className="mt-2 text-danger">
                 {fieldError.text}
               </p>
             )}
           </fieldset>
           {activeHold && <p>풀면 다음 정리부터 본문이 지워질 수 있습니다.</p>}
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={pending || writeCoolingDown}>
+            <Button
+              type="submit"
+              className={ARIA_DISABLED}
+              aria-disabled={pending}
+              disabled={writeCoolingDown}
+            >
               {pending ? '처리 중…' : action.label}
             </Button>
             <Button variant="secondary" disabled={pending} onClick={cancel}>
@@ -342,7 +356,7 @@ export function ConversationRetentionHold({
         {/* 다시 읽는 동안에도 초점이 남도록 지우거나 disabled 로 바꾸지 않는다 */}
         <Button
           variant="secondary"
-          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          className={ARIA_DISABLED}
           aria-disabled={refreshBlocked}
           aria-label={result?.kind === 'failed' ? '보류 상태 다시 불러오기' : undefined}
           onClick={refresh}
@@ -448,6 +462,21 @@ function savedText(action: HoldAction, { activeHold }: RetentionHolds): string {
   return activeHold
     ? '요청한 보류는 풀려 있습니다. 지금은 다른 보류가 걸려 있습니다.'
     : '보류가 풀려 있습니다.';
+}
+
+function refreshedText({ activeHold }: RetentionHolds): string {
+  const state = activeHold ? `보류 중(${activeHold.reason.name})` : '보류 없음';
+  return `최신 보류 상태를 불러왔습니다: ${state}.`;
+}
+
+/** 초점이 이 영역 안이거나 아무 데도 없을 때만 옮긴다 */
+function canMoveFocus(inside: HTMLElement | null): boolean {
+  const { activeElement } = document;
+  return (
+    !activeElement ||
+    activeElement === document.body ||
+    Boolean(inside?.closest('section')?.contains(activeElement))
+  );
 }
 
 function focusReason(form: HTMLFormElement | null) {

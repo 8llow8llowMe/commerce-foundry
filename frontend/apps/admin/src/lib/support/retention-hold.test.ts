@@ -171,6 +171,7 @@ describe('보류 걸기 · 풀기 실패', () => {
 
   it.each([
     ['겹친 처리', error('conflict', 409, 'SUPPORT_012'), 'rejected', '다른 처리와 겹쳐'],
+    ['낙관 충돌', error('conflict', 409, 'SUPPORT_013'), 'stale', '그사이 상담이 바뀌어'],
     [
       '다른 상담의 보류',
       error('notFound', 404, 'SUPPORT_033'),
