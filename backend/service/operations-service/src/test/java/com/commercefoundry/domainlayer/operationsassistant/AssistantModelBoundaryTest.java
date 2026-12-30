@@ -7,6 +7,9 @@ import com.commercefoundry.ai.client.AiClient;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantJobSourceFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionSourceFacade;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingExplanationFactProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingExplanationJobProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingQueryProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantModelProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesInquiryJobProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesQuestionJobProcessor;
@@ -55,10 +58,15 @@ class AssistantModelBoundaryTest {
     }
 
     @Test
-    void onlyTheSalesJobsReachTheModel() {
-        assertThat(usersOf(AssistantModelPort.class)).containsExactlyInAnyOrder("AssistantModelProcessor", "AssistantResponsesAdapter");
+    void onlyTheAssistantJobsReachTheModel() {
+        // 탐지 결과 설명의 두 클래스는 포트의 값 타입(Task · Fact)만 쓴다 — 호출은 AssistantModelProcessor 를 지난다
+        assertThat(usersOf(AssistantModelPort.class)).containsExactlyInAnyOrder("AssistantModelProcessor", "AssistantResponsesAdapter",
+            "AssistantFindingExplanationJobProcessor", "AssistantFindingExplanationFactProcessor");
+        for (Class<?> valueUser : List.of(AssistantFindingExplanationJobProcessor.class, AssistantFindingExplanationFactProcessor.class)) {
+            assertThat(accessedMembers(valueUser, AssistantModelPort.class)).isEmpty();
+        }
         assertThat(usersOf(AssistantModelProcessor.class)).containsExactlyInAnyOrder(
-            "AssistantOpenAiConfig", "AssistantSalesQuestionJobProcessor", "AssistantSalesInquiryJobProcessor");
+            "AssistantOpenAiConfig", "AssistantSalesQuestionJobProcessor", "AssistantSalesInquiryJobProcessor", "AssistantFindingExplanationJobProcessor");
         assertThat(MAIN.stream().filter(type -> inContext(type) && dependencies(type).stream().anyMatch(target -> target.isEquivalentTo(AiClient.class)))
             .map(AssistantModelBoundaryTest::topLevelName).collect(Collectors.toSet()))
             .containsExactlyInAnyOrder("AssistantOpenAiConfig", "AssistantResponsesAdapter");
@@ -111,13 +119,44 @@ class AssistantModelBoundaryTest {
             "JobHandler", "JobExecution", "JobExecutionException", "JobOutcome", "JobHandlerOptions", "AdminPermission");
         assertThat(projectDependencies("AssistantJobSourceFacade")).containsExactlyInAnyOrder(
             "JobContextReadProcessor", "Job", "JobStatus", "JobExecution", "JobExecutionException", "JobCancelledException",
-            "SalesReportStoreProcessor", "SalesRangeTotals");
+            "SalesReportStoreProcessor", "SalesRangeTotals", "AssistantFindingQueryProcessor", "AssistantFindingOpenCounts", "AssistantFindingType");
         assertThat(projectDependencies("AssistantSalesInquiryAnswerProcessor")).containsExactlyInAnyOrder(
             "AssistantSalesInquiryInterpretation", "AssistantSalesInquiryResultView", "SalesRangeTotals", "CurrencyCode");
 
         assertThat(accessedMembers(AssistantSalesInquiryJobProcessor.class, AssistantJobSourceFacade.class))
             .containsExactlyInAnyOrder("runningRequester", "readSalesTotals");
         assertThat(accessedMembers(AssistantJobSourceFacade.class, SalesReportStoreProcessor.class)).containsExactly("readRangeTotals");
+    }
+
+    /** 탐지 결과 설명 처리기. 탐지에서 읽는 값은 심각도별 건수뿐이고, 모델이 고른 ID 는 서버가 만든 문장을 고르는 데만 쓰인다. */
+    @Test
+    void theExplanationJobReadsOnlyTheOpenCounts() {
+        assertThat(projectDependencies(AssistantFindingExplanationJobProcessor.class.getSimpleName())).containsExactlyInAnyOrder(
+            "AssistantFindingExplanationProperties", "AssistantFindingTypePolicy", "AssistantFindingType", "AssistantFindingOpenCounts",
+            "AssistantModelProcessor", "AssistantModelPort", "AssistantJobSourceFacade", "AssistantFindingExplanationFactProcessor",
+            "AssistantFindingExplanationStorageProcessor", "AssistantSalesQuestionExecutionAccessPort", "AssistantSalesQuestionExecutionAccess",
+            "JobHandler", "JobExecution", "JobExecutionException", "JobOutcome", "JobHandlerOptions", "AdminPermission");
+        assertThat(projectDependencies("AssistantFindingOpenCounts")).containsExactly("AssistantFinding");
+
+        assertThat(accessedMembers(AssistantFindingExplanationJobProcessor.class, AssistantJobSourceFacade.class))
+            .containsExactlyInAnyOrder("runningRequester", "readOpenFindingCounts");
+        assertThat(accessedMembers(AssistantJobSourceFacade.class, AssistantFindingQueryProcessor.class)).containsExactly("countOpen");
+    }
+
+    /** 설명은 탐지 위에 얹은 기능이다 — 설명 밖의 클래스(스캔 · 알림 · 목록 포함)는 설명을 모른다. AI 장애가 탐지를 멈출 길이 없다. */
+    @Test
+    void scansAlertsAndTheListDoNotKnowTheExplanation() {
+        String explanation = "AssistantFindingExplanation";
+        List<JavaClass> others = MAIN.stream().filter(type -> !topLevelName(type).startsWith(explanation)).toList();
+        assertThat(others).extracting(AssistantModelBoundaryTest::topLevelName).contains("AssistantFindingScanSchedulerFacade", "AssistantFindingScanScheduler",
+            "AssistantFindingStateProcessor", "OperatorSummaryNotificationProcessor", "AssistantFindingAdminFacade", "AssistantFindingAdminController");
+
+        // 설정 등록부는 설명의 설정 record 를 등록만 한다
+        assertThat(others.stream().filter(type -> dependencies(type).stream().anyMatch(target -> topLevelName(target).startsWith(explanation)))
+            .map(AssistantModelBoundaryTest::topLevelName).collect(Collectors.toSet())).containsExactly("OperationsServicePropertiesConfig");
+        assertThat(others.stream().filter(type -> topLevelName(type).startsWith("AssistantFinding") || topLevelName(type).endsWith("FindingProcessor"))
+            .flatMap(type -> dependencies(type).stream()).map(AssistantModelBoundaryTest::topLevelName))
+            .doesNotContain("AssistantModelProcessor", "AssistantModelPort", "AssistantJobSourceFacade");
     }
 
     /** {@code origin} 과 그 중첩 타입이 {@code target} 에서 쓰는 멤버 이름 — 호출 · 메서드 참조 · 필드 접근을 모두 본다. */

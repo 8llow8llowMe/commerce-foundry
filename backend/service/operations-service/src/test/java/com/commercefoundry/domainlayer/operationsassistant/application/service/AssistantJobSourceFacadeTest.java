@@ -11,6 +11,10 @@ import com.commercefoundry.domainlayer.job.domain.model.Job;
 import com.commercefoundry.domainlayer.job.domain.model.JobCancelledException;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.AssistantFindingQueryAdapter;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingQueryProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import java.time.Clock;
 import java.time.Duration;
@@ -33,8 +37,9 @@ class AssistantJobSourceFacadeTest {
     private static final Job RUNNING = job(7L, "{}").claim(WORKER, NOW, Duration.ofMinutes(1));
 
     private final JobContextReadProcessor jobs = mock(JobContextReadProcessor.class);
+    private final AssistantFindingQueryProcessor findings = mock(AssistantFindingQueryProcessor.class);
     private final AssistantJobSourceFacade facade =
-        new AssistantJobSourceFacade(Clock.fixed(NOW, ZoneOffset.UTC), jobs, mock(SalesReportStoreProcessor.class));
+        new AssistantJobSourceFacade(Clock.fixed(NOW, ZoneOffset.UTC), jobs, mock(SalesReportStoreProcessor.class), findings);
 
     @Test
     @DisplayName("저장 행과 실행이 같으면 요청자를 돌려준다")
@@ -78,6 +83,22 @@ class AssistantJobSourceFacadeTest {
             .isAnnotationPresent(Transactional.class)).isFalse();
         assertThat(SalesReportStoreProcessor.class.getMethod("readRangeTotals", LocalDate.class, LocalDate.class, ZoneId.class)
             .getAnnotation(Transactional.class).propagation()).isEqualTo(Propagation.REQUIRES_NEW);
+    }
+
+    @Test
+    @DisplayName("탐지 결과 건수는 안쪽에 트랜잭션이 없어 이 경계에서 읽기 전용으로 하나만 연다")
+    void readsFindingCountsInASingleTransaction() throws NoSuchMethodException {
+        var counts = new AssistantFindingOpenCounts(0, 2, 1);
+        when(findings.countOpen(AssistantFindingType.HIGH_VALUE_ORDER)).thenReturn(counts);
+
+        assertThat(facade.readOpenFindingCounts(AssistantFindingType.HIGH_VALUE_ORDER)).isEqualTo(counts);
+        var boundary = AssistantJobSourceFacade.class.getMethod("readOpenFindingCounts", AssistantFindingType.class).getAnnotation(Transactional.class);
+        assertThat(boundary.readOnly()).isTrue();
+        assertThat(boundary.propagation()).isEqualTo(Propagation.REQUIRES_NEW);
+        for (Class<?> inner : new Class<?>[] {AssistantFindingQueryProcessor.class, AssistantFindingQueryAdapter.class}) {
+            assertThat(inner.isAnnotationPresent(Transactional.class)).isFalse();
+            assertThat(inner.getMethod("countOpen", AssistantFindingType.class).isAnnotationPresent(Transactional.class)).isFalse();
+        }
     }
 
     private void assertInvalid(JobExecution execution) {

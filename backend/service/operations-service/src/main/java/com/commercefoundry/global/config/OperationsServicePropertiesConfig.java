@@ -4,6 +4,7 @@ import com.commercefoundry.ai.config.AiPropertiesConfig;
 import com.commercefoundry.common.config.SwaggerPropertiesConfig;
 import com.commercefoundry.global.properties.AiUsageInternalProperties;
 import com.commercefoundry.global.properties.AiUsageProperties;
+import com.commercefoundry.global.properties.AssistantFindingExplanationProperties;
 import com.commercefoundry.global.properties.AssistantSalesInquiryProperties;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.global.properties.NotificationProperties;
@@ -29,8 +30,9 @@ import org.springframework.context.annotation.Import;
     SwaggerPropertiesConfig.class
 })
 @EnableConfigurationProperties({
-    AiUsageProperties.class, AiUsageInternalProperties.class, AssistantSalesInquiryProperties.class, JobProperties.class, NotificationProperties.class,
-    OnboardingProperties.class, OperationsAssistantProperties.class, SalesReportProperties.class, SalesReportScheduleProperties.class
+    AiUsageProperties.class, AiUsageInternalProperties.class, AssistantFindingExplanationProperties.class, AssistantSalesInquiryProperties.class,
+    JobProperties.class, NotificationProperties.class, OnboardingProperties.class, OperationsAssistantProperties.class, SalesReportProperties.class,
+    SalesReportScheduleProperties.class
 })
 public class OperationsServicePropertiesConfig {
 

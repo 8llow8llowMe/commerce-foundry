@@ -136,6 +136,9 @@ class GatewayRouteCoverageTest {
         new Sample("/api/v1/admin/assistant/sales-inquiries/1", "operations-service"),
         // 운영 비서 탐지 결과 목록(#224 P3-1) — 정확한 컬렉션 경로의 GET 만 연다
         new Sample("/api/v1/admin/assistant/findings", "operations-service"),
+        // 운영 비서 탐지 결과 설명(#224) — 정확한 컬렉션 경로의 POST 와 단건 GET 만 연다
+        new Sample(HttpMethod.POST, "/api/v1/admin/assistant/finding-explanations", "operations-service"),
+        new Sample("/api/v1/admin/assistant/finding-explanations/1", "operations-service"),
         new Sample("/api/v1/admin/notifications/1", "operations-service"),
         new Sample("/api/v1/admin/onboarding/me/tours/console", "operations-service"),
         new Sample("/api/v1/support/conversations", "support-service"),
@@ -270,6 +273,21 @@ class GatewayRouteCoverageTest {
         assertThat(matchingRouteIds(findings + "/1/resolve")).isEmpty();
         assertThat(matchingRouteIds("/api/v1/admin/assistant")).isEmpty();
         assertThat(matchingRouteIds("/api/v1/admin/assistant/findingsx")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("운영 비서 탐지 결과 설명은 컬렉션 POST(접수)와 단건 GET(조회)만 operations-service 로 가고, 나머지 메서드 · 끝 슬래시 · 하위 경로는 라우트가 없다 (#224)")
+    void routesOnlyTheAssistantFindingExplanationSubmitAndRead() {
+        String explanations = "/api/v1/admin/assistant/finding-explanations";
+        assertThat(matchingRouteIds(HttpMethod.POST, explanations)).containsExactly("operations-service");
+        assertThat(matchingRouteIds(explanations + "/1")).containsExactly("operations-service");
+        assertThat(matchingRouteIds(explanations)).isEmpty();
+        assertThat(matchingRouteIds(explanations + "/")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, explanations + "/")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.PUT, explanations)).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.DELETE, explanations + "/1")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, explanations + "/1")).isEmpty();
+        assertThat(matchingRouteIds(explanations + "/1/sentences")).isEmpty();
     }
 
     @Test

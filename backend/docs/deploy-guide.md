@@ -1366,6 +1366,24 @@ API 가 없으면 404 `REQUEST_REJECTED`, 이전 payment 가 순회 위치를 �
 롤백은 `OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED=false` 재기동이다. 접수는 503이 되고, 대기 중이던 문의는 모델을 부르지 않고 실패로 끝나며, 저장된 답은 계속 조회된다.
 이전 이미지로 되돌리려면 먼저 게이트를 끄고 진행 중인 `ASSISTANT_SALES_INQUIRY` 작업이 0건인지 확인한다.
 
+### 운영 비서 탐지 결과 설명 활성화 (#224)
+
+새 DDL · 새 Vault 비밀은 없다. 게이트는 `OPERATIONS_ASSISTANT_FINDING_EXPLANATION_ENABLED`(기본 `false`, 비밀 아님)이고, 꺼져 있으면 접수가 503(`ASSISTANT_FINDING_502`)이라 작업과 모델 호출이 생기지 않는다.
+정기 스캔 · 알림 · 탐지 결과 목록은 이 게이트와 무관하다.
+
+순서:
+
+1. 공통 스캔 게이트와 설명할 종류의 게이트가 켜져 결과가 쌓이고 있는지 확인한다(위 탐지 활성화 절). 꺼진 종류의 접수는 404다.
+2. operations 와 게이트웨이를 모든 인스턴스에 배포한다(게이트 OFF 그대로). 이 종류를 모르는 이전 버전 작업자가 받으면 `UNKNOWN_JOB_TYPE` 이다.
+3. 요청 쿼터, 끝난 작업의 보관 기한, 모델이 고른 문장의 평가 기준을 정한다. 쿼터가 없으면 설명이 다른 AI 기능과 함께 쓰는 월 한도를 다 쓸 수 있다.
+4. 같은 Kafka 그룹의 모든 작업자에 `assistant-openai` 프로필과 AI 월 한도를 똑같이 적용한다([operations-assistant.md](operations-assistant.md) "활성화와 비활성화"). 비용이 들어 사용자가 결정한다.
+5. **운영자가** `OPERATIONS_ASSISTANT_FINDING_EXPLANATION_ENABLED=true` 를 모든 인스턴스에 주입하고 재기동한다.
+6. 결과가 있는 종류 하나로 접수해 완료되는지, 원장(`operations.ai_usage_call`)에 `assistant-classification` · `assistant-routine` 이 한 건씩 남는지 확인한다. 결과가 0건이면 모델을 부르지 않아 원장 행이 없다.
+
+프로필이 섞여 모델이 없는 작업자가 받으면 `ASSISTANT_EXPLAIN_MODEL_ABSENT` 로 한 번 더 시도한 뒤 실패한다.
+롤백은 `OPERATIONS_ASSISTANT_FINDING_EXPLANATION_ENABLED=false` 재기동이다. 접수는 503이 되고, 대기 중이던 설명은 모델을 부르지 않고 실패로 끝나며, 저장된 설명은 계속 조회된다.
+이전 이미지로 되돌리려면 먼저 게이트를 끄고 진행 중인 `ASSISTANT_FINDING_EXPLANATION` 작업이 0건인지 확인한다.
+
 ### SKU 재주문 설정 테이블 (#229 ② R1)
 
 product 스키마 스냅숏(`ddl/product-schema.sql`)에서 신규 `product.sku_reorder_setting`(PK `sku_id`, CHECK 4개, 보조 인덱스 없음)의 `create table` · 제약 · 주석만

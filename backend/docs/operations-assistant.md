@@ -198,6 +198,7 @@
 운영 비서의 모델 검토는 `assistant-openai` Spring 프로필과 기존 `AI_ENABLED=true`가 모두 적용된 작업자에서만 실행한다.
 질문의 접수 플래그와 조회·탐지 권한은 기존 설정을 사용한다. 순매출 질문은 모델 검토가 꺼져 있거나 원천 근거가 완전히 검증되지 않으면 기존 원천 관측으로 처리한다.
 매출 문장 문의는 다르다. 해석에 모델이 꼭 필요해서, 접수 인스턴스에 모델이 없으면 503이고 작업자에 없으면 재시도 뒤 실패한다.
+[탐지 결과 설명](#탐지-결과-설명)도 접수 인스턴스에 모델이 없으면 503이다. 작업자에서는 확인할 결과가 있을 때만 모델이 필요하다.
 
 | 서버 작업 | 모델 | 추론 |
 | --- | --- | --- |
@@ -236,6 +237,9 @@
 | 해석이 너무 긴 기간을 돌려준다 | 서버의 기간 계산 | `AssistantSalesInquiryJobProcessorTest.readsNoSalesForUnsupportedQuestions` |
 | 개인정보처럼 보이는 문장이 저장되거나 모델로 간다 | 접수 때 마스커가 바꾸는 문장을 거절 | `AssistantSalesInquiryFacadeTest.rejectsPersonalDataLookalikes` |
 | 질문 문장이 응답·오류·진행 문구에 나간다 | 고정 문구만 사용 | `AssistantSalesInquiryAdminControllerTest`, `AssistantSalesInquiryJobProcessorTest`, `AssistantSalesInquiryFlowH2Test` |
+| 탐지 결과의 주문·회원·배송지가 모델로 간다 | 심각도별 건수만 읽고 서버가 만든 문장만 전송 | `AssistantFindingExplanationFlowH2Test.explainsTheScannedFindings`, `AssistantModelBoundaryTest.theExplanationJobReadsOnlyTheOpenCounts` |
+| 설명이 기준이나 건수를 지어낸다 | 문장은 모두 서버가 만들고 모델은 ID만 고름 | `AssistantFindingExplanationFactProcessorTest`, `AssistantFindingExplanationJobProcessorTest.explainsWithServerSentencesInTheSelectedOrder` |
+| AI 장애·한도 초과가 탐지 스캔·알림·목록을 멈춘다 | 스캔·알림·목록이 설명을 참조하지 않음 | `AssistantFindingExplanationFlowH2Test.keepsTheListAndTheScanWhenTheModelFails`, `AssistantModelBoundaryTest.scansAlertsAndTheListDoNotKnowTheExplanation` |
 
 모델이 고른 근거 ID는 `ASSISTANT_SALES_QUESTION` 작업의 `result_json`에만 남는다. 모델 경로에 의존을 더하면 `AssistantModelBoundaryTest`가 실패한다. 쓰기 수단이 아닌지 확인한 뒤에만 허용 목록에 더한다.
 
@@ -346,6 +350,7 @@ unset AI_OPENAI_API_KEY AI_OPENAI_BASE_URL
 
 **비활성화** — compose에서 `assistant-openai`를 빼고 다시 배포한다. 순매출 질문은 모델 없이 기존 원천 관측으로 끝나고, 저장된 질문과 조회 응답은 바뀌지 않는다.
 매출 문장 문의는 접수가 503이 되고 대기 중이던 문의는 재시도 뒤 실패한다. 먼저 `OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED`를 끈다.
+탐지 결과 설명도 접수가 503이 되므로 먼저 `OPERATIONS_ASSISTANT_FINDING_EXPLANATION_ENABLED`를 끈다. 탐지 스캔·알림·목록은 AI를 쓰지 않아 그대로다.
 `AI_ENABLED=false`는 operations-service의 다른 AI 기능까지 끈다. 새 질문도 막으려면 `OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED`를 끈다.
 
 원장 확인(읽기 전용, PostgreSQL). 기간은 필요한 만큼 바꾼다.
@@ -415,7 +420,7 @@ PostgreSQL 시험은 배포 구성의 처리기 빈으로 접수 트랜잭션의
 같은 키 재요청은 그 행의 ID를 돌려준다. 그래서 롤백 전에 접수 플래그를 끄고, 활성 질문이 0건인지 확인한다 — 어드민 작업 목록은 요청자 본인 질문만 보이므로
 운영 DB 읽기 전용 조회 `select count(*) from operations.job where type = 'ASSISTANT_SALES_QUESTION' and status in ('QUEUED', 'RUNNING')`로 센다.
 매출 문장 문의(`ASSISTANT_SALES_INQUIRY`)의 처리기도 플래그와 무관하게 항상 등록되고 같은 경계를 따른다. 이 종류를 모르는 이전 버전 작업자가 받으면 `UNKNOWN_JOB_TYPE`이므로
-모든 작업자를 배포한 뒤에 켜고, 롤백 전에 플래그를 끄고 위 조회를 이 종류로도 센다.
+모든 작업자를 배포한 뒤에 켜고, 롤백 전에 플래그를 끄고 위 조회를 이 종류로도 센다. 탐지 결과 설명(`ASSISTANT_FINDING_EXPLANATION`)도 같다.
 
 ## 탐지 결과 저장 (P1-2)
 
@@ -657,6 +662,101 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
   `AssistantFindingAdminControllerTest`(역할별 200 · 401 · 403, 권한 식 = 종류별 조회 권한 전체 · R2, 기본 조건, 빈 type, 내부 칸 없음, 검증 코드 · page × size 초과, 503, no-store),
   `AssistantFindingPersistenceContract`(H2 · PG — 상태 · 종류 IN · 아이디 내림차순 · 총건수 · 모르는 종류 행 제외 · 다시 열린 행의 자리), `OperationsAdminAuthorizationMappingTest`,
   게이트웨이 `GatewayRouteCoverageTest` · `GatewaySecurityTest`.
+
+## 탐지 결과 설명
+
+운영자가 탐지 종류 하나를 고르면 그 종류의 확인이 필요한(OPEN) 결과를 짧은 문장으로 설명한다. 작업 종류는 `ASSISTANT_FINDING_EXPLANATION` 이고 기본은 꺼짐이다.
+목록 · 정기 스캔 · 알림은 이 기능을 모르고 AI를 쓰지 않는다. AI가 멈추거나 월 한도를 넘어도 탐지와 목록은 그대로 동작한다.
+
+문장은 모두 서버가 종류별 규칙과 설정값으로 만든다. 모델은 아래 다섯 문장 가운데 보여 줄 1~3개를 고르기만 하고 문장을 쓰지 않는다.
+
+| 문장 | 내용 | 표시 |
+|------|------|------|
+| `COUNT` | 확인이 필요한 결과 수 | 항상 첫째 |
+| `RULE` | 무엇을 어떤 기준으로 찾는지 | 항상 둘째 |
+| `SEVERITY` | 심각도별 건수. 0건인 심각도는 뺀다 | 모델이 고름 |
+| `WINDOW` | 살펴보는 기간과 목록에서 빠지는 경우 | 모델이 고름 |
+| `UNIT` | 한 건이 무엇인지(주문 · 반품 접수 · 결제 · 회원 · 배송지 · 통화) | 모델이 고름 |
+| `ALERT` | 알림을 누구에게 보내는지 | 모델이 고름 |
+| `NEXT` | 어디에서 확인하는지 | 모델이 고름 |
+
+설명은 판정이 아니다. "정해진 규칙에 걸린 목록이며, 문제가 있다고 판정한 것은 아닙니다."와 "건수와 기준값은 이 설명을 만들 때의 값입니다."를 언제나 함께 준다.
+탐지 규칙이나 설정의 뜻을 바꾸면 `AssistantFindingExplanationFactProcessor` 의 문장도 함께 바꾼다. 종류를 더하면 switch 식이라 문장을 쓰기 전에는 컴파일되지 않는다.
+
+### 접수
+
+`POST /api/v1/admin/assistant/finding-explanations` — `REPORT_READ` ∧ 목록 권한, 감사 `ASSISTANT_FINDING_EXPLANATION_REQUEST`, 성공은 202 · `no-store` ·
+`Location: /api/v1/admin/assistant/finding-explanations/{explanationId}`. `REPORT_READ` 를 더한 것은 작업 결과 조회와 실행 때 권한 재확인이 이 권한을 기준으로 하기 때문이다. 그래서 STAFF 는 목록은 보지만 설명은 요청하지 못한다.
+
+| 입력 | 형식 |
+|------|------|
+| 헤더 `Idempotency-Key` | 필수. 순매출 질문 접수와 같은 UUID 규칙 |
+| `type` | 필수. JSON 문자열. 목록의 `type` 조건과 같은 형식의 종류 코드 하나 |
+
+`dataBody` 는 문자열 `explanationId`, `replayed`, `type`(`{code, name, description}`)이다. 처리 순서는 권한 → 플래그 → 이 인스턴스의 모델 유무 → 요청 키 → 종류 형식 → 볼 수 있는 종류 → 등록이다.
+접수할 수 있는 종류는 그 운영자의 OPEN 목록에 보이는 종류와 같다. 모르는 종류 · 권한 밖 · 꺼진 탐지는 구분하지 않고 같은 404다.
+진행 중인 설명과 키 · 종류가 같으면 그 ID를 `replayed: true` 로 돌려주고, 종류가 다르면 409다. 끝난 설명의 키는 새 설명이 된다.
+
+| 상태 | 코드 | 경우 |
+|------|------|------|
+| 400 | `ASSISTANT_FINDING_104` | `Idempotency-Key` 누락 · 형식 오류 |
+| 400 | `ASSISTANT_FINDING_103` | 본문 없음 · 깨진 JSON · 문자열이 아닌 종류 · 종류 형식 오류 |
+| 403 | `SECURITY_005` | `REPORT_READ` 또는 목록 권한 없음 |
+| 404 | `ASSISTANT_FINDING_001` | 목록에 보이지 않는 종류 |
+| 409 | `ASSISTANT_FINDING_003` | 같은 키의 진행 중 설명과 종류가 다름. ID를 내지 않는다 |
+| 503 | `ASSISTANT_FINDING_502` | 플래그 꺼짐, 이 인스턴스에 모델 없음, 작업 엔진 거절 |
+| 503 | `ASSISTANT_FINDING_503` | 저장소 실패, 동시 등록 충돌 뒤 이긴 설명이 이미 끝남. 같은 키 · 종류로 다시 보낸다 |
+
+감사는 103 · 104 를 남기지 않고, 플래그 꺼짐 · 모델 없음 · 404 · 409 · 작업 엔진 거절 · 저장소 실패는 대상 없이 FAILURE, 접수 · 재요청은 `assistant-finding-explanation:<id>` 로 SUCCESS 다.
+
+### 조회
+
+`GET /api/v1/admin/assistant/finding-explanations/{explanationId}` — 접수와 같은 권한이고 요청자 본인만, 200 · `no-store`. 접수 플래그가 꺼져 있어도 읽는다.
+타인 · 미존재 · 다른 작업은 같은 404 `ASSISTANT_FINDING_002` 다. 접수한 뒤 역할이 바뀌었거나 그 탐지가 꺼져 목록에서 볼 수 없게 된 종류도 같은 404다.
+ID 형식 오류는 400 `ASSISTANT_FINDING_105`, 저장소 실패는 503 `ASSISTANT_FINDING_504` 다.
+
+| 필드 | 값 |
+|------|------|
+| `status` | `QUEUED` · `RUNNING` · `RETRY_WAITING` · `SUCCEEDED` · `FAILED` · `CANCELLED` · `LEASE_EXPIRED` (`{code, name, description}`) |
+| `type` | 설명한 종류 (`{code, name, description}`) |
+| `retryScheduledAt` | `RETRY_WAITING` 일 때만 |
+| `failureNotice` | `FAILED` 일 때만. 운영자에게 보여 줄 문장이고 내부 오류 코드는 없다 |
+| `explanation` | `SUCCEEDED` 일 때. 저장된 결과를 약속한 형식으로 읽을 수 없으면 null |
+| `explanation.countedAt` | 건수를 센 시각 |
+| `explanation.openCount` · `severityCounts[]` | 전체 건수와 심각도별 `{severity, count}`. `CRITICAL` · `WARNING` · `INFO` 순서로 언제나 셋이고 없으면 0이다 |
+| `explanation.sentences[]` | `{code, text}`. 화면은 이 순서대로 그대로 보여 준다 |
+| `explanation.notices[]` | 함께 보여 줄 고정 안내 두 줄 |
+
+확인할 결과가 없어도 `SUCCEEDED` 다. `openCount` 가 0이고 문장은 `COUNT` · `RULE` 둘뿐이다.
+
+### 실행과 저장
+
+작업 순서는 저장 행 대조(요청자 · 임대 · 취소) → 현재 `REPORT_READ` 확인 → 플래그 → 저장 입력 → 탐지 켜짐 → 건수 읽기 → 모델 유무 → 문장 고르기다. 모델 호출 동안에는 트랜잭션을 열지 않는다.
+읽는 것은 `status = OPEN and type = ?` 의 심각도별 건수뿐이다. 주문 · 결제 · 회원 · 배송지 아이디는 조회하지 않고 모델에도 보내지 않는다.
+건수가 0이면 모델을 부르지 않는다. 있으면 [모델 라우팅](#운영-비서-모델-라우팅-1848)의 단순 요약(`assistant-classification` · `assistant-routine`, 둘 다 `gpt-6.1-terra`)으로 두 번 부른다.
+종류별 조회 권한은 실행 때 다시 확인하지 않는다. 저장하는 값이 건수와 설정값뿐이고 조회할 때 다시 막는다.
+
+작업 입력은 `{"v":1,"type"}`, 결과는 `{"v":1,"explanation":{"type","countedAt","counts":{"info","warning","critical"},"sentences":[{"code","text"}]}}` 다.
+문장까지 저장하므로 나중에 설정이 바뀌어도 만들 때의 기준값이 남는다. 형식이 다르면 읽지 않는다 — 칸을 바꾸면 `v` 를 올린다. 작업은 요청자 전용 종류다.
+
+| 상황 | 작업 오류 코드 | 재시도 |
+|------|------|------|
+| 저장 행과 실행이 다름 | `ASSISTANT_SALES_EXECUTION_INVALID` | 안 함 |
+| 권한이 회수됨 | `ASSISTANT_SALES_ACCESS_DENIED` | 안 함 |
+| 권한을 확인할 수 없음 | `ASSISTANT_SALES_ACCESS_UNAVAILABLE` | 함 |
+| 접수 뒤 플래그가 꺼짐 | `ASSISTANT_EXPLAIN_DISABLED` | 안 함 |
+| 저장 입력을 읽을 수 없음 | `ASSISTANT_EXPLAIN_PAYLOAD_INVALID` | 안 함 |
+| 접수 뒤 그 탐지가 꺼짐 | `ASSISTANT_EXPLAIN_TYPE_DISABLED` | 안 함 |
+| 건수를 읽지 못함 | `ASSISTANT_EXPLAIN_SOURCE_UNAVAILABLE` | 함 |
+| 확인할 결과가 있는데 작업자에 모델이 없음 | `ASSISTANT_EXPLAIN_MODEL_ABSENT` | 함 |
+
+모델 거절 · 장애 · 한도 초과는 [실패와 비용 처리](#실패와-비용-처리-1848)와 같다. 재시도 상한은 첫 실행 포함 2회다. 실패하면 문장을 대신 만들어 완료하지 않는다 — 목록이 그대로 있다.
+
+### 켜기 전
+
+플래그는 `operations.assistant.finding-explanation.enabled`(`OPERATIONS_ASSISTANT_FINDING_EXPLANATION_ENABLED`, 기본 `false`)다. 순서는 [deploy-guide.md](deploy-guide.md) "운영 비서 탐지 결과 설명 활성화"에 있다.
+공통 스캔 플래그와 설명할 종류의 플래그가 켜져 있어야 한다. 꺼진 종류는 접수가 404다.
+켜기 전에 정할 것은 요청 쿼터, 끝난 작업의 보관 기한, 모델이 고른 문장이 쓸 만한지 보는 기준이다. 쿼터가 없으면 새 요청 키마다 모델 비용이 들고, 월 한도는 다른 AI 기능과 함께 쓴다. 한 인스턴스는 설명을 한 번에 하나만 실행한다.
 
 ## 결제 UNKNOWN 장기 체류 (P3-1 PR-C)
 

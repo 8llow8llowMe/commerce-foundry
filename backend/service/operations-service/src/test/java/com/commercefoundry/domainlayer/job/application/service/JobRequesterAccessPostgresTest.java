@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.job.application.service;
 
+import static com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess.ASSISTANT_FINDING_EXPLANATION;
 import static com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess.ASSISTANT_SALES_INQUIRY;
 import static com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess.ASSISTANT_SALES_QUESTION;
 import static com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess.REORDER_EXPLANATION;
@@ -221,7 +222,7 @@ class JobRequesterAccessPostgresTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {REORDER_EXPLANATION, ASSISTANT_SALES_QUESTION, ASSISTANT_SALES_INQUIRY})
+    @ValueSource(strings = {REORDER_EXPLANATION, ASSISTANT_SALES_QUESTION, ASSISTANT_SALES_INQUIRY, ASSISTANT_FINDING_EXPLANATION})
     void unauthorizedCancelHasNoStateChangeOrEventAndKeepsAudit(String type, CapturedOutput output) {
         insert(20, type, REQUESTER);
         insert(21, type, null);
@@ -258,7 +259,7 @@ class JobRequesterAccessPostgresTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {REORDER_EXPLANATION, ASSISTANT_SALES_QUESTION, ASSISTANT_SALES_INQUIRY})
+    @ValueSource(strings = {REORDER_EXPLANATION, ASSISTANT_SALES_QUESTION, ASSISTANT_SALES_INQUIRY, ASSISTANT_FINDING_EXPLANATION})
     void resultDownloadDeniesOtherAndNullOwnersBeforeFileAccess(String type) {
         insert(30, type, REQUESTER);
         insert(31, type, null);
@@ -386,6 +387,11 @@ class JobRequesterAccessPostgresTest {
         @Bean
         JobHandler assistantInquiryHandler() {
             return handler(ASSISTANT_SALES_INQUIRY);
+        }
+
+        @Bean
+        JobHandler assistantFindingExplanationHandler() {
+            return handler(ASSISTANT_FINDING_EXPLANATION);
         }
 
     }

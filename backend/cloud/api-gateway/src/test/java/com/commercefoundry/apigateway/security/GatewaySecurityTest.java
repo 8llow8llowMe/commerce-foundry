@@ -79,6 +79,8 @@ class GatewaySecurityTest {
     private static final String ADMIN_ASSISTANT_SALES_INQUIRIES_PATH = "/api/v1/admin/assistant/sales-inquiries";
     private static final String ADMIN_ASSISTANT_SALES_INQUIRY_PATH = "/api/v1/admin/assistant/sales-inquiries/1";
     private static final String ADMIN_ASSISTANT_FINDINGS_PATH = "/api/v1/admin/assistant/findings";
+    private static final String ADMIN_ASSISTANT_FINDING_EXPLANATIONS_PATH = "/api/v1/admin/assistant/finding-explanations";
+    private static final String ADMIN_ASSISTANT_FINDING_EXPLANATION_PATH = "/api/v1/admin/assistant/finding-explanations/1";
     private static final String ADMIN_NOTIFICATIONS_PATH = "/api/v1/admin/notifications/1";
     private static final String SUPPORT_PATH = "/api/v1/support/conversations";
     private static final String ADMIN_SUPPORT_PATH = "/api/v1/admin/support/conversations/1";
@@ -386,6 +388,27 @@ class GatewaySecurityTest {
                 assertThat(submitted.header("Idempotency-Key")).isEqualTo(key);
             },
             read -> assertThat(read.path()).isEqualTo(ADMIN_ASSISTANT_SALES_INQUIRY_PATH));
+    }
+
+    @Test
+    @DisplayName("운영 비서 탐지 결과 설명(#224)의 접수와 조회는 무토큰 401(001) · CUSTOMER 403(005)이고, MANAGER 는 경로 · 키 헤더를 그대로 operations-service 에 넘긴다")
+    void assistantFindingExplanationUsesTheAdminGateAndPreservesTheRequest() {
+        String key = "11f0a000-0000-4000-8000-0000000000c3";
+        assertRejected(webTestClient.post().uri(ADMIN_ASSISTANT_FINDING_EXPLANATIONS_PATH).contentType(MediaType.APPLICATION_JSON).bodyValue("{}").exchange(),
+            SecurityErrorCode.UNAUTHORIZED, "Bearer");
+        assertRejected(postJson(ADMIN_ASSISTANT_FINDING_EXPLANATIONS_PATH, token(MemberRole.CUSTOMER), key), SecurityErrorCode.FORBIDDEN, null);
+        assertRejected(webTestClient.get().uri(ADMIN_ASSISTANT_FINDING_EXPLANATION_PATH).exchange(), SecurityErrorCode.UNAUTHORIZED, "Bearer");
+        assertRejected(get(ADMIN_ASSISTANT_FINDING_EXPLANATION_PATH, token(MemberRole.CUSTOMER)), SecurityErrorCode.FORBIDDEN, null);
+
+        postJson(ADMIN_ASSISTANT_FINDING_EXPLANATIONS_PATH, token(MemberRole.MANAGER), key).expectStatus().isOk();
+        get(ADMIN_ASSISTANT_FINDING_EXPLANATION_PATH, token(MemberRole.MANAGER)).expectStatus().isOk();
+
+        assertThat(UPSTREAM_REQUESTS).satisfiesExactly(
+            submitted -> {
+                assertThat(submitted.path()).isEqualTo(ADMIN_ASSISTANT_FINDING_EXPLANATIONS_PATH);
+                assertThat(submitted.header("Idempotency-Key")).isEqualTo(key);
+            },
+            read -> assertThat(read.path()).isEqualTo(ADMIN_ASSISTANT_FINDING_EXPLANATION_PATH));
     }
 
     @Test

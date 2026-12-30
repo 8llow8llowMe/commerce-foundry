@@ -94,6 +94,11 @@ class OperationsAdminAuthorizationMappingTest {
         // 운영 비서 탐지 결과 — 운영자 역할 ∧ 종류별 조회 권한 중 하나, 보이는 종류는 유스케이스가 다시 거른다 (#224 P3-1)
         Map.entry("GET /api/v1/admin/assistant/findings",
             AdminAuthority.OPERATOR + " and (" + AdminAuthority.FULFILLMENT_READ + " or " + AdminAuthority.ORDER_READ + " or " + AdminAuthority.SETTLEMENT_READ + ")"),
+        // 운영 비서 탐지 결과 설명 — 목록 권한에 REPORT_READ 를 더한다 (#224)
+        Map.entry("POST /api/v1/admin/assistant/finding-explanations", AdminAuthority.REPORT_READ + " and " + AdminAuthority.OPERATOR + " and ("
+            + AdminAuthority.FULFILLMENT_READ + " or " + AdminAuthority.ORDER_READ + " or " + AdminAuthority.SETTLEMENT_READ + ")"),
+        Map.entry("GET /api/v1/admin/assistant/finding-explanations/{explanationId}", AdminAuthority.REPORT_READ + " and " + AdminAuthority.OPERATOR + " and ("
+            + AdminAuthority.FULFILLMENT_READ + " or " + AdminAuthority.ORDER_READ + " or " + AdminAuthority.SETTLEMENT_READ + ")"),
         // 법적 문서
         Map.entry("GET /api/v1/admin/store/customer-care-guides/{locale}", AdminAuthority.SETTINGS_READ),
         Map.entry("PUT /api/v1/admin/store/customer-care-guides/{locale}/draft", AdminAuthority.SETTINGS_MANAGE),

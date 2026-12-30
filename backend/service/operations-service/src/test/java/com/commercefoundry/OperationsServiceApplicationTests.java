@@ -19,18 +19,24 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobRegi
 import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxObservationPort;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.scheduler.AssistantFindingScanScheduler;
+import com.commercefoundry.domainlayer.operationsassistant.application.command.AssistantFindingExplanationSubmitCommand;
 import com.commercefoundry.domainlayer.operationsassistant.application.command.AssistantSalesInquirySubmitCommand;
 import com.commercefoundry.domainlayer.operationsassistant.application.command.AssistantSalesQuestionSubmitCommand;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantFindingErrorCode;
+import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantFindingException;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionErrorCode;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantFindingExplanationFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesInquiryFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingExplanationJobProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesInquiryJobProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesQuestionJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
+import com.commercefoundry.global.properties.AssistantFindingExplanationProperties;
 import com.commercefoundry.global.properties.AssistantSalesInquiryProperties;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.global.properties.OnboardingProperties;
@@ -209,6 +215,32 @@ class OperationsServiceApplicationTests {
                 error -> assertThat(error.getErrorCode()).isEqualTo(AssistantSalesQuestionErrorCode.SUBMISSION_UNAVAILABLE));
         assertThat(applicationContext.getBean(JobRegistrationProcessor.class)
             .findActiveByDedupKey(AssistantSalesInquiryJobProcessor.JOB_TYPE, "assistant-sales-inquiry:71:" + key)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("탐지 결과 설명 처리기는 AI 구성이 없어도 REPORT_READ · 시도 2회 · 한 번에 하나로 등록되고, 플래그 기본 OFF 에서는 작업 행 없이 503(ASSISTANT_FINDING_502)이다")
+    void findingExplanationHandlerIsRegisteredWhileSubmissionStaysOff() {
+        var handlers = applicationContext.getBean(JobHandlerProcessor.class);
+        var jobProperties = applicationContext.getBean(JobProperties.class);
+        var requester = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-requester", Instant.parse("2026-12-01T01:00:00Z"));
+        String key = new UUID(0L, 504L).toString();
+
+        assertThat(applicationContext.getEnvironment().getProperty("operations.assistant.finding-explanation.enabled", Boolean.class)).isFalse();
+        assertThat(applicationContext.getBean(AssistantFindingExplanationProperties.class).enabled()).isFalse();
+        assertThat(handlers.find(AssistantFindingExplanationJobProcessor.JOB_TYPE)).hasValueSatisfying(registered -> {
+            assertThat(registered.handler()).isInstanceOfSatisfying(AssistantFindingExplanationJobProcessor.class,
+                handler -> assertThat(handler.modelAvailable()).isFalse());
+            assertThat(registered.permission()).isEqualTo(AdminPermission.REPORT_READ);
+            assertThat(registered.handler().displayName()).isEqualTo("탐지 결과 설명");
+            assertThat(registered.options()).isEqualTo(new JobHandlerOptions(null, 2, null, 1).orDefaults(jobProperties.defaultHandlerOptions()));
+        });
+
+        var explanations = applicationContext.getBean(AssistantFindingExplanationFacade.class);
+        assertThatThrownBy(() -> explanations.submit(requester, new AssistantFindingExplanationSubmitCommand(key, "OVERDUE_FULFILLMENT")))
+            .isInstanceOfSatisfying(AssistantFindingException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(AssistantFindingErrorCode.EXPLANATION_UNAVAILABLE));
+        assertThat(applicationContext.getBean(JobRegistrationProcessor.class)
+            .findActiveByDedupKey(AssistantFindingExplanationJobProcessor.JOB_TYPE, "assistant-finding-explanation:71:" + key)).isEmpty();
     }
 
     @Test
