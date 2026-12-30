@@ -186,7 +186,7 @@ class OperationsServiceApplicationTests {
     }
 
     @Test
-    @DisplayName("매출 문장 문의 처리기는 AI 구성이 없어도 REPORT_READ · 시도 2회로 등록되고, 플래그 기본 OFF 에서는 작업 행 없이 503(OPERATIONS_ASSISTANT_502)이다")
+    @DisplayName("매출 문장 문의 처리기는 AI 구성이 없어도 REPORT_READ · 시도 2회 · 한 번에 하나로 등록되고, 플래그 기본 OFF 에서는 작업 행 없이 503(OPERATIONS_ASSISTANT_502)이다")
     void salesInquiryHandlerIsRegisteredWhileSubmissionStaysOff() {
         var handlers = applicationContext.getBean(JobHandlerProcessor.class);
         var jobProperties = applicationContext.getBean(JobProperties.class);
@@ -200,7 +200,7 @@ class OperationsServiceApplicationTests {
                 handler -> assertThat(handler.modelAvailable()).isFalse());
             assertThat(registered.permission()).isEqualTo(AdminPermission.REPORT_READ);
             assertThat(registered.handler().displayName()).isEqualTo("매출 문장 문의");
-            assertThat(registered.options()).isEqualTo(new JobHandlerOptions(null, 2, null, null).orDefaults(jobProperties.defaultHandlerOptions()));
+            assertThat(registered.options()).isEqualTo(new JobHandlerOptions(null, 2, null, 1).orDefaults(jobProperties.defaultHandlerOptions()));
         });
 
         var inquiries = applicationContext.getBean(AssistantSalesInquiryFacade.class);
