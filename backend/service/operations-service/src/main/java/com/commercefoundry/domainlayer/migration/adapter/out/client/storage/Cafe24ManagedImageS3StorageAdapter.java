@@ -153,7 +153,7 @@ public final class Cafe24ManagedImageS3StorageAdapter implements Cafe24ManagedIm
             && response.matchingHeaders("Content-Length").size() == 1;
     }
 
-    private static boolean hasCanonicalType(String key, String contentType) {
+    static boolean hasCanonicalType(String key, String contentType) {
         return ImageFormat.ofContentType(contentType)
             .filter(format -> format.contentType().equals(contentType) && key.endsWith("." + format.extension())).isPresent();
     }

@@ -43,6 +43,18 @@ final class Cafe24ManagedImageStageProcessor {
         return new Cafe24ManagedImageStageProcessor(new StagingLocation(storage, transferJobId));
     }
 
+    /**
+     * 공개 관리 키의 이름에 맞는 그 취득 작업의 비공개 키. 저장 · 대조와 운영자 확인 주소가 같은 객체를 가리키도록 이 규칙은 여기에만 둔다.
+     *
+     * @param storageKey 공개 관리 키의 이름({@code products/migrated/…})
+     */
+    static String stagedKey(long transferJobId, String storageKey) {
+        if (!storageKey.startsWith(KEY_PREFIX)) {
+            throw new IllegalArgumentException("D5 관리 키 형식이 올바르지 않습니다.");
+        }
+        return Cafe24StagedImageStoragePort.KEY_PREFIX + transferJobId + "/" + storageKey.substring(KEY_PREFIX.length());
+    }
+
     StagedImage stage(ValidatedImage image) {
         return stage(image.body(), image.format());
     }
@@ -184,7 +196,7 @@ final class Cafe24ManagedImageStageProcessor {
         }
     }
 
-    /** 공개 관리 키의 이름을 그 취득 작업의 비공개 키로 옮겨 읽고 쓴다. 비공개 키는 이 안에서만 만든다. */
+    /** 공개 관리 키의 이름을 그 취득 작업의 비공개 키로 옮겨 읽고 쓴다. 비공개 키는 {@link #stagedKey} 로만 만든다. */
     private record StagingLocation(Cafe24StagedImageStoragePort storage, long transferJobId) implements Location {
 
         private StagingLocation {
@@ -196,24 +208,17 @@ final class Cafe24ManagedImageStageProcessor {
 
         @Override
         public Optional<ObjectVersion> head(String key) {
-            return storage.head(stagedKey(key));
+            return storage.head(stagedKey(transferJobId, key));
         }
 
         @Override
         public void putIfAbsent(String key, byte[] body, String contentType) {
-            storage.putIfAbsent(stagedKey(key), body, contentType);
+            storage.putIfAbsent(stagedKey(transferJobId, key), body, contentType);
         }
 
         @Override
         public byte[] read(String key, int maxBytes, String expectedETag) {
-            return storage.read(stagedKey(key), maxBytes, expectedETag);
-        }
-
-        private String stagedKey(String key) {
-            if (!key.startsWith(KEY_PREFIX)) {
-                throw new IllegalArgumentException("D5 관리 키 형식이 올바르지 않습니다.");
-            }
-            return Cafe24StagedImageStoragePort.KEY_PREFIX + transferJobId + "/" + key.substring(KEY_PREFIX.length());
+            return storage.read(stagedKey(transferJobId, key), maxBytes, expectedETag);
         }
 
         @Override

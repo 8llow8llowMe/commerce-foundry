@@ -3175,6 +3175,30 @@ commit;
 상품은 취득 결과에서 정해진다. 활성 작업은 상품마다 하나이고, 같은 요청자가 같은 키·취득 작업으로 다시 보내면 그 작업을 돌려준다. 다른 요청이면 409 `MIGRATION_024`다. 성공한 취득 작업이 아니면 이유를 나누지 않고 404 `MIGRATION_021`, 준비된 이미지가 없으면 409 `MIGRATION_022`, 취득 결과를 승인 자료로 쓸 수 없으면 409 `MIGRATION_023`, 취득한 이미지의 보관 기간이 지났으면 410 `MIGRATION_030`, 기능이 꺼져 있으면 409 `MIGRATION_017`이다. `privacyReviewed`는 JSON `true`만 받는다. `false`·null·생략은 400 `MIGRATION_108`, 문자열이나 숫자는 400 `MIGRATION_100`이다.
 목록·상세는 취득 작업과 같은 운영자에게 보이고 결과 파일은 없다. 결과와 실패 코드는 [이관 가이드 D5](migration-guide.md#d5-상세-이미지-반영-작업)에 있다.
 
+`POST /api/v1/admin/jobs/cafe24-detail-image-transfers/{transferJobId}/image-views`는 성공한 취득 작업이 비공개로 저장한 이미지 전부의 확인 주소를 발급한다. 본문은 없다. 운영자는 이 주소의 이미지를 모두 본 뒤 위 반영 작업을 요청한다. 원본 외부 주소는 참고용이며 확인 대상은 이 주소의 이미지다.
+권한은 취득 결과 파일 다운로드와 같은 `ADMIN_REPORT_READ`·`ADMIN_CATALOG_READ` 둘이다. 발급마다 감사 행위 `CAFE24_DETAIL_IMAGE_VIEW` 한 줄을 남기며 주소는 싣지 않는다.
+응답은 `200`과 `Cache-Control: no-store`다. `images`는 취득 결과의 준비된 이미지와 같은 순서이고, `sourceSha256`으로 결과 파일의 항목과 맞춰 본다.
+
+```json
+{
+  "transferJobId": "4611686018427387905", "expiresAt": "2026-12-03T03:01:00Z",
+  "images": [{"sourceSha256": "<64자리>", "contentType": "image/jpeg", "url": "<서명 주소>"}]
+}
+```
+
+**주소는 60초 동안 유효한 접근 권한이다. 저장·로그·분석 도구에 넣지 않는다.** 일회용이 아니라 만료 전에는 누구나 다시 열 수 있다. 보관 기한이 60초보다 가까우면 그만큼 더 짧다. `expiresAt` 안에 열지 못한 이미지는 다시 발급받는다. 이미지 응답은 이미지 MIME, `Content-Disposition: attachment`, `Cache-Control: private, no-store`로 고정한다.
+발급할 때는 서명만 하고 저장소를 부르지 않는다. 만료 규칙이 객체를 먼저 지웠다면 주소는 나오지만 이미지는 열리지 않는다.
+
+| 상태 | 코드 | 조건 |
+|---|---|---|
+| 400 | `MIGRATION_107` · `MIGRATION_100` | 취득 작업 아이디가 1 미만 · 숫자가 아님 |
+| 404 | `MIGRATION_021` | 성공한 취득 작업이 아님. 이유를 나누지 않는다 |
+| 409 | `MIGRATION_017` · `MIGRATION_022` · `MIGRATION_023` | 기능 꺼짐 · 준비된 이미지 없음 · 취득 결과의 형식이 다름 |
+| 410 | `MIGRATION_030` | 취득한 이미지의 보관 기간이 지남. 서명하지 않는다 |
+| 503 | `MIGRATION_514` | 취득 결과를 읽지 못했거나 주소에 서명하지 못함 |
+
+어드민 화면은 아직 이 API를 쓰지 않는다. 화면 연결은 FE의 별도 작업이다.
+
 ### 7-6. 어드민 운영 비서 탐지 결과 (operations-service, #224 P3-1)
 
 운영 비서 정기 스캔이 찾은 업무 할 일(출고 지연 주문 · 미처리 반품 · 결제 결과 미확정)을 운영자가 목록으로 본다. 동작 · 숨김 규칙의 정본은 [operations-assistant.md](operations-assistant.md) "탐지 결과 조회"다.

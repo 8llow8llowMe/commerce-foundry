@@ -12,6 +12,7 @@ import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 @RestControllerAdvice(basePackages = "com.commercefoundry.domainlayer.migration")
 public class MigrationExceptionHandler {
@@ -33,7 +34,8 @@ public class MigrationExceptionHandler {
         return ValidationErrorSupport.toResponse(exception, MigrationErrorCode.INVALID_REQUEST.getCode());
     }
 
-    @ExceptionHandler({HttpMessageNotReadableException.class, MissingRequestHeaderException.class})
+    /** 읽을 수 없는 본문, 빠진 헤더, 숫자가 아닌 경로의 아이디. */
+    @ExceptionHandler({HttpMessageNotReadableException.class, MissingRequestHeaderException.class, MethodArgumentTypeMismatchException.class})
     public ResponseEntity<Response<Void>> invalidRequest() {
         return handle(new MigrationException(MigrationErrorCode.INVALID_REQUEST));
     }

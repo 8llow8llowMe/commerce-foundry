@@ -704,7 +704,8 @@ class Cafe24DetailImageApplyJobFlowTest {
     }
 
     private Cafe24DetailImageApplyJobProcessor handler(boolean enabled) {
-        var promotions = new Cafe24DetailImagePromotionProcessor(properties(enabled), new Cafe24StagedImageS3StorageAdapter(staged.client(), "staging-fixture"),
+        var promotions = new Cafe24DetailImagePromotionProcessor(properties(enabled),
+            new Cafe24StagedImageS3StorageAdapter(staged.client(), staged.presigner(), "staging-fixture"),
             new Cafe24ManagedImageS3StorageAdapter(published.client(), "detail-fixture"));
         var handler = new Cafe24DetailImageApplyJobProcessor(properties(enabled), product, product, promotions,
             new Cafe24DetailImageApplyExecutionFacade(results, clock), JSON, clock);
