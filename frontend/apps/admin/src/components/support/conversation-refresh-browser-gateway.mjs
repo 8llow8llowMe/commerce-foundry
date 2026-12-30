@@ -171,6 +171,16 @@ export async function startRefreshGateway() {
     const validRole = ['STAFF', 'MANAGER', 'OWNER'].find(
       (role) => headers.authorization === `Bearer ${operatorToken(role)}`,
     );
+    // AI 답변(#472)은 화면이 메시지와 따로 읽는다. 메시지 응답 순서를 쓰지 않게 상담 조회 기록 밖에서 빈 페이지로 답한다.
+    if (
+      method === 'GET' &&
+      validRole &&
+      target?.startsWith(`${CONVERSATIONS_PATH}/`) &&
+      target.split('?')[0].endsWith('/ai-answers')
+    ) {
+      const cursor = Number(new URL(target, 'http://fixture').searchParams.get('cursor'));
+      return respond(res, { dataBody: { answers: [], hasNext: false, nextCursor: cursor } });
+    }
     if (scenario?.handoff && validRole && target?.startsWith(NOTIFICATIONS_PATH)) {
       const { handoff } = scenario;
       if (method === 'GET' && target === `${NOTIFICATIONS_PATH}/stream`) {
