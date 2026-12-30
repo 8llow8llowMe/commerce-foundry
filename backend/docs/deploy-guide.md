@@ -205,7 +205,7 @@ product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 
 본문에 맞는 승인이 있는 교체만 503 이고, 출처 조회와 맞는 승인이 없는 교체는 그대로 200 이다(`migration-guide.md` D5).
 
 operations-service 의 `CAFE24_DETAIL_IMAGE_*`(#678 상세 이미지 취득 · 반영 작업)는 **compose 가 넘기지 않는다** — 모든 환경에서 꺼짐(등록 409 `MIGRATION_017`)이다.
-저장된 비공개 이미지는 운영자가 확인 주소 발급 API(`api-design-guide.md` §7-5)의 서명 주소로 모두 본 뒤 승인한다.
+저장된 비공개 이미지는 운영자가 확인 주소 발급 API(`api-design-guide.md` §7-5)의 서명 주소로 보고, 반영할 것만 골라 승인한다.
 켜려면 위 product-service 플래그와 함께 허용 호스트 · 미디어 기준 주소 · 공개 버킷 키 다섯(`CAFE24_DETAIL_IMAGE_STORAGE_*`) · 비공개 준비 버킷 키 다섯(`CAFE24_DETAIL_IMAGE_STAGING_STORAGE_*`)을
 operations-service 의 compose environment 에 더하고 작업 결과 저장소(`STORAGE_ENABLED` 와 `STORAGE_*`)를 켠다.
 하나라도 비었거나, 결과 저장소가 꺼져 있거나, 준비 버킷이나 결과 저장소의 버킷 이름이 공개 버킷과 같거나, 준비 버킷과 공개 버킷의 access key 가 같거나, 실행 시간 예산을 넘으면 기동하지 않는다(`migration-guide.md` D5).

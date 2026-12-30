@@ -358,6 +358,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `POST /api/v1/admin/campaigns/{campaignId}/activation` · `.../suspension` · `.../termination` (#230) | `SETTINGS_MANAGE` | 200 | 403 | 403 |
 | `GET /api/v1/admin/jobs` · `GET /api/v1/admin/jobs/{jobId}` · `POST .../{jobId}/result-download` | `REPORT_READ` | 200 | 200 | 403 |
 | `POST /api/v1/admin/jobs/cafe24-detail-image-transfers/{transferJobId}/image-views` (저장된 이관 이미지 확인 주소, #678) | `REPORT_READ` + `CATALOG_READ` | 200 | 200 | 403 |
+| `GET /api/v1/admin/jobs/cafe24-detail-image-transfers/{transferJobId}` · `GET /api/v1/admin/jobs/cafe24-detail-image-applications/{applyJobId}` (상세 이미지 작업의 상품 · 결과, #678) | `REPORT_READ` + `CATALOG_READ` | 200 | 200 | 403 |
 | `POST /api/v1/admin/assistant/questions` (질문 접수, #224) | `REPORT_READ` | 202 | 202 | 403 |
 | `GET /api/v1/admin/assistant/questions/{questionId}` (#224) | `REPORT_READ` 및 본인 질문 | 200 | 200 | 403 |
 | `POST /api/v1/admin/assistant/sales-inquiries` (매출 문장 문의 접수, #224) | `REPORT_READ` | 202 | 202 | 403 |

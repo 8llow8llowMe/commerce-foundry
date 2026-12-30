@@ -40,6 +40,7 @@ import com.commercefoundry.domainlayer.migration.adapter.out.client.storage.Cafe
 import com.commercefoundry.domainlayer.migration.application.command.Cafe24DetailImageApplyRegisterCommand;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationErrorCode;
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
+import com.commercefoundry.domainlayer.migration.application.info.Cafe24DetailImageApplyJobInfo;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24DetailImageReplacementPort;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24DetailImageSourceQueryPort;
 import com.commercefoundry.domainlayer.migration.application.service.Cafe24DetailImageApplyAdminFacade;
@@ -47,6 +48,7 @@ import com.commercefoundry.domainlayer.migration.application.service.Cafe24Detai
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24DetailImageTransferResult.Failed;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24DetailImageTransferResult.Staged;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24DetailImageTransferResult.Truncated;
+import com.commercefoundry.domainlayer.migration.domain.model.Cafe24DetailImageApplyOutcome;
 import com.commercefoundry.global.properties.Cafe24DetailImageProperties;
 import com.commercefoundry.security.audit.AdminAuditLog;
 import java.io.IOException;
@@ -54,6 +56,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -184,14 +187,50 @@ class Cafe24DetailImageApplyJobFlowTest {
         verifyNoInteractions(jobs);
     }
 
+    /** 반영 실행 상한은 옮길 이미지 수로 계산했다. 저장된 수가 아니라 고른 수를 본다. */
     @Test
-    void refusesMoreApprovalsThanMaxSources() {
+    void refusesMoreSelectedImagesThanMaxSources() {
         maxSources = 1;
         assertRejected(MigrationErrorCode.DETAIL_IMAGE_TRANSFER_RESULT_INVALID);
         verifyNoInteractions(jobs);
 
+        assertThat(facade(true).register(selecting(List.of(SECOND))).jobId()).isEqualTo("77");
+
         maxSources = 2;
         assertThat(facade(true).register(command(MEMBER_ID, KEY, TRANSFER_JOB_ID)).jobId()).isEqualTo("77");
+    }
+
+    @Test
+    void fixesOnlyTheSelectedImagesInTheTransferOrder() {
+        assertThat(approvalsOf(prepare(TRANSFER, List.of(SECOND)))).isEqualTo("[{\"sourceSha256\":\"" + SECOND + "\",\"storageKey\":\"" + storageKey(2) + "\"}]");
+
+        String transfer = transferResult(3);
+        assertThat(prepare(transfer, List.of(hash(3), FIRST))).isEqualTo(prepare(transfer, List.of(FIRST, hash(3))));
+        assertThat(JSON.readTree(approvalsOf(prepare(transfer, List.of(hash(3), FIRST)))).valueStream().map(approval -> approval.path("sourceSha256").stringValue()))
+            .containsExactly(FIRST, hash(3));
+    }
+
+    /** 취득에 실패한 이미지와 다른 취득 작업의 이미지다. 고른 것 일부가 맞아도 나머지만 반영하지 않는다. */
+    @Test
+    void refusesImagesTheTransferDidNotStore() {
+        given(results.findSucceededResult(43L, "CAFE24_DETAIL_IMAGE_TRANSFER"))
+            .willReturn(Optional.of(new JobSucceededResult("CAFE24_DETAIL_IMAGE_TRANSFER", transferResult(3))));
+
+        for (String notStored : List.of(hash(900), hash(3))) {
+            var failure = catchThrowableOfType(MigrationException.class, () -> facade(true).register(selecting(List.of(FIRST, notStored))));
+            assertThat(failure.getErrorCode()).isEqualTo(MigrationErrorCode.DETAIL_IMAGE_SELECTION_NOT_STAGED);
+            assertThat(failure.getMessage()).doesNotContain(notStored);
+        }
+        verifyNoInteractions(jobs);
+    }
+
+    @Test
+    void neverReadsAMissingOrRepeatedSelectionAsEveryImage() {
+        for (var unusable : Arrays.asList(null, List.<String>of(), List.of(FIRST, FIRST))) {
+            var failure = catchThrowableOfType(MigrationException.class, () -> facade(true).register(selecting(unusable)));
+            assertThat(failure.getErrorCode()).isEqualTo(MigrationErrorCode.INVALID_REQUEST);
+        }
+        verifyNoInteractions(results, jobs);
     }
 
     @Test
@@ -256,8 +295,22 @@ class Cafe24DetailImageApplyJobFlowTest {
         assertThat(Job.payloadBytes(prepare(transferResult(59)).payloadJson())).isLessThanOrEqualTo(Job.MAX_PAYLOAD_BYTES);
     }
 
+    /** 목록을 받기 전에 등록된 작업은 저장된 이미지 전부를 승인했다. 같은 이미지를 모두 고른 재전송만 그 작업을 돌려받는다. */
     @Test
-    void replaysTheActiveJobOnlyForTheSameActorKeyAndTransfer() {
+    void replaysAJobRegisteredBeforeSelectionOnlyWhenEveryImageIsSelected() {
+        String registeredBefore = "{\"memberId\":12,\"productId\":7301,\"transferJobId\":42,"
+            + "\"requestKeySha256\":\"6dce9a8de44e8498fe7f36aa3a6242ff276360fcf9aa906d0a3397e3a37cac84\","
+            + "\"stagedAt\":\"2026-12-03T02:00:00Z\",\"approvals\":[{\"sourceSha256\":\"" + FIRST + "\",\"storageKey\":\"" + storageKey(1)
+            + "\"},{\"sourceSha256\":\"" + SECOND + "\",\"storageKey\":\"" + storageKey(2) + "\"}]}";
+        var active = Job.register(JOB_ID, "CAFE24_DETAIL_IMAGE_APPLY", registeredBefore, "cafe24-detail-image-apply:7301", MEMBER_ID, 0, NOW, 3);
+        willReturn(new JobRegistration(active, false)).given(jobs).register(any());
+
+        assertThat(facade(true).register(selecting(List.of(SECOND, FIRST))).jobId()).isEqualTo("77");
+        assertRefused(selecting(List.of(FIRST)), MigrationErrorCode.DETAIL_IMAGE_APPLY_REQUEST_CHANGED);
+    }
+
+    @Test
+    void replaysTheActiveJobOnlyForTheSameActorKeyTransferAndSelection() {
         var active = job(prepare(TRANSFER));
         willReturn(new JobRegistration(active, false)).given(jobs).register(any());
         assertReplayedOnlyForTheSameRequest();
@@ -272,10 +325,11 @@ class Cafe24DetailImageApplyJobFlowTest {
         given(results.findSucceededResult(43L, "CAFE24_DETAIL_IMAGE_TRANSFER"))
             .willReturn(Optional.of(new JobSucceededResult("CAFE24_DETAIL_IMAGE_TRANSFER", TRANSFER)));
         assertThat(facade(true).register(command(MEMBER_ID, KEY, TRANSFER_JOB_ID)).jobId()).isEqualTo("77");
-        for (var other : List.of(command(MEMBER_ID, "detail-image-request-0002", TRANSFER_JOB_ID), command(13L, KEY, TRANSFER_JOB_ID),
-            command(MEMBER_ID, KEY, 43L))) {
-            var failure = catchThrowableOfType(MigrationException.class, () -> facade(true).register(other));
-            assertThat(failure.getErrorCode()).isEqualTo(MigrationErrorCode.DETAIL_IMAGE_APPLY_IN_PROGRESS);
+        for (var other : List.of(command(MEMBER_ID, "detail-image-request-0002", TRANSFER_JOB_ID), command(13L, KEY, TRANSFER_JOB_ID))) {
+            assertRefused(other, MigrationErrorCode.DETAIL_IMAGE_APPLY_IN_PROGRESS);
+        }
+        for (var changed : List.of(command(MEMBER_ID, KEY, 43L), selecting(List.of(FIRST)), selecting(List.of(SECOND)))) {
+            assertRefused(changed, MigrationErrorCode.DETAIL_IMAGE_APPLY_REQUEST_CHANGED);
         }
     }
 
@@ -300,8 +354,8 @@ class Cafe24DetailImageApplyJobFlowTest {
             outcomes.add(outcome.resultJson());
         });
 
-        assertThat(outcomes).containsExactly("{\"schemaVersion\":2,\"productId\":\"7301\",\"transferJobId\":\"42\",\"version\":10,"
-            + "\"replaced\":2,\"unresolved\":1,\"unconfirmed\":0,\"sanitized\":false,\"promoted\":2}");
+        assertThat(outcomes).containsExactly("{\"schemaVersion\":3,\"productId\":\"7301\",\"transferJobId\":\"42\",\"version\":10,"
+            + "\"replaced\":2,\"replacedImages\":2,\"unresolved\":1,\"unconfirmed\":0,\"sanitized\":false,\"promoted\":2}");
         assertThat(logs).last().isEqualTo(
             "cafe24 detail images applied. jobId=77, productId=7301, version=10, replaced=2, unresolved=1, unconfirmed=0, sanitized=false");
         var order = inOrder(execution);
@@ -330,12 +384,58 @@ class Cafe24DetailImageApplyJobFlowTest {
             .noneMatch(line -> line.contains("cafe24-detail-image-staging") || line.contains("fixture") || line.contains("127.0.0.1") || line.contains("http"));
     }
 
+    /** 고르지 않은 이미지는 본문에 남아 있어도 공개 키로 옮기지 않고, 공개 키에 있는지 묻지도 않으며, 교체 요청에도 싣지 않는다. */
+    @Test
+    void neverPublishesOrReplacesAnImageThatWasNotSelected() {
+        givenSelected(TRANSFER, List.of(SECOND));
+
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 1, 1L, 1, 0, false, 1));
+
+        assertThat(published.keys()).containsExactly(storageKey(2));
+        assertThat(published.requests()).extracting(Request::key).containsOnly(storageKey(2));
+        assertThat(staged.requests()).extracting(Request::key).containsOnly(stagedKey(2));
+        assertThat(product.remaining).containsExactly(FIRST);
+    }
+
+    /** 원본 목록이 잘리면 승인 전부를 옮긴다. 이때도 취득한 전부가 아니라 고른 승인 전부다. */
+    @Test
+    void publishesOnlyTheSelectionEvenWhenTheSourceListIsTruncated() {
+        givenSelected(TRANSFER, List.of(FIRST));
+        product.remaining.remove(FIRST);
+        product.truncated = true;
+
+        assertThat(result(handler(true)).promoted()).isOne();
+
+        assertThat(published.requests()).extracting(Request::key).containsOnly(storageKey(1));
+    }
+
+    /** 바이트가 같은 두 원본은 관리 키를 같이 쓴다. 하나만 고르면 그 원본만 바꾸고 다른 원본 주소는 본문에 남는다. */
+    @Test
+    void acceptsOneOfTwoSourcesThatShareAnImage() {
+        givenSelected(TRANSFER.replace(storageKey(2), storageKey(1)), List.of(SECOND));
+
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 1, 1L, 1, 0, false, 1));
+
+        assertThat(published.created()).containsExactly(storageKey(1));
+        assertThat(product.remaining).containsExactly(FIRST);
+    }
+
+    @Test
+    void recordsAnUnknownImageCountFromAnOlderProductServiceAsNull() {
+        givenRegistered();
+        product.countsImages = false;
+
+        String json = handler(true).execute(execution).resultJson();
+
+        assertThat(json).contains("\"replaced\":2,\"replacedImages\":null,\"unresolved\":0");
+    }
+
     @Test
     void promotesOnlyApprovedImagesStillReferencedByTheBody() {
         givenRegistered();
         product.remaining.remove(SECOND);
 
-        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 1, 0, 0, false, 1));
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 1, 1L, 0, 0, false, 1));
 
         assertThat(published.created()).containsExactly(storageKey(1));
         // 본문에서 빠진 승인은 있는지조차 묻지 않는다.
@@ -358,7 +458,7 @@ class Cafe24DetailImageApplyJobFlowTest {
     void promotesAnImageSharedByTwoSourcesOnce() {
         givenRegistered(TRANSFER.replace(storageKey(2), storageKey(1)));
 
-        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 2, 0, 0, false, 1));
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 2, 2L, 0, 0, false, 1));
 
         assertThat(published.created()).containsExactly(storageKey(1));
     }
@@ -395,7 +495,7 @@ class Cafe24DetailImageApplyJobFlowTest {
             staged.remove(stagedKey(image));
         }
 
-        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 2, 0, 0, false, 0));
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 2, 2L, 0, 0, false, 0));
 
         assertThat(published.methods()).containsExactly("HEAD", "HEAD");
         assertThat(staged.requests()).isEmpty();
@@ -408,10 +508,23 @@ class Cafe24DetailImageApplyJobFlowTest {
         published.store(storageKey(1), image(3), "image/png");
         product.confirmed.remove(storageKey(1));
 
-        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 1, 1, 1, false, 1));
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 1, 1L, 1, 1, false, 1));
 
         assertThat(published.body(storageKey(1))).isEqualTo(image(3));
         assertThat(published.requests()).filteredOn(request -> request.method().equals("PUT")).extracting(Request::key).containsExactly(storageKey(2));
+    }
+
+    /** 조회는 저장된 입력 · 결과를 이름으로 읽는다. 실제로 저장되는 형식을 그대로 넣어, 일부만 바뀐 성공도 모자란 수가 드러나는지 본다. */
+    @Test
+    void summarizesTheInputAndResultThisJobActuallyStores() {
+        givenRegistered();
+        product.confirmed.remove(storageKey(1));
+        published.store(storageKey(1), image(3), "image/png");
+        String stored = handler(true).execute(execution).resultJson();
+
+        var summary = new Cafe24DetailImageJobSummaryProcessor(JSON).summarizeApply(running().succeed(stored, now));
+
+        assertThat(summary).isEqualTo(new Cafe24DetailImageApplyJobInfo(summary.jobId(), 7301L, 42L, 2, Cafe24DetailImageApplyOutcome.REPLACED, 1L));
     }
 
     @Test
@@ -429,7 +542,7 @@ class Cafe24DetailImageApplyJobFlowTest {
 
         published.failWhen(request -> false);
         published.clearRequests();
-        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 2, 0, 0, false, 1));
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 2, 2L, 0, 0, false, 1));
         assertThat(published.created()).containsExactly(storageKey(2));
     }
 
@@ -438,7 +551,7 @@ class Cafe24DetailImageApplyJobFlowTest {
         givenRegistered();
         product.remaining.clear();
 
-        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 3, 0, 0, 0, false, 0));
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 3, 0, 0L, 0, 0, false, 0));
 
         assertThat(product.replacements).isOne();
         assertNoStorageRequests();
@@ -454,7 +567,7 @@ class Cafe24DetailImageApplyJobFlowTest {
         product.failure = null;
         published.clearRequests();
         assertThat(facade(true).register(command(MEMBER_ID, KEY, TRANSFER_JOB_ID)).jobId()).isEqualTo("77");
-        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 2, 0, 0, false, 0));
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 2, 2L, 0, 0, false, 0));
         assertThat(published.methods()).containsExactly("HEAD", "HEAD");
     }
 
@@ -536,7 +649,8 @@ class Cafe24DetailImageApplyJobFlowTest {
         assertFailed(MigrationErrorCode.DETAIL_IMAGE_REPLACEMENT_UNAVAILABLE, true);
         assertThat(product.saves).isOne();
 
-        assertThat(result(handler(true)).replaced()).isZero();
+        // 본문은 앞 시도가 바꿨지만 결과는 마지막 시도의 것이라 0건이다.
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", product.version, 0, 0L, 0, 0, false, 0));
         assertThat(product.saves).isOne();
     }
 
@@ -552,7 +666,7 @@ class Cafe24DetailImageApplyJobFlowTest {
 
         // 끝난 작업은 활성 키를 쥐지 않으므로 같은 키로도 새 작업이 등록된다.
         assertThat(facade(true).register(command(MEMBER_ID, KEY, TRANSFER_JOB_ID)).jobId()).isEqualTo("77");
-        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", saved, 0, 0, 0, false, 0));
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", saved, 0, 0L, 0, 0, false, 0));
         assertThat(product.saves).isOne();
     }
 
@@ -564,7 +678,7 @@ class Cafe24DetailImageApplyJobFlowTest {
         assertThat(product.saves).isZero();
 
         product.confirmed.add(storageKey(1));
-        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 1, 1, 1, false, 0));
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 1, 1L, 1, 1, false, 0));
 
         // 앞 시도가 일부를 바꾼 뒤라면 남은 참조를 알리는 실패다. 본문이 그대로라고 안내하지 않는다.
         assertFailed(MigrationErrorCode.DETAIL_IMAGE_OBJECTS_UNCONFIRMED, false);
@@ -603,7 +717,7 @@ class Cafe24DetailImageApplyJobFlowTest {
         }
 
         willDoNothing().given(execution).checkpoint(eq(percent), anyString());
-        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 2, 0, 0, false, 2 - publishedBefore));
+        assertThat(result(handler(true))).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 2, 2L, 0, 0, false, 2 - publishedBefore));
         assertThat(published.created()).containsExactly(storageKey(1), storageKey(2));
     }
 
@@ -666,6 +780,12 @@ class Cafe24DetailImageApplyJobFlowTest {
         given(execution.payloadJson()).willReturn(payload);
     }
 
+    private void givenSelected(String transfer, List<String> selected) {
+        String payload = prepare(transfer, selected).payloadJson();
+        given(execution.payloadJson()).willReturn(payload);
+        product.approved = selected;
+    }
+
     private void assertNoStorageRequests() {
         assertThat(staged.requests()).isEmpty();
         assertThat(published.requests()).isEmpty();
@@ -683,7 +803,11 @@ class Cafe24DetailImageApplyJobFlowTest {
     }
 
     private void assertRejected(MigrationErrorCode code) {
-        var failure = catchThrowableOfType(MigrationException.class, () -> facade(true).register(command(MEMBER_ID, KEY, TRANSFER_JOB_ID)));
+        assertRefused(command(MEMBER_ID, KEY, TRANSFER_JOB_ID), code);
+    }
+
+    private void assertRefused(Cafe24DetailImageApplyRegisterCommand command, MigrationErrorCode code) {
+        var failure = catchThrowableOfType(MigrationException.class, () -> facade(true).register(command));
         assertThat(failure.getErrorCode()).isEqualTo(code);
         assertThat(failure).hasNoCause();
     }
@@ -698,9 +822,18 @@ class Cafe24DetailImageApplyJobFlowTest {
             new JobConcurrentRegistrationProcessor(jobs), new Cafe24DetailImageApplyPresenter());
     }
 
+    /** 저장된 이미지를 모두 고른 등록. */
     private JobRequest prepare(String transfer) {
-        return new Cafe24DetailImageApplyRegistrationProcessor(properties(true), JSON, clock).prepare(command(MEMBER_ID, KEY, TRANSFER_JOB_ID),
+        return prepare(transfer, JSON.readTree(transfer).path("staged").valueStream().map(image -> image.path("sourceSha256").stringValue()).toList());
+    }
+
+    private JobRequest prepare(String transfer, List<String> selected) {
+        return new Cafe24DetailImageApplyRegistrationProcessor(properties(true), JSON, clock).prepare(selecting(selected),
             Optional.of(new JobSucceededResult("CAFE24_DETAIL_IMAGE_TRANSFER", transfer)));
+    }
+
+    private static String approvalsOf(JobRequest request) {
+        return JSON.readTree(request.payloadJson()).path("approvals").toString();
     }
 
     private Cafe24DetailImageApplyJobProcessor handler(boolean enabled) {
@@ -720,7 +853,11 @@ class Cafe24DetailImageApplyJobFlowTest {
     }
 
     private static Cafe24DetailImageApplyRegisterCommand command(long memberId, String key, long transferJobId) {
-        return new Cafe24DetailImageApplyRegisterCommand(memberId, key, transferJobId);
+        return new Cafe24DetailImageApplyRegisterCommand(memberId, key, transferJobId, List.of(FIRST, SECOND));
+    }
+
+    private static Cafe24DetailImageApplyRegisterCommand selecting(List<String> selected) {
+        return new Cafe24DetailImageApplyRegisterCommand(MEMBER_ID, KEY, TRANSFER_JOB_ID, selected);
     }
 
     private Job running() {
@@ -777,8 +914,10 @@ class Cafe24DetailImageApplyJobFlowTest {
 
         private final Set<String> remaining = Collections.synchronizedSet(new LinkedHashSet<>(List.of(FIRST, SECOND)));
         private final Set<String> confirmed = new HashSet<>(Set.of(storageKey(1), storageKey(2)));
+        private List<String> approved = List.of(FIRST, SECOND);
         private long version = 3;
         private boolean truncated;
+        private boolean countsImages = true;
         private int unapproved;
         private int reads;
         private int replacements;
@@ -798,7 +937,7 @@ class Cafe24DetailImageApplyJobFlowTest {
         public synchronized Replaced replace(long productId, long requestedVersion, List<Approval> approvals) {
             replacements++;
             assertThat(productId).isEqualTo(PRODUCT_ID);
-            assertThat(approvals).extracting(Approval::sourceSha256).containsExactly(FIRST, SECOND);
+            assertThat(approvals).extracting(Approval::sourceSha256).containsExactlyElementsOf(approved);
             if (failure != null) {
                 throw new MigrationException(failure);
             }
@@ -819,7 +958,8 @@ class Cafe24DetailImageApplyJobFlowTest {
             if (loseResponses-- > 0) {
                 throw new MigrationException(MigrationErrorCode.DETAIL_IMAGE_REPLACEMENT_UNAVAILABLE);
             }
-            return new Replaced(version, replaceable.size(), remaining.size() + unapproved, matched.size() - replaceable.size(), false);
+            Long replacedImages = countsImages ? (long) replaceable.size() : null;
+            return new Replaced(version, replaceable.size(), replacedImages, remaining.size() + unapproved, matched.size() - replaceable.size(), false);
         }
     }
 }

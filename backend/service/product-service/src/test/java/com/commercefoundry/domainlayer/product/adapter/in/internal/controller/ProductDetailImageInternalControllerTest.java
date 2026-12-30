@@ -86,14 +86,14 @@ class ProductDetailImageInternalControllerTest {
     @DisplayName("교체는 200 · no-store 이고 승인을 해시 → 키로 넘긴다")
     void replacement() {
         given(useCase.replace(any())).willReturn(ProductDetailImageReplacementInternalResponse.builder().productId("7301").version(4)
-            .replacedReferences(3).unresolvedReferences(2).unconfirmedReferences(1).sanitized(true).build());
+            .replacedReferences(3).replacedImages(2).unresolvedReferences(2).unconfirmedReferences(1).sanitized(true).build());
 
         MvcTestResult result = post(BODY);
 
         assertThat(result).hasStatusOk();
         assertThat(result.getResponse().getHeader(HttpHeaders.CACHE_CONTROL)).contains("no-store");
         assertThat(result).bodyJson().extractingPath("$.dataBody").isEqualTo(Map.of("productId", "7301", "version", 4, "replacedReferences", 3,
-            "unresolvedReferences", 2, "unconfirmedReferences", 1, "sanitized", true));
+            "replacedImages", 2, "unresolvedReferences", 2, "unconfirmedReferences", 1, "sanitized", true));
         verify(useCase).replace(new ProductDetailImageReplacementCommand(7301L, 3L, Map.of(HASH, KEY)));
     }
 

@@ -4,7 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Builder;
 
 @Builder
-@Schema(description = "상품 본문의 관리 이미지 교체 응답. 개수는 고유 주소가 아니라 국문 · 영문 본문의 참조 수다")
+@Schema(description = "상품 본문의 관리 이미지 교체 응답. 개수는 replacedImages 를 빼면 고유 주소가 아니라 국문 · 영문 본문의 참조 수다")
 public record ProductDetailImageReplacementInternalResponse(
 
     @Schema(description = "상품 아이디", example = "7301")
@@ -15,6 +15,9 @@ public record ProductDetailImageReplacementInternalResponse(
 
     @Schema(description = "관리 이미지로 바꾼 참조 수", example = "3")
     int replacedReferences,
+
+    @Schema(description = "참조가 하나 이상 바뀐 승인(원본 해시)의 수. replacedReferences 가 0 이면 0 이다", example = "2")
+    int replacedImages,
 
     @Schema(description = "결과 본문의 미해결 참조 수 — 값이 있는 img[src] 중 우리 공개 이미지가 아닌 것. 출처 조회와 같은 규칙이다", example = "1")
     int unresolvedReferences,

@@ -115,7 +115,7 @@ public class Cafe24DetailImageApplyJobProcessor implements JobHandler {
         }
         return new JobOutcome(mapper.writeValueAsString(new Cafe24DetailImageApplyResult(Cafe24DetailImageApplyResult.SCHEMA_VERSION,
             Long.toString(payload.productId()), Long.toString(payload.transferJobId()), replaced.version(), replaced.replaced(),
-            replaced.unresolved(), replaced.unconfirmed(), replaced.sanitized(), promoted)));
+            replaced.replacedImages(), replaced.unresolved(), replaced.unconfirmed(), replaced.sanitized(), promoted)));
     }
 
     /**

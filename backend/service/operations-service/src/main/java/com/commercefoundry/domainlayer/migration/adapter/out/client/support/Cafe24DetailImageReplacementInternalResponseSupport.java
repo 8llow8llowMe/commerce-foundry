@@ -63,7 +63,7 @@ public class Cafe24DetailImageReplacementInternalResponseSupport {
             throw unverified();
         }
         return replacedOf(Cafe24DetailImageInternalResponses.dataBody(response.getBody())
-            .orElseThrow(Cafe24DetailImageReplacementInternalResponseSupport::unverified), productId, version);
+            .orElseThrow(Cafe24DetailImageReplacementInternalResponseSupport::unverified), productId, version, approvals.size());
     }
 
     private static MigrationErrorCode classify(FeignException.FeignClientException rejection) {
@@ -88,7 +88,7 @@ public class Cafe24DetailImageReplacementInternalResponseSupport {
         };
     }
 
-    private static Replaced replacedOf(JsonNode data, long productId, long requestedVersion) {
+    private static Replaced replacedOf(JsonNode data, long productId, long requestedVersion, int approvals) {
         var version = data.path("version");
         var replaced = data.path("replacedReferences");
         var unresolved = data.path("unresolvedReferences");
@@ -103,7 +103,19 @@ public class Cafe24DetailImageReplacementInternalResponseSupport {
         if (!versionMatches) {
             throw unverified();
         }
-        return new Replaced(version.longValue(), replaced.longValue(), unresolved.longValue(), unconfirmed.longValue(), sanitized.booleanValue());
+        return new Replaced(version.longValue(), replaced.longValue(), replacedImagesOf(data.path("replacedImages"), replaced.longValue(), approvals),
+            unresolved.longValue(), unconfirmed.longValue(), sanitized.booleanValue());
+    }
+
+    /** 칸이 없으면 이 값을 모르는 구버전 product-service 다. 본문은 정상으로 바뀌었으므로 실패로 만들지 않고 null(모름)로 둔다. */
+    private static Long replacedImagesOf(JsonNode images, long replaced, int approvals) {
+        if (images.isMissingNode()) {
+            return null;
+        }
+        if (!isCount(images) || (images.longValue() == 0) != (replaced == 0) || images.longValue() > replaced || images.longValue() > approvals) {
+            throw unverified();
+        }
+        return images.longValue();
     }
 
     private static MigrationException unverified() {

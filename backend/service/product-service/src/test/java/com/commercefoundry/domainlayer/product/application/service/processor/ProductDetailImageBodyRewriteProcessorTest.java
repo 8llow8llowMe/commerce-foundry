@@ -109,6 +109,8 @@ class ProductDetailImageBodyRewriteProcessorTest {
         assertThat(rewritten.html()).startsWith("<p>국문</p>").contains(MANAGED).doesNotContain("images.example.com");
         assertThat(rewritten.htmlEn()).contains(MANAGED).doesNotContain("images.example.com");
         assertThat(rewritten.replacedReferences()).isEqualTo(3);
+        // 관리 키가 같아도 승인한 원본이 둘이면 둘로 센다.
+        assertThat(rewritten.replacedImages()).isEqualTo(2);
         assertThat(rewritten.unresolvedReferences()).isZero();
         assertThat(rewritten.unconfirmedReferences()).isZero();
         assertThat(rewritten.sanitized()).isFalse();
@@ -118,8 +120,19 @@ class ProductDetailImageBodyRewriteProcessorTest {
 
         Rewritten again = processor.rewrite(product(rewritten.html(), rewritten.htmlEn()), approvals);
 
-        assertThat(again).isEqualTo(new Rewritten(rewritten.html(), rewritten.htmlEn(), 0, 0, 0, false));
+        assertThat(again).isEqualTo(new Rewritten(rewritten.html(), rewritten.htmlEn(), 0, 0, 0, 0, false));
         verify(storage).confirm(KEY);
+    }
+
+    @Test
+    @DisplayName("바뀐 이미지 수는 원본마다 한 번이다 — 같은 원본이 국문에 두 번, 영문에 한 번 나오면 참조 3 · 이미지 1 이다")
+    void countsEachReplacedSourceOnceAcrossBothBodies() {
+        given(storage.confirm(KEY)).willReturn(Optional.of(MANAGED));
+
+        Rewritten rewritten = processor.rewrite(product(img(FIRST_HTML) + img(" " + FIRST_HTML), img(FIRST_HTML)), Map.of(sha(FIRST), KEY));
+
+        assertThat(rewritten.replacedReferences()).isEqualTo(3);
+        assertThat(rewritten.replacedImages()).isOne();
     }
 
     @Test
@@ -200,6 +213,7 @@ class ProductDetailImageBodyRewriteProcessorTest {
         assertThat(rewritten.html()).contains(MANAGED, SECOND);
         assertThat(rewritten.htmlEn()).isEqualTo(img(SECOND));
         assertThat(rewritten.replacedReferences()).isOne();
+        assertThat(rewritten.replacedImages()).isOne();
         assertThat(rewritten.unconfirmedReferences()).isEqualTo(2);
         assertThat(rewritten.unresolvedReferences()).isEqualTo(2);
         verify(storage).confirm(OTHER_KEY);

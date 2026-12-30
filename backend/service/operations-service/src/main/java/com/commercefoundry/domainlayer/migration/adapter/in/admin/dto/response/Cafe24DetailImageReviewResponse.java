@@ -13,7 +13,7 @@ public record Cafe24DetailImageReviewResponse(
     @Schema(description = "주소 만료 시각. 발급한 때부터 최대 60초이고, 지나면 다시 발급받는다", example = "2026-12-03T03:01:00Z")
     Instant expiresAt,
 
-    @Schema(description = "승인하면 상품 본문에 쓰일 이미지 전부")
+    @Schema(description = "반영하도록 고를 수 있는 이미지 전부")
     List<Image> images
 ) {
 
@@ -25,7 +25,7 @@ public record Cafe24DetailImageReviewResponse(
     @Schema(name = "Cafe24DetailImageReviewImage", description = "저장된 이미지 한 장")
     public record Image(
 
-        @Schema(description = "본문에 적힌 원본 주소의 SHA-256. 결과 파일의 항목과 맞춰 본다",
+        @Schema(description = "본문에 적힌 원본 주소의 SHA-256. 결과 파일의 항목과 맞춰 보고, 고른 이미지의 값을 반영 요청에 싣는다",
             example = "0000000000000000000000000000000000000000000000000000000000000001")
         String sourceSha256,
 

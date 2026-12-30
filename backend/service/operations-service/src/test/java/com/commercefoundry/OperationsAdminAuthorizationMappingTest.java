@@ -73,6 +73,8 @@ class OperationsAdminAuthorizationMappingTest {
         Map.entry("POST /api/v1/admin/jobs/cafe24-product-preflights", AdminAuthority.CATALOG_MANAGE + " and " + AdminAuthority.REPORT_READ),
         Map.entry("POST /api/v1/admin/jobs/cafe24-detail-image-transfers", AdminAuthority.CATALOG_MANAGE + " and " + AdminAuthority.REPORT_READ),
         Map.entry("POST /api/v1/admin/jobs/cafe24-detail-image-transfers/{transferJobId}/image-views", AdminAuthority.REPORT_READ + " and " + AdminAuthority.CATALOG_READ),
+        Map.entry("GET /api/v1/admin/jobs/cafe24-detail-image-transfers/{transferJobId}", AdminAuthority.REPORT_READ + " and " + AdminAuthority.CATALOG_READ),
+        Map.entry("GET /api/v1/admin/jobs/cafe24-detail-image-applications/{applyJobId}", AdminAuthority.REPORT_READ + " and " + AdminAuthority.CATALOG_READ),
         Map.entry("POST /api/v1/admin/jobs/cafe24-detail-image-applications",
             AdminAuthority.CATALOG_MANAGE + " and " + AdminAuthority.CATALOG_READ + " and " + AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/jobs", AdminAuthority.REPORT_READ),

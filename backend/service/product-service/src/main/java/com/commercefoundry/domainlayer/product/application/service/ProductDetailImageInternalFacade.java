@@ -58,7 +58,8 @@ public class ProductDetailImageInternalFacade implements ProductDetailImageInter
         var rewritten = productDetailImageBodyRewriteProcessor.rewrite(product, command.approvals());
         long version = rewritten.replacedReferences() == 0 ? command.version() : save(command, rewritten);
         return productDetailImageInternalPresenter.toResponse(new ProductDetailImageReplacementInfo(command.productId(), version,
-            rewritten.replacedReferences(), rewritten.unresolvedReferences(), rewritten.unconfirmedReferences(), rewritten.sanitized()));
+            rewritten.replacedReferences(), rewritten.replacedImages(), rewritten.unresolvedReferences(), rewritten.unconfirmedReferences(),
+            rewritten.sanitized()));
     }
 
     private Product read(long productId) {
