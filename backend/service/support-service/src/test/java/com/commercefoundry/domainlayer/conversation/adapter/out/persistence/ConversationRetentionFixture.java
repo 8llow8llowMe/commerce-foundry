@@ -33,6 +33,7 @@ final class ConversationRetentionFixture {
     }
 
     void clear() {
+        jdbc.update("delete from support.support_conversation_retention_hold");
         jdbc.update("delete from support.support_message");
         jdbc.update("delete from support.support_conversation_event");
         jdbc.update("delete from support.support_conversation");
@@ -45,6 +46,24 @@ final class ConversationRetentionFixture {
 
     Conversation guest(long id) {
         return new Conversation(id, false);
+    }
+
+    /** 걸려 있는 보류. */
+    void hold(long conversationId) {
+        Timestamp storedAt = Timestamp.from(STORED_AT);
+        jdbc.update("""
+            insert into support.support_conversation_retention_hold
+                (id, conversation_id, active_conversation_id, reason, placed_by_member_id, placed_at, version, created_at, updated_at)
+            values (?, ?, ?, 'CUSTOMER_DISPUTE', ?, ?, 0, ?, ?)
+            """, ++sequence, conversationId, conversationId, AGENT, storedAt, storedAt, storedAt);
+    }
+
+    void releaseHold(long conversationId) {
+        jdbc.update("""
+            update support.support_conversation_retention_hold
+            set active_conversation_id = null, release_reason = 'REASON_ENDED', released_by_member_id = placed_by_member_id, released_at = placed_at
+            where active_conversation_id = ?
+            """, conversationId);
     }
 
     List<String> contents(long conversationId) {

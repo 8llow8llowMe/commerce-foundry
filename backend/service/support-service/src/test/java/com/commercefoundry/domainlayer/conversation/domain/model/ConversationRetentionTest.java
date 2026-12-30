@@ -57,6 +57,17 @@ class ConversationRetentionTest {
     }
 
     @Test
+    @DisplayName("끝난 시각을 알고 남은 본문이 있어도 보류가 걸려 있으면 지울 수 없다")
+    void aHeldConversationIsNeverErasable() {
+        for (var status : ConversationStatus.values()) {
+            assertThat(subject(status, ENDED_AT, 1, false).erasable()).as("%s", status).isEqualTo(!status.isOpen());
+            assertThat(subject(status, ENDED_AT, 1, true).erasable()).as("%s held", status).isFalse();
+        }
+        assertThat(subject(ConversationStatus.CLOSED, null, 1, false).erasable()).isFalse();
+        assertThat(subject(ConversationStatus.CLOSED, ENDED_AT, 0, false).erasable()).isFalse();
+    }
+
+    @Test
     @DisplayName("경계와 같은 시각은 아직 만료가 아니고 1마이크로초 앞이면 만료다")
     void theBoundaryItselfIsNotExpired() {
         var cutoffs = cutoffs("2027-01-01T00:00:00Z");
@@ -116,10 +127,15 @@ class ConversationRetentionTest {
     }
 
     private static ConversationRetentionSubject subject(boolean member, InquiryCategory category, InquiryUrgency urgency, AgentTrace agentTrace) {
-        return new ConversationRetentionSubject(1, member, ConversationLocale.KO, ConversationStatus.CLOSED, category, urgency, ENDED_AT, agentTrace, 1);
+        return new ConversationRetentionSubject(1, member, ConversationLocale.KO, ConversationStatus.CLOSED, category, urgency, ENDED_AT, agentTrace, 1, false);
     }
 
     private static ConversationRetentionSubject subject(ConversationStatus status, Instant lastEndedAt) {
-        return new ConversationRetentionSubject(1, true, ConversationLocale.KO, status, InquiryCategory.SIZE, InquiryUrgency.NORMAL, lastEndedAt, AgentTrace.NONE, 1);
+        return subject(status, lastEndedAt, 1, false);
+    }
+
+    private static ConversationRetentionSubject subject(ConversationStatus status, Instant lastEndedAt, long remainingMessages, boolean held) {
+        return new ConversationRetentionSubject(1, true, ConversationLocale.KO, status, InquiryCategory.SIZE, InquiryUrgency.NORMAL, lastEndedAt, AgentTrace.NONE,
+            remainingMessages, held);
     }
 }

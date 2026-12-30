@@ -82,7 +82,8 @@ class ConversationRetentionReadPostgresTest {
 
     @BeforeEach
     void endedConversationPastItsRetention() throws Exception {
-        for (String table : List.of("support_cs_message_feedback", "support_message", "support_conversation_event", "support_conversation")) {
+        for (String table : List.of("support_conversation_retention_hold", "support_cs_message_feedback", "support_message",
+            "support_conversation_event", "support_conversation")) {
             jdbc.update("delete from support." + table);
         }
         // 락 행은 지우지 않는다 — ShedLock 은 만든 행을 기억해 UPDATE 만 하므로 행이 사라지면 락을 얻지 못한다
@@ -162,6 +163,31 @@ class ConversationRetentionReadPostgresTest {
         assertThat(items.get(0).path("messageId").asString()).isEqualTo(Long.toString(AI_MESSAGE_ID));
         assertThat(items.get(0).has("messageContent")).isTrue();
         assertThat(items.get(0).path("messageContent").isNull()).isTrue();
+    }
+
+    @Test
+    @DisplayName("운영자가 보류한 대화는 정리가 지나가도 그대로이고, 풀면 다음 정리가 지운다")
+    void heldConversationSurvivesUntilItIsReleased(CapturedOutput output) throws Exception {
+        String holds = ADMIN_PATH + "/conversations/{id}/retention-holds";
+        String holdId = body(mvc.perform(post(holds, conversationId).header("Authorization", operator).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"reason\":\"PAYMENT_DISPUTE\"}")).andExpect(status().isCreated()).andExpect(jsonPath("$.dataBody.contentErased").value(false)))
+            .path("activeHold").path("holdId").asString();
+
+        scheduler.cleanUp();
+
+        assertThat(jdbc.queryForList("select content from support.support_message", String.class)).hasSize(3).doesNotContain(ERASED);
+        assertThat(output).contains("mode=ERASE, complete=true, stop=EXHAUSTED, conversations=0, messages=0,");
+
+        mvc.perform(post(holds + "/{holdId}/release", conversationId, holdId).header("Authorization", operator).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"reason\":\"REASON_ENDED\"}")).andExpect(status().isOk()).andExpect(jsonPath("$.dataBody.contentErased").value(false));
+        scheduler.cleanUp();
+
+        assertThat(jdbc.queryForList("select content from support.support_message", String.class)).hasSize(3).containsOnly(ERASED);
+        mvc.perform(get(holds, conversationId).header("Authorization", operator)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.contentErased").value(true)).andExpect(jsonPath("$.dataBody.activeHold").isEmpty())
+            .andExpect(jsonPath("$.dataBody.holds[0].release.releasedByMemberId").value(Long.toString(OPERATOR_ID)));
+        assertThat(output).contains("action=CONVERSATION_RETENTION_HOLD_PLACE", "action=CONVERSATION_RETENTION_HOLD_RELEASE")
+            .doesNotContain("PAYMENT_DISPUTE", "REASON_ENDED");
     }
 
     @Test

@@ -27,6 +27,9 @@ public enum ConversationErrorCode {
     CS_MESSAGE_FEEDBACK_TARGET_NOT_FOUND("SUPPORT_030", "피드백할 AI 답변을 이 대화에서 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     // AI 메시지 피드백(#472) — 같은 메시지 · 같은 운영자 행이 이미 있고 사유 · 메모가 다름(동시 삽입의 패자 포함). SUPPORT_013 과 달리 낙관 재시도 대상이 아니다.
     CS_MESSAGE_FEEDBACK_CONFLICT("SUPPORT_031", "이 답변에 다른 사유나 메모로 남긴 피드백이 이미 있습니다.", HttpStatus.CONFLICT),
+    // 대화별 보존 보류(#470) — 어드민 화면 문구라 업무 언어
+    RETENTION_HOLD_CONFLICT("SUPPORT_032", "이 대화의 보류가 이미 다른 사유로 걸려 있거나 풀렸습니다. 다시 조회해 주세요.", HttpStatus.CONFLICT),
+    RETENTION_HOLD_NOT_FOUND("SUPPORT_033", "이 대화에서 해당 보류를 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     ASSIGNMENT_AUTH_UNAVAILABLE("SUPPORT_503", "운영자 배정 자격을 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     INVALID_REQUEST("SUPPORT_100", "Invalid request.", HttpStatus.BAD_REQUEST),
     INVALID_OWNER("SUPPORT_110", "Conversation owner must be a positive identifier.", HttpStatus.BAD_REQUEST),

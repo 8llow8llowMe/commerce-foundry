@@ -29,6 +29,12 @@ public final class ConversationValidationMessage {
     // 고객 해결 확인 API(#1783)
     public static final String ANSWER_MESSAGE_ID = "SUPPORT_133:확인할 답변 아이디는 양의 정수 문자열이어야 합니다.";
 
+    // 대화별 보존 보류 어드민 API(#470)
+    public static final String RETENTION_HOLD_REASON =
+        "SUPPORT_135:보류 사유는 CUSTOMER_DISPUTE, PAYMENT_DISPUTE, LEGAL_REQUEST, INCIDENT_INVESTIGATION 중 하나를 골라야 합니다.";
+    public static final String RETENTION_HOLD_RELEASE_REASON = "SUPPORT_136:해제 사유는 REASON_ENDED, PLACED_BY_MISTAKE 중 하나를 골라야 합니다.";
+    public static final String RETENTION_HOLD_ID = "SUPPORT_137:보류 아이디는 양수입니다.";
+
     private ConversationValidationMessage() {
     }
 }

@@ -49,6 +49,14 @@ public class SupportAdminAuditProcessor {
         write(SupportAdminAuditAction.CONVERSATION_MESSAGE_SEND, actor, conversationId, succeeded);
     }
 
+    public void retentionHoldPlaced(long actor, long conversationId, boolean succeeded) {
+        write(SupportAdminAuditAction.CONVERSATION_RETENTION_HOLD_PLACE, actor, conversationId, succeeded);
+    }
+
+    public void retentionHoldReleased(long actor, long conversationId, boolean succeeded) {
+        write(SupportAdminAuditAction.CONVERSATION_RETENTION_HOLD_RELEASE, actor, conversationId, succeeded);
+    }
+
     /** 사유 · 메모(자유 입력)는 남기지 않는다. 같은 내용의 재등록(200 재생)도 성공 한 줄이다. */
     public void messageFeedbackCreated(long actor, long conversationId, boolean succeeded) {
         write(SupportAdminAuditAction.CS_MESSAGE_FEEDBACK_CREATE, actor, conversationId, succeeded);

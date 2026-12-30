@@ -8,10 +8,11 @@ import java.util.Objects;
  *
  * @param lastEndedAt 마지막으로 해결 · 종료된 시각(기산점). 종료 기록이 없으면 null
  * @param remainingMessages 본문을 아직 지우지 않은 메시지 수
+ * @param held 보존 보류가 걸려 있는지
  */
 public record ConversationRetentionSubject(long conversationId, boolean memberConversation, ConversationLocale locale, ConversationStatus status,
                                            InquiryCategory inquiryCategory, InquiryUrgency inquiryUrgency, Instant lastEndedAt,
-                                           AgentTrace agentTrace, long remainingMessages) {
+                                           AgentTrace agentTrace, long remainingMessages, boolean held) {
     public ConversationRetentionSubject {
         Objects.requireNonNull(locale);
         Objects.requireNonNull(status);
@@ -34,6 +35,11 @@ public record ConversationRetentionSubject(long conversationId, boolean memberCo
     /** 끝난 시각을 아는 종료 대화인지. 열린 대화와 종료 기록이 없는 대화는 기산점이 없어 지우지 않는다. */
     public boolean ended() {
         return !status.isOpen() && lastEndedAt != null;
+    }
+
+    /** 보존 기간만 지나면 지울 수 있는 대화인지. 보류가 걸려 있으면 얼마가 지났든 지우지 않는다. */
+    public boolean erasable() {
+        return !held && ended() && remainingMessages > 0;
     }
 
     /**

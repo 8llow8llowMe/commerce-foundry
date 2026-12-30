@@ -384,6 +384,8 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `POST .../{conversationId}/messages/{messageId}/feedback` (AI 답변 피드백 등록, #472 — `support.ai-feedback.enabled` 일 때만) | `CS_MANAGE` | 201 · 200 | 201 · 200 | 403 |
 | `GET /api/v1/admin/support/message-feedbacks` · `GET /api/v1/admin/support/feedback/summary` (AI 답변 개선 목록 · 사유별 집계, #472 — 같은 플래그. 개선 목록은 피드백된 AI 답변의 저장(마스킹) 본문 포함) | `CS_READ` | 200 | 200 | 200 |
 | `GET /api/v1/admin/support/conversations/{conversationId}/ai-answers` (대화의 AI 답변 목록, #472 — 같은 플래그. 대화의 모든 AI 답변 저장(마스킹) 본문과 요청 운영자 본인의 피드백만 포함, 감사 없음) | `CS_READ` | 200 | 200 | 200 |
+| `GET /api/v1/admin/support/conversations/{conversationId}/retention-holds` (본문 보존 보류 조회, #470) | `CS_READ` | 200 | 200 | 200 |
+| `POST .../{conversationId}/retention-holds` · `POST .../{conversationId}/retention-holds/{holdId}/release` (보류 걸기 · 풀기 — 새로 걸 때만 201) | `CS_MANAGE` | 201 · 200 | 201 · 200 | 403 |
 
 - **배송비 정책 교체는 대표만(`SETTINGS_MANAGE`)** 이다 — 배송비는 고객 결제 금액을 바꾸는 상점 설정이다. 조회는 출고 업무에 필요해 `FULFILLMENT_READ` 로 연다.
 - **지식 승인 · 게시 · 보관은 대표만(`SETTINGS_MANAGE`)** 이다 — 게시본이 고객 AI 응답에 그대로 나간다. 매니저가 초안을 쓰고(`CS_MANAGE`) 대표가 승인 · 게시한다.
@@ -1526,6 +1528,7 @@ action=MEMBER_SEARCH actorMemberId=4611686018427387904 target=members?role=ALL&p
     support-service 는 `SupportAdminAuditAction` 이 정본이다. 상담 지식은 `KNOWLEDGE_*`(대상 `knowledge:<문서 id>`), 상담 대화(#471)는 `CONVERSATION_ASSIGN`(본인 수락 · 지정 배정 · 재배정) ·
     `CONVERSATION_STATUS_CHANGE`(해결 · 종료) · `CONVERSATION_MESSAGE_SEND`(상담원 답장, 보낼 때마다 · 재생 포함, 메시지 읽기는 감사하지 않음)이고 대상은 `conversation:<대화 id>` 다. 낙관 충돌 재시도를 거친 최종 결과 한 줄만 남기며, 고객 메시지 · 고객 정보는 싣지 않는다.
     AI 답변 피드백 등록(#472)은 `CS_MESSAGE_FEEDBACK_CREATE`(대상 `conversation:<대화 id>`, 같은 내용의 200 재생 · 동시 등록 재판정을 거친 최종 결과 한 줄)이다. 사유 · 메모(자유 입력) · 메시지 본문은 싣지 않는다. 개선 목록 · 집계 · 대화의 AI 답변 목록 읽기는 감사하지 않는다.
+    본문 보존 보류(#470)는 `CONVERSATION_RETENTION_HOLD_PLACE` · `CONVERSATION_RETENTION_HOLD_RELEASE`(대상 `conversation:<대화 id>`, 무변경 재요청 포함)다. 사유 코드는 싣지 않는다 — 보류 테이블에 남는다. 조회는 감사하지 않는다.
   - `actorMemberId` — 행위한 관리자의 `member.id`(access 토큰의 `sub`). 요청 본문 값을 쓰지 않는다.
   - `target` — 대상 리소스 · 조건(`member:<id>` · `members?role=..&page=..&size=..` · `admins?active=ALL|true|false&page=..&size=..`).
     운영자 계정 관리(#236 PR-B1)는 `ADMIN_SEARCH`(목록) · `ADMIN_ROLE_CHANGE` · `ADMIN_REACTIVATE` 이고 정지는 기존 `ADMIN_DEACTIVATE` 다. 대상은 `member:<id>` 다.

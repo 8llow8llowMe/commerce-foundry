@@ -44,6 +44,7 @@ DB 내부의 쓰기 잠금을 사용하므로, 이 개선을 DB 락이 전혀 �
 | operations `notification` / `NotificationAdminProcessor`, `NotificationRepository` | 기존 단건 merge, 전체 읽음 조건 UPDATE | **개선**. 단건도 ID·수신자·미읽음 조건 UPDATE로 통일. 승자의 시각 재조회. 버전 필드는 혼합 배포 호환용으로 남긴다 | #213, PR #336/#339, #510 |
 | operations `onboarding_tour_progress` / `OnboardingTourProgressRepositoryAdapter` | 회원·가이드 유니크 키, 버전 충돌 후 새 트랜잭션에서 진행 상태 합치기 | 유지. reset·완료·건너뛰기·진행 병합의 순서 의미까지 보존해야 한다 | #357/#358 |
 | operations/order/payment outbox / 각 `OutboxRepository` | 발행 표시는 미발행 조건 UPDATE, 버전 증가; 릴레이·정리는 JDBC ShedLock | 유지. 실제 쓰기는 이미 조건부 갱신이다. `@Version` 존재만으로 낙관적 충돌 병목이라고 판단하지 않는다 | #304/#306/#308/#476, PR #466/#502 |
+| support `support_conversation_retention_hold` / `ConversationRetentionHoldProcessor` | 대화 행을 기다려 잠근 뒤(상한 5초) 보류를 읽고 쓴다. 걸린 보류는 대화당 유니크 하나, 해제는 버전 검사 | 2026-12-30 추가. 본문 보존 정리도 같은 대화 행을 잠근 뒤 보류를 다시 읽으므로 둘의 순서가 그 행에서 정해진다. 유니크·버전은 잠금을 거치지 않은 쓰기를 막는 안전장치다 | #470 |
 
 product에도 outbox·ShedLock 엔티티가 있으며, messaging 설정에 따라 inbox 정리 등에 사용한다.
 스케줄러 중 주문 만료·자동 구매 확정, 재고 선점 만료, 작업 lease 회수는 인스턴스마다 스캔하고 행별 승자를 DB에서 판정한다.

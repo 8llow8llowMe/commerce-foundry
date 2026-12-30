@@ -18,6 +18,7 @@ import ch.qos.logback.core.read.ListAppender;
 import com.commercefoundry.domainlayer.adminaudit.application.model.SupportAdminAuditAction;
 import com.commercefoundry.domainlayer.adminaudit.application.service.processor.SupportAdminAuditProcessor;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.controller.ConversationAdminController;
+import com.commercefoundry.domainlayer.conversation.adapter.in.admin.controller.ConversationRetentionHoldAdminController;
 import com.commercefoundry.domainlayer.conversation.adapter.in.admin.presenter.ConversationAdminPresenter;
 import com.commercefoundry.domainlayer.conversation.application.command.ConversationStatusChangeCommand;
 import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
@@ -45,6 +46,7 @@ import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -226,7 +228,8 @@ class ConversationAdminFacadeTest {
 
     @Test
     void controllerDeclarationsMatchConversationAuditActions() {
-        var declarations = Arrays.stream(ConversationAdminController.class.getDeclaredMethods())
+        var declarations = Stream.of(ConversationAdminController.class, ConversationRetentionHoldAdminController.class)
+            .flatMap(controller -> Arrays.stream(controller.getDeclaredMethods()))
             .map(method -> method.getAnnotation(AdminAudited.class)).filter(annotation -> annotation != null).map(AdminAudited::action).toList();
         assertThat(declarations).containsExactlyInAnyOrderElementsOf(Arrays.stream(SupportAdminAuditAction.values())
             .filter(action -> action.name().startsWith("CONVERSATION_")).map(Enum::name).toList());

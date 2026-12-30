@@ -3792,6 +3792,9 @@ Response 봉투·no-store·문자열 ID를 사용한다. 페이지는 messages/h
 
 상담원 메시지(#471 A3)는 `GET .../{id}/messages?cursor=&size=`(CS_READ, 고객 쪽과 같은 커서 페이지) · `POST .../{id}/messages`(CS_MANAGE, `Idempotency-Key` + `{content}`,
 신규 · 재생 모두 200, 내가 맡아 상담 중인 대화가 아니면 409 SUPPORT_023)다. 어드민 응답의 authorType 은 `{code, name, description}` 이다.
+대화별 보존 보류(#470)는 `GET .../{id}/retention-holds`(CS_READ) · `POST .../{id}/retention-holds {reason}`(CS_MANAGE, 새로 걸면 201 · 같은 사유 재요청 200 · 다른 사유 409 SUPPORT_032) ·
+`POST .../{id}/retention-holds/{holdId}/release {reason}`(CS_MANAGE, 200 · 다른 사유로 이미 풀림 409 SUPPORT_032 · 그 대화의 보류가 아니면 404 SUPPORT_033)다. 세 응답은 모두 `{conversationId, contentErased, activeHold, holds}` 이고 사유는 `{code, name, description}` 이다.
+`contentErased=true` 는 이미 지운 본문이 있다는 뜻이라 화면에서 알려야 한다. 잠금 대기 상한 초과는 409 SUPPORT_012(다시 보냄), 검증은 사유 SUPPORT_135 · 해제 사유 136 · 보류 아이디 137 이다. 계약 정본은 support-conversation-guide.md "대화별 보존 보류 (#470)".
 필수 support-write 제한의 보호 설정 부재/Redis 장애는 503, 실제 초과만 429 + Retry-After다.
 게스트 발급은 아래 B2b-1 절, 대화 생성(B2b-2)·WebSocket(C)은 후속이다. FE #223 계약 검토자는 seonghoho다.
 
