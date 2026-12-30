@@ -249,9 +249,7 @@ describe('공개 고객 안내 검색', () => {
       labels,
     );
     // 해시는 누를 때 바뀌고 hashchange 는 나중에 온다. 그사이에 고객이 검색창으로 갈 수 있다.
-    await act(async () => {
-      host.querySelector<HTMLAnchorElement>('a[href="#delivery-period"]')!.click();
-    });
+    await clickGuide('delivery-period');
     window.history.replaceState(null, '', '#delivery-period');
     expect(document.activeElement).toBe(host.querySelector('#delivery-period'));
 
@@ -265,6 +263,34 @@ describe('공개 고객 안내 검색', () => {
     await changeHash('#exchange-return');
     expect(document.activeElement).toBe(host.querySelector('#exchange-return'));
     input.focus();
+    await changeHash('#delivery-period');
+    expect(document.activeElement).toBe(host.querySelector('#delivery-period'));
+  });
+
+  /** jsdom 이 스스로 보내는 hashchange 와 겹치지 않게 이동은 막고 누르기만 한다 */
+  async function clickGuide(id: string) {
+    const link = host.querySelector<HTMLAnchorElement>(`a[href="#${id}"]`)!;
+    link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    await act(async () => link.click());
+  }
+
+  it.each([
+    ['링크로 옮긴 뒤', ''],
+    ['같은 안내를 다시 누른 뒤', '#delivery-period'],
+  ])('%s 해시 이벤트 없이 주소가 바뀌었다 돌아와도 안내로 옮긴다', async (_, before) => {
+    window.history.replaceState(null, '', before || window.location.pathname);
+    const labels = getDictionary('ko').customerCare;
+    const input = await renderHelp(
+      { kind: 'published', deliveryPeriodText: '배송 안내', exchangeReturnText: '교환 안내' },
+      labels,
+    );
+    await clickGuide('delivery-period');
+    if (!before) await changeHash('#delivery-period');
+    // FAQ 분류 링크는 pushState 로 해시를 지워 hashchange 가 오지 않는다. 뒤로 가면 온다.
+    window.history.replaceState(null, '', window.location.pathname);
+    input.focus();
+    await enter(input, '교환');
+    expect(host.querySelector('#delivery-period')).toBeNull();
     await changeHash('#delivery-period');
     expect(document.activeElement).toBe(host.querySelector('#delivery-period'));
   });
