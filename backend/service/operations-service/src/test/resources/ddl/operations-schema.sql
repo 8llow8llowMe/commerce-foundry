@@ -420,9 +420,9 @@
         primary key (id),
         constraint uk_contribution_margin_cohort_evidence_job_id unique (job_id),
         constraint ck_contribution_margin_cohort_evidence_period check (period_from < period_to),
-        constraint ck_contribution_margin_cohort_evidence_approval_count check (approval_count between 0 and 100),
+        constraint ck_contribution_margin_cohort_evidence_approval_count check (approval_count between 0 and 1000),
         constraint ck_contribution_margin_cohort_evidence_pinned_attempt check (pinned_attempt >= 1),
-        constraint ck_contribution_margin_cohort_evidence_body_bytes check (body_bytes between 1 and 1048576),
+        constraint ck_contribution_margin_cohort_evidence_body_bytes check (body_bytes between 1 and 4194304),
         constraint ck_contribution_margin_cohort_evidence_body_sha256 check (length(body_sha256) = 64)
     );
 
@@ -442,7 +442,7 @@
         '고정한 승인 수 (주문 수와 같다)';
 
     comment on column operations.contribution_margin_cohort_evidence.body_bytes is
-        '본문의 UTF-8 바이트 수 (1MiB 이하)';
+        '본문의 UTF-8 바이트 수 (4MiB 이하)';
 
     comment on column operations.contribution_margin_cohort_evidence.body_json is
         '승인·주문 증거 JSON (회원·주소·연락처·결제키·주문번호 없음). 소실됐으면 null';

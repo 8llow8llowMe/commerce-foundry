@@ -69,6 +69,14 @@ spring:
           paymentApprovalSummaryClient:
             connect-timeout: 2000
             read-timeout: 5000
+          # 공헌이익 리포트 원천 (#362, contribution-margin.md) — 작업 워커 스레드에서만 부른다. 서버 쪽 상한(order 읽기 트랜잭션 5초 · payment 2초)보다 넉넉히 둔다.
+          # 결제는 500건씩 최대 2쪽을 주문 관측 앞뒤로 두 번 읽는다
+          contributionMarginOrderCohortSourceClient:
+            connect-timeout: 2000
+            read-timeout: 10000
+          contributionMarginPaymentApprovalSourceClient:
+            connect-timeout: 2000
+            read-timeout: 5000
           # 반복 취소 회원 원천 (order GET /internal/v1/claims/repeated-cancellation-members, #224 P3-2). 쪽마다 취소 클레임 전체를 다시 집계하고(접수 시각 인덱스 없음) 서버 읽기 트랜잭션이 5초다 —
           # default(읽기 3초)면 3~5초 걸린 쪽을 서버가 끝까지 돌린 뒤 버린다. 서버 상한이 먼저 걸리게(503 ORDER_083) 넉넉히 둔다. 스캔 스레드에서 최대 10쪽 = 70초 < 락 5분
           repeatedCancellationSourceClient:

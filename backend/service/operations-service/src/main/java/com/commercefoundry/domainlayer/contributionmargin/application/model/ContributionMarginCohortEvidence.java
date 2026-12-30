@@ -36,7 +36,7 @@ public record ContributionMarginCohortEvidence(
 ) {
 
     public static final int FORMAT_VERSION = 1;
-    public static final int MAX_BODY_BYTES = 1024 * 1024;
+    public static final int MAX_BODY_BYTES = 4 * 1024 * 1024;
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
 

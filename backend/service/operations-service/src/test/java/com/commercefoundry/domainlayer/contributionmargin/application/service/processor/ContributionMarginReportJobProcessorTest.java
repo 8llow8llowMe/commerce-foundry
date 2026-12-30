@@ -15,6 +15,7 @@ import com.commercefoundry.domainlayer.contributionmargin.application.port.out.V
 import com.commercefoundry.domainlayer.job.domain.model.JobCancelledException;
 import com.commercefoundry.domainlayer.job.domain.model.JobCancelledException.Reason;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
+import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.time.Instant;
 import org.junit.jupiter.api.DisplayName;
@@ -61,9 +62,16 @@ class ContributionMarginReportJobProcessorTest {
     }
 
     @Test
+    @DisplayName("한 인스턴스에서 하나씩만 실행하고 lease·재시도·실행 상한은 작업 기본값을 쓴다")
+    void limitsOnlyTheConcurrencyPerInstance() {
+        assertThat(new ContributionMarginReportJobProcessor(null, null, null, null).options()).isEqualTo(new JobHandlerOptions(null, null, null, 1));
+    }
+
+    @Test
     @DisplayName("코호트 거절 안내는 완결성 확인 불가를 알리고 승인 상한을 단서로 덧붙인다")
     void explainsTheApprovalLimitWithoutBlamingIt() {
         assertThat(new ContributionMarginReportJobProcessor(null, null, null, null).failureNotice("MARGIN_COHORT_REJECTED"))
-            .isEqualTo("승인 주문과 환불 근거의 완결성을 확인할 수 없습니다. 한 번에 승인 100건까지 만들 수 있으니 넘으면 기간을 나눠 주세요.");
+            .isEqualTo("승인 주문과 환불 근거의 완결성을 확인할 수 없습니다. 승인이 1000건을 넘거나 주문 상품이 많으면 기간을 나누고, "
+                + "방금 끝난 기간이면 잠시 뒤 다시 만들어 주세요.");
     }
 }

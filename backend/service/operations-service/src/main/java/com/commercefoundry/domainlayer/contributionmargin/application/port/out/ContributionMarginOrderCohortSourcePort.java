@@ -9,7 +9,7 @@ import java.util.List;
 /** 단일 주문 DB 관측. 상류 승인 마감이나 확정 제외, Job의 재사용 근거는 포함하지 않는다. */
 public interface ContributionMarginOrderCohortSourcePort {
 
-    int MAX_APPROVALS = 100;
+    int MAX_APPROVALS = 1_000;
 
     Observation observe(Query query, List<Reference> expectedApprovals);
 

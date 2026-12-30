@@ -427,13 +427,14 @@ class ContributionMarginSourceClientAdapterTest {
     }
 
     @Test
-    @DisplayName("결제 100건이 단일 주문 스냅숏과 정확히 일치하면 완결로 판정하고 관측을 함께 돌려준다")
+    @DisplayName("결제 1,000건을 두 페이지로 모두 읽어 단일 주문 스냅숏과 정확히 일치하면 완결로 판정하고 관측을 함께 돌려준다")
     void completesOnlyWhenEveryReferenceMatchesTheOrderSnapshot() {
-        var references = LongStream.rangeClosed(1, 100).mapToObj(id -> reference(id, id + 1000)).toList();
-        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(100))));
+        var references = LongStream.rangeClosed(1, 1000).mapToObj(id -> reference(id, id + 1000)).toList();
+        respondApprovalPage(null, 200, approvals(USD_QUERY, approvalRows(1, 500), approvalCursor(1500, AT)));
+        respondApprovalPage("1500", 200, approvals(USD_QUERY, approvalRows(501, 500)));
         String zeroShipping = orderRow(1).replace("\"shippingFee\":{\"amount\":100", "\"shippingFee\":{\"amount\":0")
             .replace("\"totalAmount\":{\"amount\":1100", "\"totalAmount\":{\"amount\":1000");
-        String paid = zeroShipping + "," + orderRows(2, 99);
+        String paid = zeroShipping + "," + orderRows(2, 999);
         String body = observation(USD_QUERY, paid, appliedDecisions(references)).replace(TO.plusNanos(1).toString(), TO.plusNanos(3).toString());
         respondCohort(200, success(body));
 
@@ -441,17 +442,19 @@ class ContributionMarginSourceClientAdapterTest {
         assertThat(comparison.rejections()).isEmpty();
         assertThat(comparison.isComplete()).isTrue();
         assertThat(comparison.observation().expectedDecisions()).extracting(Decision::reference).isEqualTo(references);
-        assertThat(comparison.observation().paidOrders()).hasSize(100);
+        assertThat(comparison.observation().paidOrders()).hasSize(1000);
         assertThat(comparison.observation().readStartedAt()).isEqualTo(TO.plusNanos(3));
 
         var request = SERVER.findAll(getRequestedFor(urlPathEqualTo(APPROVAL_PATH)).withQueryParam("from", equalTo(FROM.toString()))
-            .withQueryParam("to", equalTo(TO.toString())).withQueryParam("currency", equalTo("USD"))).getFirst();
+            .withQueryParam("to", equalTo(TO.toString())).withQueryParam("currency", equalTo("USD"))
+            .withQueryParam("afterApprovedAt", equalTo(AT.toString())).withQueryParam("afterPaymentId", equalTo("1500"))).getFirst();
         assertToken(request.getHeader("Authorization"), "payment-service");
+        SERVER.verify(2, getRequestedFor(urlPathEqualTo(APPROVAL_PATH)).withQueryParam("afterApprovedAt", absent()).withQueryParam("afterPaymentId", absent()));
         var orderRequests = SERVER.findAll(postRequestedFor(urlEqualTo(OBSERVATION_PATH)).withRequestBody(equalToJson("""
             {"from":"%s","to":"%s","currency":"USD","expectedApprovals":[%s]}
             """.formatted(FROM, TO, references.stream().map(ContributionMarginSourceClientAdapterTest::wireReference).collect(Collectors.joining(","))))));
         assertThat(orderRequests).singleElement().satisfies(order -> assertToken(order.getHeader("Authorization"), "order-service"));
-        assertCompositionCalls(1, 1);
+        assertCompositionCalls(4, 1);
     }
 
     @Test
@@ -459,7 +462,7 @@ class ContributionMarginSourceClientAdapterTest {
     void comparesPairsInsteadOfCountsOrIndependentIds() {
         Query all = new Query(FROM, TO, null);
         var expected = List.of(reference(1, 1001), reference(2, 1002));
-        respondApprovals(200, success(approvals(all, approvalRows(2))));
+        respondApprovals(200, success(approvals(all, approvalRows(1, 2))));
         String first = orderRow(1);
         String second = orderRow(2);
         List<String> mismatches = List.of(
@@ -478,8 +481,8 @@ class ContributionMarginSourceClientAdapterTest {
         }
         respondCohort(200, success(observation(all, second + "," + first, appliedDecisions(expected))));
         assertComplete(all);
-        SERVER.verify(4, getRequestedFor(urlPathEqualTo(APPROVAL_PATH)).withQueryParam("currency", absent()));
-        assertCompositionCalls(4, 4);
+        SERVER.verify(8, getRequestedFor(urlPathEqualTo(APPROVAL_PATH)).withQueryParam("currency", absent()));
+        assertCompositionCalls(8, 4);
     }
 
     @Test
@@ -488,14 +491,14 @@ class ContributionMarginSourceClientAdapterTest {
         var received = reference(1, 1001);
         var missing = reference(2, 1002);
         var restored = reference(3, 1003);
-        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(3))));
+        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(1, 3))));
         String decisions = appliedDecisions(List.of(received)) + "," + noEvidence(missing, "UNOBSERVED") + ","
             + decision(restored, "REJECTION_RECORDED", "\"3001\"", "\"REJECTED_ORDER_CANCELED\"", true, "\"" + TO + "\"");
         respondCohort(200, success(observation(USD_QUERY, orderRow(1) + "," + orderRow(4), decisions)));
 
         assertThat(observations.observe(USD_QUERY).rejections()).containsExactlyInAnyOrder(Rejection.APPROVALS_MISMATCH,
             Rejection.APPROVALS_UNOBSERVED, Rejection.ORDER_REJECTION_UNVERIFIED);
-        assertCompositionCalls(1, 1);
+        assertCompositionCalls(2, 1);
     }
 
     @Test
@@ -512,17 +515,17 @@ class ContributionMarginSourceClientAdapterTest {
         assertThat(observations.observe(USD_QUERY).rejections()).containsExactly(Rejection.APPROVALS_MISMATCH);
 
         // 결제 목록에 승인이 나타난 새 관측은 앞선 보류와 관계없이 다시 판정한다.
-        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(1))));
+        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(1, 1))));
         respondCohort(200, success(observation(USD_QUERY, orderRow(1), appliedDecisions(List.of(reference(1, 1001))))));
         assertComplete(USD_QUERY);
-        assertCompositionCalls(3, 3);
+        assertCompositionCalls(6, 3);
     }
 
     @Test
     @DisplayName("누락된 주문 판정·위조된 APPLIED·원천 장애를 유효한 미관측과 구분한다")
     void rejectsMissingOrFalseEvidenceWithoutFallback() {
         var expected = reference(1, 1001);
-        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(1))));
+        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(1, 1))));
         respondCohort(200, success(observation(USD_QUERY, "", noEvidence(expected, "UNOBSERVED"))));
         assertThat(observations.observe(USD_QUERY).rejections()).containsExactly(Rejection.APPROVALS_UNOBSERVED);
 
@@ -534,18 +537,19 @@ class ContributionMarginSourceClientAdapterTest {
         assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondCohort(503, orderError("false", "ORDER_068"));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.UNAVAILABLE);
-        assertCompositionCalls(5, 5);
+        // 주문 관측을 얻지 못하면 결제를 다시 읽지 않는다.
+        assertCompositionCalls(6, 5);
     }
 
     @Test
-    @DisplayName("기간·상한 오류와 101건 응답을 부분 결과나 0으로 치환하지 않는다")
+    @DisplayName("기간·상한 오류와 1,000건 뒤에 남은 승인을 부분 결과나 0으로 치환하지 않는다")
     void classifiesOutOfBoundsWithoutFallback() {
-        respondApprovals(409, orderError("false", "PAYMENT_022"));
-        assertFailure(() -> observations.observe(USD_QUERY), Kind.OUT_OF_BOUNDS);
         respondApprovals(400, orderError("false", "PAYMENT_131"));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.OUT_OF_BOUNDS);
         assertThat(circuits.circuitBreaker("payment-service").getMetrics().getNumberOfBufferedCalls()).isZero();
-        respondApprovals(200, success(approvals(USD_QUERY, approvalRows(101))));
+        // 1,001번째가 있다는 커서만 보고 멈춘다. 다음 페이지는 읽지 않는다.
+        respondApprovalPage(null, 200, approvals(USD_QUERY, approvalRows(1, 500), approvalCursor(1500, AT)));
+        respondApprovalPage("1500", 200, approvals(USD_QUERY, approvalRows(501, 500), approvalCursor(2000, AT)));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.OUT_OF_BOUNDS);
         assertCompositionCalls(3, 0);
 
@@ -553,7 +557,7 @@ class ContributionMarginSourceClientAdapterTest {
         respondCohort(400, orderError("false", "ORDER_066"));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.OUT_OF_BOUNDS);
         assertThat(circuits.circuitBreaker("order-service").getMetrics().getNumberOfBufferedCalls()).isZero();
-        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 101), "")));
+        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 1001), "")));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.OUT_OF_BOUNDS);
         assertCompositionCalls(5, 2);
     }
@@ -561,7 +565,7 @@ class ContributionMarginSourceClientAdapterTest {
     @Test
     @DisplayName("결제 봉투의 범위, 통화, 관측 시각, 순서와 식별자 위반에서 주문을 조회하지 않는다")
     void rejectsInvalidPaymentObservationBeforeFetchingOrders() {
-        String valid = approvals(USD_QUERY, approvalRows(1));
+        String valid = approvals(USD_QUERY, approvalRows(1, 1));
         List<String> invalidBodies = List.of(
             valid.replace(FROM.toString(), FROM.minusNanos(1000).toString()),
             valid.replace("\"currency\":\"USD\",\"observedAt\"", "\"currency\":null,\"observedAt\""),
@@ -574,7 +578,14 @@ class ContributionMarginSourceClientAdapterTest {
             valid.replace("\"references\":[", "\"references\":[],\"references\":["),
             valid.replace("\"references\"", "\"unknown\""),
             approvals(USD_QUERY, approvalRow(2) + "," + approvalRow(1)),
-            approvals(USD_QUERY, approvalRow(1) + "," + approvalRow(2).replace("\"orderId\":\"2\"", "\"orderId\":\"1\""))
+            approvals(USD_QUERY, approvalRow(1) + "," + approvalRow(2).replace("\"orderId\":\"2\"", "\"orderId\":\"1\"")),
+            valid.replace(",\"next\":null", ""),
+            approvals(USD_QUERY, approvalRow(1), approvalCursor(1001, AT)),
+            approvals(USD_QUERY, "", approvalCursor(1001, AT)),
+            approvals(USD_QUERY, approvalRows(1, 500), approvalCursor(1499, AT)),
+            approvals(USD_QUERY, approvalRows(1, 500), approvalCursor(1500, AT.plusNanos(1000))),
+            approvals(USD_QUERY, approvalRows(1, 500), "{}"),
+            approvals(USD_QUERY, approvalRows(1, 501))
         );
         for (String body : invalidBodies) {
             respondApprovals(200, success(body));
@@ -583,6 +594,28 @@ class ContributionMarginSourceClientAdapterTest {
         respondApprovals(200, success(valid) + " {}");
         assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         assertCompositionCalls(invalidBodies.size() + 1, 0);
+    }
+
+    @Test
+    @DisplayName("결제 다음 페이지의 범위 변경, 순서 역행과 앞 페이지에 있던 식별자를 거절하고 조회 장애와 구분한다")
+    void rejectsInvalidPaymentContinuationBeforeFetchingOrders() {
+        String next = approvals(USD_QUERY, approvalRow(501));
+        List<String> invalidBodies = List.of(
+            next.replace(FROM.toString(), FROM.minusNanos(1000).toString()),
+            next.replace(",\"next\":null", ""),
+            approvals(USD_QUERY, approvalRow(500)),
+            approvals(USD_QUERY, approvalRow(501).replace(AT.toString(), AT.minusNanos(1000).toString())),
+            approvals(USD_QUERY, approvalRow(501).replace("\"orderId\":\"501\"", "\"orderId\":\"1\"")),
+            approvals(USD_QUERY, approvalRow(1).replace(AT.toString(), AT.plusNanos(1000).toString()))
+        );
+        respondApprovalPage(null, 200, approvals(USD_QUERY, approvalRows(1, 500), approvalCursor(1500, AT)));
+        for (String body : invalidBodies) {
+            respondApprovalPage("1500", 200, body);
+            assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
+        }
+        respondApprovalPage("1500", 503, "null");
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.UNAVAILABLE);
+        assertCompositionCalls(2 * (invalidBodies.size() + 1), 0);
     }
 
     @Test
@@ -606,17 +639,19 @@ class ContributionMarginSourceClientAdapterTest {
     void classifiesPaymentFailuresWithoutFallback() {
         respondApprovals(403, orderError("false", "SYNTHETIC_FORBIDDEN"));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
-        respondApprovals(400, orderError("false", "PAYMENT_022"));
+        respondApprovals(400, orderError("false", "PAYMENT_136"));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
-        respondApprovals(409, orderError("true", "PAYMENT_022"));
+        respondApprovals(409, orderError("false", "PAYMENT_131"));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
-        respondApprovals(409, orderError("false", "PAYMENT_022").replace("\"dataBody\":null", "\"dataBody\":{}"));
+        respondApprovals(400, orderError("true", "PAYMENT_131"));
+        assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
+        respondApprovals(400, orderError("false", "PAYMENT_131").replace("\"dataBody\":null", "\"dataBody\":{}"));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondApprovals(500, orderError("false", "PAYMENT_023"));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.REJECTED);
         respondApprovals(503, orderError("false", "PAYMENT_024"));
         assertFailure(() -> observations.observe(USD_QUERY), Kind.UNAVAILABLE);
-        assertCompositionCalls(6, 0);
+        assertCompositionCalls(7, 0);
     }
 
     private void assertComplete(Query query) {
@@ -642,15 +677,29 @@ class ContributionMarginSourceClientAdapterTest {
             .withBody(body)));
     }
 
-    private static String approvals(Query query, String references) {
-        String currency = query.currency() == null ? "null" : "\"" + query.currency().name() + "\"";
-        return """
-            {"from":"%s","to":"%s","currency":%s,"observedAt":"%s","references":[%s]}
-            """.formatted(query.from(), query.to(), currency, query.to().plusNanos(1), references);
+    /** 결제 승인의 한 페이지. {@code afterPaymentId}가 null이면 커서 없는 첫 페이지다. */
+    private static void respondApprovalPage(String afterPaymentId, int status, String body) {
+        SERVER.stubFor(get(urlPathEqualTo(APPROVAL_PATH)).withQueryParam("afterPaymentId", afterPaymentId == null ? absent() : equalTo(afterPaymentId))
+            .willReturn(aResponse().withStatus(status).withHeader("Content-Type", "application/json").withBody(success(body))));
     }
 
-    private static String approvalRows(int size) {
-        return LongStream.rangeClosed(1, size).mapToObj(ContributionMarginSourceClientAdapterTest::approvalRow).collect(Collectors.joining(","));
+    private static String approvals(Query query, String references) {
+        return approvals(query, references, "null");
+    }
+
+    private static String approvals(Query query, String references, String next) {
+        String currency = query.currency() == null ? "null" : "\"" + query.currency().name() + "\"";
+        return """
+            {"from":"%s","to":"%s","currency":%s,"observedAt":"%s","references":[%s],"next":%s}
+            """.formatted(query.from(), query.to(), currency, query.to().plusNanos(1), references, next);
+    }
+
+    private static String approvalCursor(long paymentId, Instant approvedAt) {
+        return "{\"approvedAt\":\"%s\",\"paymentId\":\"%d\"}".formatted(approvedAt, paymentId);
+    }
+
+    private static String approvalRows(long firstId, int size) {
+        return LongStream.range(firstId, firstId + size).mapToObj(ContributionMarginSourceClientAdapterTest::approvalRow).collect(Collectors.joining(","));
     }
 
     private static String approvalRow(long id) {
@@ -726,22 +775,22 @@ class ContributionMarginSourceClientAdapterTest {
     }
 
     @Test
-    @DisplayName("100건까지 한 요청으로 받고 요청 또는 응답 101건은 잘라 쓰지 않는다")
+    @DisplayName("1,000건까지 한 요청으로 받고 요청 또는 응답 1,001건은 잘라 쓰지 않는다")
     void enforcesReferenceAndOrderBudgets() {
-        var expected = LongStream.rangeClosed(1, 100).mapToObj(row -> reference(row, row + 1000)).toList();
+        var expected = LongStream.rangeClosed(1, 1000).mapToObj(row -> reference(row, row + 1000)).toList();
         String decisions = expected.stream().map(ref -> decision(ref, "APPLIED", "\"" + (5000 + ref.paymentId()) + "\"", "\"PAID\"", false, "null"))
             .collect(Collectors.joining(","));
-        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 100), decisions)));
-        assertThat(orderCohort.observe(USD_QUERY, expected).paidOrders()).hasSize(100);
+        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 1000), decisions)));
+        assertThat(orderCohort.observe(USD_QUERY, expected).paidOrders()).hasSize(1000);
 
-        var tooMany = LongStream.rangeClosed(1, 101).mapToObj(row -> reference(row, row + 1000)).toList();
+        var tooMany = LongStream.rangeClosed(1, 1001).mapToObj(row -> reference(row, row + 1000)).toList();
         assertFailure(() -> orderCohort.observe(USD_QUERY, tooMany), Kind.OUT_OF_BOUNDS);
         assertFailure(() -> orderCohort.observe(USD_QUERY, List.of(expected.getFirst(), expected.getFirst())), Kind.REJECTED);
         assertFailure(() -> orderCohort.observe(USD_QUERY, List.of(new Reference(1, 2, TO, CurrencyCode.USD))), Kind.REJECTED);
         assertFailure(() -> orderCohort.observe(USD_QUERY, List.of(new Reference(1, 2, AT, CurrencyCode.KRW))), Kind.REJECTED);
-        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 101), decisions)));
+        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 1001), decisions)));
         assertFailure(() -> orderCohort.observe(USD_QUERY, expected), Kind.OUT_OF_BOUNDS);
-        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 100), decisions + "," + noEvidence(tooMany.getLast(), "UNOBSERVED"))));
+        respondCohort(200, success(observation(USD_QUERY, orderRows(1, 1000), decisions + "," + noEvidence(tooMany.getLast(), "UNOBSERVED"))));
         assertFailure(() -> orderCohort.observe(USD_QUERY, expected), Kind.OUT_OF_BOUNDS);
         assertOnlyCohortPosts(3);
     }

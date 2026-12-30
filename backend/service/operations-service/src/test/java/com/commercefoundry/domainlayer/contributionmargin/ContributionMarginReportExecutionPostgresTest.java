@@ -66,7 +66,11 @@ import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
+import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -252,9 +256,87 @@ class ContributionMarginReportExecutionPostgresTest {
         assertThat(empty.path("currencies")).isEmpty();
         assertThat(empty.path("notices")).hasSize(3);
         assertNotices(id, 1, 0);
-        verify(approvals).findApprovals(ALL);
+        verify(approvals, times(2)).findApprovals(ALL);
         verify(orders).observe(ALL, List.of());
         verifyNoInteractions(costsAndFees);
+    }
+
+    @Test
+    @DisplayName("승인 1,000건인 기간도 한 증거로 고정하고 원가와 수수료를 100건씩 조회해 합계가 맞는 리포트로 성공한다")
+    void reportsTheWholePeriodUpToTheApprovalLimit() {
+        int count = ContributionMarginOrderCohortSourcePort.MAX_APPROVALS;
+        ledger = LongStream.rangeClosed(1, count).mapToObj(id -> order(id, FROM, KRW, 1_000 + id, 1)).toList();
+        when(costsAndFees.findCosts(anyList())).thenAnswer(call -> call.<List<CostKey>>getArgument(0).stream()
+            .collect(Collectors.toMap(Function.identity(), key -> costs(300, 10, KRW))));
+        when(costsAndFees.findPaymentFees(anyList())).thenAnswer(call -> call.<List<Long>>getArgument(0).stream()
+            .collect(Collectors.toMap(Function.identity(), paymentId -> fee(FeeStatus.CONFIRMED, 30, KRW))));
+        long id = register();
+        long started = System.nanoTime();
+        run(id);
+        System.out.println("#362 리포트 작업 approvals=" + count + " elapsedMs=" + Duration.ofNanos(System.nanoTime() - started).toMillis());
+
+        // 판매액은 1,000 × 1,000원 + (1 + ... + 1,000)원이다.
+        assertTotals(currency(detail(id), 0), "COMPLETE", 1_500_500, 300_000, 10_000, 30_000, 1_160_500);
+        assertThat(jdbc.queryForObject("select approval_count from " + EVIDENCE + " where job_id = ?", Integer.class, id)).isEqualTo(count);
+        verify(approvals, times(2)).findApprovals(ALL);
+        verify(orders).observe(any(), anyList());
+        verify(costsAndFees, times(10)).findCosts(anyList());
+        verify(costsAndFees, times(10)).findPaymentFees(anyList());
+        assertNotices(id, 1, 0);
+    }
+
+    @Test
+    @DisplayName("원천을 읽는 동안 승인이 늘면 고정하지 않고 재시도해, 새로 읽은 집합 전체로 성공한다")
+    void retriesWithTheNewApprovalsWhenTheyChangeDuringTheRead() {
+        var late = order(3L, FROM, KRW, 700, 1);
+        var grown = List.of(blouse(), skirt(), late);
+        costs = Map.of(costKey(BLOUSE), costs(300, 10, KRW), costKey(SKIRT), costs(100, 10, KRW), costKey(3L), costs(200, 10, KRW));
+        fees = Map.of(paymentIdOf(BLOUSE), fee(FeeStatus.CONFIRMED, 36, KRW), paymentIdOf(SKIRT), fee(FeeStatus.CONFIRMED, 24, KRW),
+            paymentIdOf(3L), fee(FeeStatus.CONFIRMED, 21, KRW));
+        onObserve(call -> {
+            // 1차 결제 읽기 뒤에 확정된 승인이 주문 스냅숏에는 이미 반영돼 있다.
+            ledger = grown;
+            return observation(call.getArgument(0), call.getArgument(1), ledger);
+        });
+        long id = register();
+        deliver(id, 0);
+
+        awaitJob(id, job -> job.status() == JobStatus.QUEUED && job.attempt() == 1);
+        assertThat(evidenceCount(id)).isZero();
+        assertThat(jobs.findById(id).orElseThrow().resultJson()).isNull();
+        verifyNoInteractions(costsAndFees);
+        assertNotices(id, 0, 0);
+
+        deliver(id, 1);
+        awaitStatus(id, JobStatus.SUCCEEDED);
+        assertThat(jdbc.queryForObject("select approval_count from " + EVIDENCE + " where job_id = ?", Integer.class, id)).isEqualTo(3);
+        assertTotals(currency(detail(id), 0), "COMPLETE", 2_700, 700, 40, 81, 1_879);
+        assertNotices(id, 1, 0);
+    }
+
+    @Test
+    @DisplayName("시도마다 승인이 늘어 재시도 한도를 다 쓰면 부분 결과 없이 원천 미가용으로 실패한다")
+    void failsWithoutAPartialResultWhenEveryAttemptSeesNewApprovals() {
+        onObserve(call -> {
+            var seen = observation(call.getArgument(0), call.getArgument(1), ledger);
+            ledger = Stream.concat(ledger.stream(), Stream.of(order(ledger.size() + 1L, FROM, KRW, 700, 1))).toList();
+            return seen;
+        });
+        long id = register();
+        deliver(id, 0);
+        awaitJob(id, job -> job.status() == JobStatus.QUEUED && job.attempt() == 1);
+        deliver(id, 1);
+        awaitJob(id, job -> job.status() == JobStatus.QUEUED && job.attempt() == 2);
+        deliver(id, 2);
+        awaitStatus(id, JobStatus.FAILED);
+
+        assertThat(jobs.findById(id)).hasValueSatisfying(job -> {
+            assertThat(job.errorCode()).isEqualTo("MARGIN_SOURCE_UNAVAILABLE");
+            assertThat(job.resultJson()).isNull();
+        });
+        assertThat(evidenceCount(id)).isZero();
+        verifyNoInteractions(costsAndFees);
+        assertNotices(id, 0, 1);
     }
 
     @Test
