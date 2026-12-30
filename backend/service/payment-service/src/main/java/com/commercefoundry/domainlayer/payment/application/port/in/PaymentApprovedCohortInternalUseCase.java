@@ -6,5 +6,8 @@ import java.util.List;
 
 public interface PaymentApprovedCohortInternalUseCase {
 
-    PaymentApprovedCohortResponse read(List<Instant> from, List<Instant> to, List<String> currencies);
+    PaymentApprovedCohortResponse read(
+        List<Instant> from, List<Instant> to, List<String> currencies,
+        List<Instant> afterApprovedAt, List<Long> afterPaymentId
+    );
 }

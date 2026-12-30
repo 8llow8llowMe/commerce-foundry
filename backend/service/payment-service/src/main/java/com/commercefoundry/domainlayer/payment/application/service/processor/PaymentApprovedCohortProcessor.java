@@ -4,7 +4,9 @@ import com.commercefoundry.domainlayer.payment.application.command.PaymentApprov
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentErrorCode;
 import com.commercefoundry.domainlayer.payment.application.exception.PaymentException;
 import com.commercefoundry.domainlayer.payment.application.info.PaymentApprovedCohortInfo;
+import com.commercefoundry.domainlayer.payment.application.info.PaymentApprovedCohortInfo.Cursor;
 import com.commercefoundry.domainlayer.payment.application.port.out.PaymentApprovedCohortQueryPort;
+import com.commercefoundry.domainlayer.payment.application.port.out.query.PaymentApprovedReferenceQueryResult;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -20,7 +22,7 @@ public class PaymentApprovedCohortProcessor {
 
     private static final Duration MAX_PERIOD = Duration.ofDays(31);
     private static final Instant MAX_AT = Instant.parse("9999-12-31T23:59:59.999999Z");
-    private static final int MAX_REFERENCES = 100;
+    private static final int PAGE_SIZE = 500;
 
     private final PaymentApprovedCohortQueryPort queryPort;
     private final Clock clock;
@@ -33,22 +35,41 @@ public class PaymentApprovedCohortProcessor {
             || query.to().isAfter(observedAt) || Duration.between(query.from(), query.to()).compareTo(MAX_PERIOD) > 0) {
             throw new PaymentException(PaymentErrorCode.APPROVED_COHORT_PERIOD_INVALID);
         }
-        var references = queryPort.findReferences(query, MAX_REFERENCES + 1);
-        if (references.size() > MAX_REFERENCES) {
-            throw new PaymentException(PaymentErrorCode.APPROVED_COHORT_LIMIT_EXCEEDED);
-        }
+        verifyCursor(query);
+        var references = queryPort.findReferences(query, PAGE_SIZE + 1);
         Set<Long> payments = new HashSet<>();
         Set<Long> orders = new HashSet<>();
         for (var reference : references) {
             if (reference.paymentId() <= 0 || reference.orderId() <= 0 || reference.currency() == null
                 || !validInstant(reference.approvedAt()) || reference.approvedAt().isBefore(query.from()) || !reference.approvedAt().isBefore(query.to())
-                || (query.currency() != null && reference.currency() != query.currency())
+                || (query.currency() != null && reference.currency() != query.currency()) || !isAfterCursor(query, reference)
                 || !payments.add(reference.paymentId()) || !orders.add(reference.orderId())) {
                 throw new PaymentException(PaymentErrorCode.APPROVED_COHORT_SOURCE_MISMATCH);
             }
         }
-        return new PaymentApprovedCohortInfo(query, observedAt, references.stream().map(reference -> new PaymentApprovedCohortInfo.Reference(
-            reference.paymentId(), reference.orderId(), reference.approvedAt(), reference.currency())).toList());
+        var page = references.stream().limit(PAGE_SIZE).map(reference -> new PaymentApprovedCohortInfo.Reference(
+            reference.paymentId(), reference.orderId(), reference.approvedAt(), reference.currency())).toList();
+        Cursor next = references.size() > PAGE_SIZE ? new Cursor(page.getLast().approvedAt(), page.getLast().paymentId()) : null;
+        return new PaymentApprovedCohortInfo(query, observedAt, page, next);
+    }
+
+    private static void verifyCursor(PaymentApprovedCohortQuery query) {
+        Instant after = query.afterApprovedAt();
+        Long afterPaymentId = query.afterPaymentId();
+        if (after == null && afterPaymentId == null) {
+            return;
+        }
+        if (afterPaymentId == null || afterPaymentId <= 0 || !validInstant(after) || after.isBefore(query.from()) || !after.isBefore(query.to())) {
+            throw new PaymentException(PaymentErrorCode.APPROVED_COHORT_CURSOR_INVALID);
+        }
+    }
+
+    private static boolean isAfterCursor(PaymentApprovedCohortQuery query, PaymentApprovedReferenceQueryResult reference) {
+        if (query.afterApprovedAt() == null) {
+            return true;
+        }
+        int order = reference.approvedAt().compareTo(query.afterApprovedAt());
+        return order > 0 || (order == 0 && reference.paymentId() > query.afterPaymentId());
     }
 
     private static boolean validInstant(Instant value) {

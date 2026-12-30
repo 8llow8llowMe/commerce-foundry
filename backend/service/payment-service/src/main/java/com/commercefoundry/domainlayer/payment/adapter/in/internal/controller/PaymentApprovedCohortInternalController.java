@@ -16,7 +16,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-/** operations-service가 결제 원장의 정상 승인 참조를 한 번에 관측한다. 요청마다 읽기 시점은 독립이다. */
+/** operations-service가 결제 원장의 정상 승인 참조를 500건씩 이어 읽는다. 페이지마다 읽기 시점은 독립이다. */
 @Hidden
 @RestController
 @RequiredArgsConstructor
@@ -30,9 +30,11 @@ public class PaymentApprovedCohortInternalController {
     public ResponseEntity<Response<PaymentApprovedCohortResponse>> read(
         @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) List<Instant> from,
         @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) List<Instant> to,
-        @RequestParam(name = "currency", required = false) List<String> currencies
+        @RequestParam(name = "currency", required = false) List<String> currencies,
+        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) List<Instant> afterApprovedAt,
+        @RequestParam(required = false) List<Long> afterPaymentId
     ) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-            .body(Response.success(useCase.read(from, to, currencies)));
+            .body(Response.success(useCase.read(from, to, currencies, afterApprovedAt, afterPaymentId)));
     }
 }

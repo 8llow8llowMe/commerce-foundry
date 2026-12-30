@@ -11,6 +11,8 @@ public class PaymentApprovedCohortInternalPresenter {
         var query = info.query();
         var references = info.references().stream().map(reference -> new PaymentApprovedCohortResponse.Reference(
             Long.toString(reference.paymentId()), Long.toString(reference.orderId()), reference.approvedAt(), reference.currency())).toList();
-        return new PaymentApprovedCohortResponse(query.from(), query.to(), query.currency(), info.observedAt(), references);
+        var next = info.next() == null ? null
+            : new PaymentApprovedCohortResponse.Cursor(info.next().approvedAt(), Long.toString(info.next().paymentId()));
+        return new PaymentApprovedCohortResponse(query.from(), query.to(), query.currency(), info.observedAt(), references, next);
     }
 }
