@@ -133,9 +133,13 @@ public class MultipartUploadProcessor {
         if (session.getStatus() == UPLOADED) {
             return MultipartUploadInfo.from(session);
         }
-        // 조립 요청의 응답이 유실돼도 같은 키의 HEAD를 확인해 세션을 복구할 수 있다.
-        if (session.isCompletionAttempted() && verifiedHead(session)) {
+        // 버전 세션은 저장된 조립 근거가 있을 때만 원본을 조회하여 복구한다.
+        if (session.isCompletionAttempted() && (!session.isVersionedSourceRequired() || session.getSourceVersionId() != null)
+            && verifiedHead(session)) {
             return markUploaded(session);
+        }
+        if (session.getSourceVersionId() != null) {
+            throw new MultipartUploadException(STORAGE);
         }
         List<Part> stored = storage.listParts(session.objectKey(), session.getUploadId());
         if (!matches(session, submitted, stored)) {
@@ -143,7 +147,17 @@ public class MultipartUploadProcessor {
             throw new MultipartUploadException(PARTS_MISMATCH);
         }
         transactions.beforeCompletion(sessionId, session.getLeaseToken());
-        storage.complete(session.objectKey(), session.getUploadId(), stored);
+        var completion = storage.complete(session.objectKey(), session.getUploadId(), stored);
+        if (session.isVersionedSourceRequired()) {
+            if (completion == null) {
+                throw new MultipartUploadException(STORAGE);
+            }
+            UUID versionId = requireSourceVersion(completion.versionId());
+            if (completion.etag() == null || completion.etag().isBlank() || completion.etag().length() > 1024) {
+                throw new MultipartUploadException(STORAGE);
+            }
+            session = transactions.bindSourceVersion(sessionId, session.getLeaseToken(), versionId, completion.etag());
+        }
         if (!verifiedHead(session)) {
             throw new MultipartUploadException(STORAGE);
         }
@@ -170,6 +184,12 @@ public class MultipartUploadProcessor {
     }
 
     private MultipartUploadInfo cleanup(MultipartUploadSession session) {
+        if (session.isVersionedSourceRequired() && session.isCompletionAttempted()) {
+            if (session.getSourceVersionId() != null && verifiedHead(session)) {
+                return markUploaded(session);
+            }
+            throw new MultipartUploadException(STORAGE);
+        }
         if (session.isCompletionAttempted() && verifiedHead(session)) {
             return markUploaded(session);
         }
@@ -193,16 +213,35 @@ public class MultipartUploadProcessor {
     }
 
     private boolean verifiedHead(MultipartUploadSession session) {
-        var candidate = storage.head(session.objectKey());
+        UUID versionId = session.getSourceVersionId();
+        if (session.isVersionedSourceRequired() && (versionId == null || session.getSourceEtag() == null)) {
+            throw new MultipartUploadException(STORAGE);
+        }
+        var candidate = versionId == null ? storage.head(session.objectKey()) : storage.head(session.objectKey(), versionId.toString());
         if (candidate.isEmpty()) {
             return false;
         }
         var head = candidate.get();
-        if (head.size() != session.getContentLength() || !session.getContentType().equals(head.contentType())) {
+        if (head.size() != session.getContentLength() || !session.getContentType().equals(head.contentType())
+            || (versionId != null && (!versionId.toString().equals(head.versionId()) || !session.getSourceEtag().equals(head.etag())))) {
             // 조회가 되더라도 선언과 다른 객체는 공개하거나 quota에서 제외하지 않는다.
             throw new MultipartUploadException(STORAGE);
         }
         return true;
+    }
+
+    private static UUID requireSourceVersion(String raw) {
+        if (raw != null && raw.length() == 36) {
+            try {
+                UUID version = UUID.fromString(raw);
+                if (version.toString().equals(raw)) {
+                    return version;
+                }
+            } catch (IllegalArgumentException exception) {
+                // 원격 응답은 오류 정보에 포함하지 않는다.
+            }
+        }
+        throw new MultipartUploadException(STORAGE);
     }
 
     private MultipartUploadInfo markUploaded(MultipartUploadSession session) {

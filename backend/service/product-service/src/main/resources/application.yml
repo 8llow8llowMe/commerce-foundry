@@ -151,6 +151,7 @@ multipart-upload:
   issue-enabled: ${MULTIPART_UPLOAD_ISSUE_ENABLED:false}
   scan-request-enabled: ${MULTIPART_UPLOAD_SCAN_REQUEST_ENABLED:false}
   scan-result-enabled: ${MULTIPART_UPLOAD_SCAN_RESULT_ENABLED:false}
+  versioned-source-enabled: ${MULTIPART_UPLOAD_VERSIONED_SOURCE_ENABLED:false}
   scan-storage-timeout: ${MULTIPART_UPLOAD_SCAN_STORAGE_TIMEOUT:120s}
   quarantine-retention:
     enabled: ${MULTIPART_UPLOAD_QUARANTINE_RETENTION_ENABLED:false}

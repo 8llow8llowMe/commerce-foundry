@@ -11,6 +11,7 @@ import static org.mockito.Mockito.when;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -71,6 +72,49 @@ class S3PrivateObjectApprovalClientTest {
         when(s3.getObject(any(GetObjectRequest.class))).thenReturn(body("xyz"));
 
         assertThat(client.approve(SOURCE, APPROVED, 3, MIME, SHA256)).isEmpty();
+        verify(s3, never()).headObject(head(SOURCE));
+        verify(s3, never()).copyObject(any(CopyObjectRequest.class));
+    }
+
+    @Test
+    void versionedApprovalCopiesOnlyTheBoundSourceAndRecordsItsProvenance() {
+        var source = new PrivateObjectApprovalClient.SourceVersion("source-version", "source-etag");
+        var sourceHead = HeadObjectRequest.builder().bucket(BUCKET).key(SOURCE).versionId(source.versionId()).build();
+        when(s3.headObject(sourceHead)).thenReturn(head(source.etag(), source.versionId()));
+        when(s3.headObject(head(APPROVED))).thenThrow(missing()).thenReturn(head("approval-etag", "approval-version").toBuilder()
+            .metadata(Map.of("quarantine-source-version-id", source.versionId())).build());
+        when(s3.getObject(any(GetObjectRequest.class))).thenReturn(body("abc"));
+
+        assertThat(client.approve(SOURCE, APPROVED, 3, MIME, SHA256, source))
+            .contains(new PrivateObjectApprovalClient.VerifiedObject("approval-etag", "approval-version"));
+        var request = ArgumentCaptor.forClass(CopyObjectRequest.class);
+        verify(s3).copyObject(request.capture());
+        assertThat(request.getValue().sourceVersionId()).isEqualTo(source.versionId());
+        assertThat(request.getValue().copySourceIfMatch()).isEqualTo(source.etag());
+        assertThat(request.getValue().metadata()).containsEntry("quarantine-source-version-id", source.versionId());
+        verify(s3, never()).headObject(head(SOURCE));
+    }
+
+    @Test
+    void versionedApprovalDoesNotReuseAnExistingDestinationFromAnotherVersion() {
+        when(s3.headObject(head(APPROVED))).thenReturn(head("approval-etag", "approval-version").toBuilder()
+            .metadata(Map.of("quarantine-source-version-id", "different-version")).build());
+        var source = new PrivateObjectApprovalClient.SourceVersion("source-version", "source-etag");
+
+        assertThatThrownBy(() -> client.approve(SOURCE, APPROVED, 3, MIME, SHA256, source)).isInstanceOf(StorageException.class);
+        verify(s3, never()).getObject(any(GetObjectRequest.class));
+        verify(s3, never()).copyObject(any(CopyObjectRequest.class));
+    }
+
+    @Test
+    void versionedApprovalFailsRetryablyWhenThePinnedSourceIsMissingOrItsEtagChanged() {
+        var source = new PrivateObjectApprovalClient.SourceVersion("source-version", "source-etag");
+        var sourceHead = HeadObjectRequest.builder().bucket(BUCKET).key(SOURCE).versionId(source.versionId()).build();
+        when(s3.headObject(head(APPROVED))).thenThrow(missing());
+        when(s3.headObject(sourceHead)).thenThrow(missing()).thenReturn(head("different-etag", source.versionId()));
+
+        assertThatThrownBy(() -> client.approve(SOURCE, APPROVED, 3, MIME, SHA256, source)).isInstanceOf(StorageException.class);
+        assertThatThrownBy(() -> client.approve(SOURCE, APPROVED, 3, MIME, SHA256, source)).isInstanceOf(StorageException.class);
         verify(s3, never()).headObject(head(SOURCE));
         verify(s3, never()).copyObject(any(CopyObjectRequest.class));
     }

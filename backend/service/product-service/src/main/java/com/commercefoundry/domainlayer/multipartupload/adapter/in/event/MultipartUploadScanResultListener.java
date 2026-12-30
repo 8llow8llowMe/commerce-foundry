@@ -27,7 +27,9 @@ import tools.jackson.databind.json.JsonMapper;
 @RequiredArgsConstructor
 @ConditionalOnBooleanProperty(name = {"commerce.messaging.enabled", "multipart-upload.enabled", "multipart-upload.scan-result-enabled"})
 public class MultipartUploadScanResultListener {
-    private static final int VERSION = 1;
+    private static final int LEGACY_SCHEMA = 1;
+    private static final int VERSIONED_SCHEMA = 2;
+    private static final int POLICY_VERSION = 1;
     private static final int MAX_ATTEMPTS = 3;
     private static final int MAX_RESULT_LENGTH = 4096;
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
@@ -67,10 +69,14 @@ public class MultipartUploadScanResultListener {
         } catch (JacksonException exception) {
             throw invalid();
         }
-        if (result == null || !result.isObject() || integer(result.path("schemaVersion")) != VERSION
-            || integer(result.path("policyVersion")) != VERSION) {
+        if (result == null || !result.isObject() || integer(result.path("policyVersion")) != POLICY_VERSION) {
             throw invalid();
         }
+        long schema = integer(result.path("schemaVersion"));
+        if ((schema != LEGACY_SCHEMA && schema != VERSIONED_SCHEMA) || (schema == LEGACY_SCHEMA && result.has("sourceVersionId"))) {
+            throw invalid();
+        }
+        UUID sourceVersionId = schema == VERSIONED_SCHEMA ? uuid(result.path("sourceVersionId").stringValue("")) : null;
 
         long attempts = integer(result.path("attempts"));
         UUID session = uuid(result.path("sessionId").stringValue(""));
@@ -82,13 +88,13 @@ public class MultipartUploadScanResultListener {
         String decision = result.path("decision").stringValue("");
         if ("REJECT".equals(decision) && REJECT_REASONS.contains(reason)
             && !result.has("contentSha256") && !result.has("bytes") && !result.has("contentType")) {
-            return new MultipartUploadScanResultCommand(session, event, Decision.REJECT, reason, null, 0, null);
+            return new MultipartUploadScanResultCommand(session, event, Decision.REJECT, reason, null, 0, null, sourceVersionId);
         }
         String digest = result.path("contentSha256").stringValue("");
         String mime = result.path("contentType").stringValue("");
         long bytes = integer(result.path("bytes"));
         if ("PASS".equals(decision) && "clean".equals(reason) && SHA256.matcher(digest).matches() && ALLOWED_MIME.contains(mime) && bytes > 0) {
-            return new MultipartUploadScanResultCommand(session, event, Decision.PASS, reason, digest, bytes, mime);
+            return new MultipartUploadScanResultCommand(session, event, Decision.PASS, reason, digest, bytes, mime, sourceVersionId);
         }
         throw invalid();
     }

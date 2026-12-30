@@ -32,6 +32,17 @@ public class MultipartUploadApprovalAdapter implements MultipartUploadApprovalPo
     }
 
     @Override
+    public Optional<ApprovedObject> approveVersioned(MultipartUploadSession session, String sha256) {
+        try {
+            var source = new PrivateObjectApprovalClient.SourceVersion(session.getSourceVersionId().toString(), session.getSourceEtag());
+            return client().approve(session.objectKey(), session.approvedObjectKey(), session.getContentLength(), session.getContentType(), sha256, source)
+                .map(verified -> new ApprovedObject(verified.etag(), verified.versionId()));
+        } catch (StorageException exception) {
+            throw new MultipartUploadException(STORAGE, exception);
+        }
+    }
+
+    @Override
     public boolean confirmQuarantineRelease(MultipartUploadSession session) {
         var evidence = session.getScanStatus() == READY
             ? Optional.of(new ApprovalEvidence(session.getApprovedSha256(), session.getApprovedEtag(), session.getApprovedVersionId()))

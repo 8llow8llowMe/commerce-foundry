@@ -137,6 +137,26 @@ class MultipartUploadReservationPostgresTest {
         assertThat(storage.ownerReservedBytes(1)).isZero();
     }
 
+    @Test
+    void olderVersionedOriginalDoesNotOccupyTheSingleLegacyReleaseSlot() {
+        var versioned = insertCompleted(23, "REJECTED", 210);
+        var legacy = insertCompleted(19, "REJECTED", 180);
+        jdbc.update("""
+            update product.multipart_upload_session
+            set versioned_source_required = true, source_version_id = ?, source_etag = 'source-etag'
+            where id = ?
+            """, UUID.randomUUID(), versioned);
+
+        var claimed = sessions.claimQuarantineRelease(Duration.ofDays(1), Duration.ofDays(7)).orElseThrow();
+        assertThat(claimed.getId()).isEqualTo(legacy);
+        sessions.finishQuarantineRelease(legacy, claimed.getLeaseToken());
+
+        assertThat(sessions.claimQuarantineRelease(Duration.ofDays(1), Duration.ofDays(7))).isEmpty();
+        assertThat(storage.find(versioned, 1).orElseThrow().getQuarantineReleasedAt()).isNull();
+        assertThat(storage.ownerReservedBytes(1)).isEqualTo(23L);
+        assertThat(storage.environmentReservedBytes()).isEqualTo(23L);
+    }
+
     private UUID insertCompleted(long bytes, String verdict, Integer hoursAgo) {
         UUID id = UUID.randomUUID();
         jdbc.update("""

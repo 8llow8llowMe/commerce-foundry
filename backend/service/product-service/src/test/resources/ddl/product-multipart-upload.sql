@@ -31,8 +31,11 @@ BEGIN;
         scan_request_event_id uuid,
         scan_result_fingerprint varchar(128),
         scan_status varchar(16) check ((scan_status in ('READY','REJECTED'))),
+        source_etag varchar(1024),
+        source_version_id uuid,
         status varchar(16) not null check ((status in ('CREATING','UPLOADING','COMPLETING','CANCELING','UPLOADED','CANCELED','EXPIRED'))),
         upload_id varchar(1024),
+        versioned_source_required boolean default false not null,
         primary key (id),
         constraint uk_multipart_upload_session_owner_id_idempotency_key unique (owner_id, idempotency_key)
     );
@@ -97,11 +100,20 @@ BEGIN;
     comment on column product.multipart_upload_session.scan_status is
         '비공개 승인본 검증 또는 격리 거부 결과';
 
+    comment on column product.multipart_upload_session.source_etag is
+        '조립 응답에서 확인한 격리 원본 ETag';
+
+    comment on column product.multipart_upload_session.source_version_id is
+        '조립 응답에서 확인한 격리 원본 스토리지 버전 ID';
+
     comment on column product.multipart_upload_session.status is
         '업로드 상태';
 
     comment on column product.multipart_upload_session.upload_id is
         '격리 저장소 multipart 업로드 ID';
+
+    comment on column product.multipart_upload_session.versioned_source_required is
+        '원본 스토리지 버전의 고정이 필요한 세션 여부';
 
     create index idx_multipart_upload_session_status_expires_at
        on product.multipart_upload_session (status, expires_at);

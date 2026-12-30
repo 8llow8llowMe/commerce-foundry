@@ -11,6 +11,7 @@ import static com.commercefoundry.domainlayer.multipartupload.application.except
 import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.SIZE;
 import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.STATE;
 import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.STORAGE;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.COMPLETING;
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.EXPIRED;
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADED;
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADING;
@@ -36,6 +37,7 @@ import com.commercefoundry.domainlayer.multipartupload.application.model.Multipa
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadScanEventPort;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadSessionPort;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort.Completion;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort.Head;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort.Part;
 import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadStoragePort.Ticket;
@@ -192,6 +194,65 @@ class MultipartUploadProcessorTest {
     }
 
     @Test
+    void versionedCompletionKeepsStoredIdentityAcrossFlagChangesAndRetriesOnlyTheExactHead() {
+        processor = configuredProcessor(true, true, true, 3, 20 * 1024 * MIB, true);
+        var upload = create(1, "image/png", 20);
+        UUID id = upload.sessionId();
+        UUID version = UUID.randomUUID();
+        UUID event = UUID.randomUUID();
+        processor.issuePart(1, id, 1, CHECKSUM);
+        String key = sessions.values.get(id).objectKey();
+        var stored = List.of(new Part(1, 20, "first", CHECKSUM));
+        var submitted = List.of(new MultipartUploadPartCommand(1, "first"));
+        when(storage.listParts(key, "upload-id")).thenReturn(stored);
+        when(storage.complete(key, "upload-id", stored)).thenReturn(new Completion(version.toString(), "source-etag"));
+        var pinned = Optional.of(new Head(20, "image/png", version.toString(), "source-etag"));
+        when(storage.head(key, version.toString())).thenReturn(pinned, Optional.empty(), pinned);
+        when(scanEvents.requestVersionedScan(id, key, "image/png", 20, version)).thenReturn(event);
+
+        processor = configuredProcessor(true, true, false, 3, 20 * 1024 * MIB);
+        expect(STORAGE, () -> processor.complete(1, id, submitted));
+        assertThat(sessions.values.get(id).getSourceVersionId()).isEqualTo(version);
+        assertThat(sessions.values.get(id).getScanRequestEventId()).isNull();
+        verifyNoInteractions(scanEvents);
+
+        now = now.plus(MultipartUploadProperties.OPERATION_LEASE).plusSeconds(1);
+        processor = configuredProcessor(true, true, true, 3, 20 * 1024 * MIB);
+        expect(STORAGE, () -> processor.complete(1, id, submitted));
+        assertThat(sessions.values.get(id).getStatus()).isEqualTo(COMPLETING);
+
+        now = now.plus(MultipartUploadProperties.OPERATION_LEASE).plusSeconds(1);
+        assertThat(processor.complete(1, id, submitted).status()).isEqualTo(UPLOADED);
+        assertThat(sessions.values.get(id).getScanRequestEventId()).isEqualTo(event);
+        verify(storage).complete(key, "upload-id", stored);
+        verify(storage, never()).head(key);
+        verify(scanEvents).requestVersionedScan(id, key, "image/png", 20, version);
+    }
+
+    @Test
+    void unprovenVersionedCompletionNeverInfersFromLatestOrReleasesReservedBytes() {
+        processor = configuredProcessor(true, true, true, 3, 20 * 1024 * MIB, true);
+        var upload = create(1, "image/png", 20);
+        UUID id = upload.sessionId();
+        processor.issuePart(1, id, 1, CHECKSUM);
+        String key = sessions.values.get(id).objectKey();
+        var stored = List.of(new Part(1, 20, "first", CHECKSUM));
+        when(storage.listParts(key, "upload-id")).thenReturn(stored);
+        when(storage.complete(key, "upload-id", stored)).thenReturn(new Completion("null", "source-etag"));
+
+        expect(STORAGE, () -> processor.complete(1, id, List.of(new MultipartUploadPartCommand(1, "first"))));
+        now = upload.expiresAt().plusSeconds(1);
+        expect(STORAGE, () -> processor.cancel(1, id));
+        processor.cleanupExpired();
+        assertThat(sessions.values.get(id).getStatus()).isEqualTo(COMPLETING);
+        assertThat(sessions.values.get(id).getSourceVersionId()).isNull();
+        assertThat(sessions.environmentReservedBytes()).isEqualTo(20);
+        verify(storage, never()).head(key);
+        verify(storage, never()).abort(anyString(), anyString());
+        verifyNoInteractions(scanEvents);
+    }
+
+    @Test
     void issuingOffAllowsCleanupAndQuotaReleaseOnlyAfterStorageIsClear() {
         var session = create(1, "image/png", 50);
         UUID id = session.sessionId();
@@ -284,8 +345,14 @@ class MultipartUploadProcessorTest {
 
     private MultipartUploadProcessor configuredProcessor(boolean enabled, boolean issueEnabled, boolean scanRequestEnabled,
         int ownerSessions, long environmentMax) {
+        return configuredProcessor(enabled, issueEnabled, scanRequestEnabled, ownerSessions, environmentMax, false);
+    }
+
+    private MultipartUploadProcessor configuredProcessor(boolean enabled, boolean issueEnabled, boolean scanRequestEnabled,
+        int ownerSessions, long environmentMax, boolean versionedSourceEnabled) {
         var properties = new MultipartUploadProperties(enabled, issueEnabled, scanRequestEnabled, Duration.ofSeconds(120), null, null, null, null, null, null,
-            800 * MIB, 1024 * MIB, PART_SIZE, Duration.ofMinutes(10), Duration.ofHours(24), ownerSessions, 3 * 1024 * MIB, environmentMax, 2);
+            800 * MIB, 1024 * MIB, PART_SIZE, Duration.ofMinutes(10), Duration.ofHours(24), ownerSessions, 3 * 1024 * MIB, environmentMax, 2,
+            versionedSourceEnabled);
         return new MultipartUploadProcessor(new MultipartUploadSessionProcessor(sessions, properties, clock, scanEvents), storage, properties, clock);
     }
 

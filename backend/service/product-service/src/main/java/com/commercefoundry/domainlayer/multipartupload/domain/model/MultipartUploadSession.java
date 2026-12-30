@@ -40,11 +40,19 @@ public class MultipartUploadSession {
     private String approvedVersionId;
     private Instant scanFinalizedAt;
     private Instant quarantineReleasedAt;
+    private final boolean versionedSourceRequired;
+    private UUID sourceVersionId;
+    private String sourceEtag;
 
     public static MultipartUploadSession create(long ownerId, UUID idempotencyKey, String contentType, long contentLength,
                                                 long partSize, Instant expiresAt) {
+        return create(ownerId, idempotencyKey, contentType, contentLength, partSize, expiresAt, false);
+    }
+
+    public static MultipartUploadSession create(long ownerId, UUID idempotencyKey, String contentType, long contentLength,
+                                                long partSize, Instant expiresAt, boolean versionedSourceRequired) {
         return new MultipartUploadSession(UUID.randomUUID(), ownerId, idempotencyKey, contentType, contentLength, partSize, expiresAt,
-            CREATING, null, "", null, null, null, false, null, null, null, null, null, null, null, null);
+            CREATING, null, "", null, null, null, false, null, null, null, null, null, null, null, null, versionedSourceRequired, null, null);
     }
 
     public String objectKey() {
@@ -107,6 +115,20 @@ public class MultipartUploadSession {
         completionAttempted = true;
     }
 
+    public boolean hasUnconfirmedVersionedCompletion() {
+        return versionedSourceRequired && completionAttempted && (sourceVersionId == null || sourceEtag == null);
+    }
+
+    public void bindSourceVersion(UUID versionId, String etag) {
+        requireStatus(COMPLETING);
+        if (!versionedSourceRequired || !completionAttempted || sourceVersionId != null
+            || versionId == null || etag == null || etag.isBlank() || etag.length() > 1024) {
+            throw new IllegalStateException("업로드 완료 버전을 기록할 수 없는 상태입니다.");
+        }
+        sourceVersionId = versionId;
+        sourceEtag = etag;
+    }
+
     public void rejectedParts() {
         requireStatus(COMPLETING);
         if (!completionAttempted) {
@@ -129,6 +151,9 @@ public class MultipartUploadSession {
     public void uploaded(UUID requestEventId) {
         if (!completionAttempted || (status != COMPLETING && status != CANCELING)) {
             throw new IllegalStateException("조립을 확인할 수 없는 상태입니다.");
+        }
+        if (versionedSourceRequired && (sourceVersionId == null || sourceEtag == null || requestEventId == null)) {
+            throw new IllegalStateException("검사 요청과 원본 버전이 확인되지 않은 상태입니다.");
         }
         status = UPLOADED;
         scanRequestEventId = requestEventId;
@@ -153,7 +178,8 @@ public class MultipartUploadSession {
     }
 
     public boolean quarantineReleaseDue(Instant readyCutoff, Instant rejectedCutoff, Instant now) {
-        if (status != UPLOADED || scanStatus == null || scanFinalizedAt == null || quarantineReleasedAt != null || leaseActive(now)) {
+        if (versionedSourceRequired || status != UPLOADED || scanStatus == null || scanFinalizedAt == null
+            || quarantineReleasedAt != null || leaseActive(now)) {
             return false;
         }
         Instant cutoff = switch (scanStatus) {
@@ -176,7 +202,7 @@ public class MultipartUploadSession {
 
     private void requireUnreleasedFinalizedQuarantine() {
         requireStatus(UPLOADED);
-        if (scanStatus == null || scanFinalizedAt == null || quarantineReleasedAt != null) {
+        if (versionedSourceRequired || scanStatus == null || scanFinalizedAt == null || quarantineReleasedAt != null) {
             throw new IllegalStateException("격리 원본을 회수할 수 없는 세션입니다.");
         }
     }
@@ -195,6 +221,9 @@ public class MultipartUploadSession {
 
     public void cleaned() {
         requireStatus(CANCELING);
+        if (versionedSourceRequired && completionAttempted) {
+            throw new IllegalStateException("조립을 시도한 버전 업로드의 정리를 확인할 수 없습니다.");
+        }
         status = cleanupTarget;
         uploadId = null;
         releaseLease();

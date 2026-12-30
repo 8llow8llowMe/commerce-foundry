@@ -29,6 +29,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
@@ -81,7 +82,7 @@ public class MultipartUploadSessionProcessor {
             throw new MultipartUploadException(QUOTA);
         }
         var session = MultipartUploadSession.create(owner, idempotencyKey, contentType, contentLength, properties.partSize(),
-            now.plus(properties.sessionTtl()));
+            now.plus(properties.sessionTtl()), properties.versionedSourceEnabled());
         session.claimCreate(UUID.randomUUID(), now.plus(MultipartUploadProperties.OPERATION_LEASE));
         sessions.save(session);
         return new Operation(session, true);
@@ -137,6 +138,9 @@ public class MultipartUploadSessionProcessor {
         if (session.getStatus() == UPLOADED) {
             throw new MultipartUploadException(STATE);
         }
+        if (session.hasUnconfirmedVersionedCompletion()) {
+            throw new MultipartUploadException(STORAGE);
+        }
         return claimCleanup(session, clock.instant());
     }
 
@@ -145,7 +149,8 @@ public class MultipartUploadSessionProcessor {
         var session = sessions.lock(id);
         Instant now = clock.instant();
         return session.filter(value -> MultipartUploadStatus.OPEN.contains(value.getStatus())
-                && (value.expired(now) || value.getStatus() == CANCELING) && !value.leaseActive(now))
+                && (value.expired(now) || value.getStatus() == CANCELING) && !value.leaseActive(now)
+                && !value.hasUnconfirmedVersionedCompletion())
             .map(value -> claimCleanup(value, now));
     }
 
@@ -170,6 +175,14 @@ public class MultipartUploadSessionProcessor {
     }
 
     @Transactional(timeout = 5)
+    public MultipartUploadSession bindSourceVersion(UUID id, UUID token, UUID versionId, String etag) {
+        var session = leased(id, token);
+        session.bindSourceVersion(versionId, etag);
+        renewLease(session, token);
+        return session;
+    }
+
+    @Transactional(timeout = 5)
     public void rejectedParts(UUID id, UUID token) {
         var session = leased(id, token);
         session.rejectedParts();
@@ -179,8 +192,16 @@ public class MultipartUploadSessionProcessor {
     @Transactional(timeout = 5)
     public MultipartUploadSession uploaded(UUID id, UUID token) {
         var session = leased(id, token);
-        UUID requestEventId = properties.scanRequestEnabled()
-            ? scanEvents.requestScan(id, session.objectKey(), session.getContentType(), session.getContentLength()) : null;
+        UUID requestEventId = null;
+        if (session.isVersionedSourceRequired()) {
+            if (!properties.scanRequestEnabled() || session.getSourceVersionId() == null || session.getSourceEtag() == null) {
+                throw new MultipartUploadException(STORAGE);
+            }
+            requestEventId = scanEvents.requestVersionedScan(id, session.objectKey(), session.getContentType(), session.getContentLength(),
+                session.getSourceVersionId());
+        } else if (properties.scanRequestEnabled()) {
+            requestEventId = scanEvents.requestScan(id, session.objectKey(), session.getContentType(), session.getContentLength());
+        }
         session.uploaded(requestEventId);
         sessions.save(session);
         return session;
@@ -192,7 +213,7 @@ public class MultipartUploadSessionProcessor {
         if (session == null || session.getScanRequestEventId() == null) {
             return new ScanClaim(Outcome.UNTRACKED, null);
         }
-        if (session.getStatus() != UPLOADED || !result.sourceEventId().equals(session.getScanRequestEventId())) {
+        if (session.getStatus() != UPLOADED || !matchesScanRequest(session, result)) {
             return new ScanClaim(Outcome.CONFLICT, null);
         }
         String fingerprint = result.fingerprint();
@@ -212,7 +233,7 @@ public class MultipartUploadSessionProcessor {
     @Transactional(timeout = 5)
     public void finishScanResult(MultipartUploadScanResultCommand result, UUID token, ApprovedObject approval) {
         var session = leased(result.sessionId(), token);
-        if (!result.sourceEventId().equals(session.getScanRequestEventId()) || !result.fingerprint().equals(session.getScanResultFingerprint())) {
+        if (!matchesScanRequest(session, result) || !result.fingerprint().equals(session.getScanResultFingerprint())) {
             throw new MultipartUploadException(PROCESSING);
         }
         Instant now = clock.instant();
@@ -223,6 +244,12 @@ public class MultipartUploadSessionProcessor {
         }
         sessions.save(session);
         scanEvents.recordResult(result.sourceEventId(), now);
+    }
+
+    private static boolean matchesScanRequest(MultipartUploadSession session, MultipartUploadScanResultCommand result) {
+        return result.sourceEventId().equals(session.getScanRequestEventId())
+            && session.isVersionedSourceRequired() == (result.sourceVersionId() != null)
+            && Objects.equals(session.getSourceVersionId(), result.sourceVersionId());
     }
 
     @Transactional(timeout = 5)

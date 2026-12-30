@@ -41,18 +41,25 @@ public class MultipartUploadStorageAdapter implements MultipartUploadStoragePort
     }
 
     @Override
-    public void complete(String key, String uploadId, List<Part> parts) {
+    public Completion complete(String key, String uploadId, List<Part> parts) {
         var completed = parts.stream().map(part ->
             new MultipartObjectStorageClient.Part(part.number(), part.size(), part.etag(), part.checksumSha256())).toList();
-        request(() -> {
-            client().complete(key, uploadId, completed);
-            return null;
-        });
+        var response = request(() -> client().complete(key, uploadId, completed));
+        return new Completion(response.versionId(), response.etag());
     }
 
     @Override
     public Optional<Head> head(String key) {
-        return request(() -> client().head(key)).map(head -> new Head(head.size(), head.contentType()));
+        return request(() -> client().head(key)).map(MultipartUploadStorageAdapter::toHead);
+    }
+
+    @Override
+    public Optional<Head> head(String key, String versionId) {
+        return request(() -> client().head(key, versionId)).map(MultipartUploadStorageAdapter::toHead);
+    }
+
+    private static Head toHead(MultipartObjectStorageClient.Head head) {
+        return new Head(head.size(), head.contentType(), head.versionId(), head.etag());
     }
 
     @Override

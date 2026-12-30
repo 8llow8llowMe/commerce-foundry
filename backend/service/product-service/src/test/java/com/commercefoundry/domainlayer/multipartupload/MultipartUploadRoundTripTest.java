@@ -133,6 +133,7 @@ class MultipartUploadRoundTripTest {
     private static final int CAPACITY_BYTES = 6 * 1024 * 1024;
     private static final int LARGE_PNG_BYTES = 800 * 1024 * 1024;
     private static final String RUN_LIFECYCLE = "CF_RUN_MULTIPART_LIFECYCLE";
+    private static final String RUN_VERSIONED = "CF_RUN_MULTIPART_VERSIONED";
     private static final String LARGE_PNG_PATH = "1".equals(System.getenv(RUN_LIFECYCLE))
         ? System.getenv("CF_MULTIPART_RETENTION_PNG") : null;
     private static final int RETENTION_PART_BYTES = LARGE_PNG_PATH == null ? PART_BYTES : 32 * 1024 * 1024;
@@ -175,6 +176,7 @@ class MultipartUploadRoundTripTest {
         registry.add("multipart-upload.region", () -> Region.US_EAST_1.id());
         registry.add("multipart-upload.access-key", () -> ACCESS);
         registry.add("multipart-upload.secret-key", () -> SECRET);
+        registry.add("multipart-upload.versioned-source-enabled", () -> "1".equals(System.getenv(RUN_VERSIONED)));
         if (LARGE_PNG_PATH != null) {
             registry.add("multipart-upload.part-size", () -> RETENTION_PART_BYTES);
             registry.add("multipart-upload.image-max-bytes", () -> LARGE_PNG_BYTES);
@@ -339,6 +341,67 @@ class MultipartUploadRoundTripTest {
                 "reason", "clean", "sourceEventId", eventId, "sessionId", sessionId, "attempts", 1,
                 "contentSha256", sha256, "bytes", bytes, "contentType", "video/mp4"));
             producer.send(new ProducerRecord<>(RESULT_TOPIC, sessionId, accepted)).get(IO_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            producer.commitTransaction();
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = RUN_VERSIONED, matches = "1")
+    void scansAndApprovesTheRecordedVersionAfterAnEqualSizeReplacement() throws Exception {
+        try (HttpClient http = httpClient(); S3Client storage = inspector()) {
+            storage.putBucketVersioning(r -> r.bucket(BUCKET).versioningConfiguration(config -> config.status("Enabled")));
+            await().atMost(IO_TIMEOUT).untilAsserted(() -> assertThat(storage.getBucketVersioning(r -> r.bucket(BUCKET)).statusAsString())
+                .isEqualTo("Enabled"));
+            byte[] original = {2, 7, 1, 8, 2, 8};
+            byte[] replacement = {1, 4, 1, 4, 2, 1};
+            var created = create(original.length, "image/png", UUID.randomUUID());
+            assertThat(created).hasStatus(HttpStatus.CREATED);
+            String session = data(created).path("sessionId").asString();
+            String sessionPath = PATH + "/" + session;
+            String sourceKey = "quarantine/" + session;
+            String etag = putPart(http, sessionPath, 1, original);
+            String completion = JSON.writeValueAsString(Map.of("parts", List.of(Map.of("partNumber", 1, "etag", etag))));
+            assertThat(exchange(HttpMethod.POST, sessionPath + "/complete", completion, OWNER, MemberRole.ADMIN)).hasStatusOk();
+            String originalVersion = storage.headObject(r -> r.bucket(BUCKET).key(sourceKey)).versionId();
+            assertThat(UUID.fromString(originalVersion).toString()).isEqualTo(originalVersion);
+
+            var events = scanEvents(session);
+            assertThat(events).hasSize(1);
+            var event = JSON.readTree(events.getFirst());
+            assertThat(event.path("schemaVersion").asInt()).isEqualTo(2);
+            assertThat(event.path("payload").path("sourceVersionId").asString()).isEqualTo(originalVersion);
+            String replacementVersion = storage.putObject(r -> r.bucket(BUCKET).key(sourceKey).contentType("image/png"),
+                RequestBody.fromBytes(replacement)).versionId();
+            assertThat(replacementVersion).isNotEqualTo(originalVersion);
+            publishVersionedScanResults(session, event.path("eventId").asString(), replacementVersion, originalVersion, original);
+
+            await().atMost(Duration.ofSeconds(90)).untilAsserted(() -> {
+                var response = exchange(HttpMethod.GET, sessionPath, null, OWNER, MemberRole.ADMIN);
+                assertThat(response).hasStatusOk();
+                assertThat(data(response).path("scanStatus").asString()).isEqualTo("READY");
+            });
+            assertThat(storage.getObjectAsBytes(r -> r.bucket(BUCKET).key("approved/v1/" + session)).asByteArray())
+                .containsExactly(original);
+            assertThat(storage.getObjectAsBytes(r -> r.bucket(BUCKET).key(sourceKey)).asByteArray()).containsExactly(replacement);
+        }
+    }
+
+    private void publishVersionedScanResults(String session, String sourceEventId, String wrongVersion,
+        String originalVersion, byte[] bytes) throws Exception {
+        var result = new HashMap<String, Object>(Map.of(
+            "schemaVersion", 2, "policyVersion", 1, "sessionId", session, "sourceEventId", sourceEventId, "attempts", 1));
+        try (var producer = transactionalProducer(session)) {
+            producer.initTransactions();
+            producer.beginTransaction();
+            // 이 결과가 잘못 적용되면 이후 정당한 PASS보다 먼저 최종 REJECTED가 된다.
+            result.putAll(Map.of("sourceVersionId", wrongVersion, "decision", "REJECT", "reason", "detection"));
+            producer.send(new ProducerRecord<>(RESULT_TOPIC, session, JSON.writeValueAsString(result)))
+                .get(IO_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            result.putAll(Map.of("sourceVersionId", originalVersion, "decision", "PASS", "reason", "clean",
+                "bytes", bytes.length, "contentType", "image/png",
+                "contentSha256", HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))));
+            producer.send(new ProducerRecord<>(RESULT_TOPIC, session, JSON.writeValueAsString(result)))
+                .get(IO_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
             producer.commitTransaction();
         }
     }

@@ -8,6 +8,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import software.amazon.awssdk.core.exception.SdkException;
@@ -23,6 +24,7 @@ import software.amazon.awssdk.services.s3.model.S3Exception;
 
 final class S3PrivateObjectApprovalClient implements PrivateObjectApprovalClient {
     private static final int READ_BUFFER_BYTES = 64 * 1024;
+    private static final String SOURCE_VERSION_METADATA = "quarantine-source-version-id";
 
     private final S3Client client;
     private final String bucket;
@@ -39,7 +41,8 @@ final class S3PrivateObjectApprovalClient implements PrivateObjectApprovalClient
     }
 
     @Override
-    public Optional<VerifiedObject> approve(String sourceKey, String destinationKey, long bytes, String contentType, String contentSha256) {
+    public Optional<VerifiedObject> approve(String sourceKey, String destinationKey, long bytes, String contentType, String contentSha256,
+                                            SourceVersion sourceVersion) {
         ObjectKeys.requireValid(sourceKey);
         ObjectKeys.requireValid(destinationKey);
         long deadline = System.nanoTime() + timeout.toNanos();
@@ -47,20 +50,32 @@ final class S3PrivateObjectApprovalClient implements PrivateObjectApprovalClient
             var approved = findDestination(destinationKey);
             if (approved.isEmpty()) {
                 checkDeadline(deadline);
-                var source = head(sourceKey);
-                if (!matches(source.contentLength(), source.contentType(), bytes, contentType)) {
+                var source = head(sourceKey, sourceVersion == null ? null : sourceVersion.versionId());
+                boolean sourceMatches = matches(source.contentLength(), source.contentType(), bytes, contentType);
+                if (sourceVersion != null && (!sourceVersion.versionId().equals(source.versionId())
+                    || !sourceVersion.etag().equals(source.eTag()) || !sourceMatches)) {
+                    throw new StorageException(Reason.UNAVAILABLE, Operation.VERIFY_COPY);
+                }
+                if (!sourceMatches) {
                     return Optional.empty();
                 }
                 checkDeadline(deadline);
                 // 완료 응답을 잃으면 다음 시도에서 목적지를 그대로 검증한다. 확인한 원본 버전과 ETag로 복사 대상을 제한한다.
                 var copy = CopyObjectRequest.builder().sourceBucket(bucket).sourceKey(sourceKey).sourceVersionId(version(source.versionId()))
                     .copySourceIfMatch(requireEtag(source.eTag())).destinationBucket(bucket).destinationKey(destinationKey).ifNoneMatch("*")
-                    .metadataDirective(MetadataDirective.REPLACE).contentType(contentType).cacheControl("private, no-store").build();
-                client.copyObject(copy);
+                    .metadataDirective(MetadataDirective.REPLACE).contentType(contentType).cacheControl("private, no-store");
+                if (sourceVersion != null) {
+                    copy.metadata(Map.of(SOURCE_VERSION_METADATA, sourceVersion.versionId()));
+                }
+                client.copyObject(copy.build());
                 checkDeadline(deadline);
                 approved = Optional.of(head(destinationKey));
             }
-            return verify(destinationKey, approved.orElseThrow(), bytes, contentType, contentSha256, deadline);
+            var destination = approved.orElseThrow();
+            if (sourceVersion != null && !sourceVersion.versionId().equals(destination.metadata().get(SOURCE_VERSION_METADATA))) {
+                throw new StorageException(Reason.UNAVAILABLE, Operation.VERIFY_COPY);
+            }
+            return verify(destinationKey, destination, bytes, contentType, contentSha256, deadline);
         } catch (SdkException exception) {
             // SDK 원문에는 버킷·키·요청 정보가 포함될 수 있다.
             throw new StorageException(S3CompatibleObjectStorageClient.reasonOf(exception), Operation.VERIFY_COPY);
@@ -143,7 +158,11 @@ final class S3PrivateObjectApprovalClient implements PrivateObjectApprovalClient
     }
 
     private HeadObjectResponse head(String key) {
-        return client.headObject(HeadObjectRequest.builder().bucket(bucket).key(key).build());
+        return head(key, null);
+    }
+
+    private HeadObjectResponse head(String key, String versionId) {
+        return client.headObject(HeadObjectRequest.builder().bucket(bucket).key(key).versionId(versionId).build());
     }
 
     private Optional<VerifiedObject> verify(String key, HeadObjectResponse head, long bytes, String contentType, String contentSha256, long deadline) {

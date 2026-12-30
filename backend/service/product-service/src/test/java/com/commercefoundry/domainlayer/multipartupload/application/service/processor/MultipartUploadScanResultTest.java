@@ -80,6 +80,25 @@ class MultipartUploadScanResultTest {
     }
 
     @Test
+    void versionedResultsMustMatchTheBoundVersionBeforeAResultCanBeAppliedOrDeduplicated() {
+        UUID request = UUID.randomUUID();
+        UUID source = UUID.randomUUID();
+        var session = completed(request, source);
+        var pass = new MultipartUploadScanResultCommand(session.getId(), request, Decision.PASS, "clean", SHA256, BYTES, MIME, source);
+        var wrongVersion = new MultipartUploadScanResultCommand(session.getId(), request, Decision.REJECT, "detection", null, 0, null, UUID.randomUUID());
+        when(approvals.approveVersioned(session, SHA256)).thenReturn(Optional.of(new ApprovedObject("approved-etag", "approved-version")));
+
+        assertThat(results.accept(pass(session, request, BYTES))).isEqualTo(CONFLICT);
+        assertThat(results.accept(wrongVersion)).isEqualTo(CONFLICT);
+        verifyNoInteractions(approvals, events);
+        assertThat(results.accept(pass)).isEqualTo(APPLIED);
+        assertThat(results.accept(pass)).isEqualTo(DUPLICATE);
+        assertThat(results.accept(wrongVersion)).isEqualTo(CONFLICT);
+        assertThat(session.getScanStatus()).isEqualTo(READY);
+        verify(approvals).approveVersioned(session, SHA256);
+    }
+
+    @Test
     void workerRejectAndSessionMetadataMismatchRetainTheQuarantine() {
         var request = UUID.randomUUID();
         var denied = completed(request);
@@ -118,10 +137,17 @@ class MultipartUploadScanResultTest {
     }
 
     private MultipartUploadSession completed(UUID request) {
-        var session = MultipartUploadSession.create(1, UUID.randomUUID(), MIME, BYTES, BYTES, NOW.plusSeconds(900));
+        return completed(request, null);
+    }
+
+    private MultipartUploadSession completed(UUID request, UUID sourceVersion) {
+        var session = MultipartUploadSession.create(1, UUID.randomUUID(), MIME, BYTES, BYTES, NOW.plusSeconds(900), sourceVersion != null);
         session.created("upload-id");
         session.claimCompletion(UUID.randomUUID(), NOW.plusSeconds(5));
         session.recordCompletionAttempt();
+        if (sourceVersion != null) {
+            session.bindSourceVersion(sourceVersion, "source-etag");
+        }
         session.uploaded(request);
         when(store.lock(session.getId())).thenReturn(Optional.of(session));
         return session;
