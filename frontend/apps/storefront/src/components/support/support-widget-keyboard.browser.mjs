@@ -2015,6 +2015,32 @@ for (const [locale, copy] of Object.entries(publicGuideLabels)) {
       await page.waitForURL(careUrl + '#delivery-period');
       await waitForHeading('delivery-period');
 
+      // 링크를 누른 뒤 hashchange 가 오기 전에 검색창으로 옮긴 초점은 그대로 둔다.
+      await search.evaluate(
+        (input) =>
+          new Promise((done, fail) => {
+            let moved = false;
+            window.addEventListener(
+              'hashchange',
+              () => {
+                if (!moved) fail(new Error('hashchange arrived before the focus moved.'));
+                requestAnimationFrame(() => requestAnimationFrame(done));
+              },
+              { once: true, capture: true },
+            );
+            document.querySelector('a[href="#exchange-return"]').click();
+            // 클릭을 화면에 반영한 뒤, hashchange 작업이 돌기 전이다.
+            queueMicrotask(() => {
+              input.focus();
+              moved = true;
+            });
+          }),
+      );
+      assert.ok(await isFocused(search));
+      await deliveryLink.click();
+      await page.waitForURL(careUrl + '#delivery-period');
+      await waitForHeading('delivery-period');
+
       await search.fill(copy.delivery);
       await exchange.waitFor({ state: 'detached' });
       assert.ok(await isFocused(search));

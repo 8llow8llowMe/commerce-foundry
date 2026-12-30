@@ -112,7 +112,13 @@ function detailResponse(page, member) {
 async function verifyReconnect(
   locale,
   { support: labels, customerCare, header, auth },
-  { readRetry = false, onlineRecovery, ticketRetry = false, answerStream = false } = {},
+  {
+    readRetry = false,
+    onlineRecovery,
+    ticketRetry = false,
+    answerStream = false,
+    interruptedSend = false,
+  } = {},
 ) {
   const a = {
     id: '401',
@@ -131,14 +137,16 @@ async function verifyReconnect(
   const events = new EventEmitter();
   const tickets = new Map();
   const subscriptions = [];
+  const writes = [];
+  const firstWrite = Promise.withResolvers();
   const statuses = new Map([
-    [a.id, answerStream ? 'AI_ACTIVE' : 'WAITING_AGENT'],
+    [a.id, answerStream || interruptedSend ? 'AI_ACTIVE' : 'WAITING_AGENT'],
     [followup.id, 'AI_ACTIVE'],
   ]);
   const detailReads = [];
   const reads = [];
   const logout = Promise.withResolvers();
-  const pending = new Set([logout]);
+  const pending = new Set([logout, firstWrite]);
   const authCalls = [];
   let signedInMember = a;
   const websocket = new WebSocketServer({ noServer: true });
@@ -233,6 +241,24 @@ async function verifyReconnect(
       const ticket = randomBytes(32).toString('base64url');
       tickets.set(ticket, member);
       return replyToRest(url, res, { ticket, path: stream, expiresInSeconds: 60 });
+    }
+    if (interruptedSend && req.method === 'POST' && url.pathname === detail + '/messages') {
+      writes.push({ body: await readJson(req), key: req.headers['idempotency-key'] });
+      const [{ body }] = writes;
+      if (writes.length === 1) {
+        // 메시지는 저장했지만 고객이 탭을 벗어날 때까지 응답이 오지 않는다.
+        member.accepted = addMessage(member, body.content, 'CUSTOMER');
+        events.emit('message-stored');
+        await firstWrite.promise;
+      } else {
+        member.answer ??= addMessage(member, 'Automated reply after the retry', 'AI');
+      }
+      const faqAnswer = member.answer && {
+        id: member.answer.id,
+        seq: member.answer.seq,
+        content: member.answer.content,
+      };
+      return reply(res, { ...member.accepted, faqAnswer });
     }
     if (req.method === 'GET' && url.pathname === detail) {
       detailReads.push(member.id);
@@ -562,6 +588,49 @@ async function verifyReconnect(
       notify(socket, addMessage(a, 'Agent reply after the handoff'));
       await assertHistory(a.history);
       assert.equal(await writing.count(), 0);
+      return;
+    }
+
+    if (interruptedSend) {
+      const subscribed = waitFor('subscribe');
+      await entry.press('Enter');
+      await subscribed;
+      await assertHistory(a.history);
+      const input = dialog.getByRole('textbox', { name: labels.message, exact: true });
+      const send = dialog.getByRole('button', { name: labels.send, exact: true });
+      const interrupted = status(labels.sendInterrupted);
+      const stored = waitFor('message-stored');
+      await input.fill(labels.size.draft);
+      await send.press('Enter');
+      await stored;
+      assert.equal(await interrupted.count(), 0);
+
+      // 헤드리스에서 탭의 수명 이벤트는 합성한다.
+      const resubscribed = waitFor('subscribe');
+      await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+      await status(labels.resume.paused).waitFor();
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await resubscribed;
+      await assertAccessibleStatus(labels.sendInterrupted);
+      await assertHistory(a.history);
+      assert.equal(await input.inputValue(), labels.size.draft);
+      assert.equal(writes.length, 1);
+
+      // 다른 내용은 새 메시지이므로 안내하지 않고, 같은 내용으로 돌아오면 다시 안내한다.
+      await input.fill('Another synthetic inquiry');
+      await interrupted.waitFor({ state: 'detached' });
+      await input.fill(labels.size.draft);
+      await interrupted.waitFor();
+      await send.press('Enter');
+      await interrupted.waitFor({ state: 'detached' });
+      await rows.nth(2).waitFor();
+      await assertHistory(a.history);
+      assert.equal(await input.inputValue(), '');
+      assert.equal(writes.length, 2);
+      assert.ok(writes[0].key);
+      assert.deepEqual(writes[1], writes[0]);
+      firstWrite.resolve();
+      await assertHistory(a.history);
       return;
     }
 
@@ -1216,5 +1285,10 @@ for (const [locale, dictionary] of Object.entries({ ko, en })) {
     locale + ' 작성 중인 자동 답변을 완성 답변 하나로 바꾸고 상담원이 받으면 지운다',
     { timeout: 60_000 },
     () => verifyReconnect(locale, dictionary, { answerStream: true }),
+  );
+  test(
+    locale + ' 전송 중 탭을 벗어나면 안내하고 같은 내용을 다시 보내 한 건으로 이어 간다',
+    { timeout: 60_000 },
+    () => verifyReconnect(locale, dictionary, { interruptedSend: true }),
   );
 }

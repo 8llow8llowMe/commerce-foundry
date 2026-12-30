@@ -50,6 +50,7 @@ const cases = {
     faq: '합성 자동 답변입니다.',
     resolve: '해결됐어요(상담 종료)',
     ended: '상담이 종료되었습니다.',
+    notResolved: '새 내용이 있어 상담을 종료하지 않았습니다.',
     startNew: '새 상담 시작',
     empty: '아직 대화가 없습니다.',
   },
@@ -74,6 +75,7 @@ const cases = {
     faq: 'Synthetic automated reply.',
     resolve: 'This solved it (end conversation)',
     ended: 'This conversation has ended.',
+    notResolved: 'There is something new, so your conversation was not ended.',
     startNew: 'Start a new conversation',
     empty: 'No messages yet.',
   },
@@ -88,9 +90,9 @@ const profile = {
   customerServiceEmail: 'support@example.test',
 };
 
-function respond(res, dataBody, status = 200) {
+function respond(res, dataBody, status = 200, resultCode = undefined) {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-  res.end(JSON.stringify({ dataHeader: { success: status < 400 }, dataBody }));
+  res.end(JSON.stringify({ dataHeader: { success: status < 400, resultCode }, dataBody }));
 }
 
 async function readBody(req) {
@@ -129,6 +131,9 @@ const gateway = createServer(async (req, res) => {
       case 'POST ' + detail + '/resolve':
         assert.equal(req.headers['idempotency-key'], undefined);
         scenario.resolutions.push(await readBody(req));
+        if (scenario.rejectFirstResolution && scenario.resolutions.length === 1) {
+          return respond(res, null, 409, 'SUPPORT_025');
+        }
         scenario.conversation = { ...conversation, status: 'RESOLVED' };
         return respond(res, scenario.conversation);
       case 'GET ' + detail:
@@ -149,8 +154,9 @@ const gateway = createServer(async (req, res) => {
         scenario.accepted.set(key, { body, customer });
         if (scenario.faq) {
           // 자동 답변은 이 응답과 이력 조회에 같은 아이디 · 순번으로 나간다.
+          const answerId = String(Number(faqAnswerId) + scenario.writes.length - 1);
           scenario.history.push(customer, {
-            id: faqAnswerId,
+            id: answerId,
             seq: seq + 1,
             authorType: 'AI',
             content: scenario.faq,
@@ -158,7 +164,7 @@ const gateway = createServer(async (req, res) => {
           return respond(res, {
             ...customer,
             faqAnswer: {
-              id: faqAnswerId,
+              id: answerId,
               seq: seq + 1,
               sourceCustomerMessageId: '401',
               content: scenario.faq,
@@ -400,6 +406,61 @@ function testRoundtrip(locale, labels, loseFirstResponse) {
   });
 }
 
+function testRejectedResolution(locale, labels) {
+  const title = ' 해결 확인이 거절되면 이유를 알리고 새 답변 뒤에 다시 확인한다';
+  test(locale + title, { timeout: 60_000 }, async () => {
+    scenario = {
+      conversation: { id: '301', status: 'AI_ACTIVE' },
+      faq: labels.faq,
+      rejectFirstResolution: true,
+      accepted: new Map(),
+      opens: [],
+      writes: [],
+      resolutions: [],
+      history: [],
+      cursors: [],
+    };
+    const context = await browser.newContext(contextOptions);
+    try {
+      const page = await newMemberPage(context);
+      const dialog = page.getByRole('dialog', { name: labels.dialog, exact: true });
+      const action = (name) => dialog.getByRole('button', { name, exact: true });
+      const input = dialog.getByRole('textbox', { name: labels.input, exact: true });
+      const notice = dialog.getByRole('status').getByText(labels.notResolved, { exact: true });
+      const rows = dialog
+        .getByRole('list', { name: labels.history, exact: true })
+        .getByRole('listitem');
+
+      assert.equal((await page.goto(storefrontOrigin + labels.path)).status(), 200);
+      await page.getByRole('button', { name: labels.entry, exact: true }).click();
+      await action(labels.topic).click();
+      await action(labels.send).click();
+      await action(labels.resolve).click();
+
+      await notice.waitFor();
+      assert.equal(await dialog.getByText(labels.ended, { exact: true }).count(), 0);
+      assert.equal(await dialog.getByRole('alert').count(), 0);
+      assert.equal(await action(labels.resolve).count(), 0);
+      assert.equal(await rows.count(), 2);
+      assert.ok(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth));
+
+      await input.fill(labels.draft);
+      await action(labels.send).click();
+      await action(labels.resolve).waitFor();
+      assert.equal(await notice.count(), 0);
+      assert.equal(await rows.count(), 4);
+      await action(labels.resolve).click();
+      await dialog.getByText(labels.ended, { exact: true }).waitFor();
+      assert.deepEqual(scenario.resolutions, [
+        { answerMessageId: faqAnswerId },
+        { answerMessageId: String(Number(faqAnswerId) + 1) },
+      ]);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 function testResolution(locale, labels) {
   test(locale + ' 자동 답변으로 해결을 확인하고 새 상담을 연다', { timeout: 60_000 }, async () => {
     scenario = {
@@ -470,6 +531,7 @@ function testResolution(locale, labels) {
 
 for (const [locale, labels] of Object.entries(cases)) {
   testResolution(locale, labels);
+  testRejectedResolution(locale, labels);
   testRoundtrip(locale, labels, false);
   testRoundtrip(locale, labels, true);
 }

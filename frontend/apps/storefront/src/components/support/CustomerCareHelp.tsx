@@ -1,7 +1,15 @@
 'use client';
 
 import { TextField } from '@cf/ui';
-import { useEffect, useEffectEvent, useId, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import type { CustomerCareGuideLoad } from '@/lib/customer-care-guide';
 import type { Dictionary } from '@/lib/i18n/dictionaries';
 import { SupportEntry } from './SupportEntry';
@@ -33,6 +41,8 @@ export function CustomerCareHelp({
   const headingId = useId();
   const [query, setQuery] = useState('');
   const [fragmentGuide, setFragmentGuide] = useState<{ id: string } | null>(null);
+  // 안내 링크를 누를 때 이미 처리한 해시. 뒤따라 오는 hashchange 가 다시 초점을 옮기지 않게 한다
+  const openedId = useRef<string | null>(null);
 
   useEffect(() => {
     // Next scrolls to the fragment after sign-in. Put keyboard focus at the same published guide.
@@ -68,6 +78,8 @@ export function CustomerCareHelp({
 
   const updateFragmentGuide = useEffectEvent(() => {
     const id = guideIdFromHash(window.location.hash);
+    if (id && id === openedId.current) return;
+    openedId.current = null;
     if (id && items.some((item) => item.id === id)) {
       setFragmentGuide({ id });
       return;
@@ -78,6 +90,13 @@ export function CustomerCareHelp({
       fragmentGuide && document.getElementById(fragmentGuide.id)?.parentElement;
     if (!currentSection?.contains(document.activeElement)) setFragmentGuide(null);
   });
+
+  // hashchange 는 누른 뒤 늦게 온다. 그때 초점을 옮기면 그사이 검색창으로 간 고객의 초점을 빼앗으므로 바로 옮긴다.
+  function openGuide(event: MouseEvent, id: string) {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    openedId.current = id;
+    setFragmentGuide({ id });
+  }
 
   useEffect(() => {
     const onHashChange = () => updateFragmentGuide();
@@ -124,7 +143,11 @@ export function CustomerCareHelp({
             <ul className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm">
               {matches.map(({ id, heading }) => (
                 <li key={id}>
-                  <a href={`#${id}`} className="underline underline-offset-4">
+                  <a
+                    href={`#${id}`}
+                    onClick={(event) => openGuide(event, id)}
+                    className="underline underline-offset-4"
+                  >
                     {heading}
                   </a>
                 </li>
