@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -24,9 +23,9 @@ import org.junit.jupiter.params.provider.EnumSource;
 /**
  * Gateway 라우트 대상 서비스와 개발 배포 단계의 Eureka UP 확인 목록이 어긋나지 않는지 본다 (#1243).
  *
- * <p>배포 셸({@code Jenkinsfile.backend-common.groovy} 의 {@code verifyDevRegistry})은 Gateway 배포 때 기대 앱 목록 전체를,
- * 서비스 배포 때 자기 이름 하나를 확인한다. 새 라우트 대상 서비스를 {@link ServiceRoute} 에만 추가하고 셸 목록을 빠뜨리면
- * 배포는 그 서비스의 등록 누락을 보지 못한 채 성공한다. 이 테스트는 그 어긋남을 저장소 안에서 먼저 실패시킨다.
+ * <p>배포 셸({@code Jenkinsfile.backend-common.groovy})은 확인할 서비스를 {@code dev_services} 에 정하고 {@code verifyDevRegistry} 가
+ * 그 목록을 대문자로 바꿔 확인한다. Gateway 배포 때는 하류 서비스 전체, 서비스 배포 때는 자기 이름 하나다.
+ * 새 라우트 대상 서비스를 {@link ServiceRoute} 에만 추가하고 셸 목록을 빠뜨리면 배포는 그 서비스의 등록 누락을 보지 못한 채 성공한다. 이 테스트는 그 어긋남을 저장소 안에서 먼저 실패시킨다.
  * 배포 구성은 읽기만 하고 바꾸지 않는다. 실패 메시지는 서비스 ID와 고정 코드로만 만든다.
  *
  * <p>읽는 파일은 {@code backend/} 밖(저장소 루트)이라 {@code build.gradle} 의 test 입력으로 선언하지 않는다 — CI 모듈 선택
@@ -41,10 +40,15 @@ class GatewayDeployRegistryDriftTest {
 
     private static final Pattern REGISTRY_FUNCTION = Pattern.compile(
         "^verifyDevRegistry\\(\\)\\s*\\{\\n(.*?)^}", Pattern.MULTILINE | Pattern.DOTALL);
-    private static final Pattern GATEWAY_EXPECTED = Pattern.compile(
-        "^\\s*api-gateway\\)\\s*expected=\\(([^)]*)\\)", Pattern.MULTILINE);
+    /** 확인 함수가 {@code dev_services} 를 그대로 쓰는지 본다. 끊기면 아래 목록이 맞아도 실제 확인 대상은 다르다. */
+    private static final Pattern REGISTRY_EXPECTED = Pattern.compile(
+        "^\\s*local -a expected=\\(\"\\$\\{dev_services\\[@]\\^\\^}\"\\)", Pattern.MULTILINE);
+    private static final Pattern DEV_SERVICES_CASE = Pattern.compile(
+        "^\\s*case \"\\$\\{dev_deploy_service}\" in\\n(.*?)^\\s*esac", Pattern.MULTILINE | Pattern.DOTALL);
+    private static final Pattern GATEWAY_SERVICES = Pattern.compile(
+        "^\\s*api-gateway\\)\\s*dev_services=\\(([^)]*)\\)", Pattern.MULTILINE);
     private static final Pattern SERVICE_CASE = Pattern.compile(
-        "^\\s*([a-z0-9-]+(?:\\|[a-z0-9-]+)+)\\)\\s*\\n\\s*expected=\\(\"\\$\\{service_name\\^\\^}\"\\)", Pattern.MULTILINE);
+        "^\\s*([a-z0-9-]+(?:\\|[a-z0-9-]+)+)\\)\\s*\\n\\s*dev_services=\\(\"\\$\\{dev_deploy_service}\"\\)", Pattern.MULTILINE);
     private static final Pattern COMPOSE_SERVICE_NAME = Pattern.compile(
         "^\\s*composeServiceName\\s*:\\s*'([^']+)'", Pattern.MULTILINE);
 
@@ -53,7 +57,7 @@ class GatewayDeployRegistryDriftTest {
     void gatewayDeployChecksEveryRoutedService() throws IOException {
         RegistryLists lists = RegistryLists.parse(readDeployPipeline());
 
-        requireSameServices("GATEWAY_REGISTRY_LIST", routedEurekaNames(), lists.gatewayExpected());
+        requireSameServices("GATEWAY_REGISTRY_LIST", routedServiceIds(), lists.gatewayServices());
     }
 
     @Test
@@ -61,9 +65,7 @@ class GatewayDeployRegistryDriftTest {
     void serviceDeployChecksItsOwnRegistration() throws IOException {
         RegistryLists lists = RegistryLists.parse(readDeployPipeline());
 
-        Set<String> serviceCase = new LinkedHashSet<>();
-        lists.serviceCase().forEach(name -> serviceCase.add(name.toUpperCase(Locale.ROOT)));
-        requireSameServices("SERVICE_REGISTRY_CASE", routedEurekaNames(), serviceCase);
+        requireSameServices("SERVICE_REGISTRY_CASE", routedServiceIds(), Set.copyOf(lists.serviceCase()));
     }
 
     @Test
@@ -93,11 +95,11 @@ class GatewayDeployRegistryDriftTest {
     @DisplayName("합성 셸에서 Gateway 목록이 서비스 하나를 빠뜨리면 그 서비스 ID와 고정 코드로만 실패한다")
     void reportsServiceMissingFromSyntheticGatewayList() {
         RegistryLists lists = RegistryLists.parse(syntheticShell(
-            "AUTH-SERVICE PRODUCT-SERVICE ORDER-SERVICE PAYMENT-SERVICE DELIVERY-SERVICE SUPPORT-SERVICE", allServiceIds()));
+            "auth-service product-service order-service payment-service delivery-service support-service", allServiceIds()));
 
-        assertThatThrownBy(() -> requireSameServices("GATEWAY_REGISTRY_LIST", routedEurekaNames(), lists.gatewayExpected()))
+        assertThatThrownBy(() -> requireSameServices("GATEWAY_REGISTRY_LIST", routedServiceIds(), lists.gatewayServices()))
             .isExactlyInstanceOf(AssertionError.class)
-            .hasMessage("GATEWAY_REGISTRY_LIST missing=[OPERATIONS-SERVICE] unexpected=[]")
+            .hasMessage("GATEWAY_REGISTRY_LIST missing=[operations-service] unexpected=[]")
             .hasNoCause();
     }
 
@@ -105,13 +107,11 @@ class GatewayDeployRegistryDriftTest {
     @DisplayName("합성 셸에서 서비스 분기 이름이 다르면 누락과 예상 밖 이름을 함께 알린다")
     void reportsNameMismatchInSyntheticServiceCase() {
         String services = allServiceIds().replace("support-service", "supports-service");
-        RegistryLists lists = RegistryLists.parse(syntheticShell(String.join(" ", routedEurekaNames()), services));
+        RegistryLists lists = RegistryLists.parse(syntheticShell(String.join(" ", routedServiceIds()), services));
 
-        Set<String> serviceCase = new LinkedHashSet<>();
-        lists.serviceCase().forEach(name -> serviceCase.add(name.toUpperCase(Locale.ROOT)));
-        assertThatThrownBy(() -> requireSameServices("SERVICE_REGISTRY_CASE", routedEurekaNames(), serviceCase))
+        assertThatThrownBy(() -> requireSameServices("SERVICE_REGISTRY_CASE", routedServiceIds(), Set.copyOf(lists.serviceCase())))
             .isExactlyInstanceOf(AssertionError.class)
-            .hasMessage("SERVICE_REGISTRY_CASE missing=[SUPPORT-SERVICE] unexpected=[SUPPORTS-SERVICE]")
+            .hasMessage("SERVICE_REGISTRY_CASE missing=[support-service] unexpected=[supports-service]")
             .hasNoCause();
     }
 
@@ -119,20 +119,21 @@ class GatewayDeployRegistryDriftTest {
     @DisplayName("합성 셸에서 Gateway 목록의 중복 이름도 실패로 본다")
     void rejectsDuplicateInSyntheticGatewayList() {
         RegistryLists lists = RegistryLists.parse(syntheticShell(
-            String.join(" ", routedEurekaNames()) + " AUTH-SERVICE", allServiceIds()));
+            String.join(" ", routedServiceIds()) + " auth-service", allServiceIds()));
 
-        assertThat(lists.gatewayDuplicates()).containsExactly("AUTH-SERVICE");
+        assertThat(lists.gatewayDuplicates()).containsExactly("auth-service");
     }
 
     @Test
-    @DisplayName("verifyDevRegistry 함수나 기대 목록을 찾지 못하면 고정 코드로 실패한다")
+    @DisplayName("확인 함수나 기대 목록의 형식을 읽지 못하면 고정 코드로 실패한다")
     void failsClosedWhenShellShapeChanges() {
-        assertThatThrownBy(() -> RegistryLists.parse("verifyDevRegistry() {\n  return 0\n}\n"))
-            .isExactlyInstanceOf(AssertionError.class)
-            .hasMessage("deploy-shell GATEWAY_REGISTRY_LIST_UNREADABLE");
-        assertThatThrownBy(() -> RegistryLists.parse("echo none\n"))
-            .isExactlyInstanceOf(AssertionError.class)
-            .hasMessage("deploy-shell REGISTRY_FUNCTION_UNREADABLE");
+        String shell = syntheticShell(String.join(" ", routedServiceIds()), allServiceIds());
+
+        assertUnreadable("echo none\n", "REGISTRY_FUNCTION_UNREADABLE");
+        assertUnreadable(shell.replace("${dev_services[@]^^}", "AUTH-SERVICE"), "REGISTRY_EXPECTED_UNREADABLE");
+        assertUnreadable(shell.replace("case \"${dev_deploy_service}\" in", "case \"${service_name}\" in"), "DEV_SERVICES_CASE_UNREADABLE");
+        assertUnreadable(shell.replace("api-gateway) dev_services=(", "api-gateway) targets=("), "GATEWAY_REGISTRY_LIST_UNREADABLE");
+        assertUnreadable(shell.replace("dev_services=(\"${dev_deploy_service}\")", "dev_services=()"), "SERVICE_REGISTRY_CASE_UNREADABLE");
     }
 
     // ── 도우미 ─────────────────────────────────────────────────
@@ -144,15 +145,20 @@ class GatewayDeployRegistryDriftTest {
         return Files.readString(DEPLOY_PIPELINE, StandardCharsets.UTF_8);
     }
 
-    /** Eureka 는 앱 이름을 대문자로 노출한다. 배포 셸도 대문자로 비교한다. */
-    private static Set<String> routedEurekaNames() {
+    private static void assertUnreadable(String shell, String code) {
+        assertThatThrownBy(() -> RegistryLists.parse(shell))
+            .isExactlyInstanceOf(AssertionError.class)
+            .hasMessage("deploy-shell " + code);
+    }
+
+    private static Set<String> routedServiceIds() {
         Set<String> names = new LinkedHashSet<>();
-        Arrays.stream(ServiceRoute.values()).forEach(route -> names.add(route.getServiceId().toUpperCase(Locale.ROOT)));
+        Arrays.stream(ServiceRoute.values()).forEach(route -> names.add(route.getServiceId()));
         return names;
     }
 
     private static String allServiceIds() {
-        return String.join("|", Arrays.stream(ServiceRoute.values()).map(ServiceRoute::getServiceId).toList());
+        return String.join("|", routedServiceIds());
     }
 
     private static void requireSameServices(String code, Set<String> routed, Set<String> deployChecked) {
@@ -169,30 +175,41 @@ class GatewayDeployRegistryDriftTest {
         return new AssertionError(subject + " " + code);
     }
 
-    private static String syntheticShell(String gatewayExpected, String serviceCase) {
+    private static String syntheticShell(String gatewayServices, String serviceCase) {
         return """
-            verifyDevRegistry() {
-              case "${service_name}" in
-                api-gateway) expected=(%s) ;;
+            dev_services=()
+            if [ "${DEPLOY_ENV}" = dev ]; then
+              case "${dev_deploy_service}" in
+                api-gateway) dev_services=(%s) ;;
                 %s)
-                  expected=("${service_name^^}")
-                  ;;
-                *) return 0 ;;
+                  dev_services=("${dev_deploy_service}") ;;
               esac
+            fi
+            verifyDevRegistry() {
+              [ -n "${dev_services[0]:-}" ] || return 0
+              local -a expected=("${dev_services[@]^^}")
             }
-            """.formatted(gatewayExpected, serviceCase).stripIndent();
+            """.formatted(gatewayServices, serviceCase).stripIndent();
     }
 
-    private record RegistryLists(Set<String> gatewayExpected, List<String> gatewayDuplicates, List<String> serviceCase) {
+    private record RegistryLists(Set<String> gatewayServices, List<String> gatewayDuplicates, List<String> serviceCase) {
 
         static RegistryLists parse(String source) {
             Matcher function = REGISTRY_FUNCTION.matcher(source);
             if (!function.find()) {
                 throw failure("deploy-shell", "REGISTRY_FUNCTION_UNREADABLE");
             }
-            String body = function.group(1);
+            if (!REGISTRY_EXPECTED.matcher(function.group(1)).find()) {
+                throw failure("deploy-shell", "REGISTRY_EXPECTED_UNREADABLE");
+            }
 
-            Matcher gateway = GATEWAY_EXPECTED.matcher(body);
+            Matcher devServices = DEV_SERVICES_CASE.matcher(source);
+            if (!devServices.find()) {
+                throw failure("deploy-shell", "DEV_SERVICES_CASE_UNREADABLE");
+            }
+            String body = devServices.group(1);
+
+            Matcher gateway = GATEWAY_SERVICES.matcher(body);
             if (!gateway.find()) {
                 throw failure("deploy-shell", "GATEWAY_REGISTRY_LIST_UNREADABLE");
             }
