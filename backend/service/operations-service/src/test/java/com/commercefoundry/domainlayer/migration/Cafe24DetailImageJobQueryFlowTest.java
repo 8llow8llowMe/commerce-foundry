@@ -18,17 +18,20 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.test.web.servlet.assertj.MvcTestResult;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 저장된 작업 행에서 HTTP 응답까지. 기능이 꺼진 기본 설정이고, 작업 행 읽기가 요구하는 트랜잭션도 실제 프록시로 연다.
- * 애노테이션은 {@code OperationsServiceApplicationTests} 와 같아 컨텍스트를 같이 쓴다.
+ * 기본 H2 는 다른 컨텍스트가 닫힐 때 create-drop 으로 비워질 수 있어 전용 DB 를 쓴다.
  */
 @SpringBootTest
 @ActiveProfiles("test")
 @AutoConfigureMockMvc
+@TestPropertySource(properties = "spring.datasource.url=jdbc:h2:mem:cafe24-detail-image-job-query;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;"
+    + "DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1;INIT=CREATE SCHEMA IF NOT EXISTS operations")
 class Cafe24DetailImageJobQueryFlowTest {
 
     private static final long TRANSFER_JOB_ID = 678001L;
