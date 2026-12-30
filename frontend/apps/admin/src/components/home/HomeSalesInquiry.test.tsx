@@ -203,7 +203,7 @@ describe('HomeSalesInquiry', () => {
 
   it.each([
     ['OPERATIONS_ASSISTANT_105', '줄바꿈 없이'],
-    ['OPERATIONS_ASSISTANT_106', '전화번호 · 주소 · 계좌번호처럼 보이는 표현'],
+    ['OPERATIONS_ASSISTANT_106', '‘~로’ 바로 뒤에 숫자를 쓰면 주소로 볼 수 있습니다'],
   ])('서버가 거절한 입력(%s)은 문장을 남긴 채 입력 칸에서 알린다', async (resultCode, message) => {
     fetchMock.mockResolvedValue(envelope(null, 400, resultCode));
     await ask();
@@ -284,6 +284,56 @@ describe('HomeSalesInquiry', () => {
     expect(sent(2).key).not.toBe(sent(0).key);
   });
 
+  it('429를 기다리는 동안 문장을 고치면 대기는 남고, 풀린 뒤 새 키 · 새 본문으로 보낸다', async () => {
+    fetchMock
+      .mockResolvedValueOnce(envelope(null, 429, 'GATEWAY_006', { 'Retry-After': '2' }))
+      .mockResolvedValueOnce(receipt())
+      .mockResolvedValueOnce(answered());
+    await ask();
+    await ask('어제 순매출은?');
+    expect(posts()).toHaveLength(1);
+    await advance(2_000);
+    await click(ASK);
+    expect(sent(1).body).toEqual({ question: '어제 순매출은?' });
+    expect(sent(1).key).not.toBe(sent(0).key);
+  });
+
+  it('다시 확인이 429여도 풀린 뒤 같은 시도를 다시 확인한다', async () => {
+    fetchMock
+      .mockResolvedValueOnce(envelope(null, 502))
+      .mockResolvedValueOnce(envelope(null, 429, 'GATEWAY_006', { 'Retry-After': '2' }))
+      .mockResolvedValueOnce(receipt(ID, true))
+      .mockResolvedValueOnce(answered());
+    await ask();
+    await click(RECHECK_SUBMIT);
+    await click(RECHECK_SUBMIT);
+    expect(posts()).toHaveLength(2);
+    await advance(2_000);
+    await click(RECHECK_SUBMIT);
+    expect(posts()).toHaveLength(3);
+    expect(sent(2)).toEqual(sent(0));
+  });
+
+  it('앞 작업을 다시 읽는 동안에도 접수 결과 확인은 막지 않는다', async () => {
+    fetchMock
+      .mockResolvedValueOnce(receipt())
+      .mockResolvedValueOnce(envelope(null, 503))
+      .mockResolvedValueOnce(envelope(null, 502))
+      .mockResolvedValueOnce(running());
+    await ask();
+    await ask('어제 순매출은?');
+    await click(RECHECK_READ);
+    expect(text()).toContain('확인 중 — ');
+    expect(button(RECHECK_SUBMIT)!.getAttribute('aria-disabled')).toBeNull();
+    fetchMock
+      .mockResolvedValueOnce(receipt('9250000000000009'))
+      .mockResolvedValueOnce(envelope(null, 503));
+    await click(RECHECK_SUBMIT);
+    expect(posts()).toHaveLength(3);
+    expect(sent(2)).toEqual(sent(1));
+    expect(String(reads().at(-1)![0])).toContain('9250000000000009');
+  });
+
   it('두 번 눌러도, 202를 받은 틱에 다시 눌러도 한 번만 보낸다', async () => {
     const post = deferred();
     fetchMock.mockReturnValueOnce(post.promise).mockResolvedValue(running());
@@ -321,11 +371,14 @@ describe('HomeSalesInquiry', () => {
     expect(text()).not.toMatch(/OPERATIONS_ASSISTANT|BFF_|서버 원문/);
   });
 
-  it('계정이 바뀌어 접수가 막히면 앞서 보인 답도 지운다', async () => {
+  it.each([
+    [401, ASSISTANT_QUESTION_SESSION_CHANGED],
+    [403, 'SECURITY_005'],
+  ])('접수가 %s %s이면 앞서 보인 답도 지운다', async (status, resultCode) => {
     fetchMock
       .mockResolvedValueOnce(receipt())
       .mockResolvedValueOnce(answered())
-      .mockResolvedValueOnce(envelope(null, 401, ASSISTANT_QUESTION_SESSION_CHANGED));
+      .mockResolvedValueOnce(envelope(null, status, resultCode));
     await ask();
     expect(text()).toContain('비교는 아직');
     await ask('어제 순매출은?');
@@ -376,6 +429,7 @@ describe('HomeSalesInquiry', () => {
     await advance();
     expect(text()).toContain(message);
     expect(text()).toContain('마지막으로 확인한 상태: 확인 중');
+    expect(text()).toContain('앞서 보낸 요청이 아직 진행 중일 수 있습니다.');
     expect(text()).toContain(QUESTION);
     await advance(60_000);
     expect(reads()).toHaveLength(2);
@@ -471,6 +525,30 @@ describe('HomeSalesInquiry', () => {
         expect(text()).not.toContain(QUESTION);
         expect(text()).not.toContain('비교는 아직');
       });
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it('상한에서 멈춘 뒤 탭을 오가면 한 번만 읽고 새 요청을 다시 막지 않는다', async () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    try {
+      fetchMock.mockImplementation(async (_url, init) =>
+        init?.method === 'POST' ? receipt() : running(),
+      );
+      await ask();
+      await advance(JOB_POLL_INTERVAL_MS * MAX_AUTO_READS);
+      expect(reads()).toHaveLength(MAX_AUTO_READS);
+      for (const state of ['hidden', 'visible'] as const) {
+        await act(async () => {
+          visibility.mockReturnValue(state);
+          document.dispatchEvent(new Event('visibilitychange'));
+        });
+      }
+      await advance(JOB_POLL_INTERVAL_MS * 10);
+      expect(reads()).toHaveLength(MAX_AUTO_READS + 1);
+      expect(text()).toContain('자동 확인을 멈췄습니다');
+      expect(button(ASK)!.getAttribute('aria-disabled')).toBeNull();
     } finally {
       visibility.mockRestore();
     }

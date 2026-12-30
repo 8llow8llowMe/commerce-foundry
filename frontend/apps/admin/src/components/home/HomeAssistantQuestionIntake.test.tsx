@@ -160,7 +160,7 @@ describe('HomeAssistantQuestionIntake', () => {
   });
 
   it('정해진 질문과 통화를 고르고 접수되면 결과 화면으로 이동한다', async () => {
-    expect(text()).toContain('지금은 정해진 질문만 할 수 있습니다');
+    expect(text()).toContain('여기서는 정해진 질문만 할 수 있습니다');
     expect(container.querySelectorAll('fieldset legend')).toHaveLength(2);
     expect(container.querySelector<HTMLInputElement>('input[value="KRW"]')!.checked).toBe(true);
 

@@ -276,6 +276,35 @@ describe('탐지 결과 AI 설명', () => {
     expect(text()).toContain('출고 지연 주문 설명');
   });
 
+  it('진행 · 실패 상태에 요청한 종류를 적어 바뀐 선택 칸과 헷갈리지 않게 한다', async () => {
+    post.mockResolvedValue(receipt('OVERDUE_FULFILLMENT'));
+    read.mockResolvedValue(
+      explained(null, { status: code('FAILED', '실패'), failureNotice: '연결하지 못함' }),
+    );
+    await render({ type: 'OVERDUE_FULFILLMENT' });
+    await request();
+    await render({ type: 'HIGH_VALUE_ORDER' });
+    expect(select().value).toBe('HIGH_VALUE_ORDER');
+    expect(text()).toContain('요청한 종류: 출고 지연 주문실패 — 연결하지 못함');
+  });
+
+  it('계정이 바뀌면 앞 계정의 보관한 시도와 결과를 버린다', async () => {
+    post
+      .mockResolvedValueOnce(receipt('OVERDUE_FULFILLMENT'))
+      .mockResolvedValueOnce(envelope(null, 502))
+      .mockResolvedValueOnce(envelope(null, 502));
+    read.mockResolvedValue(explained(explanation()));
+    await render({ type: 'OVERDUE_FULFILLMENT' });
+    await request();
+    await request();
+    expect(button('접수 결과 다시 확인')).toBeDefined();
+    await render({ type: 'OVERDUE_FULFILLMENT' }, { operatorId: '106' });
+    expect(text()).not.toContain('규칙 문장입니다.');
+    await request();
+    expect(sent(2).operator).toBe('106');
+    expect(sent(2).key).not.toBe(sent(1).key);
+  });
+
   it('진행 중에는 새 요청을 막고 끝난 뒤 푼다', async () => {
     vi.useFakeTimers();
     post.mockResolvedValue(receipt('OVERDUE_FULFILLMENT'));

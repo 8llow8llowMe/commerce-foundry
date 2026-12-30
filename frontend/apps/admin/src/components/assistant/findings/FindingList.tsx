@@ -88,7 +88,9 @@ export function FindingList({
       <FindingFilters key={findingsHref(query)} query={query} />
 
       {explanationOperatorId !== null && (
+        // 계정이 바뀌면 앞 계정의 설명과 보관한 시도를 버린다.
         <FindingExplanation
+          key={explanationOperatorId}
           operatorId={explanationOperatorId}
           types={explainableTypes(permissions)}
           listType={query.type}

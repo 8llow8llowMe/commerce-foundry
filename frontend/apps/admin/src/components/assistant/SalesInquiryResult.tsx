@@ -89,7 +89,10 @@ function Answer({ answer }: { answer: SalesAnswer }) {
         {period && (
           <Item label="기간">
             {period.name} · {period.startDate} ~ {period.endDate} ({period.zone})
-            {period.clamped && ' · 아직 끝나지 않은 날을 빼고 종료일을 앞당겼습니다.'}
+            {/* 숫자가 있는 답은 서버 안내(`notices`)가 같은 말을 한다. */}
+            {period.clamped &&
+              answer.evidence === null &&
+              ' · 아직 끝나지 않은 날을 빼고 종료일을 앞당겼습니다.'}
           </Item>
         )}
         {answer.evidence !== null && (

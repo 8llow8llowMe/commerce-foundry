@@ -68,17 +68,18 @@ export function IntakeStatus({
 /** 라벨만 바꾸는 한 버튼이다. 다시 확인 중에도 같은 요소라 초점이 남는다. */
 export function IntakeButton({
   state,
-  pending,
+  poll: { pending, unsettled },
   label,
   describedBy,
 }: {
   state: IntakeState<unknown>;
-  pending: boolean;
+  poll: Pick<JobPoll<unknown>, 'pending' | 'unsettled'>;
   label: string;
   describedBy: string;
 }) {
   const rechecking = isRechecking(state);
-  const waiting = pending || state.kind === 'sending' || (state.kind === 'limited' && !state.ready);
+  const blocked = pending && !rechecking;
+  const waiting = blocked || state.kind === 'sending' || (state.kind === 'limited' && !state.ready);
   return (
     <div className="flex flex-col items-start gap-1">
       <Button
@@ -90,11 +91,13 @@ export function IntakeButton({
         {rechecking ? '접수 결과 다시 확인' : label}
       </Button>
       <p id={describedBy} className="text-muted-fg">
-        {pending
+        {blocked
           ? '앞서 보낸 요청을 확인하고 있습니다. 끝난 뒤 새로 보낼 수 있습니다.'
           : rechecking
-            ? '같은 요청을 다시 보내 확인합니다. 첫 요청이 이미 끝났으면 새로 접수되어 AI 비용이 들 수 있습니다.'
-            : '보낼 때마다 AI 비용이 들 수 있습니다.'}
+            ? '같은 요청을 다시 보내 확인합니다. 첫 요청이 접수되지 않았거나 이미 끝났으면 새로 접수되어 AI 비용이 들 수 있습니다.'
+            : unsettled
+              ? '앞서 보낸 요청이 아직 진행 중일 수 있습니다. 먼저 아래의 ‘다시 확인’을 눌러 주세요. 새로 보내면 AI 비용이 또 들 수 있습니다.'
+              : '보낼 때마다 AI 비용이 들 수 있습니다.'}
       </p>
     </div>
   );
