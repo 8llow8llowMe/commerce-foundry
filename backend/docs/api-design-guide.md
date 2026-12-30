@@ -3172,7 +3172,7 @@ commit;
 
 `POST /api/v1/admin/jobs/cafe24-detail-image-applications`는 `{"transferJobId": "4611686018427387905", "privacyReviewed": true}`를 받아 그 취득 작업의 이미지를 상품 본문에 반영하는 작업을 등록하고 같은 형식의 `202`를 반환한다. `Idempotency-Key`(16~80자)는 필수다.
 권한은 `ADMIN_CATALOG_MANAGE`·`ADMIN_CATALOG_READ`·`ADMIN_REPORT_READ` 셋이다. 취득 작업을 볼 수 있는 운영자만 그 결과를 승인할 수 있다.
-상품은 취득 결과에서 정해진다. 활성 작업은 상품마다 하나이고, 같은 요청자가 같은 키·취득 작업으로 다시 보내면 그 작업을 돌려준다. 다른 요청이면 409 `MIGRATION_024`다. 성공한 취득 작업이 아니면 이유를 나누지 않고 404 `MIGRATION_021`, 준비된 이미지가 없으면 409 `MIGRATION_022`, 취득 결과를 승인 자료로 쓸 수 없으면 409 `MIGRATION_023`, 기능이 꺼져 있으면 409 `MIGRATION_017`이다. `privacyReviewed`는 JSON `true`만 받는다. `false`·null·생략은 400 `MIGRATION_108`, 문자열이나 숫자는 400 `MIGRATION_100`이다.
+상품은 취득 결과에서 정해진다. 활성 작업은 상품마다 하나이고, 같은 요청자가 같은 키·취득 작업으로 다시 보내면 그 작업을 돌려준다. 다른 요청이면 409 `MIGRATION_024`다. 성공한 취득 작업이 아니면 이유를 나누지 않고 404 `MIGRATION_021`, 준비된 이미지가 없으면 409 `MIGRATION_022`, 취득 결과를 승인 자료로 쓸 수 없으면 409 `MIGRATION_023`, 취득한 이미지의 보관 기간이 지났으면 410 `MIGRATION_030`, 기능이 꺼져 있으면 409 `MIGRATION_017`이다. `privacyReviewed`는 JSON `true`만 받는다. `false`·null·생략은 400 `MIGRATION_108`, 문자열이나 숫자는 400 `MIGRATION_100`이다.
 목록·상세는 취득 작업과 같은 운영자에게 보이고 결과 파일은 없다. 결과와 실패 코드는 [이관 가이드 D5](migration-guide.md#d5-상세-이미지-반영-작업)에 있다.
 
 ### 7-6. 어드민 운영 비서 탐지 결과 (operations-service, #224 P3-1)

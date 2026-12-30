@@ -235,7 +235,7 @@ D8을 적용하려면 실제 카페24 분류코드의 컬럼·형식과 여러 �
 
 Operations의 `Cafe24ManagedImageFetchValidator`는 신뢰된 호출자가 제공한 원본 URL과 호스트 승인 목록을 함께 확인한다. HTTPS 443만 허용하고 DNS를 한 번 해석해 반환 주소 전체가 허용되는 공인 주소인지 검사한다. `Cafe24PinnedHttpsExchange`는 선택한 검증 주소로만 연결하고 원래 호스트로 TLS 인증서·SNI·Host를 처리한다. 재해석·리다이렉트 없이 연결·읽기·전체 호출의 시간 제한을 적용한다. HTTP 200의 본문은 최대 10 MiB까지 허용하며 길이와 JPEG·PNG·WebP magic bytes를 검사한다. 이미지 MIME이 선언되면 검출 형식과 일치해야 한다. 헤더가 없거나 비어 있거나 `application/octet-stream`이면 magic bytes로 판별한다. 검증기와 고정 TLS 전송은 각각 합성 전송기와 루프백 TLS로 확인했다. [#1336](https://github.com/8llow8llowMe/commerce-foundry/pull/1336) · [#1347](https://github.com/8llow8llowMe/commerce-foundry/pull/1347)
 
-`Cafe24ManagedImageStageProcessor`는 검증된 바이트의 SHA-256과 검출 형식으로 `products/migrated/{64자리 소문자 SHA-256}.{jpg|png|webp}`를 정한다. 조건부 저장 또는 기존 객체 조회 후 강한 ETag, 길이, MIME, 전체 바이트 및 최종 HEAD가 일치한 경우에만 키와 설정된 미디어 기준 주소의 관리 URL을 반환한다. 결과는 객체 대조 근거다. 상품별 원본 `src` → D5 키 승인과 공개 CDN 조회 확인은 별도다. [#1379](https://github.com/8llow8llowMe/commerce-foundry/pull/1379)
+`Cafe24ManagedImageStageProcessor`는 검증된 바이트의 SHA-256과 검출 형식으로 `products/migrated/{64자리 소문자 SHA-256}.{jpg|png|webp}`를 정한다. 조건부 저장 또는 기존 객체 조회 후 강한 ETag, 길이, MIME, 전체 바이트 및 최종 HEAD가 일치한 경우에만 키와 설정된 미디어 기준 주소의 관리 URL을 반환한다. 결과는 객체 대조 근거다. 상품별 원본 `src` → D5 키 승인과 공개 CDN 조회 확인은 별도다. 취득 작업에서는 같은 대조를 비공개 준비 버킷에 하고, 키는 공개 관리 키의 이름으로 돌려주며 관리 URL은 만들지 않는다. [#1379](https://github.com/8llow8llowMe/commerce-foundry/pull/1379)
 
 `Cafe24ManagedImageTransferProcessor`는 한 상품의 원본 목록을 받아 같은 원본을 처음 나온 순서로 한 번만 취득 검증한 뒤 관리 키로 준비한다. 결과는 원본별 준비 결과(키·관리 URL)와 원본별 실패(취득 `FETCH` 또는 준비 `STAGE` 단계와 그 단계의 고정 사유 이름)로 나뉘며, 한 원본이 거절돼도 다음 원본을 계속 처리한다. 다른 원본이라도 바이트가 같으면 같은 관리 키로 합쳐진다. 다시 실행하면 기존 객체를 대조할 뿐 새로 만들거나 덮어쓰지 않는다. 결과의 문자열 표현에는 원본 주소나 키를 싣지 않는다. 이 묶음은 아래 [상세 이미지 취득 작업](#d5-상세-이미지-취득-작업)이 원본 한 건씩 실행한다.
 
@@ -251,7 +251,7 @@ Jsoup이 읽은 실제 `img[src]` 값의 앞뒤 공백을 제거한 결과를 �
 
 #### D5 조건부 객체 저장
 
-Operations의 D5 어댑터는 명시적으로 주입된 S3 클라이언트와 버킷의 `products/migrated/` 접두어만 사용한다. 최초 저장은 `If-None-Match: *`를 전송한다. `412 PreconditionFailed` 뒤에는 기존 객체를 재확인하고 `409 ConditionalRequestConflict`는 이번 시도를 중단한다. HEAD 404는 1바이트 범위 GET에서 `NoSuchKey`를 확인한 경우에만 부재로 취급한다. 완전한 객체의 GET은 HEAD의 강한 ETag를 `If-Match`로 보내고 응답 ETag·MIME·길이를 대조한다. 준비 단계는 바이트와 최종 HEAD가 모두 일치한 뒤 관리 URL을 만든다.
+Operations의 D5 어댑터는 명시적으로 주입된 S3 클라이언트와 버킷의 `products/migrated/` 접두어만 사용한다. 비공개 준비 버킷의 어댑터(`Cafe24StagedImageS3StorageAdapter`)는 요청 방식이 같고 `cafe24-detail-image-staging/` 접두어만 받는다. 최초 저장은 `If-None-Match: *`를 전송한다. `412 PreconditionFailed` 뒤에는 기존 객체를 재확인하고 `409 ConditionalRequestConflict`는 이번 시도를 중단한다. HEAD 404는 1바이트 범위 GET에서 `NoSuchKey`를 확인한 경우에만 부재로 취급한다. 완전한 객체의 GET은 HEAD의 강한 ETag를 `If-Match`로 보내고 응답 ETag·MIME·길이를 대조한다. 준비 단계는 바이트와 최종 HEAD가 모두 일치한 뒤 관리 URL을 만든다.
 
 공용 `ObjectStorageClient.put`은 조건부 최초 쓰기를 제공하지 않아 D5 어댑터가 저장소에서 이미 사용하는 S3 SDK를 직접 쓴다. 저장 실패나 버전·바이트 불일치 시 관리 URL을 반환하지 않는다. 쓰기 결과가 불명확했던 시도 뒤에도 같은 검증 바이트로 다시 준비하면 고정 키의 기존 객체를 먼저 대조한다. 기존 객체를 덮어쓰거나 지우지 않는다. 어댑터의 부재·경합·재시도 처리는 루프백 합성 HTTP로 검증했다. [#1379](https://github.com/8llow8llowMe/commerce-foundry/pull/1379)
 
@@ -287,32 +287,43 @@ product-service는 **이미 등록된 상품**의 현재 본문을 바꾸는 ope
 
 #### D5 상세 이미지 취득 작업
 
-operations-service의 `CAFE24_DETAIL_IMAGE_TRANSFER` 작업은 상품 한 개의 본문에서 외부 이미지를 읽어 관리 저장소에 준비한다. 상품 본문은 바꾸지 않는다. 등록 API는 [API 설계 가이드 §7-5](api-design-guide.md#7-5-어드민-카페24-이관-작업-operations-service-19-678)에 있다.
+operations-service의 `CAFE24_DETAIL_IMAGE_TRANSFER` 작업은 상품 한 개의 본문에서 외부 이미지를 읽어 비공개 준비 버킷에 둔다. 공개 저장소에 쓰지 않고 상품 본문도 바꾸지 않는다. 등록 API는 [API 설계 가이드 §7-5](api-design-guide.md#7-5-어드민-카페24-이관-작업-operations-service-19-678)에 있다.
 
 1. `GET …/detail-image-sources`로 현재 원본 목록을 받는다. 필드가 빠졌거나 `sourceSha256`이 `source`의 SHA-256과 다르면 응답 전체를 버리고 실패한다. 취득 검증기의 원본 승인 목록에는 이 조회 결과를 그대로 넣는다. 사람이 따로 승인한 목록이 아니므로 내려받을 곳을 제한하는 것은 `allowed-hosts`와 공인 주소 검사다.
-2. 앞에서부터 `max-sources`건을 한 건씩 취득·대조한다. 원본마다 취소·임차 상실·실행 시간 초과를 확인한다. 이름 해석은 `dns-timeout` 안에 끝나야 한다.
+2. 앞에서부터 `max-sources`건을 한 건씩 취득·대조한다. 검증한 바이트를 비공개 준비 버킷의 `cafe24-detail-image-staging/{취득 작업 아이디}/{SHA-256}.{확장자}`에 조건부로 놓고 다시 읽어 대조한다. 원본마다 취소·임차 상실·실행 시간 초과를 확인한다. 이름 해석은 `dns-timeout` 안에 끝나야 한다.
 3. 원본별 실패는 결과에 남기고 작업은 성공으로 끝낸다. 준비된 이미지가 없고 실패 사유가 모두 일시적(`RESOLUTION_FAILED`·`EXCHANGE_FAILED`·`RESPONSE_UNAVAILABLE`·`STORAGE_UNCONFIRMED`)일 때만 재시도하고, 그 전에 단계·사유별 건수를 WARN으로 남긴다. `RESPONSE_UNAVAILABLE`은 원본 서버의 429·5xx다. 3xx는 `REDIRECT`, 그 밖의 200 아닌 응답은 `RESPONSE_STATUS`로 재시도하지 않는다. 원본이 없으면 빈 결과로 성공한다.
 
-활성 작업은 상품마다 하나다. 인스턴스마다 이 종류를 한 건씩 실행한다. 다시 실행해도 기존 객체를 대조할 뿐 덮어쓰지 않는다.
+활성 작업은 상품마다 하나다. 인스턴스마다 이 종류를 한 건씩 실행한다. 같은 작업을 다시 실행하면 자기 객체를 대조할 뿐 덮어쓰지 않는다. 다른 작업과는 바이트가 같아도 객체를 공유하지 않는다.
 
-원본을 하나 준비할 때마다 `jobId`와 `storageKey`를 INFO 로그(`cafe24 detail image staged.`)로 남긴다. 취소·임차 상실·시간 초과로 끝난 작업에는 결과가 없으므로, 공개 저장소에 놓인 객체는 이 로그로 찾는다. `STAGE` 단계에서 실패한 원본은 객체가 이미 저장됐을 수 있지만 이 로그에 키가 남지 않는다.
+비공개 원본은 작업이 지우지 않는다. 준비 버킷의 수명 규칙만 지운다. 취소·실패·승인하지 않은 취득의 이미지는 공개되지 않고 그 규칙으로 사라진다. 비공개 키는 로그와 결과에 남기지 않는다.
 
-**결과 JSON**(작업 행에 저장, 어드민 응답에는 싣지 않는다). 주소는 없다.
+**결과 JSON**(작업 행에 저장, 어드민 응답에는 싣지 않는다). 주소와 비공개 키는 없다.
 
 ```json
 {
-  "schemaVersion": 1, "productId": "7301", "productVersion": 3,
+  "schemaVersion": 2, "productId": "7301", "productVersion": 3, "stagedAt": "2026-12-03T03:00:00Z",
   "staged": [{"sourceSha256": "<64자리>", "storageKey": "products/migrated/<64자리>.jpg"}],
   "failed": [{"sourceSha256": "<64자리>", "step": "FETCH", "reason": "RESPONSE_STATUS"}],
   "truncated": {"productSources": false, "maxSources": false}
 }
 ```
 
+`storageKey`는 승인되면 놓일 공개 관리 키의 이름이다. 취득이 끝난 시점에는 그 키에 객체가 없다(다른 상품의 승인으로 이미 있을 수는 있다). `stagedAt`은 이 시도가 저장을 시작하기 전의 시각이다. `staging-retention`(기본 72시간)이 지나면 이 결과로 반영할 수 없다(`MIGRATION_030`).
+
 `truncated.productSources`는 product-service의 목록이 이미 잘렸다는 뜻이고, `truncated.maxSources`는 이 작업이 뒤쪽 원본을 처리하지 않았다는 뜻이다.
 
-**결과 파일** `cafe24-detail-image-transfer.json`은 사람이 이미지를 확인하는 자료다. 원본과 관리 주소는 이 파일에만 있다. `sensitive`라 짧게 보관하고, `ADMIN_REPORT_READ`와 `ADMIN_CATALOG_READ`를 가진 운영자가 내려받는다(최초 요청자로 제한하지 않는다).
+**결과 파일** `cafe24-detail-image-transfer.json`은 원본별 처리 내역이다. 원본의 외부 주소는 이 파일에만 있고 참고용이다. 그 주소의 내용은 취득 뒤 바뀔 수 있어 저장한 이미지의 확인 수단이 아니다. 저장한 이미지의 주소는 싣지 않는다. `sensitive`라 짧게 보관하고, `ADMIN_REPORT_READ`와 `ADMIN_CATALOG_READ`를 가진 운영자가 내려받는다(최초 요청자로 제한하지 않는다).
 
-**설정** `operations.cafe24-detail-image.*`는 기본 꺼짐이다. 켜려면 허용 호스트, 미디어 기준 주소(product-service와 같은 값), 공개 미디어 버킷 전용 접속(`CAFE24_DETAIL_IMAGE_STORAGE_*`)이 모두 있고, 결과 파일을 남길 작업 결과 저장소(`storage.enabled`)도 켜져 있어야 한다. 허용 호스트에는 정적 이미지만 내보내는 호스트를 넣는다. API·관리자·쇼핑몰 본 도메인은 넣지 않는다 — 본문에 적힌 주소로 이 서버가 요청을 보내기 때문이다. 빠진 값이 있거나 결과 저장소가 꺼져 있거나 `max-sources × (dns-timeout + call-timeout + 10 × storage.api-call-timeout) + 1분`이 `max-run-duration`을 넘으면 기동하지 않는다. 객체 본문을 끝까지 읽는 시간은 이 계산 밖이다. 읽기가 끝없이 느리면 실행 상한에서 작업은 실패로 닫히지만, 읽기가 끝날 때까지 실행 칸은 남는다. product-service의 `product-detail-image-migration.enabled`도 켜야 한다.
+**설정** `operations.cafe24-detail-image.*`는 기본 꺼짐이다. **저장된 비공개 이미지를 운영자가 보는 API가 아직 없으므로, 그 API가 배포되기 전에는 켜지 않는다.** 켜려면 허용 호스트, 미디어 기준 주소(product-service와 같은 값), 공개 미디어 버킷 전용 접속(`CAFE24_DETAIL_IMAGE_STORAGE_*`), 비공개 준비 버킷 전용 접속(`CAFE24_DETAIL_IMAGE_STAGING_STORAGE_*`)이 모두 있고, 결과 파일을 남길 작업 결과 저장소(`storage.enabled`)도 켜져 있어야 한다. 허용 호스트에는 정적 이미지만 내보내는 호스트를 넣는다. API·관리자·쇼핑몰 본 도메인은 넣지 않는다 — 본문에 적힌 주소로 이 서버가 요청을 보내기 때문이다. 다음 중 하나라도 해당하면 기동하지 않는다.
+
+- 빠진 값이 있거나 결과 저장소가 꺼져 있다.
+- 준비 버킷이나 작업 결과 저장소(`storage.*`)의 버킷 이름이 공개 버킷과 같다. endpoint가 달라도 거절한다.
+- 두 저장소의 endpoint가 https가 아니거나 경로가 붙어 있다.
+- `staging-retention`이 1시간~14일을 벗어난다.
+- 취득 `max-sources × (dns-timeout + call-timeout + 10 × staging-storage.api-call-timeout) + 1분`이 `max-run-duration`(기본 30분)을 넘는다.
+- 반영 `max-sources × 22 × 두 저장소의 api-call-timeout 중 긴 값 + 3분`이 `apply-max-run-duration`(기본 50분)을 넘는다.
+
+객체 본문을 끝까지 읽는 시간은 이 계산 밖이다. 읽기가 끝없이 느리면 실행 상한에서 작업은 실패로 닫히지만, 읽기가 끝날 때까지 실행 칸은 남는다. product-service의 `product-detail-image-migration.enabled`도 켜야 한다.
 
 | 코드 | 상태 | 뜻 | 작업 재시도 |
 |---|---|---|---|
@@ -330,21 +341,24 @@ operations-service의 `CAFE24_DETAIL_IMAGE_TRANSFER` 작업은 상품 한 개의
 
 #### D5 상세 이미지 반영 작업
 
-operations-service의 `CAFE24_DETAIL_IMAGE_APPLY` 작업은 성공한 취득 작업의 이미지를 상품 본문에 반영한다. 운영자가 결과 파일의 이미지를 모두 보고 고객 개인정보가 없음을 확인한 뒤 등록한다. 등록 API는 [API 설계 가이드 §7-5](api-design-guide.md#7-5-어드민-카페24-이관-작업-operations-service-19-678)에 있다.
+operations-service의 `CAFE24_DETAIL_IMAGE_APPLY` 작업은 성공한 취득 작업의 이미지를 공개 키로 옮기고 상품 본문에 반영한다. 운영자가 저장된 이미지를 모두 보고 고객 개인정보가 없음을 확인한 뒤 등록한다. 저장된 비공개 이미지를 보는 API는 아직 없다. 등록 API는 [API 설계 가이드 §7-5](api-design-guide.md#7-5-어드민-카페24-이관-작업-operations-service-19-678)에 있다.
 
-1. 등록할 때 취득 결과 JSON의 `staged` 전부를 승인으로 작업 입력에 고정한다. 일부만 고르는 기능은 없다. 반영하지 않을 이미지가 있으면 요청하지 않고 상품 본문에서 먼저 지운 뒤 다시 취득한다. 결과의 필드·형식·건수가 취득 작업이 쓰는 것과 다르거나 해시가 겹치면 등록을 거절한다.
-2. 시도마다 `GET …/detail-image-sources`로 현재 상품 버전을 읽고 같은 승인을 `POST …/detail-image-replacement`로 보낸다. 해시가 목록에 있는지로 이미 반영됐는지 추론하지 않는다.
-3. 응답을 계약과 대조한다. 다른 상품, 음수, `unconfirmedReferences`가 `unresolvedReferences`보다 큼, 교체 건수와 맞지 않는 버전이면 재시도 없이 실패한다. 이때는 본문이 이미 바뀌었을 수 있다.
-4. 취소는 교체를 보내기 전까지만 듣는다. 교체가 성공했으면 그 사이 취소를 요청했어도 성공으로 남는다. 응답을 잃은 시도에 취소 요청이 있었으면 취소로 끝나며, 이때 본문은 이미 바뀌었을 수 있다.
+1. 등록할 때 취득 결과 JSON의 `staged` 전부를 승인으로 작업 입력에 고정한다. 일부만 고르는 기능은 없다. 반영하지 않을 이미지가 있으면 요청하지 않고 상품 본문에서 먼저 지운 뒤 다시 취득한다. 결과의 필드·형식·건수가 취득 작업이 쓰는 것과 다르거나 해시가 겹치면 등록을 거절한다. 공개 키에 바로 저장하던 `schemaVersion` 1의 결과도 받지 않는다. 보관 기간은 등록할 때와 시도를 시작할 때 확인한다. 기한 안에 시작한 시도는 끝까지 한다.
+2. 시도마다 `GET …/detail-image-sources`로 현재 상품 버전과 원본 목록을 읽는다. 승인 중 지금 본문에 남아 있는 원본의 이미지만 공개 키로 옮긴다. 원본 목록이 잘렸으면(`truncated`) 승인 전부를 옮긴다. 이것은 공개를 줄이는 판단일 뿐이고, 목록에 없다는 것으로 반영됐다고 보지 않는다.
+3. 옮기기 전에 모든 대상의 위치를 확인한다. 공개 키에도 준비 위치에도 없는 이미지가 하나라도 있으면 아무것도 공개하지 않고 `MIGRATION_029`로 끝낸다. 공개 키에 이미 있는 이미지는 옮기지 않는다. 그 객체의 해시는 본문을 바꾸기 전에 product-service가 대조한다.
+4. 옮길 때는 비공개 원본의 전체 바이트를 읽어 키 이름의 SHA-256과 형식에 대조한 뒤 `If-None-Match: *`로 공개 키에 놓고 다시 읽어 대조한다. 기존 객체를 덮어쓰거나 지우지 않는다. 옮기기 직전에 이미지마다 `jobId`와 공개 키를 INFO(`cafe24 detail image promoting.`)로 남긴다. 실패한 시도가 놓은 객체도 이 로그로 찾는다.
+5. 필요한 이미지가 모두 공개 키에 놓인 뒤에만 승인 전부를 `POST …/detail-image-replacement`로 보낸다.
+6. 응답을 계약과 대조한다. 다른 상품, 음수, `unconfirmedReferences`가 `unresolvedReferences`보다 큼, 교체 건수와 맞지 않는 버전이면 재시도 없이 실패한다. 이때는 본문이 이미 바뀌었을 수 있다.
+7. 이미지를 옮기기 직전마다, 그리고 교체를 보내기 직전에 작업 행에서 취소 요청을 직접 읽는다. 이미 옮기기 시작한 이미지 하나는 취소해도 공개될 수 있다. 옮기는 도중 멈추거나 교체가 실패하면 이미 옮긴 이미지는 공개 키에 남는다. 승인된 이미지이므로 지우지 않으며, 다시 등록하면 있는지만 확인하고 건너뛴다. 교체가 성공했으면 그 사이 취소를 요청했어도 성공으로 남는다. 응답을 잃은 시도에 취소 요청이 있었으면 취소로 끝나며, 이때 본문은 이미 바뀌었을 수 있다.
 
-**다시 요청해도 안전하다.** 응답을 잃거나 재시도를 모두 쓰거나 취소로 끝난 뒤 같은 취득 작업으로 다시 등록하면 이미 바뀐 참조는 건드리지 않는다. 더 바꿀 참조가 없으면 본문을 다시 저장하지 않고 0건 성공으로 끝난다. 확인하지 못한 승인이 남아 있으면 0건이어도 `MIGRATION_028` 실패로 끝난다. 결과의 `replaced`는 마지막 시도가 바꾼 건수다. 성공의 0건과 `MIGRATION_028`은 모두 앞 시도가 일부를 이미 바꾼 뒤일 수 있다.
+**다시 요청해도 안전하다.** 응답을 잃거나 재시도를 모두 쓰거나 취소로 끝난 뒤 보관 기간 안에 같은 취득 작업으로 다시 등록하면 이미 바뀐 참조는 건드리지 않는다. 기간이 지났으면 다시 취득한다. 더 바꿀 참조가 없으면 본문을 다시 저장하지 않고 0건 성공으로 끝난다. 확인하지 못한 승인이 남아 있으면 0건이어도 `MIGRATION_028` 실패로 끝난다. 결과의 `replaced`는 마지막 시도가 바꾼 건수다. 성공의 0건과 `MIGRATION_028`은 모두 앞 시도가 일부를 이미 바꾼 뒤일 수 있다.
 
-활성 작업은 상품마다 하나다(모든 인스턴스 기준). 종류별 동시 실행 제한은 인스턴스마다 한 건이라, operations-service가 여러 대면 서로 다른 상품의 교체가 그 수만큼 겹칠 수 있다. 같은 상품의 취득과 반영은 겹쳐도 막지 않는다. 취득은 내용 해시 키에 객체를 더하기만 하고, 승인은 상품 버전이 아니라 원본 해시에 묶이기 때문이다.
+활성 작업은 상품마다 하나다(모든 인스턴스 기준). 종류별 동시 실행 제한은 인스턴스마다 한 건이라, operations-service가 여러 대면 서로 다른 상품의 교체가 그 수만큼 겹칠 수 있다. 같은 상품의 취득과 반영은 겹쳐도 막지 않는다. 취득은 자기 작업 접두어의 비공개 객체만 더하고, 승인은 상품 버전이 아니라 원본 해시에 묶이기 때문이다.
 
-**결과 JSON**(작업 행에 저장, 결과 파일은 없다). 주소와 키는 없다. `unresolved`와 `unconfirmed`의 뜻은 위 교체 응답과 같다.
+**결과 JSON**(작업 행에 저장, 결과 파일은 없다). 주소와 키는 없다. `unresolved`와 `unconfirmed`의 뜻은 위 교체 응답과 같다. `promoted`는 이번 시도가 공개 키로 옮긴 이미지 수다. 이미 공개돼 있던 이미지는 세지 않지만, 옮기는 사이 겹친 시도가 먼저 놓은 이미지는 센다.
 
 ```json
-{"schemaVersion": 1, "productId": "7301", "transferJobId": "4611686018427387905", "version": 4, "replaced": 3, "unresolved": 1, "unconfirmed": 0, "sanitized": false}
+{"schemaVersion": 2, "productId": "7301", "transferJobId": "4611686018427387905", "version": 4, "replaced": 3, "unresolved": 1, "unconfirmed": 0, "sanitized": false, "promoted": 2}
 ```
 
 | 코드 | 상태 | 뜻 | 작업 재시도 |
@@ -352,32 +366,40 @@ operations-service의 `CAFE24_DETAIL_IMAGE_APPLY` 작업은 성공한 취득 작
 | `MIGRATION_017`·`019`·`020`·`506`·`507` | | 취득 작업과 같다 | 취득 작업과 같다 |
 | `MIGRATION_021` | 404 | 성공한 취득 작업이 아님. 없는 작업·다른 종류·진행 중·실패를 구분하지 않는다 | 등록 전용 |
 | `MIGRATION_022` | 409 | 취득 결과에 준비된 이미지가 없음 | 등록 전용 |
-| `MIGRATION_023` | 409 | 취득 결과의 형식이 다름. 다시 취득한다 | 등록 전용 |
+| `MIGRATION_023` | 409 | 취득 결과의 형식이 다르거나 승인 수가 `max-sources`를 넘음. 다시 취득한다 | 등록 전용 |
 | `MIGRATION_024` | 409 | 같은 상품의 다른 반영 요청이 진행 중 | 등록 전용 |
 | `MIGRATION_025` | 409 | 반영하는 동안 상품이 수정됨(`PRODUCT_010`) | 함 |
 | `MIGRATION_026` | 409 | 교체 거절(`PRODUCT_DETAIL_IMAGE_003`). 본문을 확인해 한 번 저장하고 다시 취득한다 | 안 함 |
 | `MIGRATION_027` | 409 | 교체하면 본문이 길이 제한을 넘음(`PRODUCT_DETAIL_IMAGE_004`) | 안 함 |
-| `MIGRATION_028` | 409 | 바꾼 참조가 없고 관리 객체를 확인하지 못한 승인이 남음. 다시 취득한다 | 안 함 |
+| `MIGRATION_028` | 409 | 바꾼 참조가 없고 product-service가 공개 객체를 확인하지 못한 승인이 남음. 두 서비스의 공개 버킷·endpoint가 다르거나, 공개 키의 기존 객체가 승인한 내용과 다르다 | 안 함 |
+| `MIGRATION_029` | 409 | 공개 키에도 준비 위치에도 이미지가 없음. 다시 취득한다 | 안 함 |
+| `MIGRATION_030` | 410 | 취득한 이미지의 보관 기간(`staging-retention`)이 지남. 등록 거절이며, 이미 등록된 작업은 실패. 앞 시도가 교체 응답을 잃었다면 본문은 이미 바뀌었을 수 있다. 다시 취득하면 남은 원본만 가져온다 | 안 함 |
+| `MIGRATION_031` | 409 | 비공개 원본이 키의 해시·형식과 다르거나, 옮기는 사이 공개 키에 다른 내용이 놓임. 이번 시도는 본문을 바꾸지 않았다. 원인을 확인한 뒤 다시 취득한다 | 안 함 |
 | `MIGRATION_106`·`107` | 400 | 취득 작업 아이디 없음 / 1 미만 | 등록 전용 |
 | `MIGRATION_108` | 400 | `privacyReviewed`가 `true`가 아님 | 등록 전용 |
 | `MIGRATION_509` | 503 | 작업 등록 장애, 또는 저장된 입력을 읽을 수 없음 | 안 함 |
 | `MIGRATION_510` | 503 | 교체 408·429·5xx(`PRODUCT_DETAIL_IMAGE_002` 포함)·타임아웃·응답 유실·서킷 열림 | 함 |
 | `MIGRATION_511` | 503 | 교체의 그 밖의 4xx | 안 함 |
 | `MIGRATION_512` | 503 | 교체 응답이 계약과 다름. 상품 본문을 먼저 확인한다 | 안 함 |
+| `MIGRATION_513` | 503 | 공개 키로 옮기는 중 저장소를 판정할 수 없음 | 함 |
 
 **운영에서 지킬 절차**
 
-- 서버는 운영자가 결과 파일을 실제로 열었는지 확인하지 않는다. `privacyReviewed`는 운영자의 확인 선언이다. 취득 결과 파일은 1시간 안에 만료되지만 만료 뒤에도 반영 등록은 된다. 파일을 보기 전에 만료됐으면 다시 취득해 확인한 뒤 그 작업으로 등록한다.
+- 서버는 운영자가 이미지를 실제로 봤는지 확인하지 않는다. `privacyReviewed`는 운영자의 확인 선언이다. 취득 결과 파일은 1시간 안에 만료되지만 반영 등록은 `staging-retention` 안이면 된다.
 - 503이 반복되고 product-service 로그의 이유가 확인 예산 초과(`CONFIRM_BUDGET_EXCEEDED`)이면 `max-sources`를 줄여 다시 취득하고 나눠 반영한다. 반영된 이미지는 다음 취득 목록에서 빠진다. 계속 취득에 실패하는 원본은 목록 앞자리를 차지하므로 본문에서 먼저 정리한다.
+- `MIGRATION_029`가 반복되면 준비 버킷의 만료 규칙이 `staging-retention`보다 짧은지 확인한다.
 - `MIGRATION_026`이나 `MIGRATION_028`이 여러 상품에서 반복되면 상품마다 고치지 말고 두 서비스의 저장소(버킷·endpoint)와 미디어 기준 주소가 같은지 먼저 확인한다.
 
-바꾼 참조가 있으면 확인하지 못한 승인이 섞여 있어도 성공으로 끝내고 `unconfirmed`에 건수를 남긴다. 설정은 취득 작업과 같은 `operations.cafe24-detail-image.enabled` 하나이고 반영만의 환경 변수는 없다. `managedRewriteTest`의 `Cafe24DetailImageApplyRoundTripTest`는 취득 결과 → 승인 → product-service의 교체 구현까지를 합성 상품과 루프백 S3로 잇는다. 두 서비스 사이의 HTTP와 실제 저장소로는 실행한 적이 없다.
+바꾼 참조가 있으면 확인하지 못한 승인이 섞여 있어도 성공으로 끝내고 `unconfirmed`에 건수를 남긴다. 설정은 취득 작업과 같은 `operations.cafe24-detail-image.enabled` 하나이고 반영만의 환경 변수는 없다. `managedRewriteTest`의 `Cafe24DetailImageApplyRoundTripTest`는 비공개 준비 → 승인 → 공개 키로 옮기기 → product-service의 교체 구현까지를 합성 상품과 서로 다른 두 루프백 S3로 잇는다. 두 서비스 사이의 HTTP와 실제 저장소로는 실행한 적이 없다.
 
 #### D5 운영 이관 전제
 
 - 이관 실행 전에 원본 URL·호스트 허용 목록과 대상 미디어 설정의 신뢰된 제공 경로를 확정한다. 허가된 리허설에서 DNS·시간 한도, 원래 호스트의 TLS 인증과 HTTP/1.1 응답 호환성(인코딩 없음 또는 `identity`, `Transfer-Encoding` 없음)을 확인한다. 상품별 원본 참조 → 검증된 D5 키의 승인·조회와 현재 초안의 체크포인트 연결, 미해결 참조의 검토·처리 기준이 필요하다. 승인받고 고객 개인정보 여부를 확인한 이미지만 자동 이관 대상으로 삼는다.
-- **준비한 객체의 회수를 먼저 정한다.** 취득 작업은 사람이 이미지를 확인하기 전에 공개 저장소에 객체를 놓는다. 승인을 거절하거나 작업이 중간에 끝나도 그 객체는 공개 주소로 남고, 이 작업에는 지우는 기능이 없다. 취득 작업을 켜기 전에 회수 절차와 담당을 정하거나, 비공개 위치에 준비하고 승인할 때 공개 위치로 복사하는 방식으로 바꿀지 결정한다.
-- 전용 스토리지 키에는 객체 수준의 `s3:GetObject`·`s3:PutObject`(`products/migrated/*`)와 버킷 수준의 `s3:ListBucket`(`products/migrated/` 접두어 조건)을 준다. `s3:ListBucket`이 없으면 없는 객체의 HEAD가 404가 아니라 403이라 새 이미지가 하나도 저장되지 않는다(`STORAGE_UNCONFIRMED`). HEAD·GET 요청에는 목록 접두어가 실리지 않으므로, 접두어 조건을 건 정책에서도 없는 객체가 404로 오는지 실제 버킷에서 확인한다.
+- 취득 작업은 비공개 준비 버킷에만 쓴다(2026-12-25 결정). 준비 버킷은 익명 읽기를 열지 않고 공개 미디어 버킷과 이름이 달라야 한다. 같으면 기동하지 않는다. 이름이 다른 버킷이 정책상 공개인지는 코드가 확인하지 못하므로 켜기 전에 익명 GET이 403인지 실제 버킷에서 확인한다.
+- 준비 버킷에는 `cafe24-detail-image-staging/` 접두어의 만료 규칙을 `staging-retention`을 일 단위로 올린 값 + 1일 이상으로 건다(기본값이면 4일). 규칙이 없어도 공개되지는 않지만 승인하지 않은 이미지가 쌓인다. 규칙이 `staging-retention`보다 먼저 지우면 반영이 `MIGRATION_029`로 끝난다. 버전 관리가 켜진 버킷이면 이전 버전도 만료되게 한다.
+- 준비 키에는 그 접두어의 `s3:GetObject`·`s3:PutObject`와 버킷 수준 `s3:ListBucket`(접두어 조건)만 준다. 삭제 권한은 주지 않는다.
+- **작업 결과 저장소가 공개 미디어 버킷과 분리돼 있어야 한다.** 원본 주소가 든 취득 결과 파일이 `STORAGE_*` 버킷에 놓인다. 지금 operations-service의 compose는 product-service와 같은 Vault 키를 넘기므로, 켜기 전에 두 서비스의 버킷을 나눈다. 결과 버킷이 공개 버킷과 같으면 기동하지 않는다([작업 결과 파일 스토리지](job-result-storage-guide.md)).
+- 공개 버킷의 전용 스토리지 키는 반영 작업만 쓴다. 객체 수준의 `s3:GetObject`·`s3:PutObject`(`products/migrated/*`)와 버킷 수준의 `s3:ListBucket`(`products/migrated/` 접두어 조건)을 준다. `s3:ListBucket`이 없으면 없는 객체의 HEAD가 404가 아니라 403이라 새 이미지가 하나도 저장되지 않는다(`STORAGE_UNCONFIRMED`). HEAD·GET 요청에는 목록 접두어가 실리지 않으므로, 접두어 조건을 건 정책에서도 없는 객체가 404로 오는지 실제 버킷에서 확인한다. 준비 버킷의 키도 같다.
 - 승인한 버킷·endpoint·region에 시간 제한을 둔 전용 클라이언트를 연결한다. 실제 저장소에서 부재 응답과 조건부 쓰기·읽기 의미를 구별할 권한과 접두어 쓰기 제한을 검증한다. URL 사용 기간에는 모든 작성자의 덮어쓰기·삭제와 lifecycle 삭제를 막는다. 상품 미디어 기준 주소는 같은 버킷·접두어를 가리켜야 하며 정규 공개 URL의 실제 읽기, CDN의 MIME·별도 origin 요건도 확인한다.
 - 등록된 상품의 본문 교체·정제·버전 저장은 위 실행 경로의 product-service API가 맡는다. 원본 취득은 위 취득 작업이, 사람의 승인을 받은 교체 요청은 위 반영 작업이 맡는다. 상품 이관 초안(`ProductDetailImageDraftPort`)의 발급·조회와 조건부 저장 어댑터도 아직 없다. 실제 원본 CDN 및 관리 저장소를 사용하는 리허설·대조와 IMAGE의 운영 개방은 각각 승인 후 진행한다.
 

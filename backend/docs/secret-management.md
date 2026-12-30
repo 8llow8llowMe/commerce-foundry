@@ -31,11 +31,14 @@
   `STORAGE_PUBLIC_BASE_URL` 여섯을 Vault 에 둔다. 비밀은 두 키뿐이지만 제공자 · 계정이 드러나는 값이라 같이 둔다.
   `STORAGE_ENABLED` 는 비밀이 아니라 설정 스위치다 — `store.features.*` 처럼 배포 설정의 환경변수로 넣고 Vault 에 등록하지 않는다.
   기본값은 꺼짐이고, 켜면 여섯 값이 다 있어야 기동한다 (`bootstrap-conventions.md` Storage).
-- 카페24 상세 이미지 취득 작업(#678, operations-service)은 공개 미디어 버킷에 쓰므로 위 `STORAGE_*`(operations 는 비공개 버킷)와 다른 키를 쓴다 —
+- 카페24 상세 이미지 반영 작업(#678, operations-service)은 공개 미디어 버킷에 쓰므로 위 `STORAGE_*`(operations 는 비공개 버킷이어야 한다)와 다른 키를 쓴다 —
   `CAFE24_DETAIL_IMAGE_STORAGE_ENDPOINT` · `CAFE24_DETAIL_IMAGE_STORAGE_REGION` · `CAFE24_DETAIL_IMAGE_STORAGE_BUCKET` ·
   `CAFE24_DETAIL_IMAGE_STORAGE_ACCESS_KEY` · `CAFE24_DETAIL_IMAGE_STORAGE_SECRET_KEY` 다섯을 Vault 에 둔다. 키의 권한은 `products/migrated/*` 객체의
   `s3:GetObject`(HEAD 포함) · `s3:PutObject` 와 버킷 수준의 `s3:ListBucket`(`products/migrated/` 접두어 조건)으로 좁힌다.
   `s3:ListBucket` 이 없으면 없는 객체의 HEAD 가 404 가 아니라 403 이라 새 이미지가 하나도 저장되지 않는다. 접두어 조건을 건 채로 404 가 오는지 켜기 전에 확인한다(`migration-guide.md` D5 운영 이관 전제).
+  취득 작업은 비공개 준비 버킷에만 쓴다 — `CAFE24_DETAIL_IMAGE_STAGING_STORAGE_ENDPOINT` · `CAFE24_DETAIL_IMAGE_STAGING_STORAGE_REGION` ·
+  `CAFE24_DETAIL_IMAGE_STAGING_STORAGE_BUCKET` · `CAFE24_DETAIL_IMAGE_STAGING_STORAGE_ACCESS_KEY` · `CAFE24_DETAIL_IMAGE_STAGING_STORAGE_SECRET_KEY` 다섯을 Vault 에 둔다.
+  공개 버킷과 이름이 달라야 하고, 키의 권한은 `cafe24-detail-image-staging/*` 의 `s3:GetObject` · `s3:PutObject` 와 같은 접두어 조건의 `s3:ListBucket` 으로 좁힌다. 삭제 권한은 주지 않는다.
   `CAFE24_DETAIL_IMAGE_ENABLED` · `CAFE24_DETAIL_IMAGE_ALLOWED_HOSTS` · `CAFE24_DETAIL_IMAGE_MEDIA_BASE_URL` 은 비밀이 아닌 배포 설정이다.
   결과 파일을 비공개 버킷에 남기므로 켤 때 위 `STORAGE_ENABLED` 와 `STORAGE_*` 도 있어야 한다.
 - OpenAI를 선택하는 서비스는 전용 `AI_OPENAI_API_KEY`를 Vault에 등록한다 (#468). `AI_OPENAI_MODEL`은 비밀이 아니며 배포 설정으로 명시한다.
