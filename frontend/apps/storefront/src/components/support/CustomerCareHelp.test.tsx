@@ -241,4 +241,50 @@ describe('공개 고객 안내 검색', () => {
       expect(fetchMock).not.toHaveBeenCalled();
     },
   );
+
+  it('안내 링크를 누른 뒤 검색으로 옮긴 초점을 늦은 해시 이동이 빼앗지 않는다', async () => {
+    const labels = getDictionary('ko').customerCare;
+    const input = await renderHelp(
+      { kind: 'published', deliveryPeriodText: '배송 안내', exchangeReturnText: '교환 안내' },
+      labels,
+    );
+    // 해시는 누를 때 바뀌고 hashchange 는 나중에 온다. 그사이에 고객이 검색창으로 갈 수 있다.
+    await act(async () => {
+      host.querySelector<HTMLAnchorElement>('a[href="#delivery-period"]')!.click();
+    });
+    window.history.replaceState(null, '', '#delivery-period');
+    expect(document.activeElement).toBe(host.querySelector('#delivery-period'));
+
+    input.focus();
+    await enter(input, '교환');
+    await changeHash('#delivery-period');
+    expect(document.activeElement).toBe(input);
+    expect(host.querySelector('#delivery-period')).toBeNull();
+
+    // 다른 곳에 갔다가 뒤로 · 앞으로 가기로 돌아오면 다시 안내로 옮긴다.
+    await changeHash('#exchange-return');
+    expect(document.activeElement).toBe(host.querySelector('#exchange-return'));
+    input.focus();
+    await changeHash('#delivery-period');
+    expect(document.activeElement).toBe(host.querySelector('#delivery-period'));
+  });
+
+  it('새 탭으로 여는 클릭은 지금 화면의 초점과 다음 해시 이동에 영향을 주지 않는다', async () => {
+    const labels = getDictionary('ko').customerCare;
+    const input = await renderHelp(
+      { kind: 'published', deliveryPeriodText: '배송 안내', exchangeReturnText: '교환 안내' },
+      labels,
+    );
+    input.focus();
+    const link = host.querySelector<HTMLAnchorElement>('a[href="#delivery-period"]')!;
+    link.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    await act(async () => {
+      link.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }),
+      );
+    });
+    expect(document.activeElement).toBe(input);
+    await changeHash('#delivery-period');
+    expect(document.activeElement).toBe(host.querySelector('#delivery-period'));
+  });
 });
