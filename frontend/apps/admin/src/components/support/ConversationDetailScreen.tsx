@@ -733,9 +733,7 @@ function ConversationOverview({
           {fields.map(([label, value, wide]) => (
             <div key={label} className={wide ? 'col-span-2 sm:col-span-3' : undefined}>
               <dt className="text-muted-fg">{label}</dt>
-              <dd className={wide ? 'mt-1 font-medium wrap-anywhere' : 'mt-1 font-medium'}>
-                {value}
-              </dd>
+              <dd className="mt-1 font-medium wrap-anywhere">{value}</dd>
             </div>
           ))}
         </dl>
