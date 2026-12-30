@@ -24,9 +24,13 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RecordedRefund;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RefundItem;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginOrderFacts.RestockState;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginReportAttempt;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure;
 import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceFailure.Kind;
+import com.commercefoundry.domainlayer.contributionmargin.application.model.ContributionMarginSourceSnapshot.RefundKind;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderCohortSourcePort;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderCohortSourcePort.Observation;
 import com.commercefoundry.domainlayer.contributionmargin.application.port.out.ContributionMarginOrderSourcePort.Query;
@@ -241,6 +245,64 @@ class ContributionMarginReportExecutionPostgresTest {
 
         assertTotals(currency(detail(completed), 0), "COMPLETE", 2_000, 500, 30, 60, 1_410);
         assertThat(detail(incomplete)).isEqualTo(shown);
+    }
+
+    @Test
+    @DisplayName("부분반품은 재집계마다 클레임당 한 번만 반영하고 원가와 수수료는 새 리포트에서만 확정된다")
+    void reconcilesPartialReturnsAndCostsOnlyInNewReports() {
+        var returnedLine = new RefundItem(SKIRT + 100, 1, 0L);
+        var firstReturn = new RecordedRefund(904, RefundKind.RETURN, Money.of(360, KRW), Money.of(40, KRW), RestockState.NOT_REQUESTED,
+            List.of(returnedLine));
+        var secondReturn = new RecordedRefund(905, RefundKind.RETURN, Money.of(350, KRW), Money.of(50, KRW), RestockState.NOT_REQUESTED,
+            List.of(returnedLine));
+        ledger = List.of(order(SKIRT, FROM, KRW, 400, 3, firstReturn));
+        costs = Map.of(costKey(SKIRT), new Costs(null, cost(10, KRW)));
+        fees = Map.of(paymentIdOf(SKIRT), fee(FeeStatus.PROVISIONAL, 24, KRW));
+
+        long incomplete = register();
+        run(incomplete);
+        var incompleteDetail = detail(incomplete);
+        var incompleteRow = currency(incompleteDetail, 0);
+        var incompleteTotals = incompleteRow.path("totals");
+        assertThat(incompleteTotals.path("status").path("code").stringValue()).isEqualTo("INCOMPLETE");
+        assertThat(incompleteTotals.path("merchandiseNetSales").path("amount").longValue()).isEqualTo(800);
+        assertThat(incompleteTotals.path("knownGoodsCost").path("amount").longValue()).isZero();
+        assertThat(incompleteTotals.path("knownPackagingCost").path("amount").longValue()).isEqualTo(30);
+        assertThat(incompleteTotals.path("knownNetPaymentFee").path("amount").longValue()).isEqualTo(24);
+        assertThat(incompleteTotals.path("contributionMargin").isNull()).isTrue();
+        assertThat(incompleteTotals.path("returnDeductionRevenue").path("amount").longValue()).isEqualTo(40);
+        assertThat(reasons(incompleteRow)).containsExactlyInAnyOrder("GOODS_COST_MISSING", "FEE_PROVISIONAL");
+        assertThat(incompleteRow.path("marginRanking")).isEmpty();
+        String incompleteResult = resultJson(incomplete);
+        String incompleteEvidence = evidenceBody(incomplete);
+
+        // 주문 원천 포트 대역이 첫 반품을 재전달하고 같은 주문 라인의 별도 반품을 추가한다.
+        ledger = List.of(order(SKIRT, FROM, KRW, 400, 3, firstReturn, firstReturn, secondReturn));
+        costs = Map.of(costKey(SKIRT), costs(100, 10, KRW));
+        long estimated = register();
+        run(estimated);
+        var estimatedDetail = detail(estimated);
+        var estimatedRow = currency(estimatedDetail, 0);
+        assertTotals(estimatedRow, "ESTIMATED", 400, 300, 30, 24, 46);
+        assertThat(estimatedRow.path("totals").path("returnDeductionRevenue").path("amount").longValue()).isEqualTo(90);
+        assertThat(reasons(estimatedRow)).containsExactly("FEE_PROVISIONAL");
+        assertThat(estimatedRow.path("marginRanking")).isEmpty();
+        String estimatedResult = resultJson(estimated);
+
+        fees = Map.of(paymentIdOf(SKIRT), fee(FeeStatus.CONFIRMED, 18, KRW));
+        long completed = register();
+        run(completed);
+        var completedRow = currency(detail(completed), 0);
+        assertTotals(completedRow, "COMPLETE", 400, 300, 30, 18, 52);
+        assertThat(completedRow.path("totals").path("returnDeductionRevenue").path("amount").longValue()).isEqualTo(90);
+        assertThat(reasons(completedRow)).isEmpty();
+        assertThat(completedRow.path("marginRanking")).hasSize(1);
+
+        assertThat(evidenceBody(incomplete)).isEqualTo(incompleteEvidence);
+        assertThat(resultJson(incomplete)).isEqualTo(incompleteResult);
+        assertThat(resultJson(estimated)).isEqualTo(estimatedResult);
+        assertThat(detail(incomplete)).isEqualTo(incompleteDetail);
+        assertThat(detail(estimated)).isEqualTo(estimatedDetail);
     }
 
     @Test
