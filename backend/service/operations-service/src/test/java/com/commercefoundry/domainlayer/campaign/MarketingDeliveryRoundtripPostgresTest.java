@@ -12,10 +12,13 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.commercefoundry.domainlayer.campaign.adapter.in.admin.dto.response.MarketingCampaignAdminResponses.Detail;
 import com.commercefoundry.domainlayer.campaign.adapter.out.sender.StubMarketingMessageSenderAdapter;
+import com.commercefoundry.domainlayer.campaign.application.command.MarketingCampaignCommands;
 import com.commercefoundry.domainlayer.campaign.application.command.MarketingDeliveryHistoryQuery;
 import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryPage.Item;
 import com.commercefoundry.domainlayer.campaign.application.info.MarketingDeliveryHistoryWithExecution.ExecutionStatus;
+import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingCampaignAdminUseCase;
 import com.commercefoundry.domainlayer.campaign.application.port.in.MarketingDeliveryHistoryUseCase;
 import com.commercefoundry.domainlayer.campaign.application.port.out.MarketingDeliveryRepositoryPort;
 import com.commercefoundry.domainlayer.campaign.application.service.processor.MarketingDeliveryJobProcessor;
@@ -34,7 +37,9 @@ import com.commercefoundry.messaging.event.EventEnvelope;
 import com.commercefoundry.messaging.event.EventEnvelopeCodec;
 import com.commercefoundry.security.internal.InternalTokenDecoderFactory;
 import com.commercefoundry.security.principal.AdminPermission;
+import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestServiceTokens;
+import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.sun.net.httpserver.HttpServer;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
@@ -75,6 +80,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.config.KafkaListenerEndpointRegistry;
 import org.springframework.kafka.core.KafkaTemplate;
@@ -90,10 +97,12 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.assertj.MockMvcTester;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 
@@ -109,6 +118,7 @@ import tools.jackson.databind.json.JsonMapper;
     "operations.jobs.worker.default-max-run-duration=45s"
 })
 @ActiveProfiles("test")
+@AutoConfigureMockMvc
 @DirtiesContext
 @Testcontainers
 @EnabledWithDockerOrOnCi
@@ -153,15 +163,19 @@ class MarketingDeliveryRoundtripPostgresTest {
     @Autowired private EmbeddedKafkaBroker broker;
     @Autowired private KafkaListenerEndpointRegistry listeners;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private MockMvcTester mvc;
     @Autowired private MeterRegistry metrics;
     @Autowired private CircuitBreakerRegistry circuits;
     @Autowired private MarketingDeliveryRepositoryPort deliveries;
+    @Autowired private MarketingCampaignAdminUseCase campaigns;
     @Autowired private MarketingDeliveryHistoryUseCase history;
     @Autowired private JobRepositoryPort jobs;
     @Autowired private JobAdminUseCase jobAdmin;
     @Autowired private MarketingDeliveryJobProcessor marketingHandler;
     @Autowired private MarketingDeliveryProperties marketingProperties;
     @MockitoSpyBean private StubMarketingMessageSenderAdapter sender;
+
+    private Detail activeCampaign;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -185,8 +199,11 @@ class MarketingDeliveryRoundtripPostgresTest {
     }
 
     @AfterEach
-    void resumeWorker() {
+    void restoreWorkerAndCampaign() {
         worker().resume();
+        if (activeCampaign != null) {
+            endCampaign(activeCampaign);
+        }
     }
 
     @Test
@@ -407,10 +424,15 @@ class MarketingDeliveryRoundtripPostgresTest {
     @ValueSource(booleans = {false, true})
     void sameAutomaticRetryWaitsDuringQuietHoursAndUsesLatestConsentAfterward(boolean stillAgreed) throws Exception {
         String member = stillAgreed ? "9007199254741011" : "9007199254741012";
+        String subject = "sku:101:s:quiet-retry";
         ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        var campaign = activateRestockCampaign();
         long jobsBefore = marketingJobCount();
-        var reservation = reserveWithPausedWorker(member, "sku:101:s:quiet-retry");
+        Instant from = Instant.now().truncatedTo(ChronoUnit.MICROS).minusSeconds(1);
+        String trigger = restockEnvelope(member, subject);
+        var reservation = reserveWithPausedWorker(member, subject, trigger);
         var scheduled = deliveries.findById(reservation.deliveryId()).orElseThrow();
+        JsonNode scheduledHistory = assertCampaignDelivery(campaign, from, scheduled);
         assertThat(consent.requests.get()).isEqualTo(1);
 
         Instant quietStart = Instant.now().atOffset(ZoneOffset.UTC).plusDays(1)
@@ -433,6 +455,7 @@ class MarketingDeliveryRoundtripPostgresTest {
             }
             awaitJob(reservation, JobStatus.QUEUED, 1, "MARKETING_CONSENT_UNAVAILABLE");
             assertThat(deliveries.findById(reservation.deliveryId())).contains(scheduled);
+            assertThat(campaignDeliveries(campaign, from)).containsExactly(scheduledHistory);
             assertJobSignalAttempts(reservation, jobSignals(reservation.jobId()), 0, 1);
 
             var quietRetry = new CompletableFuture<Instant>();
@@ -450,9 +473,11 @@ class MarketingDeliveryRoundtripPostgresTest {
             }
             awaitJob(reservation, JobStatus.QUEUED, 2, "MARKETING_DELIVERY_QUIET_HOURS");
             assertThat(deliveries.findById(reservation.deliveryId())).contains(scheduled);
+            assertThat(campaignDeliveries(campaign, from)).containsExactly(scheduledHistory);
             assertThat(consent.requests.get()).isEqualTo(2);
             verify(sender, times(0)).send(argThat(delivery -> belongsTo(delivery, reservation)));
-            assertJobSignalAttempts(reservation, jobSignals(reservation.jobId()), 0, 1, 2);
+            List<String> signals = jobSignals(reservation.jobId());
+            assertJobSignalAttempts(reservation, signals, 0, 1, 2);
 
             consent.respondWith(stillAgreed ? ConsentReply.AGREED : ConsentReply.DENIED);
             time.set(CompletableFuture.completedFuture(quietEnd));
@@ -460,13 +485,26 @@ class MarketingDeliveryRoundtripPostgresTest {
             MarketingDeliveryStatus expectedStatus = stillAgreed
                 ? MarketingDeliveryStatus.STUB_ACCEPTED : MarketingDeliveryStatus.SKIPPED_NO_CONSENT;
             awaitCompletion(reservation, expectedStatus, 3);
-            assertThat(deliveries.findById(reservation.deliveryId())).hasValueSatisfying(delivery -> {
-                assertThat(delivery.scheduledAt()).isEqualTo(scheduled.scheduledAt());
-                assertThat(delivery.finishedAt()).isEqualTo(quietEnd);
-            });
+            Job finishedJob = jobs.findById(reservation.jobId()).orElseThrow();
+            MarketingDelivery receipt = deliveries.findById(reservation.deliveryId()).orElseThrow();
+            assertThat(receipt.scheduledAt()).isEqualTo(scheduled.scheduledAt());
+            assertThat(receipt.finishedAt()).isEqualTo(quietEnd);
+            JsonNode finishedHistory = assertCampaignDelivery(campaign, from, receipt);
+            assertThat(finishedHistory.get("createdAt")).isEqualTo(scheduledHistory.get("createdAt"));
+
+            // 재동의하고 같은 시나리오의 캠페인을 교체해도 원본 신호는 첫 귀속과 종료 기록을 보존한다.
+            endCampaign(campaign);
+            var replacement = activateRestockCampaign();
+            consent.respondWith(ConsentReply.AGREED);
+            replayRestockTrigger(member, trigger);
+            replayJobSignals(reservation.jobId(), signals);
+            assertThat(jobs.findById(reservation.jobId())).contains(finishedJob);
+            assertThat(deliveries.findById(reservation.deliveryId())).contains(receipt);
+            assertThat(campaignDeliveries(campaign, from)).containsExactly(finishedHistory);
+            assertThat(campaignDeliveries(replacement, from)).isEmpty();
             assertThat(consent.requests.get()).isEqualTo(3);
             assertThat(marketingJobCount()).isEqualTo(jobsBefore + 1);
-            assertJobSignalAttempts(reservation, jobSignals(reservation.jobId()), 0, 1, 2);
+            assertThat(jobSignals(reservation.jobId())).containsExactlyElementsOf(signals);
             verify(sender, times(stillAgreed ? 1 : 0)).send(argThat(delivery -> belongsTo(delivery, reservation)));
         } finally {
             ReflectionTestUtils.setField(marketingHandler, "clock", originalClock);
@@ -517,14 +555,8 @@ class MarketingDeliveryRoundtripPostgresTest {
         assertThat(consent.requests.get()).isEqualTo(4);
 
         consent.respondWith(ConsentReply.AGREED);
-        try (Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBrokersAsString()))) {
-            var dltOffsets = Map.of(PRODUCT_DLT, OffsetSpec.latest());
-            long beforeReplay = admin.listOffsets(dltOffsets).all().get(5, SECONDS).get(PRODUCT_DLT).offset();
-            // 새 봉투의 같은 업무 키가 정상 소비되어도 소진된 작업 대신 새 작업을 만들지 않는다.
-            long replayOffset = send(PRODUCT_TOPIC, member, restockEnvelope(member, subject));
-            awaitCommitted(admin, TRIGGER_GROUP, PRODUCT_PARTITION, replayOffset);
-            assertThat(admin.listOffsets(dltOffsets).all().get(5, SECONDS).get(PRODUCT_DLT).offset()).isEqualTo(beforeReplay);
-        }
+        // 새 봉투의 같은 업무 키가 정상 소비되어도 소진된 작업 대신 새 작업을 만들지 않는다.
+        replayRestockTrigger(member, restockEnvelope(member, subject));
         replayJobSignals(reservation.jobId(), signals);
         assertThat(jobs.findById(reservation.jobId())).contains(failed);
         assertThat(deliveries.findByKey(MarketingScenario.RESTOCK, Long.parseLong(member), subject)).contains(scheduled);
@@ -606,6 +638,7 @@ class MarketingDeliveryRoundtripPostgresTest {
     void lostProviderReplyPreservesUnknownHistoryWithoutRetry() throws Exception {
         String member = "9007199254741000";
         ConsentStub consent = consentFor(member, ConsentReply.AGREED);
+        var campaign = activateRestockCampaign();
         Instant from = Instant.now().truncatedTo(ChronoUnit.MICROS).minusSeconds(1);
         Instant to = from.plus(Duration.ofMinutes(10));
         Reservation reservation = reserveWithPausedWorker(member, "sku:101:s:provider-reply-timeout");
@@ -623,6 +656,7 @@ class MarketingDeliveryRoundtripPostgresTest {
         assertThat(receipt.status()).isEqualTo(MarketingDeliveryStatus.OUTCOME_UNKNOWN);
         assertThat(receipt.finishedAt()).isNotNull();
         assertThat(attempted).hasValue(receipt);
+        JsonNode campaignOutcome = assertCampaignDelivery(campaign, from, receipt);
 
         var unknownQuery = new MarketingDeliveryHistoryQuery(from, to, MarketingDeliveryStatus.OUTCOME_UNKNOWN, null, 100);
         Item observed = historyItemWithExecution(unknownQuery, reservation, ExecutionStatus.FAILED);
@@ -637,6 +671,7 @@ class MarketingDeliveryRoundtripPostgresTest {
         assertJobSignalAttempts(reservation, signals, 0);
         assertReplayPreservesOutcome(reservation, finishedJob, receipt, signals, consent);
         assertThat(historyItemWithExecution(unknownQuery, reservation, ExecutionStatus.FAILED)).isEqualTo(observed);
+        assertThat(campaignDeliveries(campaign, from)).containsExactly(campaignOutcome);
     }
 
     @Test
@@ -695,6 +730,45 @@ class MarketingDeliveryRoundtripPostgresTest {
         assertThat(historyItemWithExecution(historyQuery, reservation, ExecutionStatus.FAILED)).isEqualTo(observed);
     }
 
+    private Detail activateRestockCampaign() {
+        var command = new MarketingCampaignCommands.Create("합성 캠페인", MarketingScenario.RESTOCK, "제목", "본문");
+        Detail draft = campaigns.create(TestTokens.MEMBER_ID, command);
+        activeCampaign = campaigns.activate(TestTokens.MEMBER_ID, campaignChange(draft));
+        return activeCampaign;
+    }
+
+    private void endCampaign(Detail campaign) {
+        campaigns.end(TestTokens.MEMBER_ID, campaignChange(campaign));
+        activeCampaign = null;
+    }
+
+    private static MarketingCampaignCommands.ChangeStatus campaignChange(Detail campaign) {
+        return new MarketingCampaignCommands.ChangeStatus(Long.parseLong(campaign.campaignId()), campaign.version());
+    }
+
+    private JsonNode campaignDeliveries(Detail campaign, Instant from) {
+        String token = TestTokens.issuer(Instant.now()).issueAccessToken(TestTokens.MEMBER_ID, MemberRole.STAFF).tokenValue();
+        var result = mvc.get().uri("/api/v1/admin/campaigns/{id}/deliveries?createdFrom={from}&createdTo={to}",
+                campaign.campaignId(), from, from.plus(Duration.ofMinutes(10)))
+            .header(HttpHeaders.AUTHORIZATION, "Bearer " + token).exchange();
+        assertThat(result).hasStatusOk();
+        JsonNode page = JSON.readTree(result.getResponse().getContentAsByteArray()).at("/dataBody");
+        assertThat(page.get("hasNext").booleanValue()).isFalse();
+        assertThat(page.get("nextCursor").isNull()).isTrue();
+        return page.get("deliveries");
+    }
+
+    private JsonNode assertCampaignDelivery(Detail campaign, Instant from, MarketingDelivery delivery) {
+        JsonNode rows = campaignDeliveries(campaign, from);
+        assertThat(rows).hasSize(1);
+        JsonNode item = rows.get(0);
+        assertThat(item.get("deliveryId").stringValue()).isEqualTo(Long.toString(delivery.id()));
+        assertThat(item.at("/status/code").stringValue()).isEqualTo(delivery.status().name());
+        assertThat(item.get("scheduledAt").stringValue()).isEqualTo(delivery.scheduledAt().toString());
+        assertThat(item.get("finishedAt").stringValue()).isEqualTo(delivery.finishedAt() == null ? null : delivery.finishedAt().toString());
+        return item;
+    }
+
     private Item historyItemWithExecution(MarketingDeliveryHistoryQuery query, Reservation reservation, ExecutionStatus expected) {
         var observed = history.readWithExecution(query);
         assertThat(observed.executionByDeliveryId()).containsEntry(reservation.deliveryId(), expected);
@@ -743,10 +817,14 @@ class MarketingDeliveryRoundtripPostgresTest {
     }
 
     private Reservation reserveWithPausedWorker(String member, String subject) throws Exception {
+        return reserveWithPausedWorker(member, subject, restockEnvelope(member, subject));
+    }
+
+    private Reservation reserveWithPausedWorker(String member, String subject, String trigger) throws Exception {
         ContainerTestUtils.waitForAssignment(listeners.getListenerContainer("marketing-trigger"), 2);
         ContainerTestUtils.waitForAssignment(worker(), 1);
         pauseWorker();
-        send(PRODUCT_TOPIC, member, restockEnvelope(member, subject));
+        send(PRODUCT_TOPIC, member, trigger);
         return awaitReservation(MarketingScenario.RESTOCK, member, subject);
     }
 
@@ -793,6 +871,16 @@ class MarketingDeliveryRoundtripPostgresTest {
         return jdbc.queryForList("""
             select payload from operations.outbox where event_type = 'job-run' and aggregate_id = ? order by id
             """, String.class, Long.toString(jobId));
+    }
+
+    private void replayRestockTrigger(String member, String trigger) throws Exception {
+        try (Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBrokersAsString()))) {
+            var dltOffsets = Map.of(PRODUCT_DLT, OffsetSpec.latest());
+            long beforeReplay = admin.listOffsets(dltOffsets).all().get(5, SECONDS).get(PRODUCT_DLT).offset();
+            long replayOffset = send(PRODUCT_TOPIC, member, trigger);
+            awaitCommitted(admin, TRIGGER_GROUP, PRODUCT_PARTITION, replayOffset);
+            assertThat(admin.listOffsets(dltOffsets).all().get(5, SECONDS).get(PRODUCT_DLT).offset()).isEqualTo(beforeReplay);
+        }
     }
 
     private void replayJobSignals(long jobId, List<String> signals) throws Exception {
