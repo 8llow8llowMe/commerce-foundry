@@ -222,9 +222,9 @@ class ContributionMarginCohortEvidenceRepositoryPostgresTest {
     }
 
     @Test
-    @DisplayName("승인 상한과 1MiB에 가까운 본문도 잘리지 않고 그대로 되읽는다")
+    @DisplayName("승인 상한과 4MiB에 가까운 본문도 잘리지 않고 그대로 되읽는다")
     void readsBackTheLargestEvidence() {
-        var orders = LongStream.rangeClosed(1, MAX_APPROVALS).mapToObj(id -> order(id, 65)).toList();
+        var orders = LongStream.rangeClosed(1, MAX_APPROVALS).mapToObj(id -> order(id, 25)).toList();
         var evidence = capture(JOB_ID, 1, QUERY, orders);
         assertThat(evidence.approvalCount()).isEqualTo(MAX_APPROVALS);
         assertThat(evidence.bodyBytes()).isBetween(MAX_BODY_BYTES * 9 / 10, MAX_BODY_BYTES);

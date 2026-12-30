@@ -29,9 +29,9 @@ import org.springframework.data.domain.Persistable;
     uniqueConstraints = @UniqueConstraint(name = ContributionMarginCohortEvidenceEntity.JOB_ID_CONSTRAINT, columnNames = "job_id"),
     check = {
         @CheckConstraint(name = "ck_contribution_margin_cohort_evidence_period", constraint = "period_from < period_to"),
-        @CheckConstraint(name = "ck_contribution_margin_cohort_evidence_approval_count", constraint = "approval_count between 0 and 100"),
+        @CheckConstraint(name = "ck_contribution_margin_cohort_evidence_approval_count", constraint = "approval_count between 0 and 1000"),
         @CheckConstraint(name = "ck_contribution_margin_cohort_evidence_pinned_attempt", constraint = "pinned_attempt >= 1"),
-        @CheckConstraint(name = "ck_contribution_margin_cohort_evidence_body_bytes", constraint = "body_bytes between 1 and 1048576"),
+        @CheckConstraint(name = "ck_contribution_margin_cohort_evidence_body_bytes", constraint = "body_bytes between 1 and 4194304"),
         @CheckConstraint(name = "ck_contribution_margin_cohort_evidence_body_sha256", constraint = "length(body_sha256) = 64")
     }
 )
@@ -76,7 +76,7 @@ public class ContributionMarginCohortEvidenceEntity extends BaseEntity implement
     @Column(name = "pinned_attempt", nullable = false, comment = "증거를 고정한 작업 시도 번호 (감사용)")
     private int pinnedAttempt;
 
-    @Column(name = "body_bytes", nullable = false, comment = "본문의 UTF-8 바이트 수 (1MiB 이하)")
+    @Column(name = "body_bytes", nullable = false, comment = "본문의 UTF-8 바이트 수 (4MiB 이하)")
     private int bodyBytes;
 
     @Column(name = "body_sha256", nullable = false, length = 64, comment = "본문 UTF-8 SHA-256")

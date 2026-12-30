@@ -86,10 +86,37 @@ class ContributionMarginCohortObservationProcessorTest {
 
     @Test
     void rejectsTheFirstApprovalBeyondTheBudgetWithoutTruncatingIt() {
-        var tooMany = LongStream.rangeClosed(1, 101).mapToObj(id -> new Reference(id, 1000 + id, QUERY.from(), CurrencyCode.KRW)).toList();
+        var tooMany = LongStream.rangeClosed(1, 1_001).mapToObj(id -> new Reference(id, 10_000 + id, QUERY.from(), CurrencyCode.KRW)).toList();
         when(payments.findApprovals(QUERY)).thenReturn(tooMany);
         assertFailure(Kind.OUT_OF_BOUNDS);
         verifyNoInteractions(orders);
+    }
+
+    /** 주문 스냅숏에 이미 반영된 새 승인은 1차 목록에 없어 추가 PAID 로도 보인다. 종결 거절이 아니라 다시 읽으면 풀리는 상태다. */
+    @Test
+    void retriesBeforeComparingWhenAnApprovalAppearsBetweenTheTwoPaymentReads() {
+        var late = new Reference(2, 102, QUERY.from(), CurrencyCode.KRW);
+        var applied = new Decision(APPROVAL, Status.APPLIED, 9L, RecordedResult.PAID, false, null);
+        when(orders.observe(QUERY, List.of(APPROVAL)))
+            .thenReturn(new Observation(QUERY, QUERY.to(), List.of(paid(APPROVAL), paid(late)), List.of(applied)));
+
+        when(payments.findApprovals(QUERY)).thenReturn(List.of(APPROVAL), List.of(APPROVAL, late));
+        assertFailure(Kind.UNAVAILABLE);
+        // 건수가 같아도 구성이 다르면 같은 집합이 아니다.
+        when(payments.findApprovals(QUERY)).thenReturn(List.of(APPROVAL), List.of(late));
+        assertFailure(Kind.UNAVAILABLE);
+
+        // 결제 집합이 그대로인데 주문에만 있는 승인은 원천의 어긋남이다.
+        when(payments.findApprovals(QUERY)).thenReturn(List.of(APPROVAL));
+        assertThat(processor.observe(QUERY).rejections()).containsExactly(Rejection.APPROVALS_MISMATCH);
+    }
+
+    @Test
+    void rejectsAMissingSecondPaymentRead() {
+        when(payments.findApprovals(QUERY)).thenReturn(List.of(APPROVAL)).thenReturn(null);
+        var applied = new Decision(APPROVAL, Status.APPLIED, 9L, RecordedResult.PAID, false, null);
+        when(orders.observe(QUERY, List.of(APPROVAL))).thenReturn(new Observation(QUERY, QUERY.to(), List.of(paid(APPROVAL)), List.of(applied)));
+        assertFailure(Kind.REJECTED);
     }
 
     @Test

@@ -13,6 +13,8 @@ public interface ContributionMarginPaymentApprovalSourceClient {
     @GetMapping("/internal/v1/payments/approved-cohort")
     ResponseEntity<String> findApprovals(
         @RequestParam("from") String from, @RequestParam("to") String to,
-        @RequestParam(value = "currency", required = false) String currency
+        @RequestParam(value = "currency", required = false) String currency,
+        @RequestParam(value = "afterApprovedAt", required = false) String afterApprovedAt,
+        @RequestParam(value = "afterPaymentId", required = false) String afterPaymentId
     );
 }

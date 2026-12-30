@@ -14,6 +14,7 @@ import com.commercefoundry.domainlayer.contributionmargin.domain.model.Contribut
 import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobHandler;
+import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.job.domain.model.JobOutcome;
 import com.commercefoundry.security.principal.AdminPermission;
 import java.time.DateTimeException;
@@ -60,12 +61,18 @@ public class ContributionMarginReportJobProcessor implements JobHandler {
     public String failureNotice(String errorCode) {
         return switch (errorCode) {
             case REQUEST_INVALID -> "리포트의 요청 조건을 확인해 주세요.";
-            case COHORT_REJECTED -> "승인 주문과 환불 근거의 완결성을 확인할 수 없습니다. 한 번에 승인 " + ContributionMarginOrderCohortSourcePort.MAX_APPROVALS
-                + "건까지 만들 수 있으니 넘으면 기간을 나눠 주세요.";
+            case COHORT_REJECTED -> "승인 주문과 환불 근거의 완결성을 확인할 수 없습니다. 승인이 " + ContributionMarginOrderCohortSourcePort.MAX_APPROVALS
+                + "건을 넘거나 주문 상품이 많으면 기간을 나누고, 방금 끝난 기간이면 잠시 뒤 다시 만들어 주세요.";
             case SOURCE_UNAVAILABLE -> "리포트 원천 자료를 일시적으로 조회할 수 없습니다.";
             case SNAPSHOT_INVALID -> "계산 결과를 리포트로 저장할 수 없습니다.";
             default -> null;
         };
+    }
+
+    /** 상한에 가까운 증거 본문(4MiB)을 여러 번 해석하므로 한 인스턴스에서 하나씩만 돌린다. */
+    @Override
+    public JobHandlerOptions options() {
+        return new JobHandlerOptions(null, null, null, 1);
     }
 
     @Override

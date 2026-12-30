@@ -279,7 +279,8 @@ class ContributionMarginReportRequestPostgresTest {
         deliver(signal(failed));
         await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> assertStatus(getJob(failed, OWNER, MemberRole.OWNER), "FAILED"));
         assertThat(getJob(failed, OWNER, MemberRole.OWNER)).bodyJson().extractingPath("$.dataBody.notice")
-            .isEqualTo("승인 주문과 환불 근거의 완결성을 확인할 수 없습니다. 한 번에 승인 100건까지 만들 수 있으니 넘으면 기간을 나눠 주세요.");
+            .isEqualTo("승인 주문과 환불 근거의 완결성을 확인할 수 없습니다. 승인이 1000건을 넘거나 주문 상품이 많으면 기간을 나누고, "
+                + "방금 끝난 기간이면 잠시 뒤 다시 만들어 주세요.");
         assertThat(jobs.findById(Long.parseLong(failed))).hasValueSatisfying(job -> {
             assertThat(job.status()).isEqualTo(JobStatus.FAILED);
             assertThat(job.resultJson()).isNull();

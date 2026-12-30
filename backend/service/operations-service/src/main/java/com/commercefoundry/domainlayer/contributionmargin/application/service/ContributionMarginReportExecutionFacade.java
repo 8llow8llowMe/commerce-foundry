@@ -54,7 +54,7 @@ public class ContributionMarginReportExecutionFacade {
         this.jobRuns = jobRuns;
         this.evidence = evidence;
         this.clock = clock;
-        // 이 작업의 핸들러는 옵션을 따로 두지 않으므로 워커의 heartbeat도 같은 기본 lease를 쓴다.
+        // 이 작업의 핸들러는 동시 실행 수만 정하므로 워커의 heartbeat도 같은 기본 lease를 쓴다.
         this.lease = jobProperties.defaultHandlerOptions().leaseDuration();
         this.read = template(transactions, true);
         this.write = template(transactions, false);

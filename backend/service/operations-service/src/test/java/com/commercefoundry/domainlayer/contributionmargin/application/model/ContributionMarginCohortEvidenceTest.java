@@ -196,9 +196,21 @@ class ContributionMarginCohortEvidenceTest {
     }
 
     @Test
-    @DisplayName("1MiB를 넘는 본문은 잘라 저장하지 않고 상한 초과로 거절한다")
+    @DisplayName("승인 1,000건은 주문 관측의 라인 예산 15,000까지 4MiB 안에 들어간다")
+    void holdsTheApprovalLimitWithinTheBodyLimit() {
+        for (int lines : new int[]{1, 2, 15}) {
+            var evidence = ContributionMarginCohortEvidence.capture(JOB_ID, 1, ALL,
+                complete(ALL, READ_AT, LongStream.rangeClosed(1, 1000).mapToObj(n -> wideOrder(n, lines)).toList()));
+
+            assertThat(evidence.bodyBytes()).isLessThanOrEqualTo(ContributionMarginCohortEvidence.MAX_BODY_BYTES);
+            System.out.println("#362 증거 본문 approvals=1000 linesPerOrder=" + lines + " bytes=" + evidence.bodyBytes());
+        }
+    }
+
+    @Test
+    @DisplayName("4MiB를 넘는 본문은 잘라 저장하지 않고 상한 초과로 거절한다")
     void refusesBodiesBeyondTheLimit() {
-        var orders = LongStream.rangeClosed(1, 100).mapToObj(id -> order(id, KRW, 100)).toList();
+        var orders = LongStream.rangeClosed(1, 1000).mapToObj(id -> order(id, KRW, 40)).toList();
 
         assertFailure(() -> ContributionMarginCohortEvidence.capture(JOB_ID, 1, ALL, complete(ALL, READ_AT, orders)), Kind.OUT_OF_BOUNDS);
     }
@@ -327,6 +339,16 @@ class ContributionMarginCohortEvidenceTest {
             .mapToObj(line -> new Line(new SaleLine(id * 1000 + line, 21, 11L, Money.of(100, currency), 1), Money.of(100, currency))).toList();
         var items = Money.of(100L * lineCount, currency);
         return new ContributionMarginOrderFacts(id, 1000 + id, AT, currency, items, Money.zero(currency), items, lines, List.of());
+    }
+
+    /** 식별자가 실제 Snowflake 자릿수(19자리)인 주문. 본문 크기를 재는 데만 쓴다. */
+    private static ContributionMarginOrderFacts wideOrder(long n, int lineCount) {
+        long base = 1_000_000_000_000_000_000L + n * 1000;
+        var price = Money.of(139_000, KRW);
+        var lines = LongStream.rangeClosed(1, lineCount)
+            .mapToObj(line -> new Line(new SaleLine(base + line, base + 100 + line, base + 200 + line, price, 1), price)).toList();
+        var items = price.times(lineCount);
+        return new ContributionMarginOrderFacts(base, base + 300, AT, KRW, items, Money.of(3_000, KRW), Money.of(items.amount() + 3_000, KRW), lines, List.of());
     }
 
     /** SKU 없는 라인, 취소, 복원 미요청 반품과 복원 여부를 확인하지 못한 반품을 함께 담는다. */
