@@ -37,6 +37,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Isolation;
@@ -49,6 +50,10 @@ public class OrderContributionSourceProcessor {
 
     private static final Duration MAX_PERIOD = Duration.ofDays(31);
     private static final Instant MAX_AT = Instant.parse("9999-12-31T23:59:59.999999Z");
+    /** 관측 한 번을 나눠 읽는 단위. 승인 목록은 승인 시각 인덱스가 없어 나눌 때마다 전체를 훑으므로 나누지 않는다. */
+    private static final int OBSERVATION_CHUNK = 500;
+    /** operations가 관측을 고정하는 증거 본문 상한 4MiB를 라인당 약 230바이트로 나눈 값보다 작게 둔다. */
+    private static final int MAX_OBSERVED_LINES = 15_000;
 
     private final OrderContributionSourceQueryPort queryPort;
     private final Clock clock;
@@ -75,12 +80,33 @@ public class OrderContributionSourceProcessor {
         if (approvals.size() > OrderContributionObservationQuery.MAX_APPROVALS) {
             throw invalidQuery();
         }
-        var paidOrders = assembleOrders(approvals);
-        Map<Long, DecisionRow> decisions = paymentIds.isEmpty() ? Map.of() : queryPort.findDecisions(paymentIds).stream()
-            .collect(Collectors.toMap(DecisionRow::paymentId, Function.identity()));
+        var paidOrders = observeOrders(approvals);
+        Map<Long, DecisionRow> decisions = new HashMap<>();
+        for (var chunk : chunks(paymentIds)) {
+            queryPort.findDecisions(chunk).forEach(row -> decisions.put(row.paymentId(), row));
+        }
         var expectedDecisions = query.expectedApprovals().stream()
             .map(reference -> toDecision(reference, decisions.get(reference.paymentId()))).toList();
         return new OrderContributionObservation(query.from(), query.to(), query.currency(), readStartedAt, paidOrders, expectedDecisions);
+    }
+
+    private List<OrderRow> observeOrders(List<Approval> approvals) {
+        List<OrderRow> orders = new ArrayList<>(approvals.size());
+        int lines = 0;
+        for (var chunk : chunks(approvals)) {
+            var observed = assembleOrders(chunk);
+            lines += observed.stream().mapToInt(order -> order.lines().size()).sum();
+            if (lines > MAX_OBSERVED_LINES) {
+                throw invalidQuery();
+            }
+            orders.addAll(observed);
+        }
+        return orders;
+    }
+
+    private static <T> List<List<T>> chunks(List<T> rows) {
+        return IntStream.iterate(0, from -> from < rows.size(), from -> from + OBSERVATION_CHUNK)
+            .mapToObj(from -> rows.subList(from, Math.min(from + OBSERVATION_CHUNK, rows.size()))).toList();
     }
 
     private static List<Long> validateReferences(OrderContributionObservationQuery query, Instant readStartedAt) {
