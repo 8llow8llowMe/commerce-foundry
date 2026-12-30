@@ -182,8 +182,7 @@ class Cafe24DetailImageReviewFlowTest {
         var untouched = mock(JobContextReadProcessor.class);
         var disabled = new Cafe24DetailImageReviewAdminFacade(new Cafe24DetailImageReviewProcessor(properties(false), (Cafe24StagedImageStoragePort) null, JSON, clock),
             untouched, new Cafe24DetailImageReviewPresenter());
-        var failure = catchThrowableOfType(MigrationException.class, () -> disabled.issueViews(TRANSFER_JOB_ID, MEMBER_ID));
-        assertThat(failure.getErrorCode()).isEqualTo(MigrationErrorCode.DETAIL_IMAGE_DISABLED);
+        assertRefused(disabled, MigrationErrorCode.DETAIL_IMAGE_DISABLED);
         verifyNoInteractions(storage, untouched);
     }
 
@@ -238,9 +237,13 @@ class Cafe24DetailImageReviewFlowTest {
 
     /** 거절은 원인 없이 전달되고 감사에는 실패 한 줄만 남는다. */
     private void assertRefused(MigrationErrorCode code) {
+        assertRefused(facade(true), code);
+    }
+
+    private static void assertRefused(Cafe24DetailImageReviewAdminFacade facade, MigrationErrorCode code) {
         try (var audit = mockStatic(AdminAuditLog.class)) {
             audit.when(() -> AdminAuditLog.target("transfer-job", TRANSFER_JOB_ID)).thenReturn("transfer-job:42");
-            var failure = catchThrowableOfType(MigrationException.class, () -> facade(true).issueViews(TRANSFER_JOB_ID, MEMBER_ID));
+            var failure = catchThrowableOfType(MigrationException.class, () -> facade.issueViews(TRANSFER_JOB_ID, MEMBER_ID));
             assertThat(failure.getErrorCode()).isEqualTo(code);
             assertThat(failure).hasNoCause().hasMessage(code.getMessage());
             audit.verify(() -> AdminAuditLog.write("CAFE24_DETAIL_IMAGE_VIEW", MEMBER_ID, "transfer-job:42", false));
