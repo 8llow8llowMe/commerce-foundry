@@ -4,22 +4,32 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
+import com.commercefoundry.domainlayer.multipartupload.application.port.in.MultipartUploadRetentionUseCase;
+import com.commercefoundry.domainlayer.multipartupload.application.port.out.MultipartUploadSessionPort;
 import com.commercefoundry.domainlayer.multipartupload.application.service.processor.MultipartUploadSessionProcessor;
+import com.commercefoundry.global.properties.MultipartUploadRetentionProperties;
 import com.commercefoundry.security.principal.MemberRole;
 import com.commercefoundry.security.support.TestTokens;
 import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.commercefoundry.support.LoopbackTcpRelay;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +43,8 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledIf;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -60,9 +72,14 @@ import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
 import software.amazon.awssdk.core.checksums.ResponseChecksumValidation;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.ExpirationStatus;
+import software.amazon.awssdk.services.s3.model.LifecycleRule;
 import software.amazon.awssdk.services.s3.model.MultipartUpload;
+import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.Tag;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -73,6 +90,9 @@ import tools.jackson.databind.json.JsonMapper;
     "multipart-upload.issue-enabled=true",
     "multipart-upload.scan-request-enabled=true",
     "multipart-upload.scan-result-enabled=true",
+    "multipart-upload.quarantine-retention.enabled=false",
+    "multipart-upload.quarantine-retention.ready=24h",
+    "multipart-upload.quarantine-retention.rejected=7d",
     "commerce.messaging.enabled=true",
     "commerce.messaging.namespace=commerce-foundry.test",
     "commerce.messaging.outbox.relay.enabled=false",
@@ -111,6 +131,13 @@ class MultipartUploadRoundTripTest {
     private static final int MINIO_PORT = 9000;
     private static final int PART_BYTES = 5 * 1024 * 1024;
     private static final int CAPACITY_BYTES = 6 * 1024 * 1024;
+    private static final int LARGE_PNG_BYTES = 800 * 1024 * 1024;
+    private static final String RUN_LIFECYCLE = "CF_RUN_MULTIPART_LIFECYCLE";
+    private static final String LARGE_PNG_PATH = "1".equals(System.getenv(RUN_LIFECYCLE))
+        ? System.getenv("CF_MULTIPART_RETENTION_PNG") : null;
+    private static final int RETENTION_PART_BYTES = LARGE_PNG_PATH == null ? PART_BYTES : 32 * 1024 * 1024;
+    private static final int RETENTION_CAPACITY_BYTES = LARGE_PNG_PATH == null ? CAPACITY_BYTES : LARGE_PNG_BYTES + 1024;
+    private static final Tag ELIGIBLE = Tag.builder().key("cf-retention").value("eligible-v1").build();
     private static final Duration IO_TIMEOUT = Duration.ofSeconds(20);
     private static final long OWNER = 7L;
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -121,10 +148,12 @@ class MultipartUploadRoundTripTest {
 
     @Container
     static final GenericContainer<?> MINIO = new GenericContainer<>(
-        DockerImageName.parse("bitnamilegacy/minio@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20"))
+        DockerImageName.parse(System.getenv().getOrDefault("CF_MULTIPART_RETENTION_MINIO_IMAGE",
+            "bitnamilegacy/minio@sha256:6dabb4a2088c9a79908de3bc05f4586c23ad2182c8908e7e3acbf61c1467fb20")))
         .withCreateContainerCmdModifier(command -> command.withEntrypoint("minio"))
         .withCommand("server", "/tmp/minio-data", "--address", ":9000")
         .withEnv("MINIO_ROOT_USER", ACCESS).withEnv("MINIO_ROOT_PASSWORD", SECRET).withEnv("MINIO_CI_CD", "on")
+        .withEnv("MINIO_SCANNER_SPEED", "fastest")
         .withExposedPorts(MINIO_PORT)
         .waitingFor(Wait.forHttp("/minio/health/ready").forPort(MINIO_PORT).withStartupTimeout(Duration.ofMinutes(2)));
 
@@ -133,6 +162,9 @@ class MultipartUploadRoundTripTest {
     @Autowired private MockMvcTester mvc;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private MultipartUploadSessionProcessor sessions;
+    @Autowired private MultipartUploadSessionPort sessionStore;
+    @Autowired private MultipartUploadRetentionUseCase retention;
+    @Autowired private MultipartUploadRetentionProperties retentionProperties;
     @Autowired private EmbeddedKafkaBroker kafka;
 
     @DynamicPropertySource
@@ -143,6 +175,13 @@ class MultipartUploadRoundTripTest {
         registry.add("multipart-upload.region", () -> Region.US_EAST_1.id());
         registry.add("multipart-upload.access-key", () -> ACCESS);
         registry.add("multipart-upload.secret-key", () -> SECRET);
+        if (LARGE_PNG_PATH != null) {
+            registry.add("multipart-upload.part-size", () -> RETENTION_PART_BYTES);
+            registry.add("multipart-upload.image-max-bytes", () -> LARGE_PNG_BYTES);
+            registry.add("multipart-upload.video-max-bytes", () -> LARGE_PNG_BYTES);
+            registry.add("multipart-upload.owner-max-bytes", () -> RETENTION_CAPACITY_BYTES);
+            registry.add("multipart-upload.environment-max-bytes", () -> RETENTION_CAPACITY_BYTES);
+        }
     }
 
     @BeforeAll
@@ -165,7 +204,12 @@ class MultipartUploadRoundTripTest {
         jdbc.update("insert into product.multipart_upload_quota (id) values (1) on conflict (id) do nothing");
     }
 
+    static boolean largeFixtureEnabled() {
+        return LARGE_PNG_PATH != null;
+    }
+
     @Test
+    @DisabledIf(value = "largeFixtureEnabled", disabledReason = "The large retention fixture uses different part and quota limits")
     void twoSignedPartsResumeAndCommittedScanApprovesAStillPrivateCopy() throws Exception {
         byte[] first = new byte[PART_BYTES];
         Arrays.fill(first, (byte) 0x21);
@@ -273,12 +317,16 @@ class MultipartUploadRoundTripTest {
             """, Long.class, RESULT_TOPIC, UUID.fromString(eventId))).isEqualTo(1L);
     }
 
-    private void publishScanResults(String sessionId, String eventId, int bytes, String sha256) throws Exception {
-        try (var producer = new KafkaProducer<>(Map.of(
+    private KafkaProducer<String, String> transactionalProducer(String sessionId) {
+        return new KafkaProducer<>(Map.of(
             ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBrokersAsString(),
             ProducerConfig.TRANSACTIONAL_ID_CONFIG, "multipart-result-fixture-" + sessionId,
             ProducerConfig.MAX_BLOCK_MS_CONFIG, IO_TIMEOUT.toMillis()
-        ), new StringSerializer(), new StringSerializer())) {
+        ), new StringSerializer(), new StringSerializer());
+    }
+
+    private void publishScanResults(String sessionId, String eventId, int bytes, String sha256) throws Exception {
+        try (var producer = transactionalProducer(sessionId)) {
             producer.initTransactions();
             producer.beginTransaction();
             var aborted = JSON.writeValueAsString(Map.of("schemaVersion", 1, "policyVersion", 1, "decision", "REJECT",
@@ -296,6 +344,206 @@ class MultipartUploadRoundTripTest {
     }
 
     @Test
+    @EnabledIfEnvironmentVariable(named = RUN_LIFECYCLE, matches = "1")
+    void taggedLifecycleExpiryReleasesQuotaAndLeavesProtectedObjects() throws Exception {
+        try (HttpClient http = httpClient(); S3Client storage = inspector()) {
+            var approved = uploadApprovedFixture(http);
+            byte[] rejectedBytes = {1, 2, 3, 4};
+            var rejected = finishFixture(http, new ByteArrayInputStream(rejectedBytes), rejectedBytes.length, "REJECTED");
+            var replaced = finishFixture(http, new ByteArrayInputStream(rejectedBytes), rejectedBytes.length, "REJECTED");
+            assertThat(markFixtureIfDueAndUnchanged(storage, approved)).isFalse();
+            assertThat(markFixtureIfDueAndUnchanged(storage, rejected)).isFalse();
+            ageScanResult(rejected, 243);
+            ageScanResult(approved, 242);
+            ageScanResult(replaced, 241);
+            String untaggedKey = "quarantine/control-" + UUID.randomUUID();
+            storage.putObject(r -> r.bucket(BUCKET).key(untaggedKey), RequestBody.fromBytes(rejectedBytes));
+            // 격리된 테스트 MinIO의 단독 작성자가 태그 부여 전에 교체를 재현한다.
+            storage.putObject(r -> r.bucket(BUCKET).key(replaced.sourceKey()).contentType("image/png"),
+                RequestBody.fromBytes(new byte[]{4, 3, 2, 1}));
+            assertThat(markFixtureIfDueAndUnchanged(storage, replaced)).isFalse();
+            assertThat(storage.getObjectTagging(r -> r.bucket(BUCKET).key(replaced.sourceKey())).tagSet()).isEmpty();
+            assertThat(markFixtureIfDueAndUnchanged(storage, approved)).isTrue();
+            assertThat(markFixtureIfDueAndUnchanged(storage, rejected)).isTrue();
+            tagFixture(storage, approved.approvedKey());
+
+            long originalBytes = (long) approved.bytes() + rejected.bytes() + replaced.bytes();
+            int nextReservation = RETENTION_CAPACITY_BYTES - approved.bytes() - replaced.bytes();
+            assertThat(sessionStore.ownerReservedBytes(OWNER)).isEqualTo(originalBytes);
+            assertThat(sessionStore.environmentReservedBytes()).isEqualTo(originalBytes);
+            assertQuotaConflict(nextReservation);
+
+            installFixtureExpiry(storage);
+            try {
+                await().atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(2)).untilAsserted(() -> {
+                    assertFixtureAbsent(storage, approved.sourceKey());
+                    assertFixtureAbsent(storage, rejected.sourceKey());
+                });
+                assertProtectedFixtures(storage, approved, replaced, untaggedKey, rejectedBytes);
+                // 만료 규칙의 HEAD 404만으로 물리 회수를 단정하지 않는다.
+                storage.deleteBucketLifecycle(r -> r.bucket(BUCKET));
+                assertThatThrownBy(() -> storage.getBucketLifecycleConfiguration(r -> r.bucket(BUCKET)))
+                    .isInstanceOf(S3Exception.class)
+                    .satisfies(error -> assertThat(((S3Exception) error).awsErrorDetails().errorCode())
+                        .isEqualTo("NoSuchLifecycleConfiguration"));
+                await().atMost(Duration.ofSeconds(45)).pollInterval(Duration.ofSeconds(1)).untilAsserted(() -> {
+                    assertFixtureAbsent(storage, approved.sourceKey());
+                    assertFixtureAbsent(storage, rejected.sourceKey());
+                });
+
+                // 실제 스케줄러와 같은 유스케이스를 실행한다. 앞선 두 건만 회수되어야 한다.
+                retention.releaseDueQuarantine();
+                retention.releaseDueQuarantine();
+                retention.releaseDueQuarantine();
+                var approvedSession = sessionStore.find(approved.id(), OWNER).orElseThrow();
+                var rejectedSession = sessionStore.find(rejected.id(), OWNER).orElseThrow();
+                var replacedSession = sessionStore.find(replaced.id(), OWNER).orElseThrow();
+                assertThat(approvedSession.getQuarantineReleasedAt()).isNotNull();
+                assertThat(approvedSession.getLeaseToken()).isNull();
+                assertThat(rejectedSession.getQuarantineReleasedAt()).isNotNull();
+                assertThat(rejectedSession.getLeaseToken()).isNull();
+                assertThat(replacedSession.getQuarantineReleasedAt()).isNull();
+                assertThat(replacedSession.getLeaseToken()).isNotNull();
+                assertThat(sessionStore.ownerReservedBytes(OWNER)).isEqualTo(replaced.bytes());
+                assertThat(sessionStore.environmentReservedBytes()).isEqualTo((long) approved.bytes() + replaced.bytes());
+                assertProtectedFixtures(storage, approved, replaced, untaggedKey, rejectedBytes);
+                assertQuotaConflict(nextReservation + 1);
+                assertThat(create(nextReservation, UUID.randomUUID())).hasStatus(HttpStatus.CREATED);
+            } finally {
+                storage.deleteBucketLifecycle(r -> r.bucket(BUCKET));
+            }
+        }
+    }
+
+    private void assertQuotaConflict(int bytes) {
+        var response = create(bytes, UUID.randomUUID());
+        assertThat(response).hasStatus(HttpStatus.CONFLICT);
+        assertThat(body(response).at("/dataHeader/resultCode").asString()).isEqualTo("MULTIPART_UPLOAD_005");
+    }
+
+    private static void assertProtectedFixtures(S3Client storage, CompletedFixture approved, CompletedFixture replaced,
+                                                 String untaggedKey, byte[] untaggedBytes) {
+        assertThat(storage.headObject(r -> r.bucket(BUCKET).key(approved.approvedKey())).contentLength())
+            .isEqualTo(approved.bytes());
+        assertThat(storage.getObjectTagging(r -> r.bucket(BUCKET).key(approved.approvedKey())).tagSet())
+            .containsExactly(ELIGIBLE);
+        assertThat(storage.getObjectAsBytes(r -> r.bucket(BUCKET).key(replaced.sourceKey())).asByteArray())
+            .containsExactly(new byte[]{4, 3, 2, 1});
+        assertThat(storage.getObjectAsBytes(r -> r.bucket(BUCKET).key(untaggedKey)).asByteArray())
+            .containsExactly(untaggedBytes);
+    }
+
+    private CompletedFixture uploadApprovedFixture(HttpClient http) throws Exception {
+        if (LARGE_PNG_PATH == null) {
+            byte[] bytes = {2, 7, 1, 8, 2, 8};
+            return finishFixture(http, new ByteArrayInputStream(bytes), bytes.length, "READY");
+        }
+        Path path = Path.of(LARGE_PNG_PATH);
+        assertThat(Files.size(path)).isEqualTo(LARGE_PNG_BYTES);
+        try (InputStream bytes = Files.newInputStream(path)) {
+            return finishFixture(http, bytes, LARGE_PNG_BYTES, "READY");
+        }
+    }
+
+    private CompletedFixture finishFixture(HttpClient http, InputStream input, int bytes, String status) throws Exception {
+        var created = create(bytes, "image/png", UUID.randomUUID());
+        assertThat(created).hasStatus(HttpStatus.CREATED);
+        UUID id = UUID.fromString(data(created).path("sessionId").asString());
+        String sessionPath = PATH + "/" + id;
+        var parts = new ArrayList<Map<String, Object>>();
+        var digest = MessageDigest.getInstance("SHA-256");
+        int remaining = bytes;
+        while (remaining > 0) {
+            int count = Math.min(remaining, RETENTION_PART_BYTES);
+            byte[] part = input.readNBytes(count);
+            assertThat(part).hasSize(count);
+            digest.update(part);
+            int number = parts.size() + 1;
+            parts.add(Map.of("partNumber", number, "etag", putPart(http, sessionPath, number, part)));
+            remaining -= count;
+        }
+        assertThat(input.read()).isEqualTo(-1);
+        assertThat(exchange(HttpMethod.POST, sessionPath + "/complete", JSON.writeValueAsString(Map.of("parts", parts)),
+            OWNER, MemberRole.ADMIN)).hasStatusOk();
+        String eventId = JSON.readTree(scanEvents(id.toString()).getFirst()).path("eventId").asString();
+        boolean accepted = "READY".equals(status);
+        var result = new HashMap<String, Object>(Map.of(
+            "schemaVersion", 1, "policyVersion", 1, "sessionId", id, "sourceEventId", eventId, "attempts", 1,
+            "decision", accepted ? "PASS" : "REJECT", "reason", accepted ? "clean" : "detection"));
+        if (accepted) {
+            result.putAll(Map.of("bytes", bytes, "contentType", "image/png", "contentSha256", HexFormat.of().formatHex(digest.digest())));
+        }
+        try (var producer = transactionalProducer(id.toString())) {
+            producer.initTransactions();
+            producer.beginTransaction();
+            producer.send(new ProducerRecord<>(RESULT_TOPIC, id.toString(), JSON.writeValueAsString(result)))
+                .get(IO_TIMEOUT.toSeconds(), TimeUnit.SECONDS);
+            producer.commitTransaction();
+        }
+        await().atMost(Duration.ofSeconds(140)).untilAsserted(() -> {
+            var read = exchange(HttpMethod.GET, sessionPath, null, OWNER, MemberRole.ADMIN);
+            assertThat(read).hasStatusOk();
+            assertThat(data(read).path("scanStatus").asString()).isEqualTo(status);
+        });
+        try (S3Client storage = inspector()) {
+            return new CompletedFixture(id, bytes, storage.headObject(r -> r.bucket(BUCKET).key("quarantine/" + id)).eTag());
+        }
+    }
+
+    private void ageScanResult(CompletedFixture fixture, int hours) {
+        int updated = jdbc.update("""
+            update product.multipart_upload_session set scan_finalized_at = current_timestamp - (? * interval '1 hour')
+            where id = ? and scan_finalized_at is not null
+            """, hours, fixture.id());
+        assertThat(updated).isEqualTo(1);
+    }
+
+    private boolean markFixtureIfDueAndUnchanged(S3Client storage, CompletedFixture fixture) {
+        Instant now = Instant.now();
+        var session = sessionStore.find(fixture.id(), OWNER).orElseThrow();
+        if (!session.quarantineReleaseDue(now.minus(retentionProperties.ready()), now.minus(retentionProperties.rejected()), now)) {
+            return false;
+        }
+        // 버전 미설정 버킷의 HEAD→태깅은 원자적이지 않다. 단독 작성자인 테스트 안에서만 쓴다.
+        String current = storage.headObject(r -> r.bucket(BUCKET).key(fixture.sourceKey())).eTag();
+        if (!fixture.sourceEtag().equals(current)
+            || !storage.getObjectTagging(r -> r.bucket(BUCKET).key(fixture.sourceKey())).tagSet().isEmpty()) {
+            return false;
+        }
+        tagFixture(storage, fixture.sourceKey());
+        return true;
+    }
+
+    private static void tagFixture(S3Client storage, String key) {
+        storage.putObjectTagging(r -> r.bucket(BUCKET).key(key).tagging(tagging -> tagging.tagSet(ELIGIBLE)));
+    }
+
+    private static void installFixtureExpiry(S3Client storage) {
+        Instant pastMidnight = Instant.now().truncatedTo(ChronoUnit.DAYS).minus(1, ChronoUnit.DAYS);
+        var rule = LifecycleRule.builder().id("fixture-retention").status(ExpirationStatus.ENABLED)
+            .filter(filter -> filter.and(selector -> selector.prefix("quarantine/").tags(ELIGIBLE)))
+            .expiration(expiration -> expiration.date(pastMidnight)).build();
+        storage.putBucketLifecycleConfiguration(r -> r.bucket(BUCKET).lifecycleConfiguration(config -> config.rules(rule)));
+    }
+
+    private static void assertFixtureAbsent(S3Client storage, String key) {
+        assertThatThrownBy(() -> storage.headObject(r -> r.bucket(BUCKET).key(key)))
+            .isInstanceOf(S3Exception.class)
+            .satisfies(error -> assertThat(((S3Exception) error).statusCode()).isEqualTo(404));
+    }
+
+    private record CompletedFixture(UUID id, int bytes, String sourceEtag) {
+        String sourceKey() {
+            return "quarantine/" + id;
+        }
+
+        String approvedKey() {
+            return "approved/v1/" + id;
+        }
+    }
+
+    @Test
+    @DisabledIf(value = "largeFixtureEnabled", disabledReason = "The large retention fixture uses different part and quota limits")
     void outboxInsertFailureRollsBackUploadedStateAndKeepsLeaseForRetry() {
         var created = create(32, UUID.randomUUID());
         assertThat(created).hasStatus(HttpStatus.CREATED);
@@ -330,6 +578,7 @@ class MultipartUploadRoundTripTest {
     }
 
     @Test
+    @DisabledIf(value = "largeFixtureEnabled", disabledReason = "The large retention fixture uses different part and quota limits")
     void permissionsAndOwnershipAreCheckedByTheAdminApi() {
         var unauthenticated = mvc.post().uri(PATH).contentType(MediaType.APPLICATION_JSON).content(createPayload(32))
             .header("Idempotency-Key", UUID.randomUUID()).exchange();
@@ -364,6 +613,7 @@ class MultipartUploadRoundTripTest {
     }
 
     @Test
+    @DisabledIf(value = "largeFixtureEnabled", disabledReason = "The large retention fixture uses different part and quota limits")
     void cancellationAbortsUploadedPartsAndAllowsTheSameCapacityToBeReservedAgain() throws Exception {
         var created = create(CAPACITY_BYTES, UUID.randomUUID());
         assertThat(created).hasStatus(HttpStatus.CREATED);
@@ -394,7 +644,12 @@ class MultipartUploadRoundTripTest {
     }
 
     private MvcTestResult create(int contentLength, UUID idempotencyKey) {
-        return mvc.post().uri(PATH).contentType(MediaType.APPLICATION_JSON).content(createPayload(contentLength))
+        return create(contentLength, "video/mp4", idempotencyKey);
+    }
+
+    private MvcTestResult create(int contentLength, String contentType, UUID idempotencyKey) {
+        return mvc.post().uri(PATH).contentType(MediaType.APPLICATION_JSON)
+            .content(JSON.writeValueAsString(Map.of("contentType", contentType, "contentLength", contentLength)))
             .header("Idempotency-Key", idempotencyKey)
             .header(HttpHeaders.AUTHORIZATION, bearer(OWNER, MemberRole.ADMIN)).exchange();
     }
