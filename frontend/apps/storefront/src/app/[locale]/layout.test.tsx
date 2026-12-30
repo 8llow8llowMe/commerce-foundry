@@ -7,6 +7,7 @@ import { loadStoreThemeStyle } from '@/lib/store-theme';
 // generateMetadata 의 사이트 아이콘(#601) — 게시한 아이콘이 있을 때만 icons 를 내고, 없으면 키 자체를 두지 않는다(기존 동작)
 
 const brandAssets = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
+const themeResponse = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
 // 레이아웃이 들여오는 서버 모듈 — 컴파일러가 바꿔 주는 자리라 테스트에서는 대신한다(호출하지 않는다)
 vi.mock('next/root-params', () => ({ locale: async () => 'ko' }));
 vi.mock('next/navigation', async (importOriginal) => ({
@@ -15,7 +16,11 @@ vi.mock('next/navigation', async (importOriginal) => ({
   useRouter: () => ({ replace: vi.fn(), refresh: vi.fn() }),
 }));
 vi.mock('@/lib/auth/session', () => ({ hasSession: async () => false }));
-vi.mock('@/lib/server-api', () => ({ serverFetch: vi.fn() }));
+vi.mock('@/lib/server-api', () => ({
+  serverFetch: vi.fn(async (path: string) => {
+    if (path === '/api/v1/store/theme') return themeResponse();
+  }),
+}));
 vi.mock('@/lib/i18n/server', () => ({
   getI18n: async () => ({ locale: 'ko', content: brand.content.ko }),
   localeHomeHref: () => '/',
@@ -35,6 +40,7 @@ const ICON = '/api/v1/store/brand-assets/images/4/ICON/a1b2c3d4-0000-4000-8000-0
 
 beforeEach(() => {
   brandAssets.mockReset();
+  themeResponse.mockReset();
   vi.mocked(loadStoreThemeStyle).mockReset();
 });
 
@@ -65,17 +71,17 @@ describe('generateMetadata — 사이트 아이콘', () => {
 });
 
 describe('LocaleLayout — 게시 테마', () => {
-  async function renderLayout() {
+  async function renderLayout(locale: 'ko' | 'en' = 'ko') {
     brandAssets.mockResolvedValue({ kind: 'unpublished' });
     const layout = await LocaleLayout({
-      params: Promise.resolve({ locale: 'ko' }),
-      children: <main>본문</main>,
+      params: Promise.resolve({ locale }),
+      children: <main>{locale === 'ko' ? '본문' : 'Content'}</main>,
     });
     return renderToStaticMarkup(layout);
   }
 
-  it('게시 팔레트와 글꼴은 첫 HTML 의 루트 style 에 들어간다', async () => {
-    const style = {
+  describe.each(['ko', 'en'] as const)('%s 게시 테마 응답', (locale) => {
+    const publishedTokens = {
       '--cf-color-bg': '#f3f6fb',
       '--cf-color-fg': '#1a1e25',
       '--cf-color-muted': '#e5eaf0',
@@ -86,19 +92,47 @@ describe('LocaleLayout — 게시 테마', () => {
       '--cf-color-danger': '#932c36',
       '--cf-color-accent': '#dce5ee',
       '--cf-color-accent-fg': '#252b33',
+      '--cf-font-sans': 'Arial, sans-serif',
       '--cf-font-display': 'Georgia, serif',
+      '--cf-font-serif': 'serif',
     };
-    vi.mocked(loadStoreThemeStyle).mockResolvedValue(style);
 
-    const html = await renderLayout();
-    const root = html.match(/<html\b[^>]*>/)?.[0];
+    beforeEach(async () => {
+      const { loadStoreThemeStyle: loadThemeFromApi } =
+        await vi.importActual<typeof import('@/lib/store-theme')>('@/lib/store-theme');
+      // 배포 코드는 출시 전 상태를 유지하고 이 시험에서만 활성화된 조회 경로를 연결한다.
+      vi.mocked(loadStoreThemeStyle).mockImplementation(() => loadThemeFromApi(true));
+    });
 
-    expect(root).toContain('lang="ko"');
-    expect(root).toContain('style="');
-    for (const [name, value] of Object.entries(style)) {
-      expect(root).toContain(name + ':' + value);
-    }
-    expect(html).toContain('<main>본문</main>');
+    it('허용된 게시 팔레트와 글꼴 슬롯을 첫 HTML에 반영한다', async () => {
+      themeResponse.mockResolvedValue({ tokens: publishedTokens });
+
+      const html = await renderLayout(locale);
+      const root = html.match(/<html\b[^>]*>/)?.[0];
+
+      expect(themeResponse).toHaveBeenCalledOnce();
+      expect(root).toContain('lang="' + locale + '"');
+      expect(root).toContain('style="');
+      for (const [name, value] of Object.entries(publishedTokens)) {
+        expect(root).toContain(name + ':' + value);
+      }
+      expect(html).toContain(locale === 'ko' ? '<main>본문</main>' : '<main>Content</main>');
+    });
+
+    it.each(['--cf-font-display', '--cf-font-serif'])(
+      '%s에 외부 URL이 들어오면 게시 테마 전체를 적용하지 않는다',
+      async (slot) => {
+        themeResponse.mockResolvedValue({
+          tokens: { ...publishedTokens, [slot]: 'url("https://fonts.example.com/external.woff2")' },
+        });
+
+        const html = await renderLayout(locale);
+        const root = html.match(/<html\b[^>]*>/)?.[0];
+
+        expect(themeResponse).toHaveBeenCalledOnce();
+        expect(root).toBe('<html lang="' + locale + '">');
+      },
+    );
   });
 
   it('출시 전에는 테마를 끄고 루트 style 없이 그린다', async () => {
