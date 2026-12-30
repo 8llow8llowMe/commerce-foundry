@@ -43,8 +43,8 @@ Clock을 읽어 만료·폐기를 판정하며, domain `GuestSessionIdentity(id,
 락 조회·refresh 잠금 실패는 원인 예외를 보존하지 않은 409 GUEST_SESSION_004다.
 기존 resolve의 시점 인증과 revoke의 낙관적 UPDATE 계약은 유지한다.
 공개 REST(B2a 사용 · B2b-1 발급)와 게이트웨이 필수 요청 제한은 아래 절을 따른다. WebSocket·회원 연결·공개 폐기·AI 호출은 후속이다.
-7일 자격 증명 만료와 비회원 대화 30일 보존은 다른 정책이며,
-물리 삭제·보존 스케줄러는 후속에서 대화 참조와 함께 설계한다. #470 전체는 OPEN을 유지한다.
+7일 자격 증명 만료와 비회원 대화의 보존 기간은 다른 정책이다. 본문 정리는
+[메시지 본문 보존 정리](support-conversation-guide.md#메시지-본문-보존-정리-470)를 따르고, 행 물리 삭제는 후속에서 대화 참조와 함께 설계한다. #470 전체는 OPEN을 유지한다.
 H2와 PostgreSQL이 같은 영속성 계약을 실행한다. PG17 생성 스냅숏을 init script로 적용하고 validate하며,
 발행 전에는 기존 지식 엔티티를 포함한 전체 엔티티 스캔으로 support-schema.sql을 다시 생성한다.
 

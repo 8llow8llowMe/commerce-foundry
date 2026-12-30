@@ -17,6 +17,7 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.Message
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.CsMessageFeedbackQueryResult;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.MessageQueryResult;
 import com.commercefoundry.domainlayer.conversation.domain.model.CsMessageFeedback;
+import com.commercefoundry.domainlayer.conversation.domain.model.ErasedMessageContent;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.persistence.util.SnowflakeIdGenerator;
@@ -90,7 +91,7 @@ public class CsMessageFeedbackAdminProcessor {
 
     /**
      * 개선 목록 한 페이지와 그 페이지 AI 메시지들의 저장 본문을 한 읽기 트랜잭션에서 읽는다. 본문은 페이지의 메시지 아이디로 한 번에(in 절) 읽고,
-     * 피드백의 대화와 다르거나 더 읽을 수 없는 메시지는 본문을 null 로 둔다. 기간 · 크기 · 커서 위반은 400 {@code SUPPORT_100}(호출자가 먼저 거른다).
+     * 피드백의 대화와 다르거나 더 읽을 수 없는 메시지, 보존 기간이 지나 본문을 지운 메시지(#470)는 본문을 null 로 둔다. 기간 · 크기 · 커서 위반은 400 {@code SUPPORT_100}(호출자가 먼저 거른다).
      */
     @Transactional(readOnly = true)
     public CsMessageFeedbackAdminPageInfo readImprovements(Instant from, Instant to, int size, CsMessageFeedbackImprovementCursor after) {
@@ -100,7 +101,8 @@ public class CsMessageFeedbackAdminProcessor {
             .collect(Collectors.toMap(Message::id, Function.identity(), (first, second) -> first));
         var items = page.items().stream().map(item -> {
             Message message = byId.get(item.messageId());
-            String content = message != null && message.conversationId() == item.conversationId() ? message.content() : null;
+            boolean readable = message != null && message.conversationId() == item.conversationId() && !ErasedMessageContent.isErased(message.content());
+            String content = readable ? message.content() : null;
             return new CsMessageFeedbackAdminItemInfo(item, content);
         }).toList();
         return new CsMessageFeedbackAdminPageInfo(items, page.nextCursor());

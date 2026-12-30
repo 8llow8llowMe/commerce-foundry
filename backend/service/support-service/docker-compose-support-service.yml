@@ -93,6 +93,9 @@ x-support-service-environment: &support_service_environment
   KAFKA_SSL_CA_BASE64: ${KAFKA_SSL_CA_BASE64:-}
   # 고객 탈퇴 → 열린 상담 종료 · 실시간 연결 끊기 컨슈머(#1932). 기본 꺼짐 · 비밀 아님. MESSAGING_ENABLED 와 둘 다 켜야 뜬다
   SUPPORT_MEMBER_WITHDRAWN_CONSUMER_ENABLED: ${SUPPORT_MEMBER_WITHDRAWN_CONSUMER_ENABLED:-false}
+  # 보존 기간이 지난 상담 메시지 본문 정리(#470). 기본 꺼짐 · 비밀 아님. 켜도 MODE 가 PREVIEW 면 건수만 로그에 남기고, ERASE 만 본문을 지운다(되돌릴 수 없다)
+  SUPPORT_RETENTION_ENABLED: ${SUPPORT_RETENTION_ENABLED:-false}
+  SUPPORT_RETENTION_MODE: ${SUPPORT_RETENTION_MODE:-PREVIEW}
 
 x-logging: &default_logging
   driver: json-file
