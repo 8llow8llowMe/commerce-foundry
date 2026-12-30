@@ -186,6 +186,11 @@ function withoutDetailRefresh(entries, targetOf) {
   return entries.filter((entry, index) => index === 0 || targetOf(entry) !== DETAIL_PATH);
 }
 
+/** 게이트웨이에 닿은 조회. 쿠키 · 화면 계정 헤더는 BFF 에서 떼고 운영자 토큰만 싣는다 */
+function forwarded(target) {
+  return { method: 'GET', target, operator: OPERATOR_ID, cookie: null, guard: null };
+}
+
 async function assertTrace(screen, scenario, cursors) {
   const targets = [DETAIL_PATH, ...cursors.map((cursor) => messagesTarget(cursor))];
   assert.deepEqual(
@@ -198,13 +203,6 @@ async function assertTrace(screen, scenario, cursors) {
   for (const request of screen.requests) {
     assert.equal(await request.headerValue(OPERATOR_HEADER), OPERATOR_ID);
   }
-  const forwarded = (target) => ({
-    method: 'GET',
-    target,
-    operator: OPERATOR_ID,
-    cookie: null,
-    guard: null,
-  });
   assert.deepEqual(
     withoutDetailRefresh(scenario.requests, ({ target }) => target),
     targets.map(forwarded),
@@ -626,6 +624,10 @@ test(
       assert.equal((await canceled).failure()?.errorText, 'net::ERR_ABORTED');
       const deniedNotice = page.getByRole('status').getByText(forbiddenLabel, { exact: true });
       await deniedNotice.waitFor();
+      const aiAnswerReads = [];
+      page.on('request', (request) => {
+        if (request.url().includes('/ai-answers')) aiAnswerReads.push(request.url());
+      });
       const heading = page.getByRole('heading', { name: `상담 상세 #${CONVERSATION_ID}` });
       assert.equal(await heading.evaluate((node) => node === document.activeElement), true);
       assert.equal(await overview.count(), 0);
@@ -647,6 +649,9 @@ test(
       assert.equal(await page.getByText(initial, { exact: true }).count(), 0);
       assert.equal(await page.getByText(stale, { exact: true }).count(), 0);
       await assertTrace(screen, scenario, [0, 1, 1]);
+      // 권한이 거부된 뒤에는 상세 자동 재조회(30초)도 AI 답변 조회도 하지 않는다.
+      assert.equal(scenario.requests.filter(({ target }) => target === DETAIL_PATH).length, 1);
+      assert.deepEqual(aiAnswerReads, []);
     } finally {
       held.release();
       await context.close();
@@ -1598,6 +1603,12 @@ test(
     try {
       const page = await context.newPage();
       page.setDefaultTimeout(8_000);
+      await page.clock.install({ time: new Date('2026-01-01T00:04:00Z') });
+      await page.clock.pauseAt(new Date('2026-01-01T00:05:00Z'));
+      const requests = [];
+      page.on('request', (request) => {
+        if (isConversationRead(request)) requests.push(request);
+      });
       const search = '?status=HUMAN_ACTIVE&page=1';
       await page.goto(pageUrl + search);
       const main = page.getByRole('main');
@@ -1636,14 +1647,17 @@ test(
         search,
       );
       assert.deepEqual(
-        scenario.requests.map(({ target }) => target),
+        scenario.requests,
         [
           DETAIL_PATH,
           messagesTarget(0),
           `${CONVERSATIONS_PATH}/${previousId}`,
           messagesTarget(0, previousId),
-        ],
+        ].map(forwarded),
       );
+      for (const request of requests) {
+        assert.equal(await request.headerValue(OPERATOR_HEADER), OPERATOR_ID);
+      }
     } finally {
       await context.close();
     }
