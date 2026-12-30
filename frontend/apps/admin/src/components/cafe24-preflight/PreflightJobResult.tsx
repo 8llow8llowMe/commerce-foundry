@@ -2,10 +2,9 @@
 
 import { Button } from '@cf/ui';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
 import { PREFLIGHT_REGISTRATION_HREF } from '@/lib/cafe24-preflight/contract';
-import { preparePreflightDownload, startPreflightDownload } from '@/lib/cafe24-preflight/download';
-import { downloadIssue } from '@/lib/cafe24-preflight/request';
+import { PREFLIGHT_RESULT_FILE } from '@/lib/cafe24-preflight/download';
+import { useResultDownload } from '@/lib/cafe24-preflight/use-result-download';
 
 export function PreflightJobResult({
   jobId,
@@ -16,34 +15,11 @@ export function PreflightJobResult({
   operatorId: string;
   canRegister?: boolean;
 }) {
-  const pending = useRef<AbortController | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [issue, setIssue] = useState<ReturnType<typeof downloadIssue> | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
-  useEffect(() => {
-    if (issue?.kind !== 'limited') return;
-    const timer = window.setTimeout(() => setIssue(null), issue.waitMs);
-    return () => window.clearTimeout(timer);
-  }, [issue]);
-  const blocked =
-    issue?.kind === 'limited' || issue?.kind === 'blocked' || issue?.kind === 'expired';
-
-  async function download() {
-    if (pending.current || blocked) return;
-    const controller = new AbortController();
-    pending.current = controller;
-    setBusy(true);
-    setIssue(null);
-    try {
-      const url = await preparePreflightDownload(jobId, operatorId, controller.signal);
-      if (!controller.signal.aborted) startPreflightDownload(url);
-    } catch (cause) {
-      if (!controller.signal.aborted) setIssue(downloadIssue(cause));
-    } finally {
-      pending.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
+  const { busy, blocked, issue, download } = useResultDownload({
+    jobId,
+    operatorId,
+    fileName: PREFLIGHT_RESULT_FILE,
+  });
 
   return (
     <section

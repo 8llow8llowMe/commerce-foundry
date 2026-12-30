@@ -9,6 +9,11 @@ import {
 } from '@/lib/assistant/question-intake';
 import { bffOptions } from '@/lib/bff-options';
 import {
+  DETAIL_IMAGE_OPERATOR_HEADER,
+  DETAIL_IMAGE_SESSION_CHANGED,
+  isDetailImagePost,
+} from '@/lib/cafe24-detail-image/contract';
+import {
   PREFLIGHT_OPERATOR_HEADER,
   PREFLIGHT_SESSION_CHANGED,
   preflightPostKind,
@@ -50,10 +55,15 @@ async function handler(request: Request) {
   const preflight = preflightPostKind(request.method, pathname);
   const preflightDownload =
     preflight === 'download' && request.headers.has(PREFLIGHT_OPERATOR_HEADER);
+  // 확인 주소는 비공개 이미지를 여는 권한이라 성공도 실패도 저장하지 않는다
+  const detailImage = isDetailImagePost(request.method, normalizedRequestPath(pathname));
+  const privateResponse = supportRead || preflightDownload || detailImage;
   const guard =
     preflight === 'registration' || preflightDownload
       ? { header: PREFLIGHT_OPERATOR_HEADER, code: PREFLIGHT_SESSION_CHANGED }
-      : sessionGuard(request, pathname);
+      : detailImage
+        ? { header: DETAIL_IMAGE_OPERATOR_HEADER, code: DETAIL_IMAGE_SESSION_CHANGED }
+        : sessionGuard(request, pathname);
   if (guard) {
     const token = readCookie(request.headers.get('cookie'), authCookies.accessName);
     const operatorId = memberIdOfToken(token);
@@ -62,7 +72,7 @@ async function handler(request: Request) {
       return Response.json(errorEnvelope(guard.code, '현재 로그인 계정을 확인해 주세요.'), {
         status: 401,
         headers: {
-          'Cache-Control': supportRead || preflightDownload ? 'private, no-store' : 'no-store',
+          'Cache-Control': privateResponse ? 'private, no-store' : 'no-store',
         },
       });
     }
@@ -70,7 +80,7 @@ async function handler(request: Request) {
   const forward =
     request.method === 'GET' && PAGE_IMAGE_PREVIEW_PATH.test(pathname) ? previewProxy : proxy;
   const response = await forward(request);
-  if (supportRead || preflightDownload) {
+  if (privateResponse) {
     response.headers.set('Cache-Control', 'private, no-store');
   }
   return response;
