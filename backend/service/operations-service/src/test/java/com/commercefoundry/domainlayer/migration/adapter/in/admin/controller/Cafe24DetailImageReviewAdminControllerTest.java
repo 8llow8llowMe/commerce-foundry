@@ -76,12 +76,13 @@ class Cafe24DetailImageReviewAdminControllerTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"0, MIGRATION_107", "-1, MIGRATION_107", "abc, MIGRATION_100", "99999999999999999999, MIGRATION_100"})
+    @CsvSource({"0, MIGRATION_107", "-1, MIGRATION_107", "abc, MIGRATION_198", "99999999999999999999, MIGRATION_198"})
     void validatesTheTransferJobId(String transferJobId, String code) {
         var result = post(MemberRole.ADMIN, transferJobId);
 
         assertThat(result).hasStatus(HttpStatus.BAD_REQUEST);
         assertThat(result).bodyJson().extractingPath("$.dataHeader.resultCode").isEqualTo(code);
+        assertThat(result).bodyJson().extractingPath("$.dataHeader.fieldErrors[0].field").isEqualTo("transferJobId");
         verifyNoInteractions(useCase);
     }
 

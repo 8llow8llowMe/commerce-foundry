@@ -14,7 +14,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-/** 결과 조회가 자기 읽기 트랜잭션을 열고 서명은 그 밖에서 해야 해서 이 Facade 에 트랜잭션을 걸지 않는다. */
+/**
+ * 결과 조회가 {@code REQUIRES_NEW} 로 자기 읽기 트랜잭션을 연다. 여기에도 걸면 커넥션을 둘 잡고, 트랜잭션 시작 · 커밋 실패가
+ * 514 번역과 감사를 벗어나므로 걸지 않는다.
+ */
 @Slf4j
 @Service
 @RequiredArgsConstructor

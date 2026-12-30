@@ -34,8 +34,12 @@ public class MigrationExceptionHandler {
         return ValidationErrorSupport.toResponse(exception, MigrationErrorCode.INVALID_REQUEST.getCode());
     }
 
-    /** 읽을 수 없는 본문, 빠진 헤더, 숫자가 아닌 경로의 아이디. */
-    @ExceptionHandler({HttpMessageNotReadableException.class, MissingRequestHeaderException.class, MethodArgumentTypeMismatchException.class})
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<Response<Void>> handleTypeMismatch(MethodArgumentTypeMismatchException exception) {
+        return ValidationErrorSupport.toResponse(exception, MigrationErrorCode.PARAMETER_TYPE_INVALID.getCode());
+    }
+
+    @ExceptionHandler({HttpMessageNotReadableException.class, MissingRequestHeaderException.class})
     public ResponseEntity<Response<Void>> invalidRequest() {
         return handle(new MigrationException(MigrationErrorCode.INVALID_REQUEST));
     }
