@@ -252,6 +252,49 @@ describe('상담 요청의 세션 일치 확인', () => {
     expect(forwarded.has(CONVERSATION_OPERATOR_HEADER)).toBe(false);
   });
 
+  it('본문 삭제 보류 조회는 화면 계정을 대조하고 개인 캐시로만 둔다', async () => {
+    const { GET } = await import('./route');
+    const suffix = '/retention-holds';
+    const rejected = await GET(browserRequest('GET', suffix, '200', '100'));
+    expect(rejected.status).toBe(401);
+    expect(rejected.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await rejected.json()).toMatchObject({
+      dataHeader: { resultCode: CONVERSATION_SESSION_CHANGED },
+    });
+    expect(upstream).not.toHaveBeenCalled();
+
+    upstream.mockResolvedValueOnce(
+      Response.json(
+        { dataHeader: { success: true } },
+        { headers: { 'Cache-Control': 'public, max-age=60' } },
+      ),
+    );
+    const response = await GET(browserRequest('GET', suffix, '100', '100'));
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(String(upstream.mock.calls[0]?.[0])).toContain(PATH + suffix);
+  });
+
+  it.each(['/retention-holds', '/retention-holds/31/release'])(
+    '본문 삭제 보류 쓰기 %s 는 화면 계정 헤더가 없거나 다르면 게이트웨이에 닿지 않는다',
+    async (suffix) => {
+      const { POST } = await import('./route');
+      for (const expected of [undefined, '100']) {
+        const rejected = await POST(browserRequest('POST', suffix, '200', expected));
+        expect(rejected.status).toBe(401);
+        expect(await rejected.json()).toMatchObject({
+          dataHeader: { resultCode: CONVERSATION_SESSION_CHANGED },
+        });
+      }
+      expect(upstream).not.toHaveBeenCalled();
+
+      expect((await POST(browserRequest('POST', suffix, '100', '100'))).status).toBe(200);
+      expect(String(upstream.mock.calls[0]?.[0])).toContain(PATH + suffix);
+      const forwarded = new Headers(upstream.mock.calls[0]?.[1]?.headers);
+      expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('100')}`);
+      expect(forwarded.has(CONVERSATION_OPERATOR_HEADER)).toBe(false);
+    },
+  );
+
   it.each([
     '/api/v1/admin/support/message-feedbacks?from=2026-11-01&to=2026-12-01&size=20',
     '/api/v1/admin/support/feedback/summary?from=2026-11-01&to=2026-12-01',

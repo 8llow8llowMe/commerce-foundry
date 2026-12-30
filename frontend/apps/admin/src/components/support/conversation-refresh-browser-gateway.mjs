@@ -209,6 +209,14 @@ export async function startRefreshGateway() {
       return respond(res, { status: 404, code: 'SUPPORT_FIXTURE_NOT_FOUND' });
     }
 
+    // 본문 삭제 보류는 상세가 따로 읽는다. 메시지 응답 순서를 쓰지 않게 상담 조회 기록 밖에서 답한다.
+    const hold = /^\/([^/?]+)\/retention-holds$/.exec(target.slice(CONVERSATIONS_PATH.length));
+    if (method === 'GET' && validRole && hold) {
+      return respond(res, {
+        dataBody: { conversationId: hold[1], contentErased: false, activeHold: null, holds: [] },
+      });
+    }
+
     const operator = validRole ? OPERATOR_ID : null;
     scenario.requests.push({
       method,

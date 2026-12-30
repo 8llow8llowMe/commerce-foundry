@@ -8,6 +8,8 @@ import {
   conversationListPath,
   conversationMessagesPath,
   customerInquirySummary,
+  isConversationDetailRead,
+  isConversationMutation,
   NO_CUSTOMER_INQUIRY,
   parseConversationQuery,
   parseHandoffNoticeId,
@@ -304,5 +306,28 @@ describe('고객 마지막 문의', () => {
         4,
       ),
     ).toEqual({ kind: 'shown', text: '줄 바꿈…', truncated: true });
+  });
+});
+
+describe('상담 요청의 BFF 판정', () => {
+  const API = '/api/v1/admin/support/conversations';
+
+  it.each([
+    ['POST', '/12/retention-holds', true, false],
+    ['POST', '/12/retention-holds/', true, false],
+    ['POST', '/12/retention-holds/34/release', true, false],
+    ['GET', '/12/retention-holds', false, true],
+    ['GET', '/12/retention-holds/', false, true],
+    ['GET', '/12/retention-holds/34/release', false, false],
+    ['POST', '/12/retention-holds/34', false, false],
+    ['PATCH', '/12/retention-holds', false, false],
+    ['POST', '/12/messages', true, false],
+    ['PATCH', '/12/status', true, false],
+    ['GET', '/12', false, true],
+    ['GET', '/12/ai-answers', false, true],
+    ['GET', '', false, false],
+  ])('%s %s: 쓰기 %s · 상세 조회 %s', (method, suffix, mutation, read) => {
+    expect(isConversationMutation(method, API + suffix)).toBe(mutation);
+    expect(isConversationDetailRead(method, API + suffix)).toBe(read);
   });
 });

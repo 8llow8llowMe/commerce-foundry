@@ -110,6 +110,7 @@ describe('상담 상세', () => {
     canAssign = true,
     canManage = canAssign,
     operatorId: string | null = OPERATOR,
+    retentionHold = false,
   ) {
     await act(async () => {
       root.render(
@@ -118,6 +119,7 @@ describe('상담 상세', () => {
           operatorId={operatorId}
           canAssign={canAssign}
           canManage={canManage}
+          retentionHold={retentionHold}
         />,
       );
     });
@@ -1567,5 +1569,136 @@ describe('상담 상세', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('본문 삭제 보류 연결', () => {
+    const HOLDS = `${PATH}/retention-holds`;
+    const HOLD = '[aria-labelledby="conversation-retention-hold"]';
+    const none = { conversationId: ID, contentErased: false, activeHold: null, holds: [] };
+    const holdReads = () => fetchMock.mock.calls.filter(([input]) => input === HOLDS).length;
+    let readHolds: () => Response;
+    let placeHold: () => Response;
+
+    beforeEach(() => {
+      readHolds = () => ok(none);
+      placeHold = () => apiFailure(500, 'COMMON_000');
+      let status = detail(OPERATOR);
+      fetchMock.mockImplementation(async (input, init) => {
+        if (input === HOLDS) return init?.method === 'POST' ? placeHold() : readHolds();
+        if (input === PATH) return ok(status);
+        if (input === `${PATH}/status` && init?.method === 'PATCH') {
+          status = resolved();
+          return ok(status);
+        }
+        if (init?.method === 'POST') return ok(message(2, '보낸 답장'));
+        return page([message(1, '기존 고객 대화')], 1);
+      });
+    });
+
+    async function placeAfterDraft(draft: string) {
+      await render(true, true, OPERATOR, true);
+      await enterReply(draft);
+      await act(async () => button('보류 걸기')?.click());
+      await act(async () =>
+        target.querySelector<HTMLInputElement>('input[value="CUSTOMER_DISPUTE"]')?.click(),
+      );
+      await act(async () =>
+        target.querySelector<HTMLButtonElement>(`${HOLD} button[type="submit"]`)?.click(),
+      );
+      expect(writes('POST', HOLDS)).toHaveLength(1);
+    }
+
+    it('켜지 않으면 보류를 읽지도 보이지도 않는다', async () => {
+      await render();
+      expect(target.querySelector(HOLD)).toBeNull();
+      expect(holdReads()).toBe(0);
+    });
+
+    it('상담 정보와 대화 이력 사이에 둔다', async () => {
+      await render(true, true, OPERATOR, true);
+      const order = [...target.querySelectorAll('section > h2')].map((node) => node.textContent);
+      expect(order).toEqual(['상담 정보', '처리 이력', '본문 삭제 보류', '대화 이력', '상담 처리']);
+      expect(target.querySelector(HOLD)?.textContent).toContain('보류 없음');
+    });
+
+    it('조회 권한만 있으면 상태만 보이고 버튼을 두지 않는다', async () => {
+      await render(false, false, OPERATOR, true);
+      expect(target.querySelector(HOLD)?.textContent).toContain('보류 없음');
+      expect(target.querySelector(HOLD)?.textContent).toContain(
+        '보류를 걸거나 풀 권한이 없습니다.',
+      );
+      expect(button('보류 걸기')).toBeUndefined();
+    });
+
+    it('종료된 상담에도 보류를 걸 수 있다', async () => {
+      const current = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation(async (input, init) =>
+        input === PATH ? ok(closed()) : current(input, init),
+      );
+      await render(true, true, OPERATOR, true);
+      expect(button('답장 보내기')).toBeUndefined();
+      expect(button('보류 걸기')).toBeDefined();
+    });
+
+    it('보류 조회가 500 이어도 상담 정보 · 이력 · 답장 · 해결이 그대로 동작한다', async () => {
+      readHolds = () => apiFailure(500, 'COMMON_000');
+      await render(true, true, OPERATOR, true);
+      expect(target.querySelector(`${HOLD} [role="alert"]`)?.textContent).toContain(
+        '보류 상태를 불러오지 못했습니다.',
+      );
+      expect(target.querySelector(OVERVIEW)?.textContent).toContain('내 담당');
+      expect(target.querySelector(MESSAGES)?.textContent).toContain('기존 고객 대화');
+
+      await enterReply('보류와 관계없는 답장');
+      await act(async () => button('다시 불러오기')?.click());
+      expect(holdReads()).toBe(2);
+      expect(textarea().value).toBe('보류와 관계없는 답장');
+      await act(async () => button('답장 보내기')?.click());
+      expect(target.querySelector(MESSAGES)?.textContent).toContain('보낸 답장');
+      await act(async () => button('해결 처리')?.click());
+      await act(async () => button('해결 확인')?.click());
+      expect(target.querySelector(OVERVIEW)?.textContent).toContain('해결됨');
+    });
+
+    it('보류 쓰기가 실패해도 초안 · 상담 상태를 두고 상세 · 메시지를 다시 읽지 않는다', async () => {
+      await placeAfterDraft('남겨 둘 초안');
+      expect(target.querySelector(HOLD)?.textContent).toContain('결과를 확인하지 못했습니다');
+      expect(textarea().value).toBe('남겨 둘 초안');
+      expect(textarea().readOnly).toBe(false);
+      expect(button('답장 보내기')?.disabled).toBe(false);
+      expect(target.querySelector(OVERVIEW)?.textContent).toContain('내 담당');
+      expect(fetchMock.mock.calls.filter(([input]) => input === PATH)).toHaveLength(1);
+      expect(
+        fetchMock.mock.calls.filter(([input]) => String(input).startsWith(`${PATH}/messages`)),
+      ).toHaveLength(1);
+    });
+
+    it('보류 쓰기 403 이면 보류 버튼과 답장을 함께 막고 초안은 남긴다', async () => {
+      placeHold = () => apiFailure(403, 'SECURITY_005');
+      await placeAfterDraft('권한 확인 전 초안');
+      expect(target.querySelector(`${HOLD} [role="alert"]`)?.textContent).toContain('권한이 없어');
+      expect(button('보류 걸기')).toBeUndefined();
+      expect(button('답장 보내기')).toBeUndefined();
+      expect(textarea().value).toBe('권한 확인 전 초안');
+      expect(textarea().readOnly).toBe(true);
+    });
+
+    it.each([
+      ['계정 전환', 401, CONVERSATION_SESSION_CHANGED, '이 상담을 열었던 계정으로 다시 로그인'],
+      ['상담 없음', 404, 'SUPPORT_010', '상담을 찾을 수 없습니다.'],
+    ])(
+      '보류 새로고침에서 %s 이 확인되면 상세 · 이력과 함께 지우고 초점을 제목으로 옮긴다',
+      async (_, status, code, text) => {
+        await render(true, true, OPERATOR, true);
+        readHolds = () => apiFailure(status, code);
+        button('보류 상태 새로고침')?.focus();
+        await act(async () => button('보류 상태 새로고침')?.click());
+        expect(target.textContent).toContain(text);
+        expect(target.querySelector(HOLD)).toBeNull();
+        expect(target.querySelector(OVERVIEW)).toBeNull();
+        expect(target.querySelector(MESSAGES)).toBeNull();
+        expect(document.activeElement).toBe(target.querySelector('h1'));
+      },
+    );
   });
 });

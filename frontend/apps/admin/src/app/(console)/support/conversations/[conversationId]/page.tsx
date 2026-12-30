@@ -39,6 +39,7 @@ export default async function ConversationDetailPage({
       operatorId={operatorId}
       inboxHref={inboxHref}
       aiAnswers={{ canFeedback: role !== 'STAFF' }}
+      retentionHold
     />
   );
 }
