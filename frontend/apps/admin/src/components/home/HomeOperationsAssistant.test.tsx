@@ -2,7 +2,11 @@ import { ApiError } from '@cf/api-client';
 import { renderToReadableStream } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadAssistantEvidence } from '@/lib/home/assistant-evidence';
-import { HomeAssistantQuestionEntry, HomeOperationsAssistant } from './HomeOperationsAssistant';
+import {
+  HomeAssistantQuestionEntry,
+  HomeOperationsAssistant,
+  HomeSalesInquirySection,
+} from './HomeOperationsAssistant';
 
 const { cookies, serverFetch } = vi.hoisted(() => ({
   cookies: vi.fn(),
@@ -128,5 +132,23 @@ describe('HomeOperationsAssistant', () => {
     cookies.mockResolvedValue({ get: () => undefined });
     expect(await entry()).toContain('href="/login"');
     expect(serverFetch).not.toHaveBeenCalled();
+  });
+
+  it('매출 문장 질문 구역은 REPORT_READ 역할과 회원 ID를 확인했을 때만 둔다', async () => {
+    const section = async () => {
+      const stream = await renderToReadableStream(await HomeSalesInquirySection());
+      await stream.allReady;
+      return new Response(stream).text();
+    };
+    for (const role of ['ADMIN', 'OWNER', 'MANAGER']) {
+      operator(role);
+      expect(await section()).toContain('매출을 문장으로 묻기');
+    }
+    operator('STAFF');
+    expect(await section()).toBe('');
+    operator('ADMIN', 'not-a-member');
+    expect(await section()).toBe('');
+    cookies.mockResolvedValue({ get: () => undefined });
+    expect(await section()).toBe('');
   });
 });

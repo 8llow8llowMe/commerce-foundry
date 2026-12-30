@@ -14,6 +14,7 @@ import { SALES_REPORTS_HREF } from '@/lib/sales-report/query';
 import { serverFetch } from '@/lib/server-api';
 import { HomeAssistantQuestionIntake } from './HomeAssistantQuestionIntake';
 import { HomeAssistantQuestionLookup } from './HomeAssistantQuestionLookup';
+import { HomeSalesInquiry } from './HomeSalesInquiry';
 import { HomeAssistantReportStatus, type ReportStatusView } from './HomeAssistantReportStatus';
 
 const linkClass = 'inline-flex min-h-10 items-center text-sm text-fg underline underline-offset-4';
@@ -84,6 +85,25 @@ export async function HomeAssistantQuestionEntry() {
       operatorId={operatorId}
       canOpenReports={canAccessPath(permissionsOf(role), SALES_REPORTS_HREF, role)}
     />
+  );
+}
+
+/** 역할과 회원 ID가 확인된 경우에만 구역을 둔다. 권한 · 로그인 안내는 위의 정해진 질문 접수가 이미 한다. */
+export async function HomeSalesInquirySection() {
+  const store = await cookies();
+  const token = store.get(authCookies.accessName)?.value;
+  const operatorId = assistantQuestionOperator(operatorRoleOfToken(token), memberIdOfToken(token));
+  if (operatorId === null) return null;
+  return (
+    <section
+      aria-labelledby="home-sales-inquiry-title"
+      className="rounded-md border border-border bg-bg p-4 text-sm"
+    >
+      <h3 id="home-sales-inquiry-title" className="font-medium">
+        매출을 문장으로 묻기
+      </h3>
+      <HomeSalesInquiry operatorId={operatorId} />
+    </section>
   );
 }
 

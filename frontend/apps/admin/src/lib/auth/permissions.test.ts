@@ -162,6 +162,10 @@ describe('canAccessPath', () => {
     expect(canAccessPath([], '/assistant/findings')).toBe(false);
     // 질문 결과는 여전히 REPORT_READ 하나다 — STAFF 는 탐지 결과만 들어간다
     expect(canAccessPath(permissionsOf('STAFF'), '/assistant/questions/1', 'STAFF')).toBe(false);
+    expect(canAccessPath(permissionsOf('STAFF'), '/assistant/sales-inquiries/1', 'STAFF')).toBe(
+      false,
+    );
+    expect(requiredPermissionOf('/assistant/sales-inquiries/1')).toBe('REPORT_READ');
     expect(requiredPermissionOf('/assistant/findings-other')).toBeNull();
   });
 

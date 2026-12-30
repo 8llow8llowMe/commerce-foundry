@@ -6,6 +6,7 @@ import {
   HomeAssistantQuestionEntry,
   HomeAssistantQuestionRecovery,
   HomeOperationsAssistant,
+  HomeSalesInquirySection,
 } from '@/components/home/HomeOperationsAssistant';
 import { HomeTasks } from '@/components/home/HomeTasks';
 import { StartChecklist } from '@/components/onboarding/StartChecklist';
@@ -71,6 +72,9 @@ export default function AdminHomePage() {
             <HomeAssistantQuestionEntry />
           </Suspense>
         </section>
+        <Suspense>
+          <HomeSalesInquirySection />
+        </Suspense>
         <Suspense>
           <HomeAssistantQuestionRecovery />
         </Suspense>

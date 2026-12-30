@@ -2,11 +2,13 @@ import { errorEnvelope } from '@cf/api-client';
 import { createProxyHandler, readCookie } from '@cf/api-client/server';
 import { authCookies } from '@/lib/auth-cookies';
 import { memberIdOfToken } from '@/lib/auth/session-member';
+import { FINDING_EXPLANATION_PATH } from '@/lib/assistant/findings/explanation';
 import {
   ASSISTANT_QUESTION_OPERATOR_HEADER,
   ASSISTANT_QUESTION_PATH,
   ASSISTANT_QUESTION_SESSION_CHANGED,
 } from '@/lib/assistant/question-intake';
+import { SALES_INQUIRY_PATH } from '@/lib/assistant/sales-inquiry';
 import { bffOptions } from '@/lib/bff-options';
 import {
   DETAIL_IMAGE_OPERATOR_HEADER,
@@ -44,6 +46,12 @@ import {
 } from '@/lib/support/conversations';
 
 const PAGE_IMAGE_PREVIEW_PATH = /^\/api\/v1\/admin\/pages\/[^/]+\/assets\/[^/]+$/;
+/** AI 비용이 들고 결과가 요청자 것인 운영 비서 접수. 보낸 화면의 계정과 지금 쿠키의 계정이 같아야 한다. */
+const ASSISTANT_SUBMIT_PATHS: ReadonlySet<string | null> = new Set([
+  ASSISTANT_QUESTION_PATH,
+  SALES_INQUIRY_PATH,
+  FINDING_EXPLANATION_PATH,
+]);
 const proxy = createProxyHandler(bffOptions);
 const previewProxy = createProxyHandler({ ...bffOptions, forwardRequestSignal: true });
 
@@ -100,7 +108,7 @@ function sessionGuard({ method, headers }: Request, pathname: string) {
   if (isSalesReportRegistration(method, pathname)) {
     return { header: SALES_REPORT_OPERATOR_HEADER, code: SALES_REPORT_SESSION_CHANGED };
   }
-  if (method === 'POST' && normalizedRequestPath(pathname) === ASSISTANT_QUESTION_PATH) {
+  if (method === 'POST' && ASSISTANT_SUBMIT_PATHS.has(normalizedRequestPath(pathname))) {
     return { header: ASSISTANT_QUESTION_OPERATOR_HEADER, code: ASSISTANT_QUESTION_SESSION_CHANGED };
   }
   if (method === 'POST' && normalizedRequestPath(pathname) === REORDER_EXPLANATION_PATH) {

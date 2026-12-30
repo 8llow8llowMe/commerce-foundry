@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPageImagePreviewStore } from '@/app/grid-preview-prototype/page-image-preview';
+import { FINDING_EXPLANATION_PATH } from '@/lib/assistant/findings/explanation';
 import {
   ASSISTANT_QUESTION_OPERATOR_HEADER,
   ASSISTANT_QUESTION_PATH,
   ASSISTANT_QUESTION_SESSION_CHANGED,
 } from '@/lib/assistant/question-intake';
+import { SALES_INQUIRY_PATH } from '@/lib/assistant/sales-inquiry';
 import {
   APPLY_PATH,
   DETAIL_IMAGE_OPERATOR_HEADER,
@@ -794,6 +796,13 @@ describe('운영 비서 질문 접수의 세션 일치 확인', () => {
     { actor: '100', path: ASSISTANT_QUESTION_PATH + '/' },
     { actor: '100', path: ASSISTANT_QUESTION_PATH.replace('questions', 'quest%69ons') + ';p=1' },
     { path: ASSISTANT_QUESTION_PATH.replace('/questions', '//questions') },
+    ...[SALES_INQUIRY_PATH, FINDING_EXPLANATION_PATH].flatMap((path) => [
+      { actor: '100', path },
+      { path },
+      { actor: '200', cookieId: null, path },
+      { actor: '100', path: path + '/' },
+      { actor: '100', path: path.replace('/assistant/', '//%61ssistant;p=1/') },
+    ]),
   ])('작업자가 현재 쿠키와 다르면 질문 접수 POST를 막는다 %j', async (init) => {
     const { POST } = await import('./route');
     const rejected = await POST(request(init));
@@ -805,21 +814,24 @@ describe('운영 비서 질문 접수의 세션 일치 확인', () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it('같은 세션이면 본문 · 멱등 키 · 쿠키의 Bearer만 중계하고 작업자 헤더는 소비한다', async () => {
-    const { POST } = await import('./route');
-    const receipt = { dataHeader: { success: true }, dataBody: { questionId: '952' } };
-    upstream.mockResolvedValueOnce(Response.json(receipt, { status: 202 }));
-    const response = await POST(request({ actor: '200' }));
-    expect(response.status).toBe(202);
-    expect(await response.json()).toEqual(receipt);
-    const [url, init] = upstream.mock.calls[0]!;
-    expect(String(url)).toContain(ASSISTANT_QUESTION_PATH);
-    const forwarded = new Headers(init?.headers);
-    expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('200')}`);
-    expect(forwarded.get('Idempotency-Key')).toBe('00000000-0000-4000-8000-000000000002');
-    expect(forwarded.has(ASSISTANT_QUESTION_OPERATOR_HEADER)).toBe(false);
-    expect(new TextDecoder().decode(init?.body as ArrayBuffer)).toBe(body);
-  });
+  it.each([ASSISTANT_QUESTION_PATH, SALES_INQUIRY_PATH, FINDING_EXPLANATION_PATH])(
+    '같은 세션이면 본문 · 멱등 키 · 쿠키의 Bearer만 중계하고 작업자 헤더는 소비한다 %s',
+    async (path) => {
+      const { POST } = await import('./route');
+      const receipt = { dataHeader: { success: true }, dataBody: { questionId: '952' } };
+      upstream.mockResolvedValueOnce(Response.json(receipt, { status: 202 }));
+      const response = await POST(request({ actor: '200', path }));
+      expect(response.status).toBe(202);
+      expect(await response.json()).toEqual(receipt);
+      const [url, init] = upstream.mock.calls[0]!;
+      expect(String(url)).toContain(path);
+      const forwarded = new Headers(init?.headers);
+      expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('200')}`);
+      expect(forwarded.get('Idempotency-Key')).toBe('00000000-0000-4000-8000-000000000002');
+      expect(forwarded.has(ASSISTANT_QUESTION_OPERATOR_HEADER)).toBe(false);
+      expect(new TextDecoder().decode(init?.body as ArrayBuffer)).toBe(body);
+    },
+  );
 
   it('다른 출처는 같은 세션이어도 막고 결과 조회 GET에는 작업자 헤더를 요구하지 않는다', async () => {
     const { POST, GET } = await import('./route');
@@ -827,9 +839,9 @@ describe('운영 비서 질문 접수의 세션 일치 확인', () => {
       403,
     );
     expect(upstream).not.toHaveBeenCalled();
-    expect(
-      (await GET(request({ method: 'GET', path: ASSISTANT_QUESTION_PATH + '/952' }))).status,
-    ).toBe(200);
-    expect(upstream).toHaveBeenCalledTimes(1);
+    for (const path of [ASSISTANT_QUESTION_PATH, SALES_INQUIRY_PATH, FINDING_EXPLANATION_PATH]) {
+      expect((await GET(request({ method: 'GET', path: path + '/952' }))).status).toBe(200);
+    }
+    expect(upstream).toHaveBeenCalledTimes(3);
   });
 });

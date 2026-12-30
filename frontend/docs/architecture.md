@@ -109,6 +109,26 @@ pnpm workspace + Turborepo. 앱 둘과 패키지 넷이다.
 - BFF는 이 정확한 컬렉션 경로의 POST에 세션 가드를 둔다. 서버 컴포넌트가 쿠키에서 구한 작업자 ID를 `x-cf-assistant-question-operator`로 싣고,
   BFF가 제출 시점 쿠키의 회원 ID와 다르면 게이트웨이를 부르지 않고 401 `BFF_ASSISTANT_QUESTION_SESSION_CHANGED`를 준다(다른 탭에서 계정이 바뀐 뒤 제출 차단).
 
+### 운영 비서 매출 문장 질문 · 탐지 결과 AI 설명 (#224)
+
+두 화면은 접수(202)한 뒤 요청자가 결과를 조회하는 같은 틀을 쓴다. 계약 정본은 `backend/docs/operations-assistant.md` "매출 문장 문의" · "탐지 결과 설명"이다.
+접수 · 진행 조회는 `useAssistantJobRequest` · `useAssistantJobPoll`(`lib/assistant/use-job-request.ts`), 응답 확인과 문구는 `lib/assistant/sales-inquiry.ts` · `lib/assistant/findings/explanation.ts`다.
+
+- 접수 규칙은 위 질문 접수와 같다. 시도(본문 + 키)는 결과를 모르는 실패와 429 뒤에만 메모리에 남고 자동으로 다시 보내지 않는다. "접수 결과 다시 확인"은 같은 키 · 본문을 보내며, 첫 요청이 이미 끝났으면 새로 접수되어 비용이 들 수 있음을 버튼 아래에 적는다.
+  BFF 세션 가드(`x-cf-assistant-question-operator`)는 두 컬렉션 경로의 POST에도 적용한다(`ASSISTANT_SUBMIT_PATHS`). 401이면 앞서 보인 결과도 지운다.
+- 접수하면 바로 한 번 읽고, 끝나지 않았으면 응답을 받은 뒤 3초 뒤에 다시 읽는다. 자동 조회는 100회에서 멈추고 "다시 확인"(GET만)을 둔다. 진행 중에는 새 요청을 막고, 상한 · 조회 실패 뒤에는 푼다.
+  장애나 계약과 다른 응답이면 마지막 상태를 남기고, 401 · 403 · 404면 상태와 보낸 문장을 지운다. 401에서 로그인 화면으로 바로 보내지 않고 링크를 둔다(홈 · 목록의 나머지를 계속 쓰게).
+  탭이 숨거나 문서를 떠나면 요청과 내용을 지우고, 돌아오면 현재 세션으로 다시 읽는다(`createPageReadStore`, 질문 결과 화면과 공용).
+- **매출 문장 질문** — 홈의 "매출을 문장으로 묻기". `REPORT_READ` 역할과 회원 ID를 확인했을 때만 둔다.
+  문장은 React 상태에만 둔다. 주소 · 저장소 · 콘솔 · 분석 이벤트에 넣지 않고, 입력 칸에 `name`을 주지 않아 하이드레이션 전에 폼이 GET으로 나가도 주소에 남지 않게 한다.
+  NFKC · 앞뒤 공백 제거 뒤 코드 포인트 1~200자를 먼저 확인한다. 보낸 문장은 서버가 본인 문의라고 답한 뒤에만 되보인다.
+  답은 서버 문장 → 안내 → 근거 → 통화별 표 순서다. 통화끼리 더하지 않고, 순위표에는 환불을 빼지 않은 주문 금액임을 늘 적는다. 숫자가 없는 근거(`EMPTY` · `TRUNCATED`)와 `UNSUPPORTED`에는 표를 두지 않는다.
+  같은 답을 `/assistant/sales-inquiries/{inquiryId}`(`REPORT_READ`)에서 다시 볼 수 있다. 문장은 응답에 없어 그 화면에는 보이지 않는다.
+- **탐지 결과 AI 설명** — 탐지 결과 목록의 조건 아래. 같은 노출 조건이라 STAFF에는 없다. 고를 수 있는 종류는 BE `AssistantFindingTypePolicy`의 조회 권한과 맞춘 `explainableTypes`가 거른다.
+  BE에 종류가 늘면 `TYPE_PERMISSIONS`도 더한다. 문장 · 안내는 받은 순서 그대로 보이고 모르는 문장 코드도 `text`를 보인다. 심각도별 건수는 0보다 큰 것만 보인다.
+  `NEVER_COMPLETED`의 `openCount` 0은 "아직 모름"이라 화면이 건수를 만들지 않는다. 요청이 실패하거나 꺼져 있어도 목록과 조건은 그대로 동작한다.
+- 브라우저 시험은 `components/assistant/AssistantJobs.browser.mjs`다(실행법은 파일 머리 주석).
+
 ### SSE 중계 (#214)
 
 서버가 밀어 주는 스트림(`text/event-stream`)은 일반 프록시가 아니라 **경로마다 전용 route handler**(`createEventStreamProxyHandler`)로 중계한다.
