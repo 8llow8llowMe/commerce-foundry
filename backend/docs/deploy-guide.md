@@ -1415,14 +1415,20 @@ product 를 배포한다(`ddl-auto=none`). order · operations · payment 의 ou
 
 ### 상담 메시지 본문 보존 정리 켜기 (#470)
 
-새 DDL · 새 Vault 비밀은 없다. 기존 `support.shedlock` 을 쓴다. 규칙은 `support-conversation-guide.md` "메시지 본문 보존 정리 (#470)" 절이다. **지운 본문은 되돌릴 수 없다.** 순서:
+새 Vault 비밀은 없다. 기존 `support.shedlock` 을 쓴다. 규칙은 `support-conversation-guide.md` "메시지 본문 보존 정리 (#470)" · "대화별 보존 보류 (#470)" 절이다. **지운 본문은 되돌릴 수 없다.** 순서:
 
-1. 새 support 이미지를 스위치를 끈 채 모든 인스턴스에 배포한다.
-2. `SUPPORT_RETENTION_ENABLED=true` 만 넣고 다시 배포한다. `SUPPORT_RETENTION_MODE` 의 기본값이 `PREVIEW` 라 매일 건수만 로그에 남고 아무것도 바뀌지 않는다.
-3. `support retention finished` 로그의 구분별 건수와 `undated` 를 확인한다. `complete=false` 면 일부만 센 것이다. 건수로는 판정이 맞는지까지 알 수 없다. 3년이 되기 전에 지우는 대화는 고객 메시지가 모두 `RetentionInquiry` 의 허용 낱말로 된 질문이거나 인사말인 대화뿐이므로 그 목록을 검토한다.
-4. `support-retention-review-boundary.md` 의 남은 항목(대화별 보류 · 완료 증거 · 메모 · 백업)을 확인하고, 운영 책임자가 승인한 뒤 `SUPPORT_RETENTION_MODE=ERASE` 를 넣고 다시 배포한다.
+1. **DDL (앱 배포 전, 운영)** — `service/support-service/src/test/resources/ddl/support-conversation-retention-hold.sql` 을 UTF-8 · `psql -v ON_ERROR_STOP=1 -f` 로 실행한다(preflight `to_regclass` 가 null 이어야 한다).
+   보류 테이블 하나만 만들고 기존 행 · 제약은 바꾸지 않는다. dev 는 `ddl-auto=update` 가 만든다. 테이블 없이 배포하면 보류 API 와 정리만 실패하고(정리는 아무것도 지우지 않는다) 다른 상담 기능은 그대로다.
+2. 새 support 이미지를 스위치를 끈 채 **모든 인스턴스**에 배포한다. 보류 API 는 스위치와 무관하게 열린다. 구버전은 보류를 모르므로 한 대라도 남아 있으면 `ERASE` 를 켜지 않는다.
+3. `SUPPORT_RETENTION_ENABLED=true` 만 넣고 다시 배포한다. `SUPPORT_RETENTION_MODE` 의 기본값이 `PREVIEW` 라 매일 건수만 로그에 남고 아무것도 바뀌지 않는다.
+4. `support retention finished` 로그의 구분별 건수와 `undated` 를 확인한다. `complete=false` 면 일부만 센 것이다. 건수로는 판정이 맞는지까지 알 수 없다. 3년이 되기 전에 지우는 대화는 고객 메시지가 모두 `RetentionInquiry` 의 허용 낱말로 된 질문이거나 인사말인 대화뿐이므로 그 목록을 검토한다.
+5. 지금 분쟁 · 조사 중인 대화를 먼저 보류한다. `support-retention-review-boundary.md` 의 남은 항목(완료 증거 · 메모 · 백업)을 확인하고, 운영 책임자가 승인한 뒤 `SUPPORT_RETENTION_MODE=ERASE` 를 넣고 다시 배포한다.
 
-멈추려면 `SUPPORT_RETENTION_ENABLED=false` 와 `SUPPORT_RETENTION_MODE=PREVIEW` 를 **함께** 넣고 다시 배포한다. `ERASE` 를 남겨 두면 다시 켤 때 미리보기 없이 첫 실행부터 지운다. 이미 지운 본문은 돌아오지 않는다. DB 를 백업에서 되돌렸으면 지운 본문이 다시 나타나므로 정리를 다시 돌린다.
+멈추려면 `SUPPORT_RETENTION_ENABLED=false` 와 `SUPPORT_RETENTION_MODE=PREVIEW` 를 **함께** 넣고 다시 배포한다. `ERASE` 를 남겨 두면 다시 켤 때 미리보기 없이 첫 실행부터 지운다. 이미 지운 본문은 돌아오지 않는다.
+
+- **이미지 롤백** — 보류를 모르는 이미지로 되돌리기 **전에** 위 두 값을 먼저 넣는다. `ERASE` 인 채 되돌리면 보류한 대화도 지워진다. 보류 테이블은 지우지 않는다. 다시 올리면 남은 보류가 그대로 적용된다.
+- **DB 복원** — 지운 본문이 다시 나타나고, 백업 뒤에 건 보류는 사라진다. 정리를 끈 채로 복원하고, 보류를 다시 확인해 건 다음 `ERASE` 를 켠다.
+- **FE 계약** — 어드민 경로 3개(`.../conversations/{conversationId}/retention-holds` 조회 · 걸기, `.../{holdId}/release`)와 오류 `SUPPORT_032`(409) · `SUPPORT_033`(404) · `SUPPORT_135`~`137`(400). 어드민 화면은 후속이다.
 
 ### DLT 알림 활성화 (#477 A2)
 

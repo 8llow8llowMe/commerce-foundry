@@ -64,7 +64,7 @@ public class ConversationRetentionStoreAdapter implements ConversationRetentionS
         return repository.countUndated(ErasedMessageContent.all());
     }
 
-    /** 기록 · 메시지는 대화 행을 읽은(잠근) 뒤에 읽는다 — READ_COMMITTED 라 잠금을 얻기 직전에 커밋된 전이까지 보인다. */
+    /** 기록 · 보류 · 메시지는 대화 행을 읽은(잠근) 뒤에 읽는다 — READ_COMMITTED 라 잠금을 얻기 직전에 커밋된 전이 · 보류까지 보인다. */
     private List<ConversationRetentionSubject> toSubjects(List<ConversationEntity> conversations) {
         if (conversations.isEmpty()) {
             return List.of();
@@ -73,6 +73,7 @@ public class ConversationRetentionStoreAdapter implements ConversationRetentionS
         Map<Long, Instant> lastEndedAt = repository.findLastEndedAt(ids).stream()
             .collect(Collectors.toMap(LastEndedRow::getConversationId, LastEndedRow::getLastEndedAt));
         Set<Long> handedOff = new HashSet<>(repository.findHandedOffIds(ids));
+        Set<Long> held = new HashSet<>(repository.findHeldIds(ids));
         Map<Long, MessageCountRow> messages = repository.countMessages(ids, ErasedMessageContent.all()).stream()
             .collect(Collectors.toMap(MessageCountRow::getConversationId, Function.identity()));
         return conversations.stream().map(conversation -> {
@@ -81,7 +82,7 @@ public class ConversationRetentionStoreAdapter implements ConversationRetentionS
                 handedOff.contains(conversation.getId()), counts != null && counts.getAgentMessages() > 0);
             return new ConversationRetentionSubject(conversation.getId(), conversation.getMemberId() != null, conversation.getLocale(),
                 conversation.getStatus(), conversation.getInquiryCategory(), conversation.getInquiryUrgency(), lastEndedAt.get(conversation.getId()),
-                agentTrace, counts == null ? 0 : counts.getRemainingMessages());
+                agentTrace, counts == null ? 0 : counts.getRemainingMessages(), held.contains(conversation.getId()));
         }).toList();
     }
 }

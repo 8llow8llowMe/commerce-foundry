@@ -338,6 +338,63 @@
     comment on column support.support_conversation_event.to_status is
         '바뀐 상태';
 
+    create table support.support_conversation_retention_hold (
+        id bigint not null,
+        created_at timestamp(6) with time zone not null,
+        updated_at timestamp(6) with time zone not null,
+        active_conversation_id bigint,
+        conversation_id bigint not null,
+        placed_at timestamp(6) with time zone not null,
+        placed_by_member_id bigint not null,
+        reason varchar(32) not null check ((reason in ('CUSTOMER_DISPUTE','PAYMENT_DISPUTE','LEGAL_REQUEST','INCIDENT_INVESTIGATION'))),
+        release_reason varchar(32) check ((release_reason in ('REASON_ENDED','PLACED_BY_MISTAKE'))),
+        released_at timestamp(6) with time zone,
+        released_by_member_id bigint,
+        version bigint not null,
+        primary key (id),
+        constraint uk_support_conversation_retention_hold_active_conversation_id unique (active_conversation_id),
+        constraint ck_support_conversation_retention_hold_state check (id > 0 and conversation_id > 0 and placed_by_member_id > 0 and ((active_conversation_id is not null and active_conversation_id = conversation_id and release_reason is null and released_by_member_id is null and released_at is null) or (active_conversation_id is null and release_reason is not null and released_by_member_id is not null and released_by_member_id > 0 and released_at is not null and released_at >= placed_at)))
+    );
+
+    comment on table support.support_conversation_retention_hold is
+        '상담 본문 보존 정리 보류 (한 행이 보류 한 번)';
+
+    comment on column support.support_conversation_retention_hold.id is
+        '보류 아이디 (Snowflake)';
+
+    comment on column support.support_conversation_retention_hold.created_at is
+        '생성 시각';
+
+    comment on column support.support_conversation_retention_hold.updated_at is
+        '수정 시각';
+
+    comment on column support.support_conversation_retention_hold.active_conversation_id is
+        '걸려 있는 보류의 대화 아이디 — 풀면 null (대화당 걸린 보류 1개 유니크)';
+
+    comment on column support.support_conversation_retention_hold.conversation_id is
+        '대화 아이디 (FK: support_conversation.id)';
+
+    comment on column support.support_conversation_retention_hold.placed_at is
+        '보류한 시각 (UTC)';
+
+    comment on column support.support_conversation_retention_hold.placed_by_member_id is
+        '보류한 운영자 아이디 (외부 FK: auth-service member.id)';
+
+    comment on column support.support_conversation_retention_hold.reason is
+        '보류 사유';
+
+    comment on column support.support_conversation_retention_hold.release_reason is
+        '해제 사유, 걸려 있으면 null';
+
+    comment on column support.support_conversation_retention_hold.released_at is
+        '해제한 시각 (UTC), 걸려 있으면 null';
+
+    comment on column support.support_conversation_retention_hold.released_by_member_id is
+        '해제한 운영자 아이디 (외부 FK: auth-service member.id), 걸려 있으면 null';
+
+    comment on column support.support_conversation_retention_hold.version is
+        '낙관적 락 버전';
+
     create table support.support_cs_daily_metrics (
         metric_date date not null,
         ai_usage_captured_at timestamp(6) with time zone,
@@ -555,6 +612,9 @@
 
     create index idx_support_conversation_event_conversation_id_id
        on support.support_conversation_event (conversation_id, id);
+
+    create index idx_support_conversation_retention_hold_conversation_id_id
+       on support.support_conversation_retention_hold (conversation_id, id);
 
     create index idx_support_cs_message_feedback_created_at_id
        on support.support_cs_message_feedback (created_at, id);

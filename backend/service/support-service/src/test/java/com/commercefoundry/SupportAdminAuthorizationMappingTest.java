@@ -49,7 +49,10 @@ class SupportAdminAuthorizationMappingTest {
         Map.entry("POST /api/v1/admin/support/conversations/{conversationId}/assign", AdminAuthority.CS_MANAGE),
         Map.entry("PATCH /api/v1/admin/support/conversations/{conversationId}/status", AdminAuthority.CS_MANAGE),
         Map.entry("GET /api/v1/admin/support/conversations/{conversationId}/messages", AdminAuthority.CS_READ),
-        Map.entry("POST /api/v1/admin/support/conversations/{conversationId}/messages", AdminAuthority.CS_MANAGE)
+        Map.entry("POST /api/v1/admin/support/conversations/{conversationId}/messages", AdminAuthority.CS_MANAGE),
+        Map.entry("GET /api/v1/admin/support/conversations/{conversationId}/retention-holds", AdminAuthority.CS_READ),
+        Map.entry("POST /api/v1/admin/support/conversations/{conversationId}/retention-holds", AdminAuthority.CS_MANAGE),
+        Map.entry("POST /api/v1/admin/support/conversations/{conversationId}/retention-holds/{holdId}/release", AdminAuthority.CS_MANAGE)
     );
 
     @Autowired

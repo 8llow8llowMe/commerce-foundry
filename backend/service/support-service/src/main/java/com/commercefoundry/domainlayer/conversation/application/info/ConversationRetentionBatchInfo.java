@@ -11,7 +11,8 @@ public record ConversationRetentionBatchInfo(long lastConversationId, boolean ha
     /**
      * @param messages 지운(미리보기면 지울) 메시지 수
      * @param disputeRecords 3년이 지나 지운 대화 — 3년이 지나면 본문을 읽지 않으므로 단순 문의도 여기에 센다
-     * @param retained 후보였지만 다시 확인해 남긴 대화 — 보존 기간이 더 긴 구분이거나 그 사이 상태 · 종료 시각이 바뀌었다
+     * @param retained 후보였지만 다시 확인해 남긴 대화 — 보존 기간이 더 긴 구분이거나 그 사이 상태 · 종료 시각이 바뀌었거나 보류가 걸렸다.
+     *     처음부터 보류한 대화는 후보가 아니라 세지 않는다
      * @param locked 다른 트랜잭션이 잠그고 있어 건너뛴 대화 — 다음 실행이 다시 집는다
      */
     public record Counts(long messages, int disputeRecords, int memberInquiries, int guestInquiries, int retained, int locked) {

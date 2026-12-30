@@ -18,7 +18,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 상담 본문 보존 정리 한 묶음(#470). 후보 조회는 잠그기 전의 값이므로, 지우기 전에 잠근 행에서 상태 · 종료 시각 · 구분을 모두 다시 판정한다. */
+/** 상담 본문 보존 정리 한 묶음(#470). 후보 조회는 잠그기 전의 값이므로, 지우기 전에 잠근 행에서 상태 · 종료 시각 · 보류 · 구분을 모두 다시 판정한다. */
 @Component
 @RequiredArgsConstructor
 @Transactional(propagation = Propagation.MANDATORY)
@@ -58,7 +58,7 @@ public class ConversationRetentionProcessor {
         Map<Long, List<String>> contents = store.findCustomerContents(undecided);
         Map<ConversationRetentionClass, List<ConversationRetentionSubject>> expired = new EnumMap<>(ConversationRetentionClass.class);
         for (ConversationRetentionSubject subject : subjects) {
-            if (!erasable(subject)) {
+            if (!subject.erasable()) {
                 continue;
             }
             // 3년이 지났으면 어느 구분이든 만료라 본문을 읽지 않고 가장 긴 구분으로 센다
@@ -73,12 +73,8 @@ public class ConversationRetentionProcessor {
 
     /** 본문이 단순 문의일 때만 만료가 되는 대화. 그 밖에는 본문을 읽어도 결과가 같다. */
     private static boolean needsContents(ConversationRetentionSubject subject, ConversationRetentionCutoffs cutoffs) {
-        return erasable(subject) && !cutoffs.expired(ConversationRetentionClass.DISPUTE_RECORD, subject.lastEndedAt())
+        return subject.erasable() && !cutoffs.expired(ConversationRetentionClass.DISPUTE_RECORD, subject.lastEndedAt())
             && cutoffs.expired(subject.retentionClass(true), subject.lastEndedAt());
-    }
-
-    private static boolean erasable(ConversationRetentionSubject subject) {
-        return subject.ended() && subject.remainingMessages() > 0;
     }
 
     /** 고객 메시지가 없으면 무엇을 물었는지 확인할 수 없어 단순 문의로 보지 않는다. */

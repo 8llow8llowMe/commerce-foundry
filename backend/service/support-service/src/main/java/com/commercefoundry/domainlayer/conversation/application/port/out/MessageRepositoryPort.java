@@ -14,6 +14,9 @@ public interface MessageRepositoryPort {
     Optional<Message> findByConversationIdAndSourceCustomerMessageId(long conversationId, long sourceCustomerMessageId);
     boolean existsByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType);
 
+    /** 보존 기간이 지나 본문을 지운 메시지(#470)가 그 대화에 하나라도 있는지. */
+    boolean existsErasedContent(long conversationId);
+
     /** 아이디 묶음 중 그 작성자 유형인 메시지를 한 번에 읽는다(in 절 — 루프 단건 조회 대신). 없는 아이디는 결과에서 빠지고 순서는 정하지 않는다. */
     List<Message> findByIdsAndAuthorType(Collection<Long> ids, MessageAuthorType authorType);
 

@@ -37,5 +37,6 @@ public interface MessageRepository extends JpaRepository<MessageEntity, Long> {
     Optional<MessageEntity> findByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType);
     Optional<MessageEntity> findByConversationIdAndSourceCustomerMessageId(long conversationId, long sourceCustomerMessageId);
     boolean existsByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType);
+    boolean existsByConversationIdAndContentIn(long conversationId, Collection<String> contents);
     List<MessageEntity> findByIdInAndAuthorType(Collection<Long> ids, MessageAuthorType authorType);
 }

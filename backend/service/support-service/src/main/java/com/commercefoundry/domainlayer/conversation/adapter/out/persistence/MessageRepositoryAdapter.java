@@ -7,6 +7,7 @@ import com.commercefoundry.domainlayer.conversation.application.mapper.MessageMa
 import com.commercefoundry.domainlayer.conversation.application.model.MessageAudience;
 import com.commercefoundry.domainlayer.conversation.application.port.out.MessageRepositoryPort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.MessageQueryResult;
+import com.commercefoundry.domainlayer.conversation.domain.model.ErasedMessageContent;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
 import com.commercefoundry.domainlayer.conversation.domain.model.MessageAuthorType;
 import com.commercefoundry.persistence.util.ConstraintViolations;
@@ -43,6 +44,11 @@ public class MessageRepositoryAdapter implements MessageRepositoryPort {
     @Override
     public boolean existsByIdAndConversationIdAndAuthorType(long id, long conversationId, MessageAuthorType authorType) {
         return repository.existsByIdAndConversationIdAndAuthorType(id, conversationId, authorType);
+    }
+
+    @Override
+    public boolean existsErasedContent(long conversationId) {
+        return repository.existsByConversationIdAndContentIn(conversationId, ErasedMessageContent.all());
     }
 
     @Override

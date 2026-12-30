@@ -242,6 +242,55 @@ class ConversationRetentionPostgresTest {
         assertErased(4, 9);
     }
 
+    @Test
+    @DisplayName("보류한 대화는 구분과 관계없이 미리보기 · 정리에서 빠지고 어디에도 세지 않으며, 풀면 다음 실행부터 다시 대상이다")
+    void heldConversationsAreExcludedUntilReleased() {
+        fixture.member(1).inquiry(EXCHANGE_RETURN, NORMAL).customer("환불이요").closedAt(PAST_DISPUTE).insert();
+        fixture.member(2).customer(ROUTINE).closedAt(PAST_MEMBER).insert();
+        fixture.guest(3).customer(ROUTINE).closedAt(PAST_GUEST).insert();
+        // 단순 문의로 확인되지 않아 후보로 올라왔다가 남는 대화도 보류하면 retained 에서 빠진다
+        fixture.guest(4).customer("환불이요").closedAt(PAST_GUEST).insert();
+        fixture.member(5).customer(ROUTINE).closedAt(PAST_MEMBER).insert();
+        for (long id = 1; id <= 4; id++) {
+            fixture.hold(id);
+        }
+        // 풀린 보류만 있는 대화는 보류가 아니다
+        fixture.hold(5);
+        fixture.releaseHold(5);
+        var held = fixture.rows("support_conversation_retention_hold");
+        var onlyTheReleasedOne = new ConversationRetentionBatchInfo(5, false, new Counts(1, 0, 1, 0, 0, 0));
+
+        assertThat(useCase.previewBatch(CUTOFFS, 0, 100)).isEqualTo(onlyTheReleasedOne);
+        assertThat(erase(100)).isEqualTo(onlyTheReleasedOne);
+        assertThat(erase(100)).isEqualTo(new ConversationRetentionBatchInfo(0, false, Counts.ZERO));
+        assertKept(1, 2, 3, 4);
+        assertErased(5);
+        assertThat(fixture.rows("support_conversation_retention_hold")).as("정리는 보류를 바꾸지 않는다").isEqualTo(held);
+
+        for (long id = 1; id <= 4; id++) {
+            fixture.releaseHold(id);
+        }
+        var released = new ConversationRetentionBatchInfo(4, false, new Counts(3, 1, 1, 1, 1, 0));
+        assertThat(useCase.previewBatch(CUTOFFS, 0, 100)).isEqualTo(released);
+        assertThat(erase(100)).isEqualTo(released);
+        assertErased(1, 2, 3);
+        assertKept(4);
+    }
+
+    @Test
+    @DisplayName("보류한 대화가 앞에 몰려 있어도 묶음을 채우지 않는다")
+    void heldConversationsDoNotFillABatch() {
+        for (long id : new long[] {1, 2, 3, 4}) {
+            fixture.guest(id).customer(ROUTINE).closedAt(PAST_GUEST).insert();
+        }
+        fixture.hold(1);
+        fixture.hold(2);
+
+        assertThat(useCase.eraseBatch(CUTOFFS, 0, 2)).isEqualTo(new ConversationRetentionBatchInfo(4, true, new Counts(2, 0, 0, 2, 0, 0)));
+        assertKept(1, 2);
+        assertErased(3, 4);
+    }
+
     private ConversationRetentionBatchInfo erase(int limit) {
         return useCase.eraseBatch(CUTOFFS, 0, limit);
     }

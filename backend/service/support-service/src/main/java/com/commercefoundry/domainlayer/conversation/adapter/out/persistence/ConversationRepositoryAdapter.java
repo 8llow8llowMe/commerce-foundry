@@ -138,6 +138,11 @@ public class ConversationRepositoryAdapter implements ConversationRepositoryPort
         return locking(() -> repository.existsById(id) ? Optional.of(mapper.toDomain(lock(id))) : Optional.empty());
     }
 
+    @Override
+    public Optional<Conversation> findByIdForUpdateWaiting(long id) {
+        return locking(() -> repository.existsById(id) ? Optional.of(mapper.toDomain(lockWaiting(id))) : Optional.empty());
+    }
+
     /** 잠그기 전에 읽은 것은 아이디뿐이라, 기다리는 사이 바뀐 상태 · 소유자를 잠근 행에서 다시 본다. */
     @Override
     public Optional<Conversation> findOpenByMemberIdForUpdate(long memberId) {
