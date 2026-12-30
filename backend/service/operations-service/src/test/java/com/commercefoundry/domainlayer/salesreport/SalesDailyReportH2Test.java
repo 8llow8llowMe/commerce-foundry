@@ -46,6 +46,9 @@ import com.commercefoundry.domainlayer.salesreport.application.service.processor
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesDailyReport;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesRangeTotals.CategoryTotal;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesRangeTotals.CurrencyTotal;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesRangeTotals.ProductTotal;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.SalesReportProperties;
@@ -243,6 +246,40 @@ class SalesDailyReportH2Test {
         assertThat(reportAdapter.findDailySummaries(OTHER_DAY, OTHER_DAY)).singleElement()
             .satisfies(row -> assertThat(row.grossAmount()).isEqualTo(20000));
         assertThat(reportAdapter.findDailySummaries(DAY.plusDays(1), DAY.plusDays(7))).isEmpty();
+    }
+
+    @Test
+    void rangeTotalsMatchTheReportCalculationAndKeepMissingAndTruncatedDates() {
+        ZoneId zone = ZoneId.of("Asia/Seoul");
+        LocalDate firstDay = LocalDate.of(2026, 10, 1);
+        LocalDate lastDay = LocalDate.of(2026, 10, 31);
+        replace(report(firstDay, FIRST_RUN, 83000, true));
+        replace(report(lastDay, FIRST_RUN, 20000, false));
+        replace(report(lastDay.plusDays(1), FIRST_RUN, 990000, false));
+
+        var month = reportStore.readRangeTotals(firstDay, lastDay, zone);
+
+        var rows = reportStore.readGenerationRows(SalesReportPeriod.containing(SalesReportPeriod.Type.MONTHLY, firstDay));
+        var report = SalesReportContent.assemble(SalesReportPeriod.containing(SalesReportPeriod.Type.MONTHLY, firstDay), zone,
+            rows.current(), rows.previousSummaries(), false);
+        assertThat(month.currencies()).extracting(row -> row.currency().name(), CurrencyTotal::netAmount, CurrencyTotal::orderCount)
+            .containsExactlyElementsOf(report.currencies().stream()
+                .map(section -> tuple(section.currency(), section.totals().netAmount(), section.totals().orderCount())).toList())
+            .containsExactly(tuple("KRW", 103000L, 4L), tuple("USD", 0L, 1L));
+        var krw = month.currencies().getFirst();
+        assertThat(krw.topProducts()).containsExactly(new ProductTotal("저고리", 4, 100000), new ProductTotal("치마", 2, 60000));
+        assertThat(krw.categories()).containsExactlyInAnyOrder(new CategoryTotal("상의", true, 4, 100000), new CategoryTotal("", false, 2, 60000));
+        assertThat(month.missingDates()).hasSize(29).startsWith(firstDay.plusDays(1)).endsWith(lastDay.minusDays(1));
+        assertThat(month.truncatedDates()).containsExactly(firstDay);
+
+        // 달을 걸치는 임의 범위도 받는다. 행이 하나도 없으면 통화 없이 모든 날짜가 비어 있다
+        var acrossMonths = reportStore.readRangeTotals(lastDay, lastDay.plusDays(1), zone);
+        assertThat(acrossMonths.currencies()).singleElement().satisfies(row -> assertThat(row.netAmount()).isEqualTo(1010000));
+        assertThat(acrossMonths.missingDates()).isEmpty();
+        var empty = reportStore.readRangeTotals(DAY, DAY, zone);
+        assertThat(empty.currencies()).isEmpty();
+        assertThat(empty.missingDates()).containsExactly(DAY);
+        assertThat(reports.count()).as("리포트를 저장하지 않는다").isZero();
     }
 
     @Test

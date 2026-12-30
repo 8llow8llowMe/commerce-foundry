@@ -63,6 +63,7 @@ class AssistantOpenAiConfigTest {
             assertThat(context).hasNotFailed().hasSingleBean(AssistantModelProcessor.class);
             var properties = context.getBean(AiProperties.class);
             assertThat(properties.resolve("assistant-classification")).isEqualTo(new ResolvedFeature("gpt-6.1-terra", 512, "medium"));
+            assertThat(properties.resolve("assistant-sales-interpretation")).isEqualTo(new ResolvedFeature("gpt-6.1-terra", 512, "medium"));
             assertThat(properties.resolve("assistant-routine")).isEqualTo(new ResolvedFeature("gpt-6.1-terra", 1024, "medium"));
             assertThat(properties.resolve("assistant-important")).isEqualTo(new ResolvedFeature("gpt-6.2-sol", 2048, "high"));
             assertThat(properties.resolve("assistant-financial")).isEqualTo(new ResolvedFeature("gpt-6.3-astra", 2048, "high"));
@@ -94,7 +95,7 @@ class AssistantOpenAiConfigTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"assistant-classification", "assistant-routine", "assistant-important", "assistant-financial"})
+    @ValueSource(strings = {"assistant-classification", "assistant-sales-interpretation", "assistant-routine", "assistant-important", "assistant-financial"})
     void aTierMovedToAnotherProviderStopsTheStartup(String feature) {
         runner.withPropertyValues(WITH_ASSISTANT).withPropertyValues(COMPLETE).withPropertyValues("ai.features." + feature + ".provider=anthropic").run(context ->
             assertThat(context.getStartupFailure()).hasStackTraceContaining("OpenAI provider required for ai.features." + feature));

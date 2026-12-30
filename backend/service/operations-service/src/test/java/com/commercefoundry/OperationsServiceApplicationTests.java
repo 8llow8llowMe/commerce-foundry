@@ -19,15 +19,19 @@ import com.commercefoundry.domainlayer.job.application.service.processor.JobRegi
 import com.commercefoundry.domainlayer.job.domain.model.JobHandlerOptions;
 import com.commercefoundry.domainlayer.notification.application.port.out.OrderOutboxObservationPort;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.scheduler.AssistantFindingScanScheduler;
+import com.commercefoundry.domainlayer.operationsassistant.application.command.AssistantSalesInquirySubmitCommand;
 import com.commercefoundry.domainlayer.operationsassistant.application.command.AssistantSalesQuestionSubmitCommand;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionErrorCode;
 import com.commercefoundry.domainlayer.operationsassistant.application.exception.AssistantSalesQuestionException;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.in.AssistantFindingScanSchedulerUseCase;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesInquiryFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionFacade.Question;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesInquiryJobProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesQuestionJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
+import com.commercefoundry.global.properties.AssistantSalesInquiryProperties;
 import com.commercefoundry.global.properties.JobProperties;
 import com.commercefoundry.global.properties.OnboardingProperties;
 import com.commercefoundry.global.properties.OperationsAssistantProperties;
@@ -179,6 +183,32 @@ class OperationsServiceApplicationTests {
         var request = assistant.toJobRequest(requester, assistant.prepare(requester,
             new Question(SalesReportPeriod.Type.DAILY, LocalDate.of(2020, 1, 12), CurrencyCode.KRW, 502L, key)));
         assertThat(registration.findActiveByDedupKey(request.type(), request.dedupKey())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("매출 문장 문의 처리기는 AI 구성이 없어도 REPORT_READ · 시도 2회로 등록되고, 플래그 기본 OFF 에서는 작업 행 없이 503(OPERATIONS_ASSISTANT_502)이다")
+    void salesInquiryHandlerIsRegisteredWhileSubmissionStaysOff() {
+        var handlers = applicationContext.getBean(JobHandlerProcessor.class);
+        var jobProperties = applicationContext.getBean(JobProperties.class);
+        var requester = new MemberPrincipal(71L, MemberRole.MANAGER, "synthetic-requester", Instant.parse("2026-12-01T01:00:00Z"));
+        String key = new UUID(0L, 503L).toString();
+
+        assertThat(applicationContext.getEnvironment().getProperty("operations.assistant.sales-inquiry.enabled", Boolean.class)).isFalse();
+        assertThat(applicationContext.getBean(AssistantSalesInquiryProperties.class).enabled()).isFalse();
+        assertThat(handlers.find(AssistantSalesInquiryJobProcessor.JOB_TYPE)).hasValueSatisfying(registered -> {
+            assertThat(registered.handler()).isInstanceOfSatisfying(AssistantSalesInquiryJobProcessor.class,
+                handler -> assertThat(handler.modelAvailable()).isFalse());
+            assertThat(registered.permission()).isEqualTo(AdminPermission.REPORT_READ);
+            assertThat(registered.handler().displayName()).isEqualTo("매출 문장 문의");
+            assertThat(registered.options()).isEqualTo(new JobHandlerOptions(null, 2, null, null).orDefaults(jobProperties.defaultHandlerOptions()));
+        });
+
+        var inquiries = applicationContext.getBean(AssistantSalesInquiryFacade.class);
+        assertThatThrownBy(() -> inquiries.submit(requester, new AssistantSalesInquirySubmitCommand(key, "지난달 순매출")))
+            .isInstanceOfSatisfying(AssistantSalesQuestionException.class,
+                error -> assertThat(error.getErrorCode()).isEqualTo(AssistantSalesQuestionErrorCode.SUBMISSION_UNAVAILABLE));
+        assertThat(applicationContext.getBean(JobRegistrationProcessor.class)
+            .findActiveByDedupKey(AssistantSalesInquiryJobProcessor.JOB_TYPE, "assistant-sales-inquiry:71:" + key)).isEmpty();
     }
 
     @Test

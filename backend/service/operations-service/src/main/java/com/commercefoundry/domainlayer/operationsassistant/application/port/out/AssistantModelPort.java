@@ -1,13 +1,18 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.port.out;
 
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantSalesInquiryInterpretation;
+import java.time.LocalDate;
 import java.util.List;
 
-/** 운영 비서의 분류 및 검증된 근거 선택 경계. */
+/** 운영 비서의 분류 · 검증된 근거 선택 · 매출 문장 해석 경계. */
 public interface AssistantModelPort {
 
     Tier classify(Task task, long jobId);
 
     List<String> selectFacts(Task task, Tier tier, List<Fact> facts, long jobId);
+
+    /** 매출 문장을 정해진 집계 · 기간 · 통화로 옮긴다. 보내는 값은 질문과 기준일뿐이다. */
+    AssistantSalesInquiryInterpretation interpretSalesQuestion(String question, LocalDate today, long jobId);
 
     enum Tier {
         ROUTINE, IMPORTANT, FINANCIAL
@@ -54,7 +59,7 @@ public interface AssistantModelPort {
         }
 
         public enum Reason {
-            INVALID_CLASSIFICATION, INVALID_SELECTION, BUDGET_EXCEEDED, UNAVAILABLE, REJECTED
+            INVALID_CLASSIFICATION, INVALID_SELECTION, INVALID_INTERPRETATION, BUDGET_EXCEEDED, UNAVAILABLE, REJECTED
         }
     }
 }

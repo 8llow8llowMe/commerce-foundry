@@ -32,6 +32,12 @@ ai:
       model: gpt-6.1-terra
       effort: medium
       max-tokens: 512
+    # 매출 문장 문의 해석. 금액을 보내지 않고 질문을 정해진 값으로만 옮긴다
+    assistant-sales-interpretation:
+      provider: openai
+      model: gpt-6.1-terra
+      effort: medium
+      max-tokens: 512
     assistant-routine:
       provider: openai
       model: gpt-6.1-terra

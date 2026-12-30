@@ -131,6 +131,9 @@ class GatewayRouteCoverageTest {
         new Sample("/api/v1/admin/assistant/questions/1", "operations-service"),
         // 운영 비서 질문 접수(#224) — 정확한 컬렉션 경로의 POST 만 연다
         new Sample(HttpMethod.POST, "/api/v1/admin/assistant/questions", "operations-service"),
+        // 운영 비서 매출 문장 문의(#224) — 정확한 컬렉션 경로의 POST 와 단건 GET 만 연다
+        new Sample(HttpMethod.POST, "/api/v1/admin/assistant/sales-inquiries", "operations-service"),
+        new Sample("/api/v1/admin/assistant/sales-inquiries/1", "operations-service"),
         // 운영 비서 탐지 결과 목록(#224 P3-1) — 정확한 컬렉션 경로의 GET 만 연다
         new Sample("/api/v1/admin/assistant/findings", "operations-service"),
         new Sample("/api/v1/admin/notifications/1", "operations-service"),
@@ -235,6 +238,21 @@ class GatewayRouteCoverageTest {
         assertThat(matchingRouteIds(questions)).isEmpty();
         assertThat(matchingRouteIds(questions + "/1/result-download")).isEmpty();
         assertThat(matchingRouteIds(HttpMethod.POST, questions + "/1/result-download")).isEmpty();
+    }
+
+    @Test
+    @DisplayName("운영 비서 매출 문장 문의는 컬렉션 POST(접수)와 단건 GET(조회)만 operations-service 로 가고, 나머지 메서드 · 끝 슬래시 · 하위 경로는 라우트가 없다 (#224)")
+    void routesOnlyTheAssistantSalesInquirySubmitAndRead() {
+        String inquiries = "/api/v1/admin/assistant/sales-inquiries";
+        assertThat(matchingRouteIds(HttpMethod.POST, inquiries)).containsExactly("operations-service");
+        assertThat(matchingRouteIds(inquiries + "/1")).containsExactly("operations-service");
+        assertThat(matchingRouteIds(inquiries)).isEmpty();
+        assertThat(matchingRouteIds(inquiries + "/")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, inquiries + "/")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.PUT, inquiries)).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.DELETE, inquiries + "/1")).isEmpty();
+        assertThat(matchingRouteIds(HttpMethod.POST, inquiries + "/1")).isEmpty();
+        assertThat(matchingRouteIds(inquiries + "/1/answer")).isEmpty();
     }
 
     @Test

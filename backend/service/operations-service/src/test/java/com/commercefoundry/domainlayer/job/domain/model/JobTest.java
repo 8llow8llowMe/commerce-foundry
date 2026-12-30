@@ -311,4 +311,13 @@ class JobTest {
             case CANCELLED -> running.cancel(NOW);
         };
     }
+
+    @Test
+    @DisplayName("toString 에 payload 원문을 내지 않는다 — 운영자가 쓴 문장이 들어가는 종류가 있다")
+    void hidesThePayloadFromToString() {
+        String payload = "{\"question\":\"합성 문장\"}";
+
+        assertThat(Job.register(1L, "SYNTHETIC", payload, null, 7L, 0, Instant.EPOCH, 1).toString()).contains("SYNTHETIC").doesNotContain("합성 문장");
+        assertThat(JobRequest.now("SYNTHETIC", payload, 7L).toString()).contains("SYNTHETIC").doesNotContain("합성 문장");
+    }
 }

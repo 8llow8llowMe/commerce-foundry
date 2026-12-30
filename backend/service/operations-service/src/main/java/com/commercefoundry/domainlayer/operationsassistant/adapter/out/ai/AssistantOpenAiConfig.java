@@ -18,7 +18,7 @@ class AssistantOpenAiConfig {
     @Bean
     AssistantModelProcessor assistantModelProcessor(AiClient client, AiProperties properties, ObjectMapper mapper) {
         for (String feature : List.of(AssistantResponsesAdapter.CLASSIFICATION, AssistantResponsesAdapter.ROUTINE,
-            AssistantResponsesAdapter.IMPORTANT, AssistantResponsesAdapter.FINANCIAL)) {
+            AssistantResponsesAdapter.IMPORTANT, AssistantResponsesAdapter.FINANCIAL, AssistantResponsesAdapter.SALES_INTERPRETATION)) {
             var settings = properties.features().get(feature);
             if (settings == null || !"openai".equals(settings.provider())) {
                 throw new IllegalStateException("OpenAI provider required for ai.features." + feature);

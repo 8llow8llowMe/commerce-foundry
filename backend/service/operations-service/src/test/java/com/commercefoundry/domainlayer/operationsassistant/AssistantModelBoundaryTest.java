@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.commercefoundry.OperationsServiceApplication;
 import com.commercefoundry.ai.client.AiClient;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantJobSourceFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantSalesQuestionSourceFacade;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantModelProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesInquiryJobProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantSalesQuestionJobProcessor;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.tngtech.archunit.core.domain.JavaClass;
@@ -33,8 +35,9 @@ class AssistantModelBoundaryTest {
     private static final String ROOT = "com.commercefoundry.";
     private static final String CONTEXT = "com.commercefoundry.domainlayer.operationsassistant";
     /** 모델 경로가 쓰는 바깥 패키지. HTTP · DB · 메시지 · 이벤트 발행 패키지는 없다. */
-    private static final Set<String> LIBRARIES = Set.of("java.lang", "java.lang.annotation", "java.lang.invoke", "java.math", "java.time", "java.util", "java.util.function",
-        "java.util.stream", "tools.jackson.databind", "com.fasterxml.jackson.annotation", "lombok", "org.springframework.stereotype", "org.springframework.context.annotation",
+    private static final Set<String> LIBRARIES = Set.of("java.lang", "java.lang.annotation", "java.lang.invoke", "java.math", "java.time", "java.time.temporal",
+        "java.util", "java.util.function", "java.util.stream", "tools.jackson.databind", "com.fasterxml.jackson.annotation", "lombok",
+        "org.springframework.stereotype", "org.springframework.context.annotation",
         "org.springframework.boot.autoconfigure.condition", "org.springframework.transaction.annotation");
     private static final JavaClasses MAIN = new ClassFileImporter()
         .importUrl(OperationsServiceApplication.class.getProtectionDomain().getCodeSource().getLocation());
@@ -52,9 +55,10 @@ class AssistantModelBoundaryTest {
     }
 
     @Test
-    void onlyTheSalesQuestionJobReachesTheModel() {
+    void onlyTheSalesJobsReachTheModel() {
         assertThat(usersOf(AssistantModelPort.class)).containsExactlyInAnyOrder("AssistantModelProcessor", "AssistantResponsesAdapter");
-        assertThat(usersOf(AssistantModelProcessor.class)).containsExactlyInAnyOrder("AssistantOpenAiConfig", "AssistantSalesQuestionJobProcessor");
+        assertThat(usersOf(AssistantModelProcessor.class)).containsExactlyInAnyOrder(
+            "AssistantOpenAiConfig", "AssistantSalesQuestionJobProcessor", "AssistantSalesInquiryJobProcessor");
         assertThat(MAIN.stream().filter(type -> inContext(type) && dependencies(type).stream().anyMatch(target -> target.isEquivalentTo(AiClient.class)))
             .map(AssistantModelBoundaryTest::topLevelName).collect(Collectors.toSet()))
             .containsExactlyInAnyOrder("AssistantOpenAiConfig", "AssistantResponsesAdapter");
@@ -63,11 +67,13 @@ class AssistantModelBoundaryTest {
     /** ai-core 쪽 허용에 도구({@code AiTool}) · 대화 타입이 없다 — 모델에 실행 수단을 넘기려면 여기서 실패한다. */
     @Test
     void theModelPathDependsOnlyOnReadOnlyInputs() {
-        assertThat(projectDependencies("AssistantModelPort")).isEmpty();
+        // 해석 결과는 정해진 값과 날짜뿐인 record 다
+        assertThat(projectDependencies("AssistantModelPort")).containsExactly("AssistantSalesInquiryInterpretation");
+        assertThat(projectDependencies("AssistantSalesInquiryInterpretation")).containsExactly("CurrencyCode");
         assertThat(projectDependencies("AssistantModelProcessor")).containsExactlyInAnyOrder(
-            "AssistantModelPort", "AssistantSalesQuestionEvidence", "JobExecution", "JobExecutionException", "CurrencyCode");
+            "AssistantModelPort", "AssistantSalesQuestionEvidence", "AssistantSalesInquiryInterpretation", "JobExecution", "JobExecutionException", "CurrencyCode");
         assertThat(projectDependencies("AssistantResponsesAdapter")).containsExactlyInAnyOrder(
-            "AssistantModelPort", "AiClient", "AiException", "AiRequest", "AiStructuredResult");
+            "AssistantModelPort", "AssistantSalesInquiryInterpretation", "CurrencyCode", "AiClient", "AiException", "AiRequest", "AiStructuredResult");
         assertThat(projectDependencies("AssistantOpenAiConfig")).containsExactlyInAnyOrder(
             "AssistantModelProcessor", "AssistantResponsesAdapter", "AiClient", "AiProperties");
     }
@@ -93,6 +99,25 @@ class AssistantModelBoundaryTest {
         assertThat(accessedMembers(AssistantSalesQuestionJobProcessor.class, AssistantSalesQuestionSourceFacade.class))
             .containsExactlyInAnyOrder("executionRequester", "observeQuestion");
         assertThat(accessedMembers(AssistantSalesQuestionSourceFacade.class, SalesReportStoreProcessor.class)).containsExactly("findForJobResult");
+    }
+
+    /** 문장 문의 처리기. 모델이 준 값은 기간 · 종류 · 통화를 고르는 데만 쓰이고, 숫자는 범위 합계 읽기에서만 온다. */
+    @Test
+    void theInquiryJobTakesNumbersOnlyFromTheRangeTotals() {
+        assertThat(projectDependencies(AssistantSalesInquiryJobProcessor.class.getSimpleName())).containsExactlyInAnyOrder(
+            "AssistantSalesInquiryProperties", "AssistantModelProcessor", "AssistantJobSourceFacade", "AssistantSalesInquiryAnswerProcessor",
+            "AssistantSalesInquiryStorageProcessor", "AssistantSalesQuestionExecutionAccessPort", "AssistantSalesQuestionExecutionAccess",
+            "AssistantSalesInquiryResultView", "SalesRangeTotals",
+            "JobHandler", "JobExecution", "JobExecutionException", "JobOutcome", "JobHandlerOptions", "AdminPermission");
+        assertThat(projectDependencies("AssistantJobSourceFacade")).containsExactlyInAnyOrder(
+            "JobContextReadProcessor", "Job", "JobStatus", "JobExecution", "JobExecutionException", "JobCancelledException",
+            "SalesReportStoreProcessor", "SalesRangeTotals");
+        assertThat(projectDependencies("AssistantSalesInquiryAnswerProcessor")).containsExactlyInAnyOrder(
+            "AssistantSalesInquiryInterpretation", "AssistantSalesInquiryResultView", "SalesRangeTotals", "CurrencyCode");
+
+        assertThat(accessedMembers(AssistantSalesInquiryJobProcessor.class, AssistantJobSourceFacade.class))
+            .containsExactlyInAnyOrder("runningRequester", "readSalesTotals");
+        assertThat(accessedMembers(AssistantJobSourceFacade.class, SalesReportStoreProcessor.class)).containsExactly("readRangeTotals");
     }
 
     /** {@code origin} 과 그 중첩 타입이 {@code target} 에서 쓰는 멤버 이름 — 호출 · 메서드 참조 · 필드 접근을 모두 본다. */
