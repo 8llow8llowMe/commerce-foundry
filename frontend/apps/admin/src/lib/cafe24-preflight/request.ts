@@ -53,9 +53,10 @@ function accessIssue(cause: ApiError): string | undefined {
   if (cause.status === 403) return FORBIDDEN_INLINE;
 }
 
-type LimitedRequest = { kind: 'limited'; waitMs: number } | { kind: 'blocked'; message: string };
+export type LimitedRequest =
+  { kind: 'limited'; waitMs: number } | { kind: 'blocked'; message: string };
 
-function retryAfter(cause: ApiError): LimitedRequest {
+export function retryAfter(cause: ApiError): LimitedRequest {
   const waitMs = Math.max(1, cause.retryAfterSec ?? 3) * 1000;
   return waitMs <= 2_147_483_647
     ? { kind: 'limited', waitMs }
@@ -102,15 +103,16 @@ export function registrationIssue(cause: unknown): RegistrationIssue {
 
 export function downloadIssue(
   cause: unknown,
+  resultName = '사전 검증 결과',
 ): { kind: 'error' | 'expired'; message: string } | LimitedRequest {
   if (isServiceError(cause)) {
     const access = accessIssue(cause);
     if (access) return { kind: 'blocked', message: access };
     if (cause.status === 404) {
-      return { kind: 'error', message: '다운로드할 사전 검증 결과를 찾을 수 없습니다.' };
+      return { kind: 'error', message: `다운로드할 ${resultName}를 찾을 수 없습니다.` };
     }
     if (cause.status === 410 && cause.code === 'JOB_023') {
-      return { kind: 'expired', message: '사전 검증 결과의 보관 기간이 지났습니다.' };
+      return { kind: 'expired', message: `${resultName}의 보관 기간이 지났습니다.` };
     }
     if (cause.status === 429) return retryAfter(cause);
   }

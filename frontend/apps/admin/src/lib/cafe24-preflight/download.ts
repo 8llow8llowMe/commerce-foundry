@@ -2,12 +2,14 @@ import { apiFetch } from '@cf/api-client';
 import { jobApiPath } from '@/lib/job/detail';
 import { PREFLIGHT_OPERATOR_HEADER } from './contract';
 
+export const PREFLIGHT_RESULT_FILE = 'cafe24-product-preflight.json';
 const MAX_RESULT_BYTES = 10 * 1024 * 1024;
 
 export async function preparePreflightDownload(
   jobId: string,
   operatorId: string,
   signal: AbortSignal,
+  fileName: string,
 ): Promise<URL> {
   const result = await apiFetch<unknown>(`${jobApiPath(jobId)}/result-download`, {
     method: 'POST',
@@ -15,12 +17,12 @@ export async function preparePreflightDownload(
     cache: 'no-store',
     signal,
   });
-  const url = readDownloadUrl(result, window.location.protocol);
+  const url = readDownloadUrl(result, window.location.protocol, fileName);
   if (!url) throw new Error('Invalid preflight download response');
   return url;
 }
 
-function readDownloadUrl(value: unknown, pageProtocol: string): URL | null {
+function readDownloadUrl(value: unknown, pageProtocol: string, expectedName: string): URL | null {
   if (typeof value !== 'object' || value === null) return null;
   const { url, expiresAt, fileName, contentType, sizeBytes } = value as Record<string, unknown>;
   if (
@@ -29,7 +31,7 @@ function readDownloadUrl(value: unknown, pageProtocol: string): URL | null {
     typeof expiresAt !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(expiresAt) ||
     !(Date.parse(expiresAt) > Date.now()) ||
-    fileName !== 'cafe24-product-preflight.json' ||
+    fileName !== expectedName ||
     contentType !== 'application/json' ||
     typeof sizeBytes !== 'number' ||
     !Number.isSafeInteger(sizeBytes) ||

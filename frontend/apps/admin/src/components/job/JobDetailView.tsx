@@ -2,12 +2,16 @@
 
 import { Button } from '@cf/ui';
 import Link from 'next/link';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Fragment, useEffect, useState, useSyncExternalStore } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { DetailImageJobNotice } from '@/components/cafe24-detail-image/DetailImageJobNotice';
+import { TransferResultDownload } from '@/components/cafe24-detail-image/TransferResultDownload';
+import { TransferReview } from '@/components/cafe24-detail-image/TransferReview';
 import { PreflightJobResult } from '@/components/cafe24-preflight/PreflightJobResult';
 import { ContributionMarginJobResult } from '@/components/contribution-margin/ContributionMarginJobResult';
 import { SalesReportJobResult } from '@/components/sales-report/SalesReportJobResult';
 import { LOAD_FAILED } from '@/lib/api-errors';
+import { TRANSFER_TYPE } from '@/lib/cafe24-detail-image/contract';
 import { PREFLIGHT_TYPE } from '@/lib/cafe24-preflight/contract';
 import { isActiveJob, JOB_NOT_FOUND_TEXT, POLL_FAILED_NOTICE } from '@/lib/job/detail';
 import { createJobDetailController } from '@/lib/job/detail-controller';
@@ -29,6 +33,7 @@ export function JobDetailView({
   canViewContributionMargin = false,
 }: {
   jobId: string;
+  /** 카페24 작업(사전 검증 · 상세 이미지)의 결과를 볼 수 있는 지금 계정. 볼 수 없으면 null */
   preflightReader?: string | null;
   canRegister?: boolean;
   /** 공헌이익 리포트 화면에 들어갈 수 있는 역할인가(`canAccessPath`) — 아니면 리포트 링크를 숨긴다 */
@@ -114,6 +119,16 @@ export function JobDetailView({
                 operatorId={preflightReader}
                 canRegister={canRegister}
               />
+            )}
+          <DetailImageJobNotice job={view.job} canRegister={canRegister} />
+          {preflightReader &&
+            view.job.jobId === jobId &&
+            view.job.type === TRANSFER_TYPE &&
+            view.job.status.code === 'SUCCEEDED' && (
+              <Fragment key={preflightReader}>
+                <TransferResultDownload jobId={jobId} operatorId={preflightReader} />
+                <TransferReview jobId={jobId} operatorId={preflightReader} canApply={canRegister} />
+              </Fragment>
             )}
         </>
       )}

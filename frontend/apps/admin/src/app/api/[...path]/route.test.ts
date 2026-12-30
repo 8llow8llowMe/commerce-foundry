@@ -6,6 +6,13 @@ import {
   ASSISTANT_QUESTION_SESSION_CHANGED,
 } from '@/lib/assistant/question-intake';
 import {
+  APPLY_PATH,
+  DETAIL_IMAGE_OPERATOR_HEADER,
+  DETAIL_IMAGE_SESSION_CHANGED,
+  imageViewsPath,
+  TRANSFER_PATH,
+} from '@/lib/cafe24-detail-image/contract';
+import {
   PREFLIGHT_OPERATOR_HEADER,
   PREFLIGHT_REGISTRATION_PATH,
   PREFLIGHT_SESSION_CHANGED,
@@ -563,6 +570,90 @@ describe('상품 CSV 사전 검증의 세션 일치 확인', () => {
     );
     expect((await POST(crossOrigin)).status).toBe(403);
     expect(upstream).not.toHaveBeenCalled();
+  });
+});
+
+describe('카페24 상세 이미지 요청의 세션 일치 확인', () => {
+  const views = imageViewsPath('111');
+  const key = '00000000-0000-4000-8000-000000000020';
+
+  function request(
+    path: string,
+    cookieId: string | null,
+    actor?: string,
+    { origin = BASE, header = DETAIL_IMAGE_OPERATOR_HEADER } = {},
+  ) {
+    const headers = new Headers({ Origin: origin, 'Idempotency-Key': key });
+    if (cookieId) headers.set('Cookie', `cf_admin_at=${cookie(cookieId)}`);
+    if (actor !== undefined) headers.set(header, actor);
+    return new Request(BASE + path, { method: 'POST', headers });
+  }
+
+  beforeEach(() => {
+    vi.resetModules();
+    upstream
+      .mockReset()
+      .mockImplementation(async () =>
+        Response.json({ ok: true }, { headers: { 'Cache-Control': 'public, max-age=60' } }),
+      );
+    vi.stubGlobal('fetch', upstream);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const variants = [TRANSFER_PATH, APPLY_PATH, views].flatMap((path) => [
+    path,
+    path + '/',
+    path + ';x',
+    path + ';x=1/',
+    path + ';a%2Fb',
+    path.replace('/jobs/', '//jobs//'),
+    path.replace('/jobs/', '/jobs;x/'),
+    path.replace('cafe24', 'c%61fe24'),
+    path.replace('/cafe24', '%2Fcafe24'),
+  ]);
+  it.each(variants)('화면 계정이 없거나 다르면 %s 를 중계하지 않는다', async (path) => {
+    const { POST } = await import('./route');
+    for (const sent of [
+      request(path, '100'),
+      request(path, '200', '100'),
+      request(path, null, '100'),
+      request(path, '100', '100', { header: PREFLIGHT_OPERATOR_HEADER }),
+    ]) {
+      const response = await POST(sent);
+      expect(response.status).toBe(401);
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      expect(await response.json()).toMatchObject({
+        dataHeader: { resultCode: DETAIL_IMAGE_SESSION_CHANGED },
+      });
+    }
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([TRANSFER_PATH, APPLY_PATH, views])(
+    '계정이 같으면 %s 를 중계하고 응답을 저장하지 않게 한다',
+    async (path) => {
+      const { POST } = await import('./route');
+      const response = await POST(request(path, '100', '100'));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+      const [url, init] = upstream.mock.calls[0]!;
+      expect(new URL(String(url)).pathname).toBe(path);
+      const forwarded = new Headers(init?.headers);
+      expect(forwarded.get('Authorization')).toBe(`Bearer ${cookie('100')}`);
+      expect(forwarded.get('Idempotency-Key')).toBe(key);
+      expect(forwarded.has(DETAIL_IMAGE_OPERATOR_HEADER)).toBe(false);
+    },
+  );
+
+  it('다른 출처는 막고, 다른 작업 경로에는 이 헤더를 요구하지 않는다', async () => {
+    const { GET, POST } = await import('./route');
+    const foreign = request(views, '100', '100', { origin: 'https://foreign.example' });
+    expect((await POST(foreign)).status).toBe(403);
+    expect(upstream).not.toHaveBeenCalled();
+    expect((await POST(request('/api/v1/admin/jobs/111/cancel', '100'))).status).toBe(200);
+    expect((await POST(request('/api/v1/admin/jobs/111/result-download', '100'))).status).toBe(200);
+    const list = new Request(`${BASE}/api/v1/admin/jobs?type=CAFE24_DETAIL_IMAGE_TRANSFER`);
+    expect((await GET(list)).status).toBe(200);
   });
 });
 

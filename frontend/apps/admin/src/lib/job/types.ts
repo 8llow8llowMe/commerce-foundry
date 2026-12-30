@@ -1,5 +1,6 @@
 /**
- * 어드민 백그라운드 작업 API(#212 PR-C · #305, operations-service `JobAdminController`). 모두 ADMIN 이다.
+ * 어드민 백그라운드 작업 API(#212 PR-C · #305, operations-service `JobAdminController`).
+ * 목록 · 상세 · 결과 내려받기는 `REPORT_READ`(ADMIN · OWNER · MANAGER), 취소는 `REPORT_MANAGE`(ADMIN · OWNER)다.
  * 사용자는 쇼핑몰 운영자라 응답에 기술 정보(시도 횟수 · 오류 코드 · JSON 원문 등)가 없다(`backend/docs/api-design-guide.md` §2-8 · §7-1).
  * - 목록 `GET /api/v1/admin/jobs?status=&type=&page=&size=` — `PageResponse<JobItem>`, 등록 최신순 고정
  * - 상세 `GET /api/v1/admin/jobs/{jobId}` — 검증된 매출 리포트 성공 작업에는 `salesReportId`가 있다. 작업 실패도 200 이고 status FAILED 와 서버 안내 문구(notice)로 알린다

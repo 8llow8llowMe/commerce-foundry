@@ -6,6 +6,11 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import {
+  APPLY_JOBS_HREF,
+  DETAIL_IMAGES_HREF,
+  TRANSFER_JOBS_HREF,
+} from '@/lib/cafe24-detail-image/contract';
 import { PREFLIGHT_JOBS_HREF, PREFLIGHT_REGISTRATION_HREF } from '@/lib/cafe24-preflight/contract';
 import { hasFilter, jobsApiPath, jobsHref, type JobQuery } from '@/lib/job/query';
 import type { JobItem } from '@/lib/job/types';
@@ -80,6 +85,17 @@ export function JobList({
           )}
           <Link href={PREFLIGHT_JOBS_HREF} className="underline underline-offset-4">
             내 사전 검증 작업
+          </Link>
+          {preflightAccess.registrar && (
+            <Link href={DETAIL_IMAGES_HREF} className="underline underline-offset-4">
+              카페24 상세 이미지 가져오기
+            </Link>
+          )}
+          <Link href={TRANSFER_JOBS_HREF} className="underline underline-offset-4">
+            상세 이미지 가져오기 작업
+          </Link>
+          <Link href={APPLY_JOBS_HREF} className="underline underline-offset-4">
+            상세 이미지 반영 작업
           </Link>
         </div>
       )}
