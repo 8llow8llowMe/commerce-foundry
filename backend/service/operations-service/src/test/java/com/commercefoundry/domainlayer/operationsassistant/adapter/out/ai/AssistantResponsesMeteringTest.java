@@ -118,6 +118,18 @@ class AssistantResponsesMeteringTest {
         assertCompleted(jobId, "assistant-" + tier.name().toLowerCase(Locale.ROOT), model);
     }
 
+    /** 마스킹은 지시문에도 걸린다 — 가려진 지시문은 "[ADDRESS]~3개" 처럼 뜻이 깨진 채 나간다. */
+    @Test
+    void instructionsReachTheModelUnmasked() {
+        STUB.reply(success(TERRA, "{\"tier\":\"ROUTINE\"}"));
+        STUB.reply(success(TERRA, "{\"factIds\":[\"synthetic\"]}"));
+
+        processor.select(Task.SIMPLE_SUMMARY, List.of(new Fact("synthetic", "합성 근거")), execution(471));
+
+        assertThat(request(TERRA, "medium").path("instructions").asText()).contains(AssistantResponsesAdapter.CLASSIFY.strip());
+        assertThat(request(TERRA, "medium").path("instructions").asText()).contains(AssistantResponsesAdapter.SELECT.strip());
+    }
+
     @Test
     void verifiedSalesUsesFinancialModelAndRecordsReasoningInTotalOutputCost() {
         STUB.reply(success(TERRA, "{\"tier\":\"FINANCIAL\"}"));
