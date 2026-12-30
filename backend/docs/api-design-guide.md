@@ -34,7 +34,7 @@
 | order-service | `/api/v1/carts/**`, `/api/v1/orders/**` | `/api/v1/admin/orders/**`, `/api/v1/admin/claims/**` |
 | payment-service | `/api/v1/payments/**` | `/api/v1/admin/payments/**`, `/api/v1/admin/settlements/**` |
 | delivery-service | `/api/v1/deliveries/**`, `/api/v1/shipping-fees/**` | `/api/v1/admin/deliveries/**`, `/api/v1/admin/shipping-policies/**` |
-| operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**`, `/api/v1/admin/settlement-reconcile-jobs/**`, `/api/v1/admin/reports/**`(#220), `/api/v1/admin/assistant/questions`(#224, POST), `/api/v1/admin/assistant/questions/{questionId}`(#224, GET), `/api/v1/admin/assistant/findings`(#224 P3-1, GET) |
+| operations-service | `/api/v1/store/**`, `/api/v1/analytics/events` | `/api/v1/admin/store/**`, `/api/v1/admin/jobs/**`, `/api/v1/admin/notifications/**`, `/api/v1/admin/onboarding/**`, `/api/v1/admin/campaigns/**`, `/api/v1/admin/analytics/**`, `/api/v1/admin/settlement-reconcile-jobs/**`, `/api/v1/admin/reports/**`(#220), `/api/v1/admin/assistant/questions`(#224, POST), `/api/v1/admin/assistant/questions/{questionId}`(#224, GET), `/api/v1/admin/assistant/sales-inquiries`(#224, POST), `/api/v1/admin/assistant/sales-inquiries/{inquiryId}`(#224, GET), `/api/v1/admin/assistant/findings`(#224 P3-1, GET) |
 | support-service | `/api/v1/support/**`, `/ws/v1/support/**` | `/api/v1/admin/support/**` |
 
 스토어 테마의 `/api/v1/store/theme`와 `/api/v1/admin/store/theme/**`는
@@ -51,7 +51,8 @@ operations-service의 기존 스토어 라우트를 사용한다. 계약은 [스
 방문 수집(상품 조회 · 페이지 조회 · 체류 시간 · 유입 경로)과 어드민 집계(상품 순위 · 방문 요약 · 유입 경로 · UTM) 소비 계약은 [방문 분석](visit-analytics.md)을 따른다 (#226 · #227).
 
 어드민 운영 비서의 순매출 질문은 [운영 비서 순매출 질문](operations-assistant.md)의 컬렉션 POST로 접수하고 단건 GET으로 읽는다 (#224).
-탐지 결과(업무 할 일) 목록은 정확한 컬렉션 경로의 GET 하나다(#224 P3-1, §7-6). 게이트웨이는 이 세 메서드 지정 경로만 연다 — `/api/v1/admin/assistant/**` 접두어는 열지 않는다.
+문장으로 묻는 매출 문의는 `sales-inquiries` 컬렉션 POST로 접수하고 단건 GET으로 읽는다 — 요청 · 응답 · 오류는 같은 문서의 [매출 문장 문의](operations-assistant.md#매출-문장-문의)가 정본이다 (#224).
+탐지 결과(업무 할 일) 목록은 정확한 컬렉션 경로의 GET 하나다(#224 P3-1, §7-6). 게이트웨이는 이 다섯 메서드 지정 경로만 연다 — `/api/v1/admin/assistant/**` 접두어는 열지 않는다.
 
 게이트웨이 라우트는 이 표를 그대로 옮긴다. 새 경로 접두어를 만들면 이 표와 게이트웨이를 함께 고친다.
 상품 사이즈표(#216)의 고객 · 어드민 조회는 새 접두어가 아니다 — `GET /api/v1/products/{productId}/size-chart`,
@@ -3176,6 +3177,8 @@ commit;
 목록·상세는 취득 작업과 같은 운영자에게 보이고 결과 파일은 없다. 결과와 실패 코드는 [이관 가이드 D5](migration-guide.md#d5-상세-이미지-반영-작업)에 있다.
 
 ### 7-6. 어드민 운영 비서 탐지 결과 (operations-service, #224 P3-1)
+
+운영 비서의 매출 문장 문의(`/api/v1/admin/assistant/sales-inquiries`)는 [operations-assistant.md](operations-assistant.md#매출-문장-문의)에 있다.
 
 운영 비서 정기 스캔이 찾은 업무 할 일(출고 지연 주문 · 미처리 반품 · 결제 결과 미확정)을 운영자가 목록으로 본다. 동작 · 숨김 규칙의 정본은 [operations-assistant.md](operations-assistant.md) "탐지 결과 조회"다.
 권한은 URL 단계 `OPERATOR and (FULFILLMENT_READ or ORDER_READ or SETTLEMENT_READ)`(운영자 역할 ∧ 종류별 조회 권한 중 하나) + 유스케이스의 종류별 조회 권한 거름이다(`security-guide.md` §3-1).

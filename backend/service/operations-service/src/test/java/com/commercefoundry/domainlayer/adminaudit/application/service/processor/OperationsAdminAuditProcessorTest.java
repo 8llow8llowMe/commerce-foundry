@@ -23,6 +23,7 @@ import com.commercefoundry.domainlayer.legaldocument.application.command.LegalDo
 import com.commercefoundry.domainlayer.legaldocument.application.service.LegalDocumentAdminFacade;
 import com.commercefoundry.domainlayer.legaldocument.application.service.processor.LegalDocumentProcessor;
 import com.commercefoundry.domainlayer.legaldocument.application.service.processor.LegalDocumentTemplateProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.controller.AssistantSalesInquiryAdminController;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.controller.AssistantSalesQuestionAdminController;
 import com.commercefoundry.domainlayer.settlementreconcile.adapter.in.admin.controller.SettlementReconcileAdminController;
 import com.commercefoundry.domainlayer.storebrand.adapter.in.admin.controller.BrandAssetAdminController;
@@ -63,12 +64,13 @@ class OperationsAdminAuditProcessorTest {
     void enumMatchesOnlyMigratedControllersNotAllOperationsActions() {
         var declared = Stream.of(StoreProfileAdminController.class, LegalDocumentAdminController.class, CustomerCareGuideAdminController.class, StoreFooterAdminController.class,
                 StoreNavigationAdminController.class, BrandAssetAdminController.class, LegalDraftGenerationAdminController.class,
-                SettlementReconcileAdminController.class, StoreThemeAdminController.class, AssistantSalesQuestionAdminController.class)
+                SettlementReconcileAdminController.class, StoreThemeAdminController.class, AssistantSalesQuestionAdminController.class,
+                AssistantSalesInquiryAdminController.class)
             .flatMap(type -> Arrays.stream(type.getDeclaredMethods()))
             .filter(method -> method.isAnnotationPresent(AdminAudited.class))
             .map(method -> method.getAnnotation(AdminAudited.class).action()).toList();
         assertThat(declared).containsExactlyInAnyOrderElementsOf(Arrays.stream(OperationsAdminAuditAction.values()).map(Enum::name).toList());
-        assertThat(declared).hasSize(20).doesNotContain("JOB_CANCEL", "CAMPAIGN_RECIPIENT_PREVIEW", "JOB_RESULT_DOWNLOAD");
+        assertThat(declared).hasSize(21).doesNotContain("JOB_CANCEL", "CAMPAIGN_RECIPIENT_PREVIEW", "JOB_RESULT_DOWNLOAD");
     }
 
     @ParameterizedTest
@@ -96,6 +98,20 @@ class OperationsAdminAuditProcessorTest {
             writer.verify(() -> AdminAuditLog.target("assistant-question", 9250000000000001L), times(1));
             writer.verify(() -> AdminAuditLog.write("ASSISTANT_QUESTION_SUBMIT", 7L, "assistant-question:9250000000000001", succeeded), times(1));
             writer.verify(() -> AdminAuditLog.write("ASSISTANT_QUESTION_SUBMIT", 7L, null, false), times(1));
+            writer.verifyNoMoreInteractions();
+        }
+    }
+
+    @Test
+    void assistantSalesInquirySubmitWritesOnlyTheInquiryIdTarget() {
+        try (var writer = mockStatic(AdminAuditLog.class)) {
+            writer.when(() -> AdminAuditLog.target("assistant-sales-inquiry", 9250000000000001L)).thenReturn("assistant-sales-inquiry:9250000000000001");
+            audit.assistantSalesInquirySubmitted(7L, 9250000000000001L, true);
+            audit.assistantSalesInquirySubmitted(7L, null, false);
+
+            writer.verify(() -> AdminAuditLog.target("assistant-sales-inquiry", 9250000000000001L), times(1));
+            writer.verify(() -> AdminAuditLog.write("ASSISTANT_SALES_INQUIRY_SUBMIT", 7L, "assistant-sales-inquiry:9250000000000001", true), times(1));
+            writer.verify(() -> AdminAuditLog.write("ASSISTANT_SALES_INQUIRY_SUBMIT", 7L, null, false), times(1));
             writer.verifyNoMoreInteractions();
         }
     }

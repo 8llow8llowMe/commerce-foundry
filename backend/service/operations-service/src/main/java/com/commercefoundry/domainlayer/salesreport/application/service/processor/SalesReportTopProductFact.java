@@ -54,7 +54,7 @@ final class SalesReportTopProductFact {
     }
 
     /** 상세 조회가 저장 스냅숏에서 같은 문장을 다시 만들어 대조하므로 결과가 입력에만 달려야 한다. */
-    private static String displayName(String productName) {
+    static String displayName(String productName) {
         StringBuilder cleaned = new StringBuilder(productName.length());
         productName.codePoints().forEach(codePoint -> {
             if (Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)) {

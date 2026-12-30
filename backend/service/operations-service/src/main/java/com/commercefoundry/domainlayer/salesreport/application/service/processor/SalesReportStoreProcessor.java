@@ -3,11 +3,19 @@ package com.commercefoundry.domainlayer.salesreport.application.service.processo
 import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportErrorCode;
 import com.commercefoundry.domainlayer.salesreport.application.exception.SalesReportException;
 import com.commercefoundry.domainlayer.salesreport.application.info.SalesReportInfo;
+import com.commercefoundry.domainlayer.salesreport.application.model.SalesReportContent;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.SalesReportRepositoryPort;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesDailyRowsQueryResult;
 import com.commercefoundry.domainlayer.salesreport.application.port.out.query.SalesReportSummaryQueryResult;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesRangeTotals;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesRangeTotals.CategoryTotal;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesRangeTotals.CurrencyTotal;
+import com.commercefoundry.domainlayer.salesreport.domain.model.SalesRangeTotals.ProductTotal;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReport;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesReportPeriod;
+import com.commercefoundry.shared.commerce.CurrencyCode;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -46,6 +54,26 @@ public class SalesReportStoreProcessor {
         public GenerationRows {
             previousSummaries = List.copyOf(previousSummaries);
         }
+    }
+
+    /**
+     * 임의 날짜 범위의 합 — 리포트를 저장하지 않고 같은 계산({@link SalesReportContent#assemble})으로 만든다. 범위 상한은 부르는 쪽이 정한다.
+     * 기간 단위는 직전 기간을 구할 때만 쓰이고 그 비교는 버리므로 {@code DAILY} 로 둔다.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
+    public SalesRangeTotals readRangeTotals(LocalDate startDate, LocalDate endDate, ZoneId zone) {
+        var range = new SalesReportPeriod(SalesReportPeriod.Type.DAILY, startDate, endDate);
+        var content = SalesReportContent.assemble(range, zone, repository.readDailyRows(startDate, endDate), List.of(), false);
+        return new SalesRangeTotals(startDate, endDate, content.currencies().stream().map(SalesReportStoreProcessor::toCurrencyTotal).toList(),
+            content.missingDates().stream().map(LocalDate::parse).toList(), content.truncatedDates().stream().map(LocalDate::parse).toList());
+    }
+
+    private static CurrencyTotal toCurrencyTotal(SalesReportContent.CurrencySection section) {
+        var products = section.topProducts().stream()
+            .map(row -> new ProductTotal(SalesReportTopProductFact.displayName(row.productName()), row.quantity(), row.lineAmount())).toList();
+        var categories = section.categories().stream().map(row -> new CategoryTotal(
+            row.classified() ? SalesReportTopProductFact.displayName(row.rootCategoryName()) : "", row.classified(), row.quantity(), row.lineAmount())).toList();
+        return new CurrencyTotal(CurrencyCode.valueOf(section.currency()), section.totals().netAmount(), section.totals().orderCount(), products, categories);
     }
 
     @Transactional

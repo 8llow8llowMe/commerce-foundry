@@ -74,6 +74,8 @@ x-operations-service-environment: &operations_service_environment
   OPERATIONS_LEGAL_DRAFT_GENERATION_ENABLED: ${OPERATIONS_LEGAL_DRAFT_GENERATION_ENABLED:-false}
   # 운영 비서 질문 접수(#224, 비밀 아님). 모든 워커의 질문 처리기 등록을 확인한 뒤에만 켠다
   OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED: ${OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED:-false}
+  # 운영 비서 매출 문장 문의(#224, 비밀 아님). 모든 작업자에 처리기 · assistant-openai 프로필 · AI 월 한도를 맞춘 뒤에만 켠다
+  OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED: ${OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED:-false}
   # 운영 비서 업무 할 일 탐지(#224, 비밀 아님). SCAN 과 종류별 스위치가 모두 켜져야 돈다 — 종류별 선행 배포는 deploy-guide.md
   OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED: ${OPERATIONS_ASSISTANT_FINDING_SCAN_ENABLED:-false}
   OPERATIONS_ASSISTANT_OVERDUE_FULFILLMENT_ENABLED: ${OPERATIONS_ASSISTANT_OVERDUE_FULFILLMENT_ENABLED:-false}

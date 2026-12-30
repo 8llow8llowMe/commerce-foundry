@@ -1348,6 +1348,23 @@ API 가 없으면 404 `REQUEST_REJECTED`, 이전 payment 가 순회 위치를 �
 설정 범위는 [operations-assistant.md](operations-assistant.md) "결제 실패 급증" 표를 따른다. 롤백은 종류 게이트를 `false` 로 재기동하는 것이고(OPEN 목록에서 이 종류가 숨는다) 탐지 결과 · 알림 행은 남겨도 무해하다.
 알림과 목록 행의 링크는 기존 결제 목록 `/admin/payments?status=FAILED` 이고 ADMIN · OWNER 만 받는다.
 
+### 운영 비서 매출 문장 문의 활성화 (#224)
+
+새 DDL · 새 Vault 비밀은 없다. 게이트는 `OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED`(기본 `false`, 비밀 아님)이고, 꺼져 있으면 접수가 503(`OPERATIONS_ASSISTANT_502`)이라 작업과 모델 호출이 생기지 않는다.
+
+순서:
+
+1. operations 와 게이트웨이를 모든 인스턴스에 배포한다(게이트 OFF 그대로). 이 종류를 모르는 이전 버전 작업자가 받으면 `UNKNOWN_JOB_TYPE` 이다.
+2. 일별 매출 집계가 돌고 있는지 확인한다([sales-report.md](sales-report.md) §6). 집계가 없으면 답이 모두 "기록 없음"이다.
+3. 질문 쿼터, 질문 문장과 답의 보관 기한, 해석 정확도 기준을 정하고 기한이 지난 작업을 지우는 정리 작업을 배포한다. 지금은 지우는 작업이 없고, 쿼터가 없으면 문의가 다른 AI 기능과 함께 쓰는 월 한도를 다 쓸 수 있다.
+4. 같은 Kafka 그룹의 모든 작업자에 `assistant-openai` 프로필과 AI 월 한도를 똑같이 적용한다([operations-assistant.md](operations-assistant.md) "활성화와 비활성화"). 비용이 들어 사용자가 결정한다.
+5. **운영자가** `OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED=true` 를 모든 인스턴스에 주입하고 재기동한다.
+6. 합성 데이터로 "지난주 순매출"을 접수해 완료되는지, 원장(`operations.ai_usage_call`)에 `assistant-sales-interpretation` 한 건이 남는지 확인한다.
+
+프로필이 섞여 모델이 없는 작업자가 받으면 `ASSISTANT_INQUIRY_MODEL_ABSENT` 로 한 번 더 시도한 뒤 실패한다.
+롤백은 `OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED=false` 재기동이다. 접수는 503이 되고, 대기 중이던 문의는 모델을 부르지 않고 실패로 끝나며, 저장된 답은 계속 조회된다.
+이전 이미지로 되돌리려면 먼저 게이트를 끄고 진행 중인 `ASSISTANT_SALES_INQUIRY` 작업이 0건인지 확인한다.
+
 ### SKU 재주문 설정 테이블 (#229 ② R1)
 
 product 스키마 스냅숏(`ddl/product-schema.sql`)에서 신규 `product.sku_reorder_setting`(PK `sku_id`, CHECK 4개, 보조 인덱스 없음)의 `create table` · 제약 · 주석만

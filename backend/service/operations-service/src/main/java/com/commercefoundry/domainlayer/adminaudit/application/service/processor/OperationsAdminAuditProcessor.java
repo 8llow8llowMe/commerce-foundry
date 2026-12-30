@@ -112,6 +112,15 @@ public class OperationsAdminAuditProcessor {
             questionId == null ? null : AdminAuditLog.target("assistant-question", questionId), succeeded);
     }
 
+    /**
+     * 운영 비서 매출 문장 문의 접수(#224). 행위 · 행위자 · 문의 작업 식별자 · 성공 여부만 남긴다 — 질문 문장과 요청 키는 남기지 않는다.
+     * 같은 키의 진행 중 문의를 돌려준 재요청도 그 식별자로 남는다. 식별자를 모르면(거절 · 실패) 대상은 비운다.
+     */
+    public void assistantSalesInquirySubmitted(long actorMemberId, Long inquiryId, boolean succeeded) {
+        write(OperationsAdminAuditAction.ASSISTANT_SALES_INQUIRY_SUBMIT, actorMemberId,
+            inquiryId == null ? null : AdminAuditLog.target("assistant-sales-inquiry", inquiryId), succeeded);
+    }
+
     private static String legalDraftGenerationTarget(Long jobId) {
         return jobId == null ? null : AdminAuditLog.target("legal-draft-generation", jobId);
     }

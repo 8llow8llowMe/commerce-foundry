@@ -88,6 +88,8 @@ class OperationsAdminAuthorizationMappingTest {
         // 운영 비서 질문 — 현재 리포트 권한과 저장된 요청자가 모두 필요하다
         Map.entry("POST /api/v1/admin/assistant/questions", AdminAuthority.REPORT_READ),
         Map.entry("GET /api/v1/admin/assistant/questions/{questionId}", AdminAuthority.REPORT_READ),
+        Map.entry("POST /api/v1/admin/assistant/sales-inquiries", AdminAuthority.REPORT_READ),
+        Map.entry("GET /api/v1/admin/assistant/sales-inquiries/{inquiryId}", AdminAuthority.REPORT_READ),
         // 운영 비서 탐지 결과 — 운영자 역할 ∧ 종류별 조회 권한 중 하나, 보이는 종류는 유스케이스가 다시 거른다 (#224 P3-1)
         Map.entry("GET /api/v1/admin/assistant/findings",
             AdminAuthority.OPERATOR + " and (" + AdminAuthority.FULFILLMENT_READ + " or " + AdminAuthority.ORDER_READ + " or " + AdminAuthority.SETTLEMENT_READ + ")"),

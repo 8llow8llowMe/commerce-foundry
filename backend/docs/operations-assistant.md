@@ -74,16 +74,134 @@
 질문 처리기는 이 플래그와 무관하게 배포 구성에 항상 등록된다(#224 P4-1). 이 버전 이전 워커에는 처리기가 없으므로, 켜기 전에 같은 Kafka 그룹에서 실행 신호를 받는
 모든 워커가 이 버전 이상으로 배포됐는지 확인한다. 처리기가 없는 이전 버전 인스턴스는 플래그가 켜져 있어도 502로 거절한다.
 
-남은 결정: 자연어 질문 해석은 후속이다. 현재는 위의 정해진 집계 입력만 받는다. 완료 알림 링크, 종료 후 동일 키, 질문 쿼터와 보관 정책도 아래 릴리스 경계의 결정을 따른다.
+이 API는 위의 정해진 집계 입력만 받는다. 문장으로 묻는 문의는 별도 API인 [매출 문장 문의](#매출-문장-문의)이고 기본은 꺼짐이다.
+남은 결정: 완료 알림 링크, 종료 후 동일 키, 질문 쿼터와 보관 정책은 아래 릴리스 경계의 결정을 따른다.
+
+## 매출 문장 문의
+
+운영자가 문장 하나로 매출을 물으면 서버가 저장된 일별 매출로 답한다. 위의 순매출 질문(`questions`)과 별개의 API · 작업(`ASSISTANT_SALES_INQUIRY`)이고 기본은 꺼짐이다.
+모델은 문장을 정해진 값(무엇을 · 어느 기간 · 어느 통화)으로 옮기기만 한다. 숫자와 답 문장은 모두 서버가 만든다.
+
+| 답하는 것 | 기준 |
+|-----------|------|
+| 순매출 | 통화별 순매출과 주문 수. 취소와 환불을 뺀 금액이다 |
+| 많이 팔린 상품 | 통화별 주문 금액 상위 5개. 환불을 빼지 않은 금액이다 |
+| 카테고리별 매출 | 통화별 가장 위 카테고리의 주문 금액 상위 10개. 환불을 빼지 않은 금액이고 분류가 없는 상품은 "미분류" 한 줄이다 |
+
+그 밖의 질문(판매 채널, 결제수단 등 다른 기준, 특정 상품 · 주문 · 고객, 비교 · 예측, 매출 외)은 실패가 아니라 `answer.kind=UNSUPPORTED` 로 끝난다.
+
+기간은 매장 시간대(`operations.sales-report.zone`) 날짜이고 접수한 날을 기준으로 서버가 계산한다. 어제 · 이번 주 · 지난주 · 이번 달 · 지난달 · 최근 7일 · 최근 30일 · 날짜 직접 지정을 받고, 주는 월요일에 시작한다.
+
+- 어제까지만 읽는다. 종료일이 어제를 넘으면 어제로 줄이고 `period.clamped=true` 와 안내를 준다.
+- 줄인 뒤 31일을 넘으면 `PERIOD_TOO_LONG`, 시작일이 종료일보다 늦으면 `PERIOD_INVALID`, 끝난 날이 하루도 없으면 `PERIOD_NOT_STARTED`, 기간을 말하지 않았으면 `PERIOD_REQUIRED` 다. 모두 `UNSUPPORTED` 답이고 매출을 읽지 않는다.
+- 통화를 말하지 않으면 기록이 있는 통화를 모두 답한다. 통화끼리 더하거나 환산하지 않는다.
+
+매출 원천은 리포트가 아니라 일별 요약 세 테이블이다([sales-report.md](sales-report.md) §3). 합산은 리포트와 같은 계산(`SalesReportContent.assemble`)을 쓰고 리포트를 만들지 않는다.
+일별 요약은 최근 30일을 매일 다시 집계하므로 같은 질문의 값이 나중에 달라질 수 있다. 답에 그 안내를 붙이고, 이미 저장된 답은 바꾸지 않는다.
+
+### 접수
+
+`POST /api/v1/admin/assistant/sales-inquiries` — `REPORT_READ`, 감사 `ASSISTANT_SALES_INQUIRY_SUBMIT`, 성공은 202 · `no-store` · `Location: /api/v1/admin/assistant/sales-inquiries/{inquiryId}`.
+
+| 입력 | 형식 |
+|------|------|
+| 헤더 `Idempotency-Key` | 필수. 순매출 질문 접수와 같은 UUID 규칙 |
+| `question` | 필수. JSON 문자열. NFKC 정규화와 앞뒤 공백 제거 뒤 1~200자(코드 포인트), 줄바꿈 · 제어 · 보이지 않는 서식 문자 없음 |
+
+`dataBody` 는 문자열 `inquiryId` 와 `replayed` 뿐이다. 질문 문장은 어떤 응답에도 되돌려주지 않으므로 화면은 자기가 보낸 문장을 직접 보여 준다.
+
+처리 순서는 권한 → 플래그 → 이 인스턴스의 모델 유무 → 요청 키 → 문장 형식 → 개인정보 표현 → 등록이다.
+
+**개인정보 표현** — 저장 · 전송하는 문장은 공용 마스커(`PiiMasker`)가 바꾸지 않는 것만이다. 전화번호 · 주소 · 계좌번호처럼 보이는 표현이 있으면 가려서 보내지 않고 400(106)으로 거절한다.
+마스커는 "카테고리별로 3개월"의 "별로 3"을 도로명 주소로 본다. 그래서 검사 전에 정해진 집계 단어(상품 · 카테고리 · 채널 · 날짜 · 일 · 주 · 월 · 통화 · 결제수단) 바로 뒤의 "별로 + 숫자"만 "별 "로 바꾸고,
+"금액순으로 5개" · "달러로 11월"도 같은 이유로 조사만 뺀다(순 · 기준 · 순서 · 원화 · 달러). 건물번호와 헷갈리지 않게 숫자에 단위(개 · 일 · 주 · 월 등)가 붙었거나 날짜일 때만이다. 연속 공백은 한 칸으로 줄인다.
+바꾼 문장을 저장하고 같은 키 대조에도 쓴다. 단어 앞에 다른 글자가 붙어 있으면 실제 도로명일 수 있어 바꾸지 않는다. 목록에 없는 단어("요일별로 3…")는 106이다.
+
+**같은 키** — 진행 중인 문의와 문장이 같으면 그 ID를 `replayed: true` 로 돌려주고(접수한 날짜는 비교하지 않는다), 다르면 409다. 끝난 문의의 키는 새 문의가 된다.
+
+| 상태 | 코드 | 경우 |
+|------|------|------|
+| 400 | `OPERATIONS_ASSISTANT_103` | `Idempotency-Key` 누락 · 형식 오류 |
+| 400 | `OPERATIONS_ASSISTANT_105` | 본문 없음 · 깨진 JSON · 문자열이 아닌 질문 · 빈 문장 · 200자 초과 · 줄바꿈이나 제어 문자 |
+| 400 | `OPERATIONS_ASSISTANT_106` | 전화번호 · 주소 · 계좌번호처럼 보이는 표현 |
+| 403 | `SECURITY_005` | `REPORT_READ` 없음 |
+| 409 | `OPERATIONS_ASSISTANT_002` | 같은 키의 진행 중 문의와 문장이 다름. ID를 내지 않는다 |
+| 503 | `OPERATIONS_ASSISTANT_502` | 플래그 꺼짐, 이 인스턴스에 모델 없음, 작업 엔진 거절 |
+| 503 | `OPERATIONS_ASSISTANT_503` | 저장소 실패, 동시 등록 충돌 뒤 이긴 문의가 이미 끝남. 같은 키 · 문장으로 다시 보낸다 |
+
+감사는 103 · 105 · 106 을 남기지 않고, 플래그 꺼짐 · 모델 없음 · 409 · 작업 엔진 거절 · 저장소 실패는 대상 없이 FAILURE, 접수 · 재요청은 `assistant-sales-inquiry:<id>` 로 SUCCESS 다.
+
+### 조회
+
+`GET /api/v1/admin/assistant/sales-inquiries/{inquiryId}` — `REPORT_READ` 와 요청자 본인, 200 · `no-store`. 플래그가 꺼져 있어도 읽는다.
+타인 · 미존재 · 다른 종류는 같은 404 `OPERATIONS_ASSISTANT_003`, ID 형식 오류는 400 `OPERATIONS_ASSISTANT_101`, 저장소 실패는 503 `OPERATIONS_ASSISTANT_504` 다.
+
+| 필드 | 값 |
+|------|------|
+| `status` | `QUEUED` · `RUNNING` · `RETRY_WAITING` · `SUCCEEDED` · `FAILED` · `CANCELLED` · `LEASE_EXPIRED` (`{code, name, description}`) |
+| `retryScheduledAt` | `RETRY_WAITING` 일 때만 |
+| `failureNotice` | `FAILED` 일 때만. 운영자에게 보여 줄 문장이고 내부 오류 코드는 없다 |
+| `answer` | `SUCCEEDED` 일 때. 저장된 결과를 약속한 형식으로 읽을 수 없으면 null |
+| `answer.kind` | `NET_SALES` · `TOP_PRODUCTS` · `CATEGORY_SALES` · `UNSUPPORTED` |
+| `answer.unsupportedReason` | `UNSUPPORTED` 일 때만. 해석이 고른 `CHANNEL` · `OTHER_BREAKDOWN` · `SPECIFIC_TARGET` · `COMPARISON` · `NOT_SALES` · `UNCLEAR` 과 위의 기간 네 가지 |
+| `answer.period` | `{code, name, startDate, endDate, zone, clamped}`. `UNSUPPORTED` 에서는 `PERIOD_TOO_LONG` 만 값이 있다 |
+| `answer.requestedCurrency` | 질문이 정한 통화. 정하지 않았거나 `UNSUPPORTED` 면 null |
+| `answer.evidence` | 아래 표 |
+| `answer.periodDays` · `recordedDays` · `missingDates` · `truncatedDates` | 기간의 날 수, 기록이 있는 날 수, 기록이 없는 날짜, 상품 기록이 잘린 날짜. `UNSUPPORTED` 면 앞의 둘은 null, 뒤의 둘은 빈 배열이다 |
+| `answer.currencies[]` | `{currency, netSales, orderCount, rows[]}`. `netSales` · `orderCount` 는 `NET_SALES`, `rows[]`(`{rank, name, quantity, amount}`)는 순위 답에만 값이 있다 |
+| `answer.text` · `answer.notices[]` | 서버가 정한 문장. 화면은 이 문장을 그대로 보여 준다 |
+
+| `evidence` | 뜻 | 숫자 |
+|------------|------|------|
+| `AVAILABLE` | 모든 날에 기록이 있음 | 있음 |
+| `PARTIAL` | 일부 날에 기록이 없음 | 기록이 있는 날만의 합. 문장이 그 날 수를 밝힌다 |
+| `EMPTY` | 물어본 매출의 기록이 없음. `missingDates` 가 비어 있으면 모두 집계된 기간이라 그 통화 · 상품의 매출만 없는 것이고, 있으면 매출이 없었는지 집계 전인지 구분하지 못한다 | 없음 |
+| `TRUNCATED` | 상품 기록이 잘린 날이 있음 | 순위를 내지 않는다. 순매출은 영향이 없어 이 상태가 되지 않는다 |
+| `NOT_APPLICABLE` | 답할 수 없는 질문 | 없음 |
+
+금액이 같은 1위가 둘 이상이면 문장에서 하나로 정하지 않고 표만 준다. 상품 이름은 주문 당시 이름을 정리한 것이고, 상품 ID는 답에 없다.
+
+### 실행과 저장
+
+작업 순서는 저장 행 대조(요청자 · 임대 · 취소) → 현재 `REPORT_READ` 확인 → 플래그 → 모델 유무 → 해석 → 기간 계산 → 일별 매출 읽기다. 모델 호출은 두 읽기 트랜잭션 사이에서 트랜잭션 없이 한다.
+해석은 `assistant-sales-interpretation`(`gpt-6.1-terra` · `medium` · 출력 512토큰) 한 번이다. 보내는 자료는 접수한 날짜와 질문 문장뿐이고, 받는 것은 정해진 값 네 개와 날짜 두 칸이다 — 금액이나 자유 문장 칸이 없다.
+질문에 섞인 지시가 통해도 결과는 이 값들의 유효한 조합 하나이고, 서버는 요청자가 이미 볼 수 있는 매출을 31일 안에서 읽을 뿐이다. 답은 무엇을 어느 기간으로 이해했는지 항상 되풀이한다.
+
+작업 입력은 `{"v":1,"question","askedOn","zone"}`, 결과는 `{"v":1,"answer":{…}}` 이고 문장은 저장하지 않는다(조회 때 만든다). 형식이 다르면 읽지 않는다 — 칸을 바꾸면 `v` 를 올린다.
+질문 문장은 작업 입력에만 있다. 로그 · 오류 · 진행 문구 · 감사 · 작업 API 에는 싣지 않는다. 작업은 요청자 전용 종류라 다른 운영자의 작업 목록에도 보이지 않는다.
+
+| 상황 | 작업 오류 코드 | 재시도 |
+|------|------|------|
+| 저장 행과 실행이 다름 | `ASSISTANT_SALES_EXECUTION_INVALID` | 안 함 |
+| 권한이 회수됨 | `ASSISTANT_SALES_ACCESS_DENIED` | 안 함 |
+| 권한을 확인할 수 없음 | `ASSISTANT_SALES_ACCESS_UNAVAILABLE` | 함 |
+| 접수 뒤 플래그가 꺼짐 | `ASSISTANT_INQUIRY_DISABLED` | 안 함 |
+| 작업자에 모델이 없음 | `ASSISTANT_INQUIRY_MODEL_ABSENT` | 함 |
+| 저장 입력을 읽을 수 없음 | `ASSISTANT_INQUIRY_PAYLOAD_INVALID` | 안 함 |
+| 해석이 스키마나 규칙에 어긋남 | `ASSISTANT_AI_INVALID_INTERPRETATION` | 안 함 |
+| 일별 매출을 읽지 못함 | `ASSISTANT_INQUIRY_SOURCE_UNAVAILABLE` | 함. 해석을 다시 부른다 |
+
+모델 거절 · 장애 · 한도 초과는 [실패와 비용 처리](#실패와-비용-처리-1848)와 같다. 재시도 상한은 첫 실행 포함 2회다. 해석 앞에서 멈춘 경우에는 모델 비용이 없다.
+
+### 켜기 전
+
+플래그는 `operations.assistant.sales-inquiry.enabled`(`OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED`, 기본 `false`)다. 순서는 [deploy-guide.md](deploy-guide.md) "운영 비서 매출 문장 문의 활성화"에 있다.
+켜기 전에 정할 것은 질문 쿼터, 질문 문장과 답의 보관 기한, 실제 모델의 해석 정확도 기준이다.
+마스커는 사람 이름, 흔하지 않은 형식의 전화번호(`010/1234/5678`), "번지"가 없는 지번 주소, 주문번호를 찾지 못한다. 그런 문장은 저장되고 모델에 전송된다.
+배포별 추가 패턴(`ai.masking.patterns`)은 접수 때가 아니라 전송 때 적용되므로, 추가 패턴에 맞는 값은 가려져 전송되지만 작업 입력에는 원문이 남는다.
+끝난 작업 행을 지우는 작업은 아직 없어 문장은 기한 없이 남는다. 보관 기한을 정하면 정리 작업도 함께 배포한다.
+
+쿼터가 없으면 새 요청 키마다 모델 비용이 든다. 월 한도는 다른 AI 기능과 함께 쓰므로 문의가 한도를 다 쓰면 그 달의 다른 AI 기능도 멈춘다. 한 인스턴스는 문의를 한 번에 하나만 실행한다.
 
 ## 운영 비서 모델 라우팅 (#1848)
 
 운영 비서의 모델 검토는 `assistant-openai` Spring 프로필과 기존 `AI_ENABLED=true`가 모두 적용된 작업자에서만 실행한다.
-질문의 접수 플래그와 조회·탐지 권한은 기존 설정을 사용한다. 모델 검토가 꺼져 있거나 원천 근거가 완전히 검증되지 않으면 기존 원천 관측으로 질문을 처리한다.
+질문의 접수 플래그와 조회·탐지 권한은 기존 설정을 사용한다. 순매출 질문은 모델 검토가 꺼져 있거나 원천 근거가 완전히 검증되지 않으면 기존 원천 관측으로 처리한다.
+매출 문장 문의는 다르다. 해석에 모델이 꼭 필요해서, 접수 인스턴스에 모델이 없으면 503이고 작업자에 없으면 재시도 뒤 실패한다.
 
 | 서버 작업 | 모델 | 추론 |
 | --- | --- | --- |
-| 분류·단순 요약 | `gpt-6.1-terra` | `medium` |
+| 분류·단순 요약, 매출 문장 해석 | `gpt-6.1-terra` | `medium` |
 | 주요 운영 분석·상담 보조 | `gpt-6.2-sol` | `high` |
 | 순매출 등 금액 관련 분석 | `gpt-6.3-astra` | `high` |
 
@@ -114,6 +232,10 @@
 | 저장된 모델 결과가 질문 조회 응답에 나간다 | 조회는 원천 리포트만 다시 읽음 | `AssistantSalesQuestionFacadeTest.neverReturnsTheStoredModelSelectionToTheRequester` |
 | 마스킹이 금액을 전화번호로 보고 가린다 | 천 단위 구분 | `AssistantResponsesMeteringTest.salesAmountsThatLookLikePhoneNumbersReachTheModelUnmasked` |
 | 설정이 빠진 채 켜지거나 등급이 다른 공급자로 간다 | 기동 검사 | `AssistantOpenAiConfigTest` |
+| 매출 문장 해석이 금액이나 문장을 만들어 낸다 | 정해진 값과 날짜만 있는 strict 스키마, 숫자는 일별 매출 읽기에서만 | `AssistantResponsesMeteringTest.salesInterpretationWithExtraOrMissingFieldsIsRejected`, `AssistantModelBoundaryTest.theInquiryJobTakesNumbersOnlyFromTheRangeTotals` |
+| 해석이 너무 긴 기간을 돌려준다 | 서버의 기간 계산 | `AssistantSalesInquiryJobProcessorTest.readsNoSalesForUnsupportedQuestions` |
+| 개인정보처럼 보이는 문장이 저장되거나 모델로 간다 | 접수 때 마스커가 바꾸는 문장을 거절 | `AssistantSalesInquiryFacadeTest.rejectsPersonalDataLookalikes` |
+| 질문 문장이 응답·오류·진행 문구에 나간다 | 고정 문구만 사용 | `AssistantSalesInquiryAdminControllerTest`, `AssistantSalesInquiryJobProcessorTest`, `AssistantSalesInquiryFlowH2Test` |
 
 모델이 고른 근거 ID는 `ASSISTANT_SALES_QUESTION` 작업의 `result_json`에만 남는다. 모델 경로에 의존을 더하면 `AssistantModelBoundaryTest`가 실패한다. 쓰기 수단이 아닌지 확인한 뒤에만 허용 목록에 더한다.
 
@@ -130,6 +252,7 @@
 | --- | --- | --- | --- | --- |
 | 분류가 틀림·스키마 위반·도구 호출 | `ASSISTANT_AI_INVALID_CLASSIFICATION` | 안 함 | `UNUSABLE` | 실측 |
 | 목록 밖 근거·추가 필드·도구 호출·출력 잘림 | `ASSISTANT_AI_INVALID_SELECTION` | 안 함 | `UNUSABLE` | 실측 |
+| 매출 문장 해석의 규칙 위반·추가 필드·출력 잘림 | `ASSISTANT_AI_INVALID_INTERPRETATION` | 안 함 | `UNUSABLE` | 실측 |
 | 응답에 사용량이 없음 | `ASSISTANT_AI_INVALID_SELECTION` | 안 함 | `TIMEOUT` | 예상치 |
 | 모델의 거절 | `ASSISTANT_AI_REJECTED` | 안 함 | `UNUSABLE` | 실측 |
 | 400·401 | `ASSISTANT_AI_REJECTED` | 안 함 | `FAILED` | 0 |
@@ -221,7 +344,8 @@ unset AI_OPENAI_API_KEY AI_OPENAI_BASE_URL
 **prod 적용** — 평가 결과가 정한 기준을 넘고 사용자가 승인한 뒤에만 한다. prod 서비스에 같은 변경을 적용하고 운영 프로젝트의 키와 월 한도를 쓴다.
 배포 직후와 하루 뒤에 같은 조회를 다시 본다.
 
-**비활성화** — compose에서 `assistant-openai`를 빼고 다시 배포한다. 질문은 모델 없이 기존 원천 관측으로 끝나고, 저장된 질문과 조회 응답은 바뀌지 않는다.
+**비활성화** — compose에서 `assistant-openai`를 빼고 다시 배포한다. 순매출 질문은 모델 없이 기존 원천 관측으로 끝나고, 저장된 질문과 조회 응답은 바뀌지 않는다.
+매출 문장 문의는 접수가 503이 되고 대기 중이던 문의는 재시도 뒤 실패한다. 먼저 `OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED`를 끈다.
 `AI_ENABLED=false`는 operations-service의 다른 AI 기능까지 끈다. 새 질문도 막으려면 `OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED`를 끈다.
 
 원장 확인(읽기 전용, PostgreSQL). 기간은 필요한 만큼 바꾼다.
@@ -290,6 +414,8 @@ PostgreSQL 시험은 배포 구성의 처리기 빈으로 접수 트랜잭션의
 대기 중 질문(재시도 대기 포함)은 이미 낸 신호가 같은 이유로 DLT에 가고 행은 `QUEUED`로 남는다. 다시 이 버전으로 올려도 자동으로 재실행되지 않으며 DLT 재처리가 필요하다.
 같은 키 재요청은 그 행의 ID를 돌려준다. 그래서 롤백 전에 접수 플래그를 끄고, 활성 질문이 0건인지 확인한다 — 어드민 작업 목록은 요청자 본인 질문만 보이므로
 운영 DB 읽기 전용 조회 `select count(*) from operations.job where type = 'ASSISTANT_SALES_QUESTION' and status in ('QUEUED', 'RUNNING')`로 센다.
+매출 문장 문의(`ASSISTANT_SALES_INQUIRY`)의 처리기도 플래그와 무관하게 항상 등록되고 같은 경계를 따른다. 이 종류를 모르는 이전 버전 작업자가 받으면 `UNKNOWN_JOB_TYPE`이므로
+모든 작업자를 배포한 뒤에 켜고, 롤백 전에 플래그를 끄고 위 조회를 이 종류로도 센다.
 
 ## 탐지 결과 저장 (P1-2)
 

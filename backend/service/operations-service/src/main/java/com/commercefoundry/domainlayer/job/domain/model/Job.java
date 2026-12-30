@@ -126,6 +126,12 @@ public record Job(
         );
     }
 
+    /** payload 와 결과 원문을 내지 않는다 — 운영자가 쓴 문장이 들어가는 종류가 있다 ({@link JobRequest#toString()}). */
+    @Override
+    public String toString() {
+        return "Job[id=" + id + ", type=" + type + ", status=" + status + ", attempt=" + attempt + "]";
+    }
+
     /** payload 의 UTF-8 바이트 수. */
     public static int payloadBytes(String payloadJson) {
         return payloadJson.getBytes(StandardCharsets.UTF_8).length;

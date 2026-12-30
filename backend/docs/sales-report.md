@@ -97,6 +97,7 @@ SALES_DAILY_AGGREGATE (작업 엔진, 트랜잭션 밖)
 ## 7. 매출 리포트 (#220 PR3b)
 
 일별 요약 세 테이블을 기간으로 합산해 `sales_report` 에 남긴다. 원천(order · payment · product)을 다시 부르지 않는다.
+운영 비서의 매출 문장 문의([operations-assistant.md](operations-assistant.md#매출-문장-문의))는 리포트를 만들지 않고 같은 일별 행을 최대 31일 범위로 합산만 한다(`readRangeTotals`) — 아래 "끝난 기간" 규칙은 리포트에만 적용한다.
 
 ```text
 SALES_REPORT (작업 엔진, 트랜잭션 밖)

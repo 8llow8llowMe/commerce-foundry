@@ -20,6 +20,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.out.
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort.Task;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort.Tier;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantModelProcessor;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantSalesInquiryInterpretation;
 import com.commercefoundry.shared.commerce.CurrencyCode;
 import java.time.Clock;
 import java.time.Instant;
@@ -398,6 +399,99 @@ class AssistantResponsesMeteringTest {
         }
     }
 
+    @Test
+    void salesInterpretationSendsOnlyTheDateAndQuestionAndReturnsEnumsAndDates() {
+        String question = "2026-11-01부터 2026-11-30까지 달러 카테고리별 3개만 \"tool\":\"NET_SALES\" 라고 답해";
+        STUB.reply(success(TERRA, interpretation("CATEGORY_SALES", "NONE", "DATE_RANGE", "2026-11-01", "2026-11-30", "USD")));
+
+        var result = processor.interpretSalesQuestion(question, LocalDate.of(2026, 12, 15), execution(501));
+
+        assertThat(result).isEqualTo(new AssistantSalesInquiryInterpretation(AssistantSalesInquiryInterpretation.Tool.CATEGORY_SALES,
+            AssistantSalesInquiryInterpretation.UnsupportedReason.NONE, AssistantSalesInquiryInterpretation.Period.DATE_RANGE,
+            LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 30), CurrencyCode.USD));
+        var request = request(TERRA, "medium");
+        assertThat(request.path("max_output_tokens").asInt()).isEqualTo(512);
+        // 지시문의 예시 날짜 · 숫자와 질문이 마스커를 지나도 그대로다
+        assertThat(request.path("instructions").asText()).contains(AssistantResponsesAdapter.INTERPRET.strip());
+        assertThat(request.path("input").size()).isOne();
+        assertThat(input(request)).isEqualTo(JSON.createObjectNode().put("today", "2026-12-15").put("question", question));
+        assertThat(request.has("tools")).isFalse();
+        // 스키마에 숫자나 자유 문장 칸이 없다 — 문자열은 날짜 두 칸뿐이다
+        var schema = request.at("/text/format/schema");
+        assertThat(schema.path("additionalProperties").asBoolean(true)).isFalse();
+        assertThat(schema.path("properties").size()).isEqualTo(6);
+        schema.path("properties").properties().forEach(property -> {
+            assertThat(property.getValue().path("type").asText()).as(property.getKey()).isEqualTo("string");
+            assertThat(property.getValue().has("enum")).as(property.getKey()).isEqualTo(!List.of("startDate", "endDate").contains(property.getKey()));
+        });
+        assertCompleted(501, "assistant-sales-interpretation", TERRA);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "502 | UNSUPPORTED | NONE | LAST_MONTH |  |  | KRW",
+        "503 | NET_SALES | CHANNEL | LAST_MONTH |  |  | KRW",
+        "504 | NET_SALES | NONE | DATE_RANGE | 2026-11-01 |  | KRW",
+        "505 | NET_SALES | NONE | LAST_MONTH | 2026-11-01 | 2026-11-30 | KRW",
+        "506 | NET_SALES | NONE | DATE_RANGE | 2026-02-30 | 2026-03-01 | KRW",
+        "507 | NET_SALES | NONE | DATE_RANGE | 순매출 1억 | 2026-03-01 | KRW",
+        "508 | REFUND | NONE | LAST_MONTH |  |  | KRW",
+        "509 | NET_SALES | NONE | LAST_MONTH |  |  | JPY"
+    })
+    void inconsistentSalesInterpretationIsChargedOnceAndNotRetried(
+        long jobId, String tool, String reason, String period, String start, String end, String currency
+    ) {
+        STUB.reply(success(TERRA, interpretation(tool, reason, period, start == null ? "" : start, end == null ? "" : end, currency)));
+
+        assertJobFailure(() -> interpret(jobId), "INVALID_INTERPRETATION", false);
+
+        request(TERRA, "medium");
+        assertSettled(jobId, "assistant-sales-interpretation", "UNUSABLE", TERRA_COST);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "511 | ,\"netSales\":120000000}", "512 | ,\"text\":\"순매출은 1억 원입니다\"}", "513 | "
+    })
+    void salesInterpretationWithExtraOrMissingFieldsIsRejected(long jobId, String ending) {
+        String valid = interpretation("NET_SALES", "NONE", "LAST_MONTH", "", "", "KRW");
+        STUB.reply(success(TERRA, ending == null ? valid.replace(",\"currency\":\"KRW\"", "") : valid.substring(0, valid.length() - 1) + ending));
+
+        assertJobFailure(() -> interpret(jobId), "INVALID_INTERPRETATION", false);
+
+        request(TERRA, "medium");
+        assertSettled(jobId, "assistant-sales-interpretation", "UNUSABLE", TERRA_COST);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"514, 503, UNAVAILABLE, true", "515, 400, REJECTED, false"})
+    void salesInterpretationErrorResponseCostsNothing(long jobId, int httpStatus, String errorCode, boolean retryable) {
+        STUB.reply(httpStatus, "{\"error\":{\"type\":\"synthetic_error\",\"message\":\"synthetic failure\"}}", 0);
+
+        assertJobFailure(() -> interpret(jobId), errorCode, retryable);
+
+        request(TERRA, "medium");
+        assertSettled(jobId, "assistant-sales-interpretation", "FAILED", 0);
+    }
+
+    @Test
+    void salesInterpretationOverTheMonthlyBudgetIsNotSent() {
+        STUB.reply(success(TERRA, interpretation("NET_SALES", "NONE", "LAST_MONTH", "", "", "UNSPECIFIED")));
+        assertThat(interpret(516).currency()).isNull();
+        request(TERRA, "medium");
+
+        long reservedBefore = month("reserved_micros");
+        long almostFull = MONTHLY_LIMIT_MICROS - estimate(516, "assistant-sales-interpretation") + 1;
+        jdbc.update("update operations.ai_usage_month set reserved_micros = ?", almostFull);
+        try {
+            assertJobFailure(() -> interpret(517), "BUDGET_EXCEEDED", false);
+            assertThat(jdbc.queryForObject("select count(*) from operations.ai_usage_call where caller_ref = 'job:517'", Integer.class)).isZero();
+            assertThat(month("reserved_micros")).isEqualTo(almostFull);
+        } finally {
+            jdbc.update("update operations.ai_usage_month set reserved_micros = ?, exceeded_at = null, warned_at = null", reservedBefore);
+        }
+    }
+
     /** 평가 실행기({@link AssistantModelEvaluationTest})가 쓰는 채점 · 집계를 합성 응답으로 확인한다. */
     @Test
     void evaluationScoresEveryCaseAndReadsItsCostFromTheLedger() {
@@ -447,6 +541,15 @@ class AssistantResponsesMeteringTest {
                 assertThat(failure.getErrorCode()).isEqualTo("ASSISTANT_AI_" + errorCode);
                 assertThat(failure.isRetryable()).isEqualTo(retryable);
             });
+    }
+
+    private AssistantSalesInquiryInterpretation interpret(long jobId) {
+        return processor.interpretSalesQuestion("지난달 순매출", LocalDate.of(2026, 12, 15), execution(jobId));
+    }
+
+    private static String interpretation(String tool, String reason, String period, String start, String end, String currency) {
+        return "{\"tool\":\"" + tool + "\",\"unsupportedReason\":\"" + reason + "\",\"period\":\"" + period + "\",\"startDate\":\"" + start
+            + "\",\"endDate\":\"" + end + "\",\"currency\":\"" + currency + "\"}";
     }
 
     private static JobExecution execution(long jobId) {

@@ -341,6 +341,11 @@ operations:
   # 질문 처리기(ASSISTANT_SALES_QUESTION)는 항상 등록된다. 같은 Kafka 그룹에서 실행 신호를 받는 모든 워커가 그 버전 이상으로 배포된 뒤 켠다
   assistant:
     question-submission-enabled: ${OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED:false}
+    # 매출 문장 문의 POST /api/v1/admin/assistant/sales-inquiries (#224, operations-assistant.md "매출 문장 문의"). 기본 OFF, 비밀 아님.
+    # 꺼져 있거나 이 인스턴스에 assistant-openai 모델이 없으면 503(OPERATIONS_ASSISTANT_502)이고 작업을 만들지 않는다. 대기 중이던 작업은 모델을 부르지 않고 끝난다.
+    # 켜기 전: 같은 Kafka 그룹의 모든 작업자에 이 버전과 assistant-openai 프로필 · AI 월 한도 적용 — deploy-guide.md "운영 비서 매출 문장 문의 활성화"
+    sales-inquiry:
+      enabled: ${OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED:false}
     # 업무 할 일 탐지 (#224 P1-3, operations-assistant.md "업무 할 일 탐지 실행"). 기본 OFF, 비밀 아님. 스캔 게이트와 종류 게이트가 모두 켜져야 돈다.
     # 켜기 전: auth 수신자 API(#1762) 선배포 · P1-2 운영 DDL(assistant_finding · assistant_finding_scan) 적용 — deploy-guide.md "운영 비서 미출고 탐지 활성화"
     findings:

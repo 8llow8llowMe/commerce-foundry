@@ -76,6 +76,8 @@ class GatewaySecurityTest {
     private static final String ADMIN_JOBS_PATH = "/api/v1/admin/jobs/1";
     private static final String ADMIN_ASSISTANT_QUESTION_PATH = "/api/v1/admin/assistant/questions/1";
     private static final String ADMIN_ASSISTANT_QUESTIONS_PATH = "/api/v1/admin/assistant/questions";
+    private static final String ADMIN_ASSISTANT_SALES_INQUIRIES_PATH = "/api/v1/admin/assistant/sales-inquiries";
+    private static final String ADMIN_ASSISTANT_SALES_INQUIRY_PATH = "/api/v1/admin/assistant/sales-inquiries/1";
     private static final String ADMIN_ASSISTANT_FINDINGS_PATH = "/api/v1/admin/assistant/findings";
     private static final String ADMIN_NOTIFICATIONS_PATH = "/api/v1/admin/notifications/1";
     private static final String SUPPORT_PATH = "/api/v1/support/conversations";
@@ -363,6 +365,27 @@ class GatewaySecurityTest {
             assertThat(request.path()).isEqualTo(ADMIN_ASSISTANT_QUESTIONS_PATH);
             assertThat(request.header("Idempotency-Key")).isEqualTo(key);
         });
+    }
+
+    @Test
+    @DisplayName("운영 비서 매출 문장 문의(#224)의 접수와 조회는 무토큰 401(001) · CUSTOMER 403(005)이고, MANAGER 는 경로 · 키 헤더를 그대로 operations-service 에 넘긴다")
+    void assistantSalesInquiryUsesTheAdminGateAndPreservesTheRequest() {
+        String key = "11f0a000-0000-4000-8000-0000000000c2";
+        assertRejected(webTestClient.post().uri(ADMIN_ASSISTANT_SALES_INQUIRIES_PATH).contentType(MediaType.APPLICATION_JSON).bodyValue("{}").exchange(),
+            SecurityErrorCode.UNAUTHORIZED, "Bearer");
+        assertRejected(postJson(ADMIN_ASSISTANT_SALES_INQUIRIES_PATH, token(MemberRole.CUSTOMER), key), SecurityErrorCode.FORBIDDEN, null);
+        assertRejected(webTestClient.get().uri(ADMIN_ASSISTANT_SALES_INQUIRY_PATH).exchange(), SecurityErrorCode.UNAUTHORIZED, "Bearer");
+        assertRejected(get(ADMIN_ASSISTANT_SALES_INQUIRY_PATH, token(MemberRole.CUSTOMER)), SecurityErrorCode.FORBIDDEN, null);
+
+        postJson(ADMIN_ASSISTANT_SALES_INQUIRIES_PATH, token(MemberRole.MANAGER), key).expectStatus().isOk();
+        get(ADMIN_ASSISTANT_SALES_INQUIRY_PATH, token(MemberRole.MANAGER)).expectStatus().isOk();
+
+        assertThat(UPSTREAM_REQUESTS).satisfiesExactly(
+            submitted -> {
+                assertThat(submitted.path()).isEqualTo(ADMIN_ASSISTANT_SALES_INQUIRIES_PATH);
+                assertThat(submitted.header("Idempotency-Key")).isEqualTo(key);
+            },
+            read -> assertThat(read.path()).isEqualTo(ADMIN_ASSISTANT_SALES_INQUIRY_PATH));
     }
 
     @Test
