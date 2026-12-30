@@ -208,8 +208,12 @@ public class VisitEventController {
         if (member != null && member.role().isOperator()) {
             return true;
         }
-        String agent = request.getHeader(HttpHeaders.USER_AGENT);
-        return agent == null || agent.isBlank() || BOT.matcher(agent).find();
+        var agents = Collections.list(request.getHeaders(HttpHeaders.USER_AGENT));
+        if (agents.size() != 1) {
+            return true;
+        }
+        String agent = agents.getFirst();
+        return agent.isBlank() || BOT.matcher(agent).find();
     }
 
     private static ResponseEntity<Void> noContent() {
