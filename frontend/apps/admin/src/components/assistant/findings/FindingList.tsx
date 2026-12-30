@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
 import { accessDeniedOf, LOAD_FAILED, type AccessDenied } from '@/lib/api-errors';
+import { explainableTypes } from '@/lib/assistant/findings/explanation';
 import {
   findingSourceHref,
   findingsApiPath,
@@ -15,6 +16,7 @@ import {
 } from '@/lib/assistant/findings/query';
 import type { FindingItem } from '@/lib/assistant/findings/types';
 import type { AdminReadPermission, OperatorRole } from '@/lib/auth/permissions';
+import { FindingExplanation } from './FindingExplanation';
 import { FindingFilters } from './FindingFilters';
 import { FindingTable } from './FindingTable';
 
@@ -34,11 +36,14 @@ export function FindingList({
   query,
   permissions,
   role,
+  explanationOperatorId = null,
 }: {
   query: FindingQuery;
   /** 원천 링크를 거를 조회 권한 — 모르면 null(거르지 않는다) */
   permissions: readonly AdminReadPermission[] | null;
   role: OperatorRole | null;
+  /** AI 설명을 요청할 수 있는 회원. 역할에 권한이 없거나 회원을 모르면 null 이고 구역을 두지 않는다 */
+  explanationOperatorId?: string | null;
 }) {
   const path = findingsApiPath(query);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
@@ -81,6 +86,15 @@ export function FindingList({
       </div>
 
       <FindingFilters key={findingsHref(query)} query={query} />
+
+      {explanationOperatorId !== null && (
+        <FindingExplanation
+          operatorId={explanationOperatorId}
+          types={explainableTypes(permissions)}
+          listType={query.type}
+          returnTo={findingsHref(query)}
+        />
+      )}
 
       {!current && <p className="text-sm text-muted-fg">불러오는 중…</p>}
       {current?.kind === 'denied' && <AccessNotice denied={current.denied} />}
