@@ -271,3 +271,20 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_multipart_upload_session_status_scan
 현재와 동일한 MinIO Community 릴리스의 격리 호환 시험에서 잘못된 ETag를 지정한 조건부 삭제가 204를 반환하고 객체가 사라졌다. 따라서 상품 서비스 정산은 스토리지를 읽기만 하며 일반 삭제 권한을 추가하지 않는다. 예정 삭제는 격리 prefix와 태그로 범위를 제한한 수명주기 또는 정확한 버전 ID를 사용한 회수 절차를 별도로 설계·검증한 다음 연결한다. 개발 Compose에는 기존 Vault 경로를 통해 `MULTIPART_UPLOAD_QUARANTINE_READY_RETENTION`과 `MULTIPART_UPLOAD_QUARANTINE_REJECTED_RETENTION`을 조정할 수 있다. 정산을 멈출 때는 정산 스위치를 끄고 완료 세션 상태와 승인본을 보존한다. [조건부 삭제 규약](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html)
 
 이전 애플리케이션 버전으로 복귀할 때도 새 컬럼과 정산 기록을 보존한다. 이전 버전의 합계는 정산된 세션의 용량을 다시 포함하므로 복귀 직후 dev 예약 여유를 확인한다.
+
+#### 격리 원본 만료와 정산 통합 검증
+
+`MultipartUploadRoundTripTest.taggedLifecycleExpiryReleasesQuotaAndLeavesProtectedObjects`는 임시 PostgreSQL·MinIO와 내장 Kafka에서 실제 상품 API를 호출한다. 합성 검사 결과로 `READY`와 `REJECTED`를 만들고 보존 기한 전 태깅 거부를 확인한다. 시험 DB에서 보존 기간을 경과시킨 뒤 태그와 `quarantine/` 접두사를 모두 요구하는 날짜 기반 수명주기 규칙으로 만료를 가속한다.
+
+MinIO는 만료 작업을 큐에 넣은 시점부터 HEAD 404를 반환할 수 있다. 시험 규칙을 제거하고 규칙이 없음을 확인한 뒤 다시 HEAD 404를 확인한다. 태그가 있는 승인본, 태그 없는 원본, 동일 키에 교체한 원본은 규칙 적용 전후로 보존되는지 검사한다. 실제 정산 유스케이스를 호출해 사용자·환경 예약량, 회수 상태와 신규 예약 경계를 검증한다. [MinIO HEAD 구현](https://github.com/minio/minio/blob/RELEASE.2025-06-13T11-33-47Z/cmd/object-handlers.go#L831-L839)
+
+Docker를 사용할 수 있는 Linux에서 다음 명령으로 소형 시험을 실행한다. 현재 dev와 같은 MinIO 이미지를 로컬에 준비했다면 `CF_MULTIPART_RETENTION_MINIO_IMAGE`로 참조를 지정할 수 있다. 소형 시험을 통과한 뒤 `CF_MULTIPART_RETENTION_PNG`에 838,860,800바이트의 합성 PNG 경로를 지정하고 같은 명령을 실행한다. 대용량 모드는 32 MiB 조각을 사용하며, 기존 조각·quota 조건을 검사하는 메서드는 이 모드에서 실행 대상에서 제외한다.
+
+```bash
+cd backend
+CF_RUN_MULTIPART_LIFECYCLE=1 ./gradlew :service:product-service:cleanTest :service:product-service:test \
+  --tests '*MultipartUploadRoundTripTest.taggedLifecycleExpiryReleasesQuotaAndLeavesProtectedObjects' \
+  --no-build-cache --max-workers=2
+```
+
+각 실행의 JUnit XML에서 시험 1건, 스킵·실패·오류 0건을 확인한다. 공유 버킷의 배타적 쓰기, 실제 보존 기간 경과 및 활성 규칙 아래의 삭제 완료 신호는 배포 전에 따로 확인한다.
