@@ -1,13 +1,22 @@
 package com.commercefoundry.domainlayer.operationsassistant.support;
 
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot.ScanState;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
+import java.time.Instant;
 import java.util.Set;
 
 /** 탐지 설정 시험 값. */
 public final class AssistantFindingFixtures {
 
     private AssistantFindingFixtures() {
+    }
+
+    /** 마지막 스캔이 끝까지 간 건수. */
+    public static AssistantFindingOpenSnapshot completed(AssistantFindingOpenCounts counts, Instant at) {
+        return new AssistantFindingOpenSnapshot(counts, ScanState.COMPLETED, at);
     }
 
     /** 스캔이 켜져 있고 주어진 종류만 켜진 설정. 기준값은 모두 기본값이다. */

@@ -1357,7 +1357,7 @@ API 가 없으면 404 `REQUEST_REJECTED`, 이전 payment 가 순회 위치를 �
 
 1. operations 와 게이트웨이를 모든 인스턴스에 배포한다(게이트 OFF 그대로). 이 종류를 모르는 이전 버전 작업자가 받으면 `UNKNOWN_JOB_TYPE` 이다.
 2. 일별 매출 집계가 돌고 있는지 확인한다([sales-report.md](sales-report.md) §6). 집계가 없으면 답이 모두 "기록 없음"이다.
-3. 질문 쿼터, 질문 문장과 답의 보관 기한, 해석 정확도 기준을 정하고 기한이 지난 작업을 지우는 정리 작업을 배포한다. 지금은 지우는 작업이 없고, 쿼터가 없으면 문의가 다른 AI 기능과 함께 쓰는 월 한도를 다 쓸 수 있다.
+3. 질문 쿼터, 질문 문장과 답의 보관 기한, 해석 정확도 기준을 정하고 기한이 지난 작업을 지우는 정리 작업을 배포한다. 지금은 지우는 작업이 없고, 쿼터가 없으면 문의가 다른 AI 기능과 함께 쓰는 월 한도를 다 쓸 수 있다. 접수가 몰리면 기다리는 작업마다 2초 간격으로 실행 신호가 operations DB(outbox)에 다시 쓰이고, 문의와 탐지 결과 설명이 하나씩 돌면 인스턴스의 실행 칸 2개가 모두 차 매출 리포트 · 정산 대조가 밀린다([operations-assistant.md](operations-assistant.md) "매출 문장 문의" 의 켜기 전).
 4. 같은 Kafka 그룹의 모든 작업자에 `assistant-openai` 프로필과 AI 월 한도를 똑같이 적용한다([operations-assistant.md](operations-assistant.md) "활성화와 비활성화"). 비용이 들어 사용자가 결정한다.
 5. **운영자가** `OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED=true` 를 모든 인스턴스에 주입하고 재기동한다.
 6. 합성 데이터로 "지난주 순매출"을 접수해 완료되는지, 원장(`operations.ai_usage_call`)에 `assistant-sales-interpretation` 한 건이 남는지 확인한다.
@@ -1373,12 +1373,12 @@ API 가 없으면 404 `REQUEST_REJECTED`, 이전 payment 가 순회 위치를 �
 
 순서:
 
-1. 공통 스캔 게이트와 설명할 종류의 게이트가 켜져 결과가 쌓이고 있는지 확인한다(위 탐지 활성화 절). 꺼진 종류의 접수는 404다.
+1. 공통 스캔 게이트와 설명할 종류의 게이트가 켜져 결과가 쌓이고, 그 종류의 스캔이 한 번은 끝까지 갔는지(`operations.assistant_finding_scan.last_complete_scan_at`) 확인한다(위 탐지 활성화 절). 꺼진 종류의 접수는 404다.
 2. operations 와 게이트웨이를 모든 인스턴스에 배포한다(게이트 OFF 그대로). 이 종류를 모르는 이전 버전 작업자가 받으면 `UNKNOWN_JOB_TYPE` 이다.
-3. 요청 쿼터, 끝난 작업의 보관 기한, 모델이 고른 문장의 평가 기준을 정한다. 쿼터가 없으면 설명이 다른 AI 기능과 함께 쓰는 월 한도를 다 쓸 수 있다.
+3. 요청 쿼터, 끝난 작업의 보관 기한, 모델이 고른 문장의 평가 기준을 정한다. 쿼터가 없으면 설명이 다른 AI 기능과 함께 쓰는 월 한도를 다 쓸 수 있다. 접수가 몰리면 기다리는 작업마다 2초 간격으로 실행 신호가 operations DB(outbox)에 다시 쓰이고, 설명과 매출 문장 문의가 하나씩 돌면 인스턴스의 실행 칸 2개가 모두 차 매출 리포트 · 정산 대조가 밀린다([operations-assistant.md](operations-assistant.md) "탐지 결과 설명" 의 켜기 전).
 4. 같은 Kafka 그룹의 모든 작업자에 `assistant-openai` 프로필과 AI 월 한도를 똑같이 적용한다([operations-assistant.md](operations-assistant.md) "활성화와 비활성화"). 비용이 들어 사용자가 결정한다.
 5. **운영자가** `OPERATIONS_ASSISTANT_FINDING_EXPLANATION_ENABLED=true` 를 모든 인스턴스에 주입하고 재기동한다.
-6. 결과가 있는 종류 하나로 접수해 완료되는지, 원장(`operations.ai_usage_call`)에 `assistant-classification` · `assistant-routine` 이 한 건씩 남는지 확인한다. 결과가 0건이면 모델을 부르지 않아 원장 행이 없다.
+6. 결과가 있는 종류 하나로 접수해 완료되는지, `explanation.scanState` 가 `COMPLETED` 인지, 원장(`operations.ai_usage_call`)에 `assistant-classification` · `assistant-routine` 이 한 건씩 남는지 확인한다. 결과가 0건이면 모델을 부르지 않아 원장 행이 없다.
 
 프로필이 섞여 모델이 없는 작업자가 받으면 `ASSISTANT_EXPLAIN_MODEL_ABSENT` 로 한 번 더 시도한 뒤 실패한다.
 롤백은 `OPERATIONS_ASSISTANT_FINDING_EXPLANATION_ENABLED=false` 재기동이다. 접수는 503이 되고, 대기 중이던 설명은 모델을 부르지 않고 실패로 끝나며, 저장된 설명은 계속 조회된다.

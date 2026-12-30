@@ -9,7 +9,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobRequesterAccess;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort.Task;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantSalesQuestionExecutionAccessPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantJobSourceFacade;
-import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantSalesQuestionExecutionAccess;
 import com.commercefoundry.global.properties.AssistantFindingExplanationProperties;
@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
  * 탐지 결과 설명 처리기 {@code ASSISTANT_FINDING_EXPLANATION} ({@code operations-assistant.md} "탐지 결과 설명"). 접수 플래그와 무관하게 항상 등록한다 —
  * 켜기 전에 같은 Kafka 그룹의 모든 작업자가 이 종류를 처리할 수 있어야 한다.
  *
- * <p>확인이 필요한 결과의 건수만 읽어 서버가 문장을 만들고, 모델은 그 가운데 보여 줄 문장을 고르기만 한다. 결과가 없으면 모델을 부르지 않는다.
+ * <p>저장된 결과의 건수와 마지막 스캔의 상태만 읽어 서버가 문장을 만들고, 모델은 그 가운데 보여 줄 문장을 고르기만 한다. 결과가 없으면 모델을 부르지 않는다.
  * 모델 호출은 읽기 트랜잭션이 끝난 뒤라 커넥션을 잡지 않는다. 정기 스캔 · 알림 · 탐지 결과 목록은 이 처리기를 부르지 않으므로 AI 장애나 한도 초과의 영향을 받지 않는다.
  *
  * <p>실행 때는 {@code REPORT_READ} 만 다시 확인한다. 종류별 권한은 조회할 때 다시 본다 — 여기서 보내고 저장하는 값은 건수와 설정값뿐이다.
@@ -42,7 +42,10 @@ public class AssistantFindingExplanationJobProcessor implements JobHandler {
     static final String TYPE_DISABLED = "ASSISTANT_EXPLAIN_TYPE_DISABLED";
     static final String SOURCE_UNAVAILABLE = "ASSISTANT_EXPLAIN_SOURCE_UNAVAILABLE";
 
-    /** 첫 실행 포함 2회까지, 인스턴스마다 하나씩 실행한다 — 설명이 몰려도 다른 작업의 실행 칸을 모두 차지하지 않는다. */
+    /**
+     * 첫 실행 포함 2회까지, 인스턴스마다 하나씩 실행해 설명만으로는 실행 칸을 하나만 쓴다. 인스턴스의 칸 수({@code operations.jobs.worker.concurrency})가
+     * 2 라서 매출 문장 문의처럼 하나씩 도는 다른 종류와 겹치면 칸이 모두 차고, 그동안 리포트 · 정산 대조는 기다린다.
+     */
     private static final JobHandlerOptions OPTIONS = new JobHandlerOptions(null, 2, null, 1);
 
     private final AssistantFindingExplanationProperties properties;
@@ -115,16 +118,16 @@ public class AssistantFindingExplanationJobProcessor implements JobHandler {
 
         execution.checkpoint(30, "탐지 결과를 세는 중");
         var countedAt = clock.instant().truncatedTo(ChronoUnit.MICROS);
-        var counts = readOpenCounts(type);
-        if (counts.total() == 0) {
-            return new JobOutcome(storage.writeExplanation(facts.withoutSelection(type, countedAt, counts)));
+        var snapshot = readOpenFindings(type);
+        if (snapshot.counts().total() == 0) {
+            return new JobOutcome(storage.writeExplanation(facts.withoutSelection(type, countedAt, snapshot)));
         }
         // 작업자마다 프로필이 다른 배포에서만 생긴다 — 다음 시도는 모델이 있는 작업자가 받을 수 있다
         var selector = model.orElseThrow(() -> new JobExecutionException(MODEL_ABSENT, true));
         execution.checkpoint(50, "보여 줄 설명을 고르는 중");
-        var candidates = facts.candidates(type, counts);
+        var candidates = facts.candidates(type, snapshot.counts());
         var selectedIds = selector.select(Task.SIMPLE_SUMMARY, facts.facts(candidates), execution);
-        return new JobOutcome(storage.writeExplanation(facts.withSelection(type, countedAt, counts, candidates, selectedIds)));
+        return new JobOutcome(storage.writeExplanation(facts.withSelection(type, countedAt, snapshot, candidates, selectedIds)));
     }
 
     private void requireReportRead(long requesterId) {
@@ -143,9 +146,9 @@ public class AssistantFindingExplanationJobProcessor implements JobHandler {
         }
     }
 
-    private AssistantFindingOpenCounts readOpenCounts(AssistantFindingType type) {
+    private AssistantFindingOpenSnapshot readOpenFindings(AssistantFindingType type) {
         try {
-            return source.readOpenFindingCounts(type);
+            return source.readOpenFindings(type);
         } catch (RuntimeException exception) {
             // 원문은 남기지 않고 원인을 찾을 예외 종류만 작업 행에 남긴다
             throw new JobExecutionException(SOURCE_UNAVAILABLE, true, exception.getClass().getSimpleName());

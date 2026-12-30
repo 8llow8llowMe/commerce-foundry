@@ -28,6 +28,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.out.
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantSalesQuestionExecutionAccessPort;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.AssistantJobSourceFacade;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.operationsassistant.support.AssistantFindingFixtures;
 import com.commercefoundry.global.properties.AssistantFindingExplanationProperties;
@@ -54,7 +55,7 @@ class AssistantFindingExplanationJobProcessorTest {
     private static final long REQUESTER = 7L;
     private static final Instant NOW = Instant.parse("2026-12-30T01:00:00.123456789Z");
     private static final AssistantFindingType TYPE = AssistantFindingType.UNRESOLVED_RETURN;
-    private static final AssistantFindingOpenCounts COUNTS = new AssistantFindingOpenCounts(0, 3, 2);
+    private static final AssistantFindingOpenSnapshot SNAPSHOT = AssistantFindingFixtures.completed(new AssistantFindingOpenCounts(0, 3, 2), NOW.minusSeconds(600));
 
     private final AssistantJobSourceFacade source = mock(AssistantJobSourceFacade.class);
     private final AssistantSalesQuestionExecutionAccessPort access = mock(AssistantSalesQuestionExecutionAccessPort.class);
@@ -68,7 +69,7 @@ class AssistantFindingExplanationJobProcessorTest {
         when(execution.payloadJson()).thenReturn("{\"v\":1,\"type\":\"UNRESOLVED_RETURN\"}");
         when(source.runningRequester(execution, "ASSISTANT_FINDING_EXPLANATION")).thenReturn(REQUESTER);
         when(access.checkReportRead(REQUESTER)).thenReturn(GRANTED);
-        when(source.readOpenFindingCounts(TYPE)).thenReturn(COUNTS);
+        when(source.readOpenFindings(TYPE)).thenReturn(SNAPSHOT);
         when(model.classify(Task.SIMPLE_SUMMARY, JOB_ID)).thenReturn(Tier.ROUTINE);
     }
 
@@ -81,7 +82,7 @@ class AssistantFindingExplanationJobProcessorTest {
 
         assertThat(explanation.type()).isEqualTo(TYPE);
         assertThat(explanation.countedAt()).isEqualTo("2026-12-30T01:00:00.123456Z");
-        assertThat(explanation.counts()).isEqualTo(COUNTS);
+        assertThat(explanation.snapshot()).isEqualTo(SNAPSHOT);
         assertThat(explanation.sentences()).extracting(Sentence::code)
             .containsExactly(SentenceCode.COUNT, SentenceCode.RULE, SentenceCode.NEXT, SentenceCode.SEVERITY);
         assertThat(explanation.sentences().getFirst().text()).isEqualTo("확인이 필요한 ‘미처리 반품’ 탐지 결과는 5건입니다.");
@@ -89,21 +90,22 @@ class AssistantFindingExplanationJobProcessorTest {
         var order = inOrder(source, access, model);
         order.verify(source).runningRequester(execution, "ASSISTANT_FINDING_EXPLANATION");
         order.verify(access).checkReportRead(REQUESTER);
-        order.verify(source).readOpenFindingCounts(TYPE);
+        order.verify(source).readOpenFindings(TYPE);
         order.verify(model).classify(Task.SIMPLE_SUMMARY, JOB_ID);
         order.verify(model).selectFacts(any(), any(), any(), anyLong());
         order.verifyNoMoreInteractions();
     }
 
-    @ParameterizedTest(name = "모델 있음 {0}")
-    @CsvSource({"true", "false"})
-    @DisplayName("확인할 건이 없으면 모델을 부르지 않고 필수 문장만으로 완료한다 — 모델이 없는 작업자에서도 같다")
-    void explainsAnEmptyListWithoutTheModel(boolean modelPresent) {
-        when(source.readOpenFindingCounts(TYPE)).thenReturn(new AssistantFindingOpenCounts(0, 0, 0));
+    @ParameterizedTest(name = "모델 있음 {0} · 끝까지 탐지한 적 있음 {1}")
+    @CsvSource({"true, true", "false, true", "true, false", "false, false"})
+    @DisplayName("저장된 결과가 없으면 0건이든 아직 모르든 모델을 부르지 않고 필수 문장만으로 완료한다 — 모델이 없는 작업자에서도 같다")
+    void explainsAnEmptyListWithoutTheModel(boolean modelPresent, boolean scanned) {
+        var none = new AssistantFindingOpenCounts(0, 0, 0);
+        when(source.readOpenFindings(TYPE)).thenReturn(scanned ? AssistantFindingFixtures.completed(none, NOW) : AssistantFindingOpenSnapshot.of(none, null));
 
         var explanation = executed(worker(true, modelPresent));
 
-        assertThat(explanation.counts().total()).isZero();
+        assertThat(explanation.snapshot().countUnknown()).isEqualTo(!scanned);
         assertThat(explanation.sentences()).extracting(Sentence::code).containsExactly(SentenceCode.COUNT, SentenceCode.RULE);
         verifyNoInteractions(model);
     }
@@ -122,7 +124,7 @@ class AssistantFindingExplanationJobProcessorTest {
 
         assertFailure(worker(enabled, typeEnabled, modelPresent), errorCode, retryable);
 
-        verify(source, never()).readOpenFindingCounts(any());
+        verify(source, never()).readOpenFindings(any());
         verifyNoInteractions(model);
     }
 
@@ -135,7 +137,7 @@ class AssistantFindingExplanationJobProcessorTest {
     @Test
     @DisplayName("권한 조회 · 건수 읽기가 예외로 끝나면 원문 없이 다시 시도하고, 읽을 수 없는 입력은 다시 시도하지 않는다")
     void hidesErrorTextAndRejectsUnreadableInput() {
-        when(source.readOpenFindingCounts(TYPE)).thenThrow(new DataAccessResourceFailureException("synthetic-private-sql"));
+        when(source.readOpenFindings(TYPE)).thenThrow(new DataAccessResourceFailureException("synthetic-private-sql"));
         var unreadable = assertFailure(worker(true, true), "ASSISTANT_EXPLAIN_SOURCE_UNAVAILABLE", true);
         assertThat(unreadable.getMessage()).isEqualTo("DataAccessResourceFailureException");
         assertThat(unreadable.getCause()).isNull();

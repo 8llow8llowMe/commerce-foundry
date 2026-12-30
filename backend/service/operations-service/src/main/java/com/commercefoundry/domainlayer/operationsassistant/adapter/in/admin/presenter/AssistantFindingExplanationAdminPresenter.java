@@ -5,10 +5,9 @@ import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.
 import com.commercefoundry.domainlayer.operationsassistant.adapter.in.admin.dto.response.AssistantFindingExplanationSubmitResponse;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantFindingExplanationResultView;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantFindingExplanationResultView.Explanation;
-import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding.Severity;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import java.util.List;
-import java.util.stream.Stream;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -27,9 +26,11 @@ public class AssistantFindingExplanationAdminPresenter {
     }
 
     private static AssistantFindingExplanationResponse.Explanation toExplanation(Explanation explanation, List<String> notices) {
-        var counts = explanation.counts();
-        return new AssistantFindingExplanationResponse.Explanation(explanation.countedAt(), counts.total(),
-            Stream.of(Severity.CRITICAL, Severity.WARNING, Severity.INFO)
+        var snapshot = explanation.snapshot();
+        var counts = snapshot.counts();
+        return new AssistantFindingExplanationResponse.Explanation(explanation.countedAt(), snapshot.scanState().toMetadata(), snapshot.lastCompleteScanAt(),
+            counts.total(),
+            AssistantFindingOpenCounts.MOST_URGENT_FIRST.stream()
                 .map(severity -> new AssistantFindingExplanationResponse.SeverityCount(severity.toMetadata(), counts.count(severity))).toList(),
             explanation.sentences().stream()
                 .map(sentence -> new AssistantFindingExplanationResponse.Sentence(sentence.code().name(), sentence.text())).toList(),

@@ -26,12 +26,18 @@ public record AssistantFindingExplanationResponse(
     Explanation explanation
 ) {
 
-    @Schema(name = "AssistantFindingExplanation", description = "탐지 결과 설명. 건수와 문장은 countedAt 시점의 값이다")
+    @Schema(name = "AssistantFindingExplanation", description = "탐지 결과 설명. 건수는 마지막으로 탐지를 실행했을 때의 결과다")
     public record Explanation(
-        @Schema(description = "건수를 센 시각")
+        @Schema(description = "저장된 탐지 결과를 읽은 시각. 탐지를 실행한 시각이 아니다")
         Instant countedAt,
 
-        @Schema(description = "확인이 필요한(OPEN) 탐지 결과 수", example = "12")
+        @Schema(description = "마지막 탐지가 끝까지 실행됐는지 (COMPLETED · INCOMPLETE · NEVER_COMPLETED). COMPLETED 가 아니면 빠진 건이 있을 수 있다")
+        CodeNameDescriptionMetadata scanState,
+
+        @Schema(description = "마지막으로 탐지를 끝까지 실행한 시각. scanState 가 NEVER_COMPLETED 일 때만 없다", nullable = true)
+        Instant lastCompleteScanAt,
+
+        @Schema(description = "확인이 필요한(OPEN) 탐지 결과 수. scanState 가 NEVER_COMPLETED 이면 0 이어도 없다는 뜻이 아니라 아직 모른다는 뜻이다", example = "12")
         long openCount,
 
         @Schema(description = "심각도별 건수. 긴급 · 주의 · 안내 순서로 언제나 셋이고 없으면 0 이다")
@@ -60,7 +66,7 @@ public record AssistantFindingExplanationResponse(
         @Schema(description = "문장 코드 (COUNT · RULE · SEVERITY · WINDOW · UNIT · ALERT · NEXT)", example = "RULE")
         String code,
 
-        @Schema(description = "문장", example = "결제 후 48시간이 지나도록 출고되지 않은 주문을 찾는 규칙입니다.")
+        @Schema(description = "문장", example = "결제 후 48시간이 지나도록 출고되지 않은 상품 준비중 주문을 찾는 규칙입니다.")
         String text
     ) {
     }

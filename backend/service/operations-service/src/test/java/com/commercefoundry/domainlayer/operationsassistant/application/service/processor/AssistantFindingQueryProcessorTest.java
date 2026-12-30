@@ -21,6 +21,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.port.out.
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingObservation;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingScan;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
 import com.commercefoundry.security.principal.AdminPermission;
@@ -29,6 +30,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -386,6 +388,11 @@ class AssistantFindingQueryProcessorTest {
         @Override
         public AssistantFindingOpenCounts countOpen(AssistantFindingType type) {
             throw new AssertionError("목록은 건수를 세지 않는다");
+        }
+
+        @Override
+        public Optional<AssistantFindingScan> findScan(AssistantFindingType type) {
+            throw new AssertionError("목록은 스캔 상태를 읽지 않는다");
         }
     }
 }

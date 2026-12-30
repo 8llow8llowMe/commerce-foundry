@@ -25,8 +25,11 @@ final class AssistantResponsesAdapter implements AssistantModelPort {
     static final String FINANCIAL = "assistant-financial";
     static final String SALES_INTERPRETATION = "assistant-sales-interpretation";
 
-    /** 원장에 남는 지시문 버전. 2 — 근거 선택 지시문이 마스킹에 가려지던 것을 고쳤다. */
-    private static final int PROMPT_VERSION = 2;
+    /** 원장에 남는 지시문 버전. 지시문마다 따로 세고, 그 지시문의 문구를 바꿀 때 올린다. */
+    private static final int CLASSIFY_VERSION = 1;
+    /** 2 — 마스킹에 가려지던 문구를 고쳤다. */
+    private static final int SELECT_VERSION = 2;
+    private static final int INTERPRET_VERSION = 1;
     private static final Duration ACQUIRE_TIMEOUT = Duration.ofSeconds(3);
     private static final SingleDispatchOptions CLASSIFY_LIMITS = new SingleDispatchOptions(Duration.ofSeconds(20), ACQUIRE_TIMEOUT, 512);
     private static final SingleDispatchOptions INTERPRET_LIMITS = new SingleDispatchOptions(Duration.ofSeconds(20), ACQUIRE_TIMEOUT, 512);
@@ -72,7 +75,7 @@ final class AssistantResponsesAdapter implements AssistantModelPort {
 
     @Override
     public Tier classify(Task task, long jobId) {
-        var request = request(CLASSIFICATION, CLASSIFY, task.name(), jobId);
+        var request = request(CLASSIFICATION, CLASSIFY, CLASSIFY_VERSION, task.name(), jobId);
         try {
             return client.completeSingleDispatch(request, Classification.class,
                 result -> task.matches(result.tier()) ? List.of() : List.of("invalid tier"), CLASSIFY_LIMITS).value().tier();
@@ -88,7 +91,7 @@ final class AssistantResponsesAdapter implements AssistantModelPort {
             case IMPORTANT -> IMPORTANT;
             case FINANCIAL -> FINANCIAL;
         };
-        var request = request(feature, SELECT, mapper.writeValueAsString(new SelectionInput(task, facts)), jobId);
+        var request = request(feature, SELECT, SELECT_VERSION, mapper.writeValueAsString(new SelectionInput(task, facts)), jobId);
         Set<String> available = facts.stream().map(Fact::id).collect(Collectors.toUnmodifiableSet());
         try {
             return client.completeSingleDispatch(request, Selection.class,
@@ -100,7 +103,8 @@ final class AssistantResponsesAdapter implements AssistantModelPort {
 
     @Override
     public AssistantSalesInquiryInterpretation interpretSalesQuestion(String question, LocalDate today, long jobId) {
-        var request = request(SALES_INTERPRETATION, INTERPRET, mapper.writeValueAsString(new InterpretationInput(today.toString(), question)), jobId);
+        var request = request(SALES_INTERPRETATION, INTERPRET, INTERPRET_VERSION,
+            mapper.writeValueAsString(new InterpretationInput(today.toString(), question)), jobId);
         try {
             return client.completeSingleDispatch(request, Interpretation.class,
                 result -> valid(result) ? List.of() : List.of("invalid interpretation"), INTERPRET_LIMITS).value().toDomain();
@@ -128,8 +132,8 @@ final class AssistantResponsesAdapter implements AssistantModelPort {
             && new HashSet<>(ids).size() == ids.size();
     }
 
-    private static AiRequest request(String feature, String system, String prompt, long jobId) {
-        return new AiRequest(feature, system, prompt, List.of(), PROMPT_VERSION).withCallerRef("job:" + jobId);
+    private static AiRequest request(String feature, String system, int version, String prompt, long jobId) {
+        return new AiRequest(feature, system, prompt, List.of(), version).withCallerRef("job:" + jobId);
     }
 
     private static Failure translate(AiException failure, Failure.Reason invalid) {
