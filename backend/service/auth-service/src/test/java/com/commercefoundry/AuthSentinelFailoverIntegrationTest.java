@@ -6,6 +6,7 @@ import static org.awaitility.Awaitility.await;
 import com.commercefoundry.domainlayer.member.application.port.out.MemberRepositoryPort;
 import com.commercefoundry.domainlayer.member.domain.model.Member;
 import com.commercefoundry.security.token.revocation.RevokedAccessTokenKeys;
+import com.commercefoundry.support.EnabledWithDockerOrOnCi;
 import com.jayway.jsonpath.JsonPath;
 import java.io.IOException;
 import java.net.InetAddress;
@@ -57,6 +58,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @DirtiesContext
 @Testcontainers
 @EnabledIfEnvironmentVariable(named = "CF_TEST_REDIS_SENTINEL", matches = "true")
+@EnabledWithDockerOrOnCi
 class AuthSentinelFailoverIntegrationTest {
 
     private static final String HOST = "127.0.0.1";
