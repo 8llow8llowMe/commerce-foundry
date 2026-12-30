@@ -13,6 +13,8 @@ import com.commercefoundry.messaging.publish.EventPublisher;
 import com.commercefoundry.messaging.support.InMemoryOutboxStore;
 import com.commercefoundry.messaging.support.InMemoryProcessedEventStore;
 import com.commercefoundry.messaging.support.NoOpTransactionManager;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -89,6 +91,9 @@ class MessagingKafkaIntegrationTest {
     @Autowired
     private SampleListener listener;
 
+    @Autowired
+    private SimpleMeterRegistry meterRegistry;
+
     @Test
     @DisplayName("커밋하면 릴레이가 보내고 컨슈머가 받는다 — 롤백한 이벤트는 나가지 않는다")
     void commitPublishesRollbackDoesNot() {
@@ -119,7 +124,7 @@ class MessagingKafkaIntegrationTest {
     }
 
     @Test
-    @DisplayName("재시도 상한(3회)을 넘으면 <topic>.dlt 로 간다 — 봉투는 그대로, 헤더에 예외 원문이 없다")
+    @DisplayName("재시도 상한(3회) 뒤 DLT로 보내고 원본 토픽으로 한 번 센다")
     void exhaustedRetriesGoToDeadLetter() {
         String json = codec.encode(envelope("fail", "sample-failed"));
 
@@ -130,6 +135,11 @@ class MessagingKafkaIntegrationTest {
         assertThat(listener.deadLetters.get(json))
             .noneMatch(header -> header.contains("downstream unavailable"))
             .anyMatch(header -> header.contains("IllegalStateException"));
+        await().atMost(TIMEOUT).untilAsserted(() -> {
+            Counter counter = meterRegistry.find("commerce.messaging.consumer.dlt.total").tag("topic", FAILED).counter();
+            assertThat(counter).isNotNull();
+            assertThat(counter.count()).isEqualTo(1);
+        });
     }
 
     @Test
@@ -214,6 +224,11 @@ class MessagingKafkaIntegrationTest {
         @Bean
         InMemoryProcessedEventStore processedEventStore() {
             return new InMemoryProcessedEventStore();
+        }
+
+        @Bean
+        SimpleMeterRegistry meterRegistry() {
+            return new SimpleMeterRegistry();
         }
 
         /** 단일 실행 락 — 테스트는 인스턴스 하나라 언제나 잡힌다(서비스는 ShedLock JDBC 테이블). */

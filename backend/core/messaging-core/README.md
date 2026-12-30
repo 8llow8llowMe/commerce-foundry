@@ -100,11 +100,48 @@ shedlock          name(PK) · lock_until · locked_at · locked_by   (ShedLock J
   operations-service 의 미발행 건수는 미발행 행이 없으면 0 이고, 조회 실패 시 NaN 과 태그 없는
   `commerce.messaging.outbox.unpublished.count.observation.failed.total` 을 기록한다(#1838).
   두 게이지는 카운터 기록이 실패해도 NaN 을 유지한다. 조회가 복구되면 실제 값을 다시 반환하며 실패 누계는 유지된다.
-  외부 전송은 실행 모듈의 [기존 Micrometer OTLP 설정](../../docs/deploy-guide.md#중앙-grafana-메트릭)을 사용한다(기본 비활성).
-  Actuator의 웹 노출은 `health` 로 유지한다.
-  OTLP 본문에서도 oldest-age 게이지의 이름과 초 단위, 0·NaN·복구 값, 태그 없는 관측 실패 카운터를 유지한다.
-  NaN/관측 실패 카운터도 별도 알림 대상으로 둔다 — 나이를 읽지 못한 상태를 적체 없음으로 해석하지 않는다.
-  운영 수집 대상 등록과 알림 배포는 #1711 에서 다룬다.
+
+### 지표 노출과 알림 (#304)
+
+중앙 관측은 실행 모듈의 기존 Micrometer OTLP를 사용한다. 기본 비활성이며 켠 환경에서 사설 HTTPS 수집기로 30초마다
+보낸다. `service.name`과 `deployment.environment.name`으로 서비스와 배포 프로파일을 구분한다. Actuator의 웹 노출은
+`health`로 유지한다. TLS·인증·환경 설정은 [배포 가이드](../../docs/deploy-guide.md#중앙-grafana-메트릭)를 따른다.
+실제 수집 대상 등록·대시보드·알림 배포는 #1711에서 다룬다.
+
+| 신호 | 운영에서 확인할 것 |
+|---|---|
+| `commerce.messaging.outbox.published.total`, `commerce.messaging.outbox.publish.latency` | Kafka 전송 응답을 받고 `markPublished`가 행을 갱신한 건의 수와 처리 시간이다. 타이머는 전송 시작부터 표시 성공까지 잰다. |
+| `commerce.messaging.outbox.publish.failed.total{error}`, `commerce.messaging.outbox.publish.mark.failed.total` | 전송 응답 실패·타임아웃은 전송·브로커 경로를 확인한다. Kafka 응답 성공 후 DB 표시 실패는 DB 경로와 같은 봉투의 재발행 가능성을 확인한다. |
+| `commerce.messaging.outbox.unpublished.count`, `commerce.messaging.outbox.unpublished.oldest.age` | 건수는 미래 예약을 포함한 전체 미발행 행이다. 초 단위의 나이는 가장 이른 `available_at`부터 재며, 미발행 행이 없거나 가장 이른 시각이 현재 이후이면 정상 0이다. 건수·나이의 추세와 릴레이 상태를 함께 본다. |
+| `commerce.messaging.consumer.dlt.total{topic}` | DLT 복구 처리기가 반환한 건을 원본 입력 토픽으로 센다. 최근 증가를 보고 해당 `<topic>.dlt`의 실제 유입을 확인한다. Kafka 운영 도구에서 그룹·파티션별 lag(끝 오프셋과 커밋 오프셋의 차이)와 DLT의 보존 기간(현재 7일)·남은 레코드를 각각 확인한다. |
+
+신선한 표본의 정상 0, 조회 예외를 뜻하는 NaN, 기대했던 표본의 누락·오래된 표본을 구분한다. #1838은 operations의 건수 조회 실패,
+#1859는 oldest-age의 0·NaN·복구 값과 태그 없는 누적 관측 실패 카운터가 OTLP 본문에 유지됨을 검증했다.
+`…observation.failed.total`은 정상 조회가 돌아와도 누적되므로 최근 증가를 본다. 재기동 시 누계는 새로 시작할 수 있다.
+NaN은 원천 관측 불가, 누락·오래된 표본은 노출 경로 또는 수집 상태의 이상으로 분류한다. 둘 다 0으로 채우지 않는다.
+누락을 조사할 때는 내보내기가 켜진 대상인지, 서비스가 해당 게이지를 등록하는지, 이벤트 카운터를 등록할 사건이 있었는지 확인한다.
+같은 outbox를 읽는 여러 인스턴스의 게이지는 서비스 단위로 확인하며 인스턴스 값을 합산하지 않는다.
+
+- **운영 모니터링.** 릴레이의 기본 60초 WARN·300초 ERROR는 장애 위치를 좁히는 데 쓴다. 메시징·릴레이가 꺼졌거나 락을
+  얻지 못한 경우, 게이지 조회가 불가능하거나 같은 심각도의 로그가 억제된 경우에도 로그가 없을 수 있다. 릴레이가 동작해야
+  하는 환경에서는 지속 적체를 경보로 본다. 전송·표시 실패, DLT 유입, 그룹 lag, 관측 실패·수집 공백도 담당 서비스 또는
+  Kafka·수집기 운영자가 대응할 신호다.
+- **어드민 `ANOMALY`.** 운영자가 대응할 도메인 사건은 기존 허용 DLT 또는 서비스 원천 관측을 사용한다. 활성화 게이트,
+  반복 억제, 수신자, 해소 조건은 [이상 징후 알림](../../docs/anomaly-notifications.md)을 따른다.
+  #477의 [ready-only 원천 API](../../docs/outbox-observation-guide.md)는 결제·주문에서 발행 가능 시각이 지난 미발행
+  행만 집계한다(현재 시각과 같은 행 포함). DLT 유입이 멎었다는 사실만으로 업무 사건을 해소하지 않는다.
+
+**읽기 전용 운영 점검**
+
+1. 서비스·프로파일·Kafka namespace와 관측 시각을 맞춘다. 최종 적용된 메시징·릴레이·리스너 게이트와 해당 인스턴스의
+   헬스·릴레이 로그를 확인한다. 메시징이 꺼져 있어도 outbox에 쌓일 수 있다. 권한이 있는 원천 조회에서 미발행 건수와
+   가장 이른 `available_at`을 확인하고 미래 예약분을 구분한다.
+2. 같은 시간대의 서비스 OTLP 송신 상태(활성화 여부·송신 실패)와 신뢰된 수집기의 수신 상태·최신 표본을 대조한다.
+   여러 전송 주기에 걸쳐 같은 서비스·프로파일의 표본 시각, 값·단위, 해당 실패 카운터 증가를 확인한다.
+3. Kafka 읽기 권한으로 해당 그룹·파티션의 커밋 및 끝 오프셋, 원본 토픽·DLT의 존재, DLT 유입·보존 기간을 조회한다.
+   커밋 오프셋이 없거나 권한 부족으로 읽을 수 없으면 lag는 관측 불가로 기록한다.
+   관측 복구는 신선한 유한값이 돌아오는지로 확인한다. 발행·소비 복구는 발행 가능한 적체와 그룹 lag가 줄거나 소진되는지,
+   관련 실패·DLT가 다시 늘지 않는지로 확인한다. 업무 반영은 해당 도메인의 근거로 확인한다. 이 점검은 상태와 메타데이터 조회에 한한다.
 
 ## 인덱스 실측 계획 (#476, 미완료)
 
