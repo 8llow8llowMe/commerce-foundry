@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import javax.sql.DataSource;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -187,25 +188,36 @@ class PickingOrderSchemaUpgradePostgresTest {
 
     private static DataSource legacySource;
     private static JdbcTemplate legacy;
+    private static JdbcTemplate shared;
+    private static JdbcTemplate fresh;
+    private static List<Map<String, Object>> sharedShape;
     private static List<Map<String, Object>> freshShape;
 
     @BeforeAll
     static void createDatabases() {
         PostgreSQLContainer postgres = DeliveryRepositoryPostgres.instance();
-        var admin = new JdbcTemplate(new DriverManagerDataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()));
+        shared = new JdbcTemplate(new DriverManagerDataSource(postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword()));
+        assertThat(currentDatabase(shared)).as("공유 저장소 DB")
+            .isEqualTo(postgres.getDatabaseName()).isNotIn(LEGACY_DATABASE, FRESH_DATABASE);
+        sharedShape = shape(shared);
+        assertThat(sharedShape).as("공유 저장소 DB의 초기 피킹 스키마").isNotEmpty();
         for (String database : List.of(LEGACY_DATABASE, FRESH_DATABASE)) {
-            admin.execute("drop database if exists " + database);
-            admin.execute("create database " + database);
+            shared.execute("drop database if exists " + database);
+            shared.execute("create database " + database);
         }
+        legacySource = database(postgres, LEGACY_DATABASE);
+        legacy = new JdbcTemplate(legacySource);
         DataSource freshSource = database(postgres, FRESH_DATABASE);
+        fresh = new JdbcTemplate(freshSource);
+        assertThat(currentDatabase(legacy)).as("업그레이드 대상 DB").isEqualTo(LEGACY_DATABASE);
+        assertThat(currentDatabase(fresh)).as("신규 스키마 비교용 DB").isEqualTo(FRESH_DATABASE);
+
         var populator = new ResourceDatabasePopulator(new ClassPathResource("ddl/delivery-schema.sql"));
         populator.setSqlScriptEncoding("UTF-8");
         populator.execute(freshSource);
-        freshShape = shape(new JdbcTemplate(freshSource));
+        freshShape = shape(fresh);
         assertThat(freshShape).extracting(row -> row.get("name")).contains("picking_order.open_order_id", "picking_order." + OPEN_ORDER_KEY,
             "picking_order." + OPEN_ORDER_CHECK, "picking_batch.closed_at");
-        legacySource = database(postgres, LEGACY_DATABASE);
-        legacy = new JdbcTemplate(legacySource);
     }
 
     @BeforeEach
@@ -213,6 +225,12 @@ class PickingOrderSchemaUpgradePostgresTest {
         legacy.execute("drop schema if exists delivery cascade");
         legacy.execute(LEGACY_TABLES);
         assertThat(shape(legacy)).isNotEqualTo(freshShape);
+    }
+
+    @AfterEach
+    void verifyUntouchedSchemas() {
+        assertThat(shape(shared)).as("공유 저장소 DB의 피킹 스키마").isEqualTo(sharedShape);
+        assertThat(shape(fresh)).as("신규 스키마 비교용 DB의 피킹 스키마").isEqualTo(freshShape);
     }
 
     @Test
@@ -465,6 +483,10 @@ class PickingOrderSchemaUpgradePostgresTest {
     private static List<Map<String, Object>> ordersWithoutOpenOrderId() {
         return legacy.queryForList("select id, created_at, updated_at, batch_id, country_code, exclusion_reason, order_id, order_status "
             + "from delivery.picking_order order by id");
+    }
+
+    private static String currentDatabase(JdbcTemplate jdbc) {
+        return jdbc.queryForObject("select current_database()", String.class);
     }
 
     private static List<Map<String, Object>> shape(JdbcTemplate jdbc) {
