@@ -205,8 +205,15 @@ product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 
 본문에 맞는 승인이 있는 교체만 503 이고, 출처 조회와 맞는 승인이 없는 교체는 그대로 200 이다(`migration-guide.md` D5).
 
 operations-service 의 `CAFE24_DETAIL_IMAGE_*`(#678 상세 이미지 취득 · 반영 작업)는 **compose 가 넘기지 않는다** — 모든 환경에서 꺼짐(등록 409 `MIGRATION_017`)이다.
-켜려면 위 product-service 플래그와 함께 허용 호스트 · 미디어 기준 주소 · 전용 스토리지 키 다섯을 operations-service 의 compose environment 에 더하고 작업 결과 저장소(`STORAGE_ENABLED` 와 `STORAGE_*`)를 켠다.
-하나라도 비었거나 결과 저장소가 꺼져 있으면 기동하지 않는다.
+**저장된 비공개 이미지를 운영자가 보는 API 가 아직 없으므로, 그 API 가 배포되기 전에는 켜지 않는다.**
+켜려면 위 product-service 플래그와 함께 허용 호스트 · 미디어 기준 주소 · 공개 버킷 키 다섯(`CAFE24_DETAIL_IMAGE_STORAGE_*`) · 비공개 준비 버킷 키 다섯(`CAFE24_DETAIL_IMAGE_STAGING_STORAGE_*`)을
+operations-service 의 compose environment 에 더하고 작업 결과 저장소(`STORAGE_ENABLED` 와 `STORAGE_*`)를 켠다.
+하나라도 비었거나, 결과 저장소가 꺼져 있거나, 준비 버킷이나 결과 저장소의 버킷 이름이 공개 버킷과 같거나, 실행 시간 예산을 넘으면 기동하지 않는다(`migration-guide.md` D5).
+켜기 전에 실제 버킷에서 확인한다.
+
+- 준비 버킷: 익명 GET 이 403 인지, `cafe24-detail-image-staging/` 만료 규칙(기본 4일)이 걸려 있는지, 없는 객체의 HEAD 가 404 인지.
+- 되돌리기: #678 의 비공개 준비가 들어가기 전 이미지로 롤백하려면 `CAFE24_DETAIL_IMAGE_ENABLED` 를 먼저 끈다. 이전 버전의 취득 작업은 확인 전 이미지를 공개 버킷에 바로 쓴다.
+- 결과 파일 버킷: compose 는 지금 operations-service 에 product-service 와 같은 `STORAGE_*` 키를 넘긴다. 결과 파일에 원본 주소가 들어가므로 공개 미디어 버킷과 다른 비공개 버킷으로 먼저 나눈다.
 
 product-service 의 `STORE_SELECTABLE_CURRENCIES`(#20 C1 · C2a 고객 상세 · 목록 `?currency=` 허용 통화, 쉼표 구분 · 비밀 아님)는 `application.yml` 이 `${…:}`(빈 목록 = 꺼짐)로 읽고
 **compose 가 넘기지 않는다**. dev 는 `application-dev.yml` 이 `KRW,USD` 로 켠다. prod 는 항상 꺼짐(`?currency=` → 400 `PRODUCT_009`)이다.
