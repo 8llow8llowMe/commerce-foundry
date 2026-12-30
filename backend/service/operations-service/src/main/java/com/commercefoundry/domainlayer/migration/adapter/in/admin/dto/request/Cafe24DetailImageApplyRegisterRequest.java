@@ -18,7 +18,7 @@ public record Cafe24DetailImageApplyRegisterRequest(
     @Positive(message = MigrationValidationMessage.TRANSFER_JOB_ID_POSITIVE)
     Long transferJobId,
 
-    @Schema(description = "결과 파일의 이미지를 모두 보고 고객 개인정보가 없음을 확인했는지 여부. true 만 받습니다", example = "true")
+    @Schema(description = "저장된 이미지를 모두 보고 고객 개인정보가 없음을 확인했는지 여부. true 만 받습니다", example = "true")
     @NotNull(message = MigrationValidationMessage.PRIVACY_REVIEW_REQUIRED)
     @AssertTrue(message = MigrationValidationMessage.PRIVACY_REVIEW_REQUIRED)
     @JsonDeserialize(using = BooleanTokenOnly.class)

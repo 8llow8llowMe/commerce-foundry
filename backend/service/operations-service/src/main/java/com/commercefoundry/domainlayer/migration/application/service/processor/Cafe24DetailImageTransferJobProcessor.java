@@ -17,6 +17,9 @@ import com.commercefoundry.domainlayer.migration.application.service.processor.C
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24DetailImageTransferResult.Truncated;
 import com.commercefoundry.global.properties.Cafe24DetailImageProperties;
 import com.commercefoundry.security.principal.AdminPermission;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -28,9 +31,9 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * #678 D5 등록된 상품 본문의 외부 이미지를 관리 저장소에 준비한다. 상품 본문은 바꾸지 않는다.
+ * #678 D5 등록된 상품 본문의 외부 이미지를 비공개 준비 위치에 둔다. 공개 저장소와 상품 본문은 바꾸지 않는다.
  *
- * <p>관리 키가 내용 해시라 다시 실행하면 기존 객체를 대조할 뿐이다. 원본별 실패는 결과에 남기고 작업은 성공으로 끝낸다.
+ * <p>키가 작업 아이디와 내용 해시라 다시 실행하면 이 작업의 기존 객체를 대조할 뿐이다. 원본별 실패는 결과에 남기고 작업은 성공으로 끝낸다.
  */
 @Slf4j
 @Component
@@ -52,6 +55,7 @@ public class Cafe24DetailImageTransferJobProcessor implements JobHandler {
     private final Cafe24DetailImageSourceQueryPort sourceQueryPort;
     private final Cafe24DetailImageStagingProcessor staging;
     private final ObjectMapper mapper;
+    private final Clock clock;
 
     @Override
     public String type() {
@@ -102,25 +106,25 @@ public class Cafe24DetailImageTransferJobProcessor implements JobHandler {
 
     private JobOutcome transfer(JobExecution execution, Sources found) {
         List<Source> targets = found.sources().stream().limit(properties.maxSources()).toList();
-        var transfer = staging.open(targets.stream().map(Source::url).toList());
+        // 첫 저장 전에 찍는다. 보관 기간이 실제 저장보다 늦게 시작하지 않게 한다.
+        Instant stagedAt = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        var transfer = staging.open(execution.jobId(), targets.stream().map(Source::url).toList());
         List<Staged> staged = new ArrayList<>();
         List<Failed> failed = new ArrayList<>();
         List<Review.Item> items = new ArrayList<>();
         for (Source target : targets) {
             int no = items.size() + 1;
-            // 원본마다 취소 · 임차 상실 · 실행 시간 초과를 받는다. 이미 준비한 객체는 어디에서도 참조하지 않는다.
+            // 원본마다 취소 · 임차 상실 · 실행 시간 초과를 받는다. 이미 준비한 객체는 비공개로 남고 버킷의 수명 규칙이 지운다.
             execution.checkpoint(10 + 80 * (no - 1) / targets.size(), "이미지 " + no + "/" + targets.size() + " 준비 중");
             var one = transfer.transfer(List.of(target.url()));
             var image = one.staged().get(target.url());
             if (image != null) {
-                // 뒤에서 취소 · 임차 상실 · 시간 초과로 끝나면 결과가 없다. 공개 저장소에 남은 객체를 찾을 근거다(키는 내용 해시다).
-                log.info("cafe24 detail image staged. jobId={}, storageKey={}", execution.jobId(), image.storageKey());
                 staged.add(new Staged(target.sha256(), image.storageKey()));
-                items.add(new Review.Item(no, "STAGED", target.sha256(), target.url(), image.storageKey(), image.publicUrl(), null, null));
+                items.add(new Review.Item(no, "STAGED", target.sha256(), target.url(), image.storageKey(), null, null));
             } else {
                 var failure = one.failed().get(target.url());
                 failed.add(new Failed(target.sha256(), failure.step().name(), failure.reason()));
-                items.add(new Review.Item(no, "FAILED", target.sha256(), target.url(), null, null, failure.step().name(), failure.reason()));
+                items.add(new Review.Item(no, "FAILED", target.sha256(), target.url(), null, failure.step().name(), failure.reason()));
             }
         }
         if (staged.isEmpty() && !failed.isEmpty() && failed.stream().allMatch(failure -> TRANSIENT_REASONS.contains(failure.reason()))) {
@@ -131,13 +135,13 @@ public class Cafe24DetailImageTransferJobProcessor implements JobHandler {
         execution.checkpoint(95, "준비 " + staged.size() + "건 · 실패 " + failed.size() + "건, 결과 정리 중");
         log.info("cafe24 detail images staged. jobId={}, productId={}, version={}, staged={}, failed={}, skipped={}",
             execution.jobId(), found.productId(), found.version(), staged.size(), failed.size(), found.sources().size() - targets.size());
-        return outcome(found, new Truncated(found.truncated(), targets.size() < found.sources().size()), staged, failed, items);
+        return outcome(found, stagedAt, new Truncated(found.truncated(), targets.size() < found.sources().size()), staged, failed, items);
     }
 
-    private JobOutcome outcome(Sources found, Truncated truncated, List<Staged> staged, List<Failed> failed, List<Review.Item> items) {
+    private JobOutcome outcome(Sources found, Instant stagedAt, Truncated truncated, List<Staged> staged, List<Failed> failed, List<Review.Item> items) {
         String productId = Long.toString(found.productId());
         String json = mapper.writeValueAsString(new Cafe24DetailImageTransferResult(
-            Cafe24DetailImageTransferResult.SCHEMA_VERSION, productId, found.version(), staged, failed, truncated));
+            Cafe24DetailImageTransferResult.SCHEMA_VERSION, productId, found.version(), stagedAt, staged, failed, truncated));
         byte[] review = mapper.writeValueAsBytes(
             new Review(Cafe24DetailImageTransferResult.SCHEMA_VERSION, productId, found.version(), truncated, items));
         return new JobOutcome(json, new JobResultContent(REVIEW_FILE_NAME, "application/json", review, true));

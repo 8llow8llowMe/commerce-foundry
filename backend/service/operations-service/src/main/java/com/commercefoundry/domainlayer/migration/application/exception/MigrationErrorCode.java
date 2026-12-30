@@ -47,8 +47,17 @@ public enum MigrationErrorCode {
     /** product-service 409 {@code PRODUCT_DETAIL_IMAGE_003}. 정제가 남은 이미지를 바꾸는 본문이 대부분이다. */
     DETAIL_IMAGE_BODY_REFUSED("MIGRATION_026", "본문의 이미지 주소를 바꿀 수 없습니다. 상품 본문을 확인해 한 번 저장한 뒤 이미지를 다시 가져와 주세요.", HttpStatus.CONFLICT),
     DETAIL_IMAGE_BODY_TOO_LONG("MIGRATION_027", "이미지 주소를 바꾸면 상품 본문이 길이 제한을 넘습니다. 본문을 줄인 뒤 다시 요청해 주세요.", HttpStatus.CONFLICT),
-    /** 이번 시도에서 바꾼 참조가 없고 관리 객체를 확인하지 못한 승인이 남았다. 앞 시도가 다른 참조를 바꿨을 수는 있다. */
-    DETAIL_IMAGE_OBJECTS_UNCONFIRMED("MIGRATION_028", "저장소에서 확인되지 않는 이미지가 남아 본문을 더 바꾸지 못했습니다. 이미지를 다시 가져와 주세요.", HttpStatus.CONFLICT),
+    /**
+     * 이번 시도에서 바꾼 참조가 없고 product-service 가 공개 객체를 확인하지 못한 승인이 남았다. 두 서비스의 공개 버킷 설정이 다를 때가 대부분이다.
+     * 앞 시도가 다른 참조를 바꿨을 수는 있다.
+     */
+    DETAIL_IMAGE_OBJECTS_UNCONFIRMED("MIGRATION_028", "저장소에서 확인되지 않는 이미지가 남아 본문을 더 바꾸지 못했습니다. 담당자에게 문의해 주세요.", HttpStatus.CONFLICT),
+    /** 공개 키에도 비공개 준비 위치에도 객체가 없다. 준비 버킷의 수명 규칙이 먼저 지웠을 수 있다. */
+    DETAIL_IMAGE_STAGED_OBJECT_MISSING("MIGRATION_029", "가져온 이미지가 저장소에 남아 있지 않습니다. 이미지를 다시 가져와 주세요.", HttpStatus.CONFLICT),
+    /** {@code operations.cafe24-detail-image.staging-retention} 이 지났다. */
+    DETAIL_IMAGE_STAGING_EXPIRED("MIGRATION_030", "가져온 이미지의 보관 기간이 지났습니다. 이미지를 다시 가져와 주세요.", HttpStatus.GONE),
+    /** 비공개 원본이나 공개 키의 기존 객체가 키 이름의 해시 · 형식과 다르다. 이번 시도는 본문을 바꾸지 않았다. */
+    DETAIL_IMAGE_STAGED_CONTENT_MISMATCH("MIGRATION_031", "저장된 이미지가 가져온 내용과 달라 반영을 멈췄습니다. 담당자에게 문의해 주세요.", HttpStatus.CONFLICT),
     INVALID_REQUEST("MIGRATION_100", "요청 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     SOURCE_STORAGE_UNAVAILABLE("MIGRATION_501", "비공개 입력 파일을 읽을 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     REGISTER_UNAVAILABLE("MIGRATION_502", "사전 검증 작업을 처리할 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
@@ -72,7 +81,9 @@ public enum MigrationErrorCode {
     DETAIL_IMAGE_REPLACEMENT_REJECTED("MIGRATION_511", "상품 서비스가 이미지 반영을 거절했습니다. 담당자에게 문의해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
     /** 200 인데 응답이 계약과 다르다. 저장 여부를 알 수 없어 재시도하지 않는다. */
     DETAIL_IMAGE_REPLACEMENT_UNVERIFIED("MIGRATION_512", "본문 반영 결과가 올바르지 않습니다. 본문이 이미 바뀌었을 수 있으니 상품 본문을 먼저 확인해 주세요.",
-        HttpStatus.SERVICE_UNAVAILABLE);
+        HttpStatus.SERVICE_UNAVAILABLE),
+    /** 승인한 이미지를 공개 키로 옮기는 중 저장소를 판정할 수 없다. 이번 시도는 본문을 바꾸지 않았고, 작업이 재시도하며 이미 옮긴 이미지는 건너뛴다. */
+    DETAIL_IMAGE_PROMOTION_UNAVAILABLE("MIGRATION_513", "승인한 이미지를 공개 저장소로 옮기지 못했습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE);
 
     private final String code;
     private final String message;

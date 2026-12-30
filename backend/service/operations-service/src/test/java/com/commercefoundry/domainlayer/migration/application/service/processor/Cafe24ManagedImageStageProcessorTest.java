@@ -16,6 +16,7 @@ import com.commercefoundry.domainlayer.migration.application.service.processor.C
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ManagedImageFetchValidator.ValidatedImage;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24ManagedImageStoragePort;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24ManagedImageStoragePort.ObjectVersion;
+import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24StagedImageStoragePort;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ManagedImageStageProcessor.Reason;
 import com.commercefoundry.domainlayer.migration.application.service.processor.Cafe24ManagedImageStageProcessor.Rejected;
 import java.io.ByteArrayInputStream;
@@ -228,6 +229,83 @@ class Cafe24ManagedImageStageProcessorTest {
         verifyNoInteractions(storage);
     }
 
+    @Test
+    void stagingKeysCarryTheTransferJobAndNeverAPublishedPrefix() {
+        var storage = new MemoryStorage();
+
+        Cafe24ManagedImageStageProcessor.staging(staged(storage), 42).stage(image(PNG_HEX, "first"));
+        Cafe24ManagedImageStageProcessor.staging(staged(storage), 43).stage(image(PNG_HEX, "second"));
+
+        String file = PNG_KEY.substring("products/migrated/".length());
+        assertThat(storage.rows).containsOnlyKeys("cafe24-detail-image-staging/42/" + file, "cafe24-detail-image-staging/43/" + file);
+        assertThatIllegalArgumentException().isThrownBy(() -> Cafe24ManagedImageStageProcessor.staging(staged(storage), 0));
+    }
+
+    @Test
+    void stagingReturnsThePublishedKeyNameWithoutAPublicUrl() {
+        var storage = new MemoryStorage();
+        var staging = Cafe24ManagedImageStageProcessor.staging(staged(storage), 42);
+
+        var result = staging.stage(image(PNG_HEX, "first"));
+
+        assertThat(result.storageKey()).isEqualTo(PNG_KEY);
+        assertThat(result.publicUrl()).isNull();
+        assertThat(staging.exists(PNG_KEY)).isTrue();
+        assertThat(staging.readVerified(PNG_KEY)).hasValueSatisfying(object -> {
+            assertThat(object.body()).isEqualTo(bytes(PNG_HEX));
+            assertThat(object.format().contentType()).isEqualTo(PNG_TYPE);
+            assertThat(object.toString()).isEqualTo("VerifiedObject[redacted]");
+        });
+        assertThat(Cafe24ManagedImageStageProcessor.staging(staged(storage), 43).exists(PNG_KEY)).isFalse();
+        // 공개 관리 키의 이름이 아니면 저장소를 읽지 않는다.
+        rejected(() -> staging.exists("products/original/" + PNG_KEY), Reason.STORAGE_UNCONFIRMED);
+    }
+
+    @Test
+    void readVerifiedRejectsBytesThatDoNotMatchTheKeyHashOrFormat() {
+        var storage = new MemoryStorage();
+        var processor = processor(storage);
+        byte[] png = bytes(PNG_HEX);
+
+        storage.rows.put(PNG_KEY, new Entry(PNG_VERSION, bytes("89504e470d0a1a0a02")));
+        rejected(() -> processor.readVerified(PNG_KEY), Reason.CONTENT_MISMATCH);
+        for (String contentType : new String[]{"image/jpeg", "text/plain", null}) {
+            storage.rows.put(PNG_KEY, new Entry(new ObjectVersion(png.length, contentType, ETAG), png));
+            rejected(() -> processor.readVerified(PNG_KEY), Reason.CONTENT_MISMATCH);
+        }
+        for (long length : new long[]{0, Cafe24ManagedImageStoragePort.MAX_IMAGE_BYTES + 1L}) {
+            storage.rows.put(PNG_KEY, new Entry(new ObjectVersion(length, PNG_TYPE, ETAG), png));
+            rejected(() -> processor.readVerified(PNG_KEY), Reason.CONTENT_MISMATCH);
+        }
+
+        // 해시와 확장자가 맞아도 바이트가 그 형식이 아니면 이미지로 돌려주지 않는다.
+        String disguised = PNG_KEY.replace(".png", ".jpg");
+        storage.rows.put(disguised, new Entry(new ObjectVersion(png.length, "image/jpeg", ETAG), png));
+        rejected(() -> processor.readVerified(disguised), Reason.CONTENT_MISMATCH);
+    }
+
+    @Test
+    void readVerifiedIsEmptyOnlyForAConfirmedAbsence() {
+        var storage = mock(Cafe24ManagedImageStoragePort.class);
+        var processor = processor(storage);
+        when(storage.head(PNG_KEY)).thenReturn(Optional.empty());
+        assertThat(processor.readVerified(PNG_KEY)).isEmpty();
+        assertThat(processor.exists(PNG_KEY)).isFalse();
+
+        when(storage.head(PNG_KEY)).thenThrow(new IllegalStateException("synthetic storage authorization detail"));
+        rejected(() -> processor.readVerified(PNG_KEY), Reason.STORAGE_UNCONFIRMED);
+        rejected(() -> processor.exists(PNG_KEY), Reason.STORAGE_UNCONFIRMED);
+    }
+
+    @Test
+    void readVerifiedRefusesAnObjectThatChangesWhileReading() {
+        var storage = mock(Cafe24ManagedImageStoragePort.class);
+        when(storage.head(PNG_KEY)).thenReturn(Optional.of(PNG_VERSION)).thenReturn(Optional.empty());
+        when(storage.read(PNG_KEY, bytes(PNG_HEX).length, ETAG)).thenReturn(bytes(PNG_HEX));
+
+        rejected(() -> processor(storage).readVerified(PNG_KEY), Reason.STORAGE_UNCONFIRMED);
+    }
+
     private static void rejected(Runnable work, Reason reason) {
         assertThatThrownBy(work::run).isInstanceOfSatisfying(Rejected.class, failure -> {
             assertThat(failure.reason()).isEqualTo(reason);
@@ -238,6 +316,26 @@ class Cafe24ManagedImageStageProcessorTest {
 
     private static Cafe24ManagedImageStageProcessor processor(Cafe24ManagedImageStoragePort storage) {
         return new Cafe24ManagedImageStageProcessor(storage, MEDIA_BASE);
+    }
+
+    /** 메모리 저장소를 비공개 포트로 보여 준다. 받은 키를 그대로 저장한다. */
+    private static Cafe24StagedImageStoragePort staged(MemoryStorage storage) {
+        return new Cafe24StagedImageStoragePort() {
+            @Override
+            public Optional<ObjectVersion> head(String key) {
+                return storage.head(key);
+            }
+
+            @Override
+            public void putIfAbsent(String key, byte[] body, String contentType) {
+                storage.putIfAbsent(key, body, contentType);
+            }
+
+            @Override
+            public byte[] read(String key, int maxBytes, String expectedETag) {
+                return storage.read(key, maxBytes, expectedETag);
+            }
+        };
     }
 
     private static ValidatedImage image(String hex, String version) {

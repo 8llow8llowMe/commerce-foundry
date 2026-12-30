@@ -23,9 +23,16 @@ public final class Cafe24ManagedImageS3StorageAdapter implements Cafe24ManagedIm
 
     private final S3Client client;
     private final String bucket;
+    private final Pattern keys;
 
     public Cafe24ManagedImageS3StorageAdapter(S3Client client, String bucket) {
+        this(client, bucket, MANAGED_KEY);
+    }
+
+    /** @param keys 이 어댑터가 받는 키 전체의 형식. 맞지 않는 키는 요청을 보내지 않고 거절한다 */
+    Cafe24ManagedImageS3StorageAdapter(S3Client client, String bucket, Pattern keys) {
         this.client = Objects.requireNonNull(client);
+        this.keys = Objects.requireNonNull(keys);
         if (bucket == null || !BUCKET_NAME.matcher(bucket).matches() || bucket.contains("..")) {
             throw new IllegalArgumentException("D5 저장 대상은 승인된 버킷 이름이어야 합니다.");
         }
@@ -130,8 +137,8 @@ public final class Cafe24ManagedImageS3StorageAdapter implements Cafe24ManagedIm
         }
     }
 
-    private static void requireManagedKey(String key) {
-        if (key == null || !MANAGED_KEY.matcher(key).matches()) {
+    private void requireManagedKey(String key) {
+        if (key == null || !keys.matcher(key).matches()) {
             throw new IllegalArgumentException("D5 관리 키 형식이 올바르지 않습니다.");
         }
     }

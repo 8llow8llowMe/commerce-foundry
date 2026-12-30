@@ -256,7 +256,8 @@ operations:
     enabled: ${PRODUCT_DRAFT_GENERATION_ENABLED:false}
   # 카페24 상세 이미지 취득 작업 CAFE24_DETAIL_IMAGE_TRANSFER 와 반영 작업 CAFE24_DETAIL_IMAGE_APPLY 의 공용 스위치
   # (#678, migration-guide.md D5). 꺼져 있으면 등록은 409, 이미 등록된 작업은 재시도 없는 실패이고
-  # S3 클라이언트도 만들지 않는다. 켠 채로 필수값이 비었거나 작업 결과 저장소(storage.enabled)가 꺼졌거나 시간 예산이 max-run-duration 을 넘으면 기동하지 않는다 (Cafe24DetailImageProperties).
+  # S3 클라이언트도 만들지 않는다. 켠 채로 필수값이 비었거나 작업 결과 저장소(storage.enabled)가 꺼졌거나 시간 예산이 max-run-duration · apply-max-run-duration 을 넘거나
+  # 준비 버킷 이름이 공개 버킷과 같으면 기동하지 않는다 (Cafe24DetailImageProperties).
   # product-service 의 PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED 도 켜야 원본을 읽고 본문을 바꾼다
   cafe24-detail-image:
     enabled: ${CAFE24_DETAIL_IMAGE_ENABLED:false}
@@ -267,12 +268,27 @@ operations:
     # 한 작업이 처리하는 원본 수 (60 이하). 원본당 최악 dns 3초 + 취득 20초 + 스토리지 6초 × 10 = 83초, 20건이면 고정 몫 1분을 더해 28분 40초다
     max-sources: 20
     max-run-duration: 30m
+    # 반영 한 시도. 이미지당 최악 스토리지 6초 × 22 = 132초, 20건이면 고정 몫 3분을 더해 47분이다
+    apply-max-run-duration: 50m
+    # 취득한 이미지를 승인에 쓸 수 있는 기간 (1h~14d). 준비 버킷의 만료 규칙은 이 값을 일 단위로 올린 뒤 하루 이상 더 길게 건다(72h 면 4일)
+    staging-retention: 72h
     dns-timeout: 3s
     connect-timeout: 3s
     read-timeout: 5s
     # 연결부터 본문 끝까지의 상한
     call-timeout: 20s
-    # 상품 이미지를 공개하는 버킷 전용 접속. 아래 storage.* 는 비공개 버킷이라 쓰지 않는다
+    # 취득 작업이 쓰는 비공개 준비 버킷 전용 접속. 익명 읽기를 열지 않고 아래 공개 버킷과 이름이 달라야 한다
+    staging-storage:
+      endpoint: ${CAFE24_DETAIL_IMAGE_STAGING_STORAGE_ENDPOINT:}
+      region: ${CAFE24_DETAIL_IMAGE_STAGING_STORAGE_REGION:}
+      bucket: ${CAFE24_DETAIL_IMAGE_STAGING_STORAGE_BUCKET:}
+      access-key: ${CAFE24_DETAIL_IMAGE_STAGING_STORAGE_ACCESS_KEY:}
+      secret-key: ${CAFE24_DETAIL_IMAGE_STAGING_STORAGE_SECRET_KEY:}
+      path-style-access: true
+      connect-timeout: 2s
+      read-timeout: 5s
+      api-call-timeout: 6s
+    # 승인한 이미지를 놓는 공개 상품 이미지 버킷 전용 접속. 반영 작업만 쓴다. 서비스 공용 storage.* 는 비공개 버킷이라 쓰지 않는다
     storage:
       endpoint: ${CAFE24_DETAIL_IMAGE_STORAGE_ENDPOINT:}
       region: ${CAFE24_DETAIL_IMAGE_STORAGE_REGION:}

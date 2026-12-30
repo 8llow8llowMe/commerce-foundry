@@ -4,7 +4,9 @@ import com.commercefoundry.domainlayer.migration.application.exception.Migration
 import com.commercefoundry.domainlayer.migration.application.exception.MigrationException;
 import com.commercefoundry.domainlayer.migration.application.port.out.Cafe24DetailImageReplacementPort.Approval;
 import com.commercefoundry.global.properties.Cafe24DetailImageProperties;
+import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -15,15 +17,18 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 취득 작업의 확정 결과 JSON. 승인 목록은 {@link #staged} 의 (원본 해시, 관리 키)로 만든다. 주소는 싣지 않는다.
+ * 취득 작업의 확정 결과 JSON. 승인 목록은 {@link #staged} 의 (원본 해시, 관리 키)로 만든다. 주소와 비공개 키는 싣지 않는다.
  *
  * @param productVersion 원본을 읽은 시점의 상품 버전
+ * @param stagedAt 이 시도가 저장을 시작하기 전의 시각. 승인할 수 있는 기간을 여기서부터 센다
  */
 record Cafe24DetailImageTransferResult(
-    int schemaVersion, String productId, long productVersion, List<Staged> staged, List<Failed> failed, Truncated truncated
+    int schemaVersion, String productId, long productVersion, @JsonFormat(shape = JsonFormat.Shape.STRING) Instant stagedAt,
+    List<Staged> staged, List<Failed> failed, Truncated truncated
 ) {
 
-    static final int SCHEMA_VERSION = 1;
+    /** 1 은 공개 키에 바로 저장하던 형식이라 승인 자료로 받지 않는다. */
+    static final int SCHEMA_VERSION = 2;
 
     private static final Pattern PRODUCT_ID = Pattern.compile("[1-9][0-9]{0,17}");
     private static final Pattern SHA256 = Pattern.compile("[0-9a-f]{64}");
@@ -46,7 +51,7 @@ record Cafe24DetailImageTransferResult(
         }
     }
 
-    /** 준비된 이미지 전부. 결과 파일에서 사람이 확인한 목록과 같다. */
+    /** 준비된 이미지 전부. */
     List<Approval> approvals() {
         return staged.stream().map(image -> new Approval(image.sourceSha256(), image.storageKey())).toList();
     }
@@ -71,6 +76,7 @@ record Cafe24DetailImageTransferResult(
         return "Cafe24DetailImageTransferResult[staged=" + staged.size() + ", failed=" + failed.size() + "]";
     }
 
+    /** @param storageKey 승인하면 놓일 공개 관리 키의 이름 */
     record Staged(String sourceSha256, String storageKey) {
 
         @Override
@@ -95,7 +101,7 @@ record Cafe24DetailImageTransferResult(
     record Truncated(boolean productSources, boolean maxSources) {
     }
 
-    /** 사람이 이미지를 확인하는 비공개 결과 파일. 원본과 관리 주소는 만료되는 이 파일에만 있다. */
+    /** 원본별 처리 내역을 보는 비공개 결과 파일. 원본 주소는 만료되는 이 파일에만 있다. 저장한 이미지의 주소는 없다. */
     record Review(int schemaVersion, String productId, long productVersion, Truncated truncated, List<Item> items) {
 
         @Override
@@ -104,7 +110,7 @@ record Cafe24DetailImageTransferResult(
         }
 
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        record Item(int no, String status, String sourceSha256, String source, String storageKey, String managedUrl, String step, String reason) {
+        record Item(int no, String status, String sourceSha256, String source, String storageKey, String step, String reason) {
 
             @Override
             public String toString() {

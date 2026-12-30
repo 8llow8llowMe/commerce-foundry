@@ -8,25 +8,34 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Pattern;
 
-/** Operations 전체 GET과 Product 범위 GET이 같은 합성 객체를 읽는 루프백 게이트웨이. */
+/** Operations 전체 GET과 Product 범위 GET이 같은 합성 객체를 읽는 루프백 게이트웨이. 버킷 하나와 그 버킷이 받는 키 형식만 안다. */
 final class ManagedRewriteObjectGateway implements AutoCloseable {
 
     static final String BUCKET = "d5-rewrite-fixture";
 
-    private static final Pattern KEY = Pattern.compile("products/migrated/[0-9a-f]{64}\\.(jpg|png|webp)");
+    private static final Pattern MANAGED_KEY = Pattern.compile("products/migrated/[0-9a-f]{64}\\.(jpg|png|webp)");
 
+    private final String bucket;
+    private final Pattern keys;
     private final HttpServer server;
     private final Map<String, ObjectData> objects = new ConcurrentHashMap<>();
     private final List<Request> requests = new CopyOnWriteArrayList<>();
     private volatile String staleReadKey;
 
     ManagedRewriteObjectGateway() throws IOException {
+        this(BUCKET, MANAGED_KEY);
+    }
+
+    ManagedRewriteObjectGateway(String bucket, Pattern keys) throws IOException {
+        this.bucket = bucket;
+        this.keys = keys;
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/" + BUCKET + "/", this::handle);
+        server.createContext("/" + bucket + "/", this::handle);
         server.start();
     }
 
@@ -36,6 +45,10 @@ final class ManagedRewriteObjectGateway implements AutoCloseable {
 
     List<Request> requests() {
         return List.copyOf(requests);
+    }
+
+    Set<String> storedKeys() {
+        return Set.copyOf(objects.keySet());
     }
 
     ObjectData stored(String key) {
@@ -48,12 +61,12 @@ final class ManagedRewriteObjectGateway implements AutoCloseable {
 
     private void handle(HttpExchange exchange) throws IOException {
         try (exchange) {
-            String key = exchange.getRequestURI().getRawPath().substring(BUCKET.length() + 2);
+            String key = exchange.getRequestURI().getRawPath().substring(bucket.length() + 2);
             var headers = exchange.getRequestHeaders();
             var request = new Request(exchange.getRequestMethod(), key, headers.getFirst("If-None-Match"),
                 headers.getFirst("If-Match"), headers.getFirst("Range"));
             requests.add(request);
-            if (!KEY.matcher(key).matches()) {
+            if (!keys.matcher(key).matches()) {
                 error(exchange, 400, "InvalidRequest");
                 return;
             }
@@ -73,7 +86,8 @@ final class ManagedRewriteObjectGateway implements AutoCloseable {
         }
         byte[] bytes = exchange.getRequestBody().readAllBytes();
         String mime = exchange.getRequestHeaders().getFirst("Content-Type");
-        String tag = "\"" + request.key().substring("products/migrated/".length(), "products/migrated/".length() + 16) + "\"";
+        int name = request.key().lastIndexOf('/') + 1;
+        String tag = "\"" + request.key().substring(name, name + 16) + "\"";
         if (objects.putIfAbsent(request.key(), new ObjectData(bytes, mime, tag)) != null) {
             error(exchange, 412, "PreconditionFailed");
             return;
