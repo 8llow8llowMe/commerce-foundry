@@ -19,14 +19,16 @@ description: Commerce Foundry Cloud 감독의 현황 조회, 환경 선택 및 �
 
 | 하려는 일 | 명령 |
 |---|---|
-| 열려 있는 세션 찾기 | `powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/cloud-supervisor/scripts/list-sessions.ps1` |
+| 열려 있는 세션 찾기 (Windows) | `python -B -X utf8 scripts/codex_cloud_console.py list` |
 | 기존 세션에 지시 보내기 (Bash/CMD 리디렉션) | `codex exec resume --cloud --json SESSION_UUID - < message.txt > stdout.jsonl` |
 | 검증용 신규 세션 | `python -B -X utf8 scripts/codex_cloud_supervisor.py provision <검증-키> --slot S<N>` |
+| 공식 Cloud 제목·모델·추론 조회 (Windows) | `python -B -X utf8 scripts/codex_cloud_console.py inspect SESSION_UUID` |
+| 신규 Cloud 제목 적용 (Windows) | `python -B -X utf8 scripts/codex_cloud_console.py rename SESSION_UUID "<expected_title>"` |
 | 세션 화면 보기 | `codex resume --cloud <세션 ID>` (사용자가 자기 터미널에서) |
 
-모두 백그라운드에서 실행하고 **사용자 화면에 터미널 창을 띄우지 않는다.** 실행 전에 설치된 CLI의 `--help`에서 옵션을 확인한다. 자세한 사용법과 확인 범위는 [시작과 인수](references/setup.md#세션-고르기)에 있다.
+감독의 관리·조회 명령은 백그라운드에서 실행하고 **사용자 화면에 터미널 창을 띄우지 않는다.** 세션 화면을 직접 볼 때는 사용자가 자기 터미널에서 연다. 실행 전에 설치된 CLI의 `--help`에서 옵션을 확인한다. 자세한 사용법과 확인 범위는 [시작과 인수](references/setup.md#세션-고르기)에 있다.
 
-기존 Cloud 세션에 지시를 보낼 때는 `SESSION_UUID`에 장부에서 확인한 전체 UUID를 넣는다. 재개는 저장된 모델을 사용하며, 적용된 모델과 추론 수준은 해당 세션의 `/status`에서 확인한다. 저장한 stdout의 확인 절차는 [비대화형 재개 증거 확인](../../../docs/codex-team-cloud-runbook.md#비대화형-재개-증거-확인)을 따른다.
+기존 Cloud 세션에 지시를 보낼 때는 `SESSION_UUID`에 장부에서 확인한 전체 UUID를 넣는다. 재개는 저장된 모델을 사용한다. Windows 감독은 실제 제목과 `/status`에 표시되는 모델·추론을 가상 콘솔 명령으로 확인한다. 저장한 stdout의 확인 절차는 [비대화형 재개 증거 확인](../../../docs/codex-team-cloud-runbook.md#비대화형-재개-증거-확인)을 따른다.
 
 ## 기본 호출과 선택
 
