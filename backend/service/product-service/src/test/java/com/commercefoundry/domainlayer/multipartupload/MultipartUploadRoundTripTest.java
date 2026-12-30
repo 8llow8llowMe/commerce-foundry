@@ -351,6 +351,7 @@ class MultipartUploadRoundTripTest {
             byte[] rejectedBytes = {1, 2, 3, 4};
             var rejected = finishFixture(http, new ByteArrayInputStream(rejectedBytes), rejectedBytes.length, "REJECTED");
             var replaced = finishFixture(http, new ByteArrayInputStream(rejectedBytes), rejectedBytes.length, "REJECTED");
+            assertThat(List.of(approved.sourceKey(), rejected.sourceKey(), replaced.sourceKey())).doesNotHaveDuplicates();
             assertThat(markFixtureIfDueAndUnchanged(storage, approved)).isFalse();
             assertThat(markFixtureIfDueAndUnchanged(storage, rejected)).isFalse();
             ageScanResult(rejected, 243);
@@ -378,20 +379,12 @@ class MultipartUploadRoundTripTest {
                 await().atMost(Duration.ofMinutes(4)).pollInterval(Duration.ofSeconds(2)).untilAsserted(() -> {
                     assertFixtureAbsent(storage, approved.sourceKey());
                     assertFixtureAbsent(storage, rejected.sourceKey());
+                    assertFixtureTagsAbsent(storage, approved.sourceKey());
+                    assertFixtureTagsAbsent(storage, rejected.sourceKey());
                 });
                 assertProtectedFixtures(storage, approved, replaced, untaggedKey, rejectedBytes);
-                // 만료 규칙의 HEAD 404만으로 물리 회수를 단정하지 않는다.
-                storage.deleteBucketLifecycle(r -> r.bucket(BUCKET));
-                assertThatThrownBy(() -> storage.getBucketLifecycleConfiguration(r -> r.bucket(BUCKET)))
-                    .isInstanceOf(S3Exception.class)
-                    .satisfies(error -> assertThat(((S3Exception) error).awsErrorDetails().errorCode())
-                        .isEqualTo("NoSuchLifecycleConfiguration"));
-                await().atMost(Duration.ofSeconds(45)).pollInterval(Duration.ofSeconds(1)).untilAsserted(() -> {
-                    assertFixtureAbsent(storage, approved.sourceKey());
-                    assertFixtureAbsent(storage, rejected.sourceKey());
-                });
 
-                // 실제 스케줄러와 같은 유스케이스를 실행한다. 앞선 두 건만 회수되어야 한다.
+                // 만료 규칙이 활성인 상태에서 스케줄러의 정산 유스케이스를 실행한다.
                 retention.releaseDueQuarantine();
                 retention.releaseDueQuarantine();
                 retention.releaseDueQuarantine();
@@ -412,6 +405,12 @@ class MultipartUploadRoundTripTest {
             } finally {
                 storage.deleteBucketLifecycle(r -> r.bucket(BUCKET));
             }
+            assertThatThrownBy(() -> storage.getBucketLifecycleConfiguration(r -> r.bucket(BUCKET)))
+                .isInstanceOf(S3Exception.class)
+                .satisfies(error -> assertThat(((S3Exception) error).awsErrorDetails().errorCode())
+                    .isEqualTo("NoSuchLifecycleConfiguration"));
+            assertFixtureAbsent(storage, approved.sourceKey());
+            assertFixtureAbsent(storage, rejected.sourceKey());
         }
     }
 
@@ -530,6 +529,16 @@ class MultipartUploadRoundTripTest {
         assertThatThrownBy(() -> storage.headObject(r -> r.bucket(BUCKET).key(key)))
             .isInstanceOf(S3Exception.class)
             .satisfies(error -> assertThat(((S3Exception) error).statusCode()).isEqualTo(404));
+    }
+
+    private static void assertFixtureTagsAbsent(S3Client storage, String key) {
+        assertThatThrownBy(() -> storage.getObjectTagging(r -> r.bucket(BUCKET).key(key)))
+            .isInstanceOf(S3Exception.class)
+            .satisfies(error -> {
+                var storageError = (S3Exception) error;
+                assertThat(storageError.statusCode()).isEqualTo(404);
+                assertThat(storageError.awsErrorDetails().errorCode()).isEqualTo("NoSuchKey");
+            });
     }
 
     private record CompletedFixture(UUID id, int bytes, String sourceEtag) {

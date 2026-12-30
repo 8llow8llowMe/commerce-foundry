@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import software.amazon.awssdk.awscore.exception.AwsErrorDetails;
 import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.http.AbortableInputStream;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -24,6 +25,8 @@ import software.amazon.awssdk.services.s3.model.GetBucketVersioningRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketVersioningResponse;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
+import software.amazon.awssdk.services.s3.model.GetObjectTaggingRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectTaggingResponse;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
@@ -75,7 +78,7 @@ class S3PrivateObjectApprovalClientTest {
     @Test
     void missingBucketIsAnOperationalFailureAndDoesNotTriggerCopy() {
         when(s3.headObject(head(APPROVED))).thenThrow(S3Exception.builder().statusCode(404)
-            .awsErrorDetails(software.amazon.awssdk.awscore.exception.AwsErrorDetails.builder().errorCode("NoSuchBucket").build()).build());
+            .awsErrorDetails(AwsErrorDetails.builder().errorCode("NoSuchBucket").build()).build());
 
         assertThatThrownBy(() -> client.approve(SOURCE, APPROVED, 3, MIME, SHA256)).isInstanceOf(StorageException.class);
         verify(s3, never()).copyObject(any(CopyObjectRequest.class));
@@ -87,7 +90,7 @@ class S3PrivateObjectApprovalClientTest {
         var approved = new PrivateObjectApprovalClient.ApprovalEvidence(SHA256, "approval-etag", null);
         when(s3.headObject(head(APPROVED))).thenReturn(head("approval-etag", null));
         when(s3.getObject(any(GetObjectRequest.class))).thenReturn(body("abc", null));
-        when(s3.headObject(head(SOURCE))).thenThrow(missing());
+        when(s3.getObjectTagging(tags(SOURCE))).thenThrow(missing());
 
         assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.of(approved))).isTrue();
         verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
@@ -96,7 +99,7 @@ class S3PrivateObjectApprovalClientTest {
     @Test
     void releaseHoldsWhenTheApprovedCopyHasDifferentBytes() {
         unversionedBucket();
-        when(s3.headObject(head(SOURCE))).thenThrow(missing());
+        when(s3.getObjectTagging(tags(SOURCE))).thenThrow(missing());
         var approved = new PrivateObjectApprovalClient.ApprovalEvidence(SHA256, "approval-etag", null);
         when(s3.headObject(head(APPROVED))).thenReturn(head("approval-etag", null));
         when(s3.getObject(any(GetObjectRequest.class))).thenReturn(body("xyz", null));
@@ -108,7 +111,7 @@ class S3PrivateObjectApprovalClientTest {
     @Test
     void rejectedQuarantineWithAnApprovedCopyIsHeld() {
         unversionedBucket();
-        when(s3.headObject(head(SOURCE))).thenThrow(missing());
+        when(s3.getObjectTagging(tags(SOURCE))).thenThrow(missing());
         when(s3.headObject(head(APPROVED))).thenReturn(head("approval-etag", null));
 
         assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isFalse();
@@ -119,7 +122,7 @@ class S3PrivateObjectApprovalClientTest {
     void permissionAndTransientFailuresKeepReleasePendingUntilConfirmed() {
         unversionedBucket();
         when(s3.headObject(head(APPROVED))).thenThrow(missing());
-        when(s3.headObject(head(SOURCE))).thenThrow(S3Exception.builder().statusCode(403).build())
+        when(s3.getObjectTagging(tags(SOURCE))).thenThrow(S3Exception.builder().statusCode(403).build())
             .thenThrow(S3Exception.builder().statusCode(503).build()).thenThrow(missing());
 
         assertThatThrownBy(() -> client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isInstanceOf(StorageException.class);
@@ -128,30 +131,45 @@ class S3PrivateObjectApprovalClientTest {
     }
 
     @Test
+    void taggingDoesNotTreatAnUnqualified404OrMissingBucketAsMissingObject() {
+        unversionedBucket();
+        when(s3.getObjectTagging(tags(SOURCE))).thenThrow(S3Exception.builder().statusCode(404).build())
+            .thenThrow(S3Exception.builder().statusCode(404)
+                .awsErrorDetails(AwsErrorDetails.builder().errorCode("NoSuchBucket").build()).build());
+
+        assertThatThrownBy(() -> client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isInstanceOf(StorageException.class);
+        assertThatThrownBy(() -> client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isInstanceOf(StorageException.class);
+        verify(s3, never()).headObject(any(HeadObjectRequest.class));
+    }
+
+    @Test
     void aSuspendedBucketCanStillContainOldVersionsAndIsHeld() {
         when(s3.getBucketVersioning(any(GetBucketVersioningRequest.class)))
             .thenReturn(GetBucketVersioningResponse.builder().status("Suspended").build());
 
         assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isFalse();
+        verify(s3, never()).getObjectTagging(any(GetObjectTaggingRequest.class));
         verify(s3, never()).headObject(any(HeadObjectRequest.class));
         verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
     }
 
     @Test
-    void reconciliationOnlyAccountsForAnAlreadyMissingOriginal() {
+    void aSuccessfulTagLookupKeepsTheReservationEvenWhenHeadWouldHideTheOriginal() {
         unversionedBucket();
-        when(s3.headObject(head(SOURCE))).thenReturn(head("source-etag", null)).thenThrow(missing());
+        when(s3.headObject(head(SOURCE))).thenThrow(missing());
+        when(s3.getObjectTagging(tags(SOURCE))).thenReturn(GetObjectTaggingResponse.builder().build()).thenThrow(missing());
         when(s3.headObject(head(APPROVED))).thenThrow(missing());
 
         assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isFalse();
         assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isTrue();
+        verify(s3, never()).headObject(head(SOURCE));
         verify(s3, never()).deleteObject(any(DeleteObjectRequest.class));
     }
 
     @Test
     void anOriginalRecreatedDuringReconciliationKeepsItsReservation() {
         unversionedBucket();
-        when(s3.headObject(head(SOURCE))).thenThrow(missing()).thenReturn(head("source-etag", null));
+        when(s3.getObjectTagging(tags(SOURCE))).thenThrow(missing()).thenReturn(GetObjectTaggingResponse.builder().build());
         when(s3.headObject(head(APPROVED))).thenThrow(missing());
 
         assertThat(client.confirmQuarantineRelease(SOURCE, APPROVED, 3, MIME, Optional.empty())).isFalse();
@@ -162,7 +180,12 @@ class S3PrivateObjectApprovalClientTest {
     }
 
     private static S3Exception missing() {
-        return NoSuchKeyException.builder().statusCode(404).build();
+        return NoSuchKeyException.builder().statusCode(404)
+            .awsErrorDetails(AwsErrorDetails.builder().errorCode("NoSuchKey").build()).build();
+    }
+
+    private static GetObjectTaggingRequest tags(String key) {
+        return GetObjectTaggingRequest.builder().bucket(BUCKET).key(key).build();
     }
 
     private static HeadObjectRequest head(String key) {
