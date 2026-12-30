@@ -6,7 +6,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecution;
 import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.job.domain.model.JobStatus;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingQueryProcessor;
-import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import com.commercefoundry.domainlayer.salesreport.domain.model.SalesRangeTotals;
@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -63,9 +64,12 @@ public class AssistantJobSourceFacade {
         return reports.readRangeTotals(startDate, endDate, zone);
     }
 
-    /** 그 종류에서 지금 확인이 필요한(OPEN) 탐지 결과의 심각도별 건수. 안쪽에 트랜잭션이 없어 여기서 연다. */
-    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
-    public AssistantFindingOpenCounts readOpenFindingCounts(AssistantFindingType type) {
-        return findings.countOpen(type);
+    /**
+     * 그 종류에서 지금 확인이 필요한(OPEN) 탐지 결과의 심각도별 건수와 마지막 스캔의 상태. 안쪽에 트랜잭션이 없어 여기서 연다.
+     * 두 질의 사이에 스캔이 저장돼도 건수와 상태가 서로 다른 스캔의 값으로 섞이지 않게 한 시점({@code REPEATABLE_READ})으로 읽는다.
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ, propagation = Propagation.REQUIRES_NEW)
+    public AssistantFindingOpenSnapshot readOpenFindings(AssistantFindingType type) {
+        return findings.openSnapshot(type);
     }
 }

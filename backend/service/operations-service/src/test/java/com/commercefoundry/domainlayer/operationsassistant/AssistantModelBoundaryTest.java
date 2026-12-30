@@ -119,7 +119,7 @@ class AssistantModelBoundaryTest {
             "JobHandler", "JobExecution", "JobExecutionException", "JobOutcome", "JobHandlerOptions", "AdminPermission");
         assertThat(projectDependencies("AssistantJobSourceFacade")).containsExactlyInAnyOrder(
             "JobContextReadProcessor", "Job", "JobStatus", "JobExecution", "JobExecutionException", "JobCancelledException",
-            "SalesReportStoreProcessor", "SalesRangeTotals", "AssistantFindingQueryProcessor", "AssistantFindingOpenCounts", "AssistantFindingType");
+            "SalesReportStoreProcessor", "SalesRangeTotals", "AssistantFindingQueryProcessor", "AssistantFindingOpenSnapshot", "AssistantFindingType");
         assertThat(projectDependencies("AssistantSalesInquiryAnswerProcessor")).containsExactlyInAnyOrder(
             "AssistantSalesInquiryInterpretation", "AssistantSalesInquiryResultView", "SalesRangeTotals", "CurrencyCode");
 
@@ -128,19 +128,19 @@ class AssistantModelBoundaryTest {
         assertThat(accessedMembers(AssistantJobSourceFacade.class, SalesReportStoreProcessor.class)).containsExactly("readRangeTotals");
     }
 
-    /** 탐지 결과 설명 처리기. 탐지에서 읽는 값은 심각도별 건수뿐이고, 모델이 고른 ID 는 서버가 만든 문장을 고르는 데만 쓰인다. */
+    /** 탐지 결과 설명 처리기. 탐지에서 읽는 값은 심각도별 건수와 마지막 스캔의 상태뿐이고, 모델이 고른 ID 는 서버가 만든 문장을 고르는 데만 쓰인다. */
     @Test
-    void theExplanationJobReadsOnlyTheOpenCounts() {
+    void theExplanationJobReadsOnlyTheOpenCountsAndTheScanState() {
         assertThat(projectDependencies(AssistantFindingExplanationJobProcessor.class.getSimpleName())).containsExactlyInAnyOrder(
-            "AssistantFindingExplanationProperties", "AssistantFindingTypePolicy", "AssistantFindingType", "AssistantFindingOpenCounts",
+            "AssistantFindingExplanationProperties", "AssistantFindingTypePolicy", "AssistantFindingType", "AssistantFindingOpenSnapshot", "AssistantFindingOpenCounts",
             "AssistantModelProcessor", "AssistantModelPort", "AssistantJobSourceFacade", "AssistantFindingExplanationFactProcessor",
             "AssistantFindingExplanationStorageProcessor", "AssistantSalesQuestionExecutionAccessPort", "AssistantSalesQuestionExecutionAccess",
             "JobHandler", "JobExecution", "JobExecutionException", "JobOutcome", "JobHandlerOptions", "AdminPermission");
         assertThat(projectDependencies("AssistantFindingOpenCounts")).containsExactly("AssistantFinding");
 
         assertThat(accessedMembers(AssistantFindingExplanationJobProcessor.class, AssistantJobSourceFacade.class))
-            .containsExactlyInAnyOrder("runningRequester", "readOpenFindingCounts");
-        assertThat(accessedMembers(AssistantJobSourceFacade.class, AssistantFindingQueryProcessor.class)).containsExactly("countOpen");
+            .containsExactlyInAnyOrder("runningRequester", "readOpenFindings");
+        assertThat(accessedMembers(AssistantJobSourceFacade.class, AssistantFindingQueryProcessor.class)).containsExactly("openSnapshot");
     }
 
     /** 설명은 탐지 위에 얹은 기능이다 — 설명 밖의 클래스(스캔 · 알림 · 목록 포함)는 설명을 모른다. AI 장애가 탐지를 멈출 길이 없다. */

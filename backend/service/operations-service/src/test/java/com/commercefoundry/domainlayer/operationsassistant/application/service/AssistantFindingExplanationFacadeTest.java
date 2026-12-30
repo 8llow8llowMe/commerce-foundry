@@ -44,6 +44,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantModelProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot.ScanState;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.operationsassistant.support.AssistantFindingFixtures;
 import com.commercefoundry.global.properties.AssistantFindingExplanationProperties;
@@ -271,27 +273,31 @@ class AssistantFindingExplanationFacadeTest {
     }
 
     @Test
-    @DisplayName("완료하면 심각도 셋(0건 포함)과 저장한 문장, 고정 안내를 준다")
+    @DisplayName("완료하면 스캔 상태 · 심각도 셋(0건 포함)과 저장한 문장, 그 상태에 맞는 고정 안내를 준다")
     void presentsTheStoredExplanation() {
         var facts = new AssistantFindingExplanationFactProcessor(AssistantFindingFixtures.enabled(ALL));
         var counts = new AssistantFindingOpenCounts(0, 3, 2);
-        var stored = facts.withSelection(UNRESOLVED_RETURN, NOW, counts, facts.candidates(UNRESOLVED_RETURN, counts), List.of("UNIT"));
+        var snapshot = new AssistantFindingOpenSnapshot(counts, ScanState.INCOMPLETE, NOW.minusSeconds(600));
+        var stored = facts.withSelection(UNRESOLVED_RETURN, NOW, snapshot, facts.candidates(UNRESOLVED_RETURN, counts), List.of("UNIT"));
 
         var response = assertState(succeeded(storage.writeExplanation(stored)), "SUCCEEDED", null);
 
         var explanation = response.explanation();
         assertThat(explanation.countedAt()).isEqualTo(NOW);
+        assertThat(explanation.scanState().code()).isEqualTo("INCOMPLETE");
+        assertThat(explanation.lastCompleteScanAt()).isEqualTo(NOW.minusSeconds(600));
         assertThat(explanation.openCount()).isEqualTo(5);
         assertThat(explanation.severityCounts()).extracting(row -> row.severity().name() + " " + row.count()).containsExactly("긴급 2", "주의 3", "안내 0");
         assertThat(explanation.sentences()).extracting(AssistantFindingExplanationResponse.Sentence::code).containsExactly("COUNT", "RULE", "UNIT");
-        assertThat(explanation.notices()).hasSize(2);
+        assertThat(explanation.notices()).isEqualTo(facts.notices(snapshot)).hasSize(3);
     }
 
     @Test
     @DisplayName("저장 결과가 약속한 형식이 아니거나 다른 종류의 설명이면 비워 둔다")
     void returnsNoExplanationForUnreadableResults() {
         var facts = new AssistantFindingExplanationFactProcessor(AssistantFindingFixtures.enabled(ALL));
-        String other = storage.writeExplanation(facts.withoutSelection(OVERDUE_FULFILLMENT, NOW, new AssistantFindingOpenCounts(0, 0, 0)));
+        String other = storage.writeExplanation(facts.withoutSelection(OVERDUE_FULFILLMENT, NOW,
+            AssistantFindingFixtures.completed(new AssistantFindingOpenCounts(0, 0, 0), NOW)));
 
         for (String result : new String[] {null, "{\"v\":2,\"explanation\":{}}", "[\"UNIT\"]", other}) {
             assertThat(assertState(succeeded(result), "SUCCEEDED", null).explanation()).isNull();

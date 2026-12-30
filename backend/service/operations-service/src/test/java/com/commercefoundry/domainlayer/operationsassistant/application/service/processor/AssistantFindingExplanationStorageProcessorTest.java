@@ -6,6 +6,8 @@ import com.commercefoundry.domainlayer.operationsassistant.application.info.Assi
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantFindingExplanationResultView.Sentence;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantFindingExplanationResultView.SentenceCode;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot.ScanState;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import java.time.Instant;
 import java.util.List;
@@ -22,10 +24,12 @@ class AssistantFindingExplanationStorageProcessorTest {
 
     private static final Instant COUNTED_AT = Instant.parse("2026-12-30T01:00:00.123456Z");
     private static final String SELECTED = """
-        {"v":1,"explanation":{"type":"OVERDUE_FULFILLMENT","countedAt":"2026-12-30T01:00:00.123456Z","counts":{"info":0,"warning":11,"critical":1},
+        {"v":1,"explanation":{"type":"OVERDUE_FULFILLMENT","countedAt":"2026-12-30T01:00:00.123456Z",
+        "snapshot":{"counts":{"info":0,"warning":11,"critical":1},"scanState":"INCOMPLETE","lastCompleteScanAt":"2026-12-30T00:50:00.654321Z"},
         "sentences":[{"code":"COUNT","text":"건수 문장"},{"code":"RULE","text":"기준 문장"},{"code":"NEXT","text":"다음 문장"},{"code":"UNIT","text":"단위 문장"}]}}""";
     private static final String EMPTY = """
-        {"v":1,"explanation":{"type":"PAYMENT_FAILURE_SPIKE","countedAt":"2026-12-30T01:00:00.123456Z","counts":{"info":0,"warning":0,"critical":0},
+        {"v":1,"explanation":{"type":"PAYMENT_FAILURE_SPIKE","countedAt":"2026-12-30T01:00:00.123456Z",
+        "snapshot":{"counts":{"info":0,"warning":0,"critical":0},"scanState":"NEVER_COMPLETED","lastCompleteScanAt":null},
         "sentences":[{"code":"COUNT","text":"건수 문장"},{"code":"RULE","text":"기준 문장"}]}}""";
 
     private final JsonMapper mapper = JsonMapper.builder().build();
@@ -53,12 +57,13 @@ class AssistantFindingExplanationStorageProcessorTest {
     }
 
     @Test
-    @DisplayName("결과는 건수와 서버가 만든 문장을 담고, 고른 문장이 있을 때와 0건일 때 모두 다시 읽으면 같다")
+    @DisplayName("결과는 건수 · 스캔 상태와 서버가 만든 문장을 담고, 고른 문장이 있을 때와 0건일 때 모두 다시 읽으면 같다")
     void roundTripsExplanations() {
-        var selected = new Explanation(AssistantFindingType.OVERDUE_FULFILLMENT, COUNTED_AT, new AssistantFindingOpenCounts(0, 11, 1),
+        var selected = new Explanation(AssistantFindingType.OVERDUE_FULFILLMENT, COUNTED_AT,
+            new AssistantFindingOpenSnapshot(new AssistantFindingOpenCounts(0, 11, 1), ScanState.INCOMPLETE, Instant.parse("2026-12-30T00:50:00.654321Z")),
             List.of(new Sentence(SentenceCode.COUNT, "건수 문장"), new Sentence(SentenceCode.RULE, "기준 문장"), new Sentence(SentenceCode.NEXT, "다음 문장"),
                 new Sentence(SentenceCode.UNIT, "단위 문장")));
-        var empty = new Explanation(AssistantFindingType.PAYMENT_FAILURE_SPIKE, COUNTED_AT, new AssistantFindingOpenCounts(0, 0, 0),
+        var empty = new Explanation(AssistantFindingType.PAYMENT_FAILURE_SPIKE, COUNTED_AT, AssistantFindingOpenSnapshot.of(new AssistantFindingOpenCounts(0, 0, 0), null),
             List.of(new Sentence(SentenceCode.COUNT, "건수 문장"), new Sentence(SentenceCode.RULE, "기준 문장")));
 
         assertThat(mapper.readTree(storage.writeExplanation(selected))).isEqualTo(mapper.readTree(SELECTED));
@@ -78,6 +83,13 @@ class AssistantFindingExplanationStorageProcessorTest {
         "\"type\":\"OVERDUE_FULFILLMENT\" | \"type\":0",
         "\"countedAt\":\"2026-12-30T01:00:00.123456Z\" | \"countedAt\":\"어제\"",
         "\"countedAt\":\"2026-12-30T01:00:00.123456Z\" | \"countedAt\":null",
+        "\"scanState\":\"INCOMPLETE\" | \"scanState\":\"MAX_PAGES\"",
+        "\"scanState\":\"INCOMPLETE\" | \"scanState\":\"NEVER_COMPLETED\"",
+        "\"scanState\":\"INCOMPLETE\", | ``",
+        "\"scanState\":\"INCOMPLETE\" | \"scanState\":\"INCOMPLETE\",\"incompleteReason\":\"MAX_PAGES\"",
+        "\"lastCompleteScanAt\":\"2026-12-30T00:50:00.654321Z\" | \"lastCompleteScanAt\":null",
+        ",\"lastCompleteScanAt\":\"2026-12-30T00:50:00.654321Z\" | ``",
+        "\"snapshot\":{ | \"snapshot\":null,\"other\":{",
         "\"code\":\"UNIT\" | \"code\":\"CAUSE\"",
         "\"code\":\"UNIT\" | \"code\":\"NEXT\"",
         "\"code\":\"UNIT\" | \"code\":\"COUNT\"",
@@ -92,6 +104,14 @@ class AssistantFindingExplanationStorageProcessorTest {
         assertThat(SELECTED).contains(original);
 
         assertThat(storage.readExplanation(SELECTED.replace(original, replacement))).isEmpty();
+    }
+
+    @Test
+    @DisplayName("끝까지 간 적이 없는 결과도 마지막 완료 시각 칸을 빼지 않고 null 로 둔다")
+    void requiresAnExplicitNullForTheMissingCompletion() {
+        assertThat(EMPTY).contains(",\"lastCompleteScanAt\":null");
+
+        assertThat(storage.readExplanation(EMPTY.replace(",\"lastCompleteScanAt\":null", ""))).isEmpty();
     }
 
     @Test

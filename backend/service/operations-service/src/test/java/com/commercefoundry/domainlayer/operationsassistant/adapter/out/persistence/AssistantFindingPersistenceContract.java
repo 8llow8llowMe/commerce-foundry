@@ -419,15 +419,34 @@ abstract class AssistantFindingPersistenceContract {
         var critical = AssistantFinding.open(203L, OVERDUE_FULFILLMENT, item(13L, 80, 2), NOW);
         inTransaction(() -> port.saveAll(List.of(
             opened(201L, OVERDUE_FULFILLMENT, 11L), opened(202L, OVERDUE_FULFILLMENT, 12L), critical, opened(204L, UNRESOLVED_RETURN, 14L),
-            opened(205L, OVERDUE_FULFILLMENT, 15L).resolve(NOW), AssistantFinding.open(206L, OVERDUE_FULFILLMENT, item(16L, 80, 2), NOW).expire(NOW))));
+            opened(205L, OVERDUE_FULFILLMENT, 15L).resolve(NOW), AssistantFinding.open(206L, OVERDUE_FULFILLMENT, item(16L, 80, 2), NOW).expire(NOW),
+            informed(207L, 17L), informed(208L, 18L), informed(209L, 19L))));
 
-        assertThat(inTransaction(() -> queries.countOpen(OVERDUE_FULFILLMENT))).isEqualTo(new AssistantFindingOpenCounts(0, 2, 1));
+        assertThat(inTransaction(() -> queries.countOpen(OVERDUE_FULFILLMENT))).isEqualTo(new AssistantFindingOpenCounts(3, 2, 1));
         assertThat(inTransaction(() -> queries.countOpen(UNRESOLVED_RETURN))).isEqualTo(new AssistantFindingOpenCounts(0, 1, 0));
         assertThat(inTransaction(() -> queries.countOpen(AssistantFindingType.HIGH_VALUE_ORDER)).total()).isZero();
     }
 
+    @Test
+    void theScanStateIsReadForOneType() {
+        assertThat(inTransaction(() -> queries.findScan(OVERDUE_FULFILLMENT))).as("스캔 전에는 행이 없다").isEmpty();
+
+        record(scan(false, item(7L, 49, 1)));
+        assertThat(inTransaction(() -> queries.findScan(OVERDUE_FULFILLMENT)))
+            .contains(new AssistantFindingScan(OVERDUE_FULFILLMENT, NOW, null, "MAX_PAGES", null, 0L));
+        assertThat(inTransaction(() -> queries.findScan(UNRESOLVED_RETURN))).isEmpty();
+
+        next(Duration.ofMinutes(10), true, item(7L, 49, 1));
+        assertThat(inTransaction(() -> queries.findScan(OVERDUE_FULFILLMENT))).get()
+            .extracting(AssistantFindingScan::lastCompleteScanAt, AssistantFindingScan::incompleteReason).containsExactly(clock.now, null);
+    }
+
     private Page<AssistantFinding> page(AssistantFinding.Status status, EnumSet<AssistantFindingType> types, int page, int size) {
         return inTransaction(() -> queries.findPage(status, types, page, size));
+    }
+
+    private static AssistantFinding informed(long id, long sourceId) {
+        return AssistantFinding.open(id, OVERDUE_FULFILLMENT, new AssistantFindingObservation.Item(sourceId, NOW.minus(Duration.ofHours(49)), 1, Severity.INFO), NOW);
     }
 
     private static AssistantFinding opened(long id, AssistantFindingType type, long sourceId) {

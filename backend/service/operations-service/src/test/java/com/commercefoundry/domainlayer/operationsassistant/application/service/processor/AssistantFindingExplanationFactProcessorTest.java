@@ -13,6 +13,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.commercefoundry.domainlayer.operationsassistant.application.info.AssistantFindingExplanationResultView.Sentence;
 import com.commercefoundry.domainlayer.operationsassistant.application.port.out.AssistantModelPort.Fact;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot.ScanState;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.operationsassistant.support.AssistantFindingFixtures;
 import com.commercefoundry.global.properties.AssistantFindingProperties;
@@ -36,6 +38,8 @@ class AssistantFindingExplanationFactProcessorTest {
 
     private static final Instant COUNTED_AT = Instant.parse("2026-12-30T01:00:00Z");
     private static final AssistantFindingOpenCounts COUNTS = new AssistantFindingOpenCounts(0, 11, 1);
+    private static final AssistantFindingOpenSnapshot FOUND = AssistantFindingFixtures.completed(COUNTS, COUNTED_AT);
+    private static final AssistantFindingOpenSnapshot NOTHING = AssistantFindingFixtures.completed(new AssistantFindingOpenCounts(0, 0, 0), COUNTED_AT);
     private static final String OPERATORS = "새로 찾은 건은 이 목록을 볼 수 있는 운영자에게 알림을 보냅니다.";
 
     private final AssistantFindingExplanationFactProcessor facts =
@@ -44,9 +48,9 @@ class AssistantFindingExplanationFactProcessorTest {
     static Stream<Arguments> wordings() {
         return Stream.of(
             Arguments.of(AssistantFindingType.OVERDUE_FULFILLMENT, "출고 지연 주문",
-                "결제 후 48시간이 지나도록 출고되지 않은 주문을 찾는 규칙입니다.",
+                "결제 후 48시간이 지나도록 출고되지 않은 상품 준비중 주문을 찾는 규칙입니다.",
                 "기준 시간을 넘긴 지 31일이 안 된 주문만 찾습니다. 더 오래된 주문은 목록에서 빠지므로 따로 확인해야 합니다.",
-                "한 건은 주문 하나입니다.", OPERATORS,
+                "한 건은 주문 하나입니다. 결제 완료 · 제작 중 주문과 취소를 처리하고 있는 주문은 포함하지 않습니다.", OPERATORS,
                 "탐지 결과 목록에서 주문을 하나씩 열어 출고가 늦어진 이유를 확인해 주세요."),
             Arguments.of(AssistantFindingType.UNRESOLVED_RETURN, "미처리 반품",
                 "접수 후 48시간 또는 승인 후 24시간이 지나도록 끝나지 않았거나, 환불 · 재고 복원에 실패한 반품을 찾는 규칙입니다.",
@@ -66,11 +70,11 @@ class AssistantFindingExplanationFactProcessorTest {
             Arguments.of(AssistantFindingType.HIGH_VALUE_ORDER, "고액 주문",
                 "결제 금액이 1,000,000원 이상이거나 1,000.00달러 이상이고 아직 출고되지 않은 주문을 찾는 규칙입니다.",
                 "최근 31일 안에 들어온 주문만 찾습니다. 더 오래된 주문은 목록에서 빠지므로 따로 확인해야 합니다.",
-                "한 건은 주문 하나입니다. 결제 금액에는 배송비가 들어 있습니다.", OPERATORS,
+                "한 건은 주문 하나입니다. 결제 금액에는 배송비가 들어 있고, 취소를 요청한 주문은 포함하지 않습니다.", OPERATORS,
                 "출고하기 전에 탐지 결과 목록에서 주문을 하나씩 열어 확인해 주세요."),
             Arguments.of(AssistantFindingType.SHARED_SHIPPING_ADDRESS, "같은 배송지 여러 계정",
                 "최근 30일 동안 서로 다른 회원 3명 이상이 함께 쓴 배송지를 찾는 규칙입니다.",
-                "최근 30일 안에 들어온 주문 가운데 결제된 주문만 셉니다. 회원 수가 기준보다 적어지면 다음 확인 때 목록에서 빠집니다.",
+                "최근 30일 안에 들어온 주문 가운데 결제된 주문만 세고, 취소가 끝난 주문은 뺍니다. 회원 수가 기준보다 적어지면 다음 확인 때 목록에서 빠집니다.",
                 "한 건은 배송지 하나입니다. 주문 수나 회원 수가 아니며, 가족이나 회사 주소일 수 있습니다.", OPERATORS,
                 "탐지 결과 목록에서 배송지마다 대표 주문을 열어 확인해 주세요."),
             Arguments.of(AssistantFindingType.PAYMENT_FAILURE_SPIKE, "결제 실패 급증",
@@ -89,7 +93,7 @@ class AssistantFindingExplanationFactProcessorTest {
 
         assertThat(candidates).containsExactly(new Sentence(SEVERITY, "심각도는 긴급 1건, 주의 11건입니다."), new Sentence(WINDOW, window),
             new Sentence(UNIT, unit), new Sentence(ALERT, alert), new Sentence(NEXT, next));
-        assertThat(facts.withSelection(type, COUNTED_AT, COUNTS, candidates, List.of("NEXT")).sentences()).containsExactly(
+        assertThat(facts.withSelection(type, COUNTED_AT, FOUND, candidates, List.of("NEXT")).sentences()).containsExactly(
             new Sentence(COUNT, "확인이 필요한 ‘" + name + "’ 탐지 결과는 12건입니다."), new Sentence(RULE, rule), new Sentence(NEXT, next));
     }
 
@@ -113,7 +117,7 @@ class AssistantFindingExplanationFactProcessorTest {
             new AssistantFindingProperties.SharedShippingAddress(true, Duration.ofDays(1), 100, null),
             new AssistantFindingProperties.PaymentFailureSpike(true, Duration.ofMinutes(15), 10_000, 5, null)));
         String rule = switch (type) {
-            case OVERDUE_FULFILLMENT -> "결제 후 2190분이 지나도록 출고되지 않은 주문을 찾는 규칙입니다.";
+            case OVERDUE_FULFILLMENT -> "결제 후 2190분이 지나도록 출고되지 않은 상품 준비중 주문을 찾는 규칙입니다.";
             case UNRESOLVED_RETURN -> "접수 후 90분 또는 승인 후 30시간이 지나도록 끝나지 않았거나, 환불 · 재고 복원에 실패한 반품을 찾는 규칙입니다.";
             case PAYMENT_UNKNOWN_STUCK -> "승인 요청 후 45분이 지나도록 결과가 확정되지 않았거나, 사람이 직접 확인해야 하는 결제를 찾는 규칙입니다.";
             case REPEATED_CANCELLATION -> "최근 36시간 동안 결제 후 취소를 접수한 주문이 100건 이상인 회원을 찾는 규칙입니다.";
@@ -135,7 +139,26 @@ class AssistantFindingExplanationFactProcessorTest {
         assertThat(candidates).extracting(Sentence::code).containsExactly(SEVERITY, WINDOW, UNIT, ALERT, NEXT);
         assertThat(candidates.getFirst().text()).isEqualTo("심각도는 긴급 8,210,123,456건, 주의 15,991,234건, 안내 82,101,234,567건입니다.");
         assertThat(candidates.get(1).text()).contains(window);
-        assertThat(changed.withoutSelection(type, COUNTED_AT, new AssistantFindingOpenCounts(0, 0, 0)).sentences().get(1).text()).isEqualTo(rule);
+        assertThat(changed.withoutSelection(type, COUNTED_AT, NOTHING).sentences().get(1).text()).isEqualTo(rule);
+    }
+
+    /** 이 네 값만 초 단위를 받는다. 분으로 나누어떨어지지 않는 값을 버리고 적으면 실제보다 짧은 기준으로 읽힌다. */
+    @Test
+    @DisplayName("분으로 나누어떨어지지 않는 설정값은 초로 적고 조사도 맞춘다")
+    void writesUnevenDurationsInSeconds() {
+        var changed = new AssistantFindingExplanationFactProcessor(new AssistantFindingProperties(null,
+            new AssistantFindingProperties.OverdueFulfillment(true, Duration.ofHours(48), Duration.ofSeconds(86_430), null, null, null),
+            new AssistantFindingProperties.UnresolvedReturn(true, Duration.ofHours(1), Duration.ofHours(1), Duration.ofSeconds(7_201), null, null, null),
+            new AssistantFindingProperties.PaymentUnknownStuck(true, Duration.ofSeconds(90), Duration.ofSeconds(3_601)), null, null, null, null));
+
+        assertThat(changed.candidates(AssistantFindingType.OVERDUE_FULFILLMENT, COUNTS)).contains(new Sentence(WINDOW,
+            "기준 시간을 넘긴 지 86,430초가 안 된 주문만 찾습니다. 더 오래된 주문은 목록에서 빠지므로 따로 확인해야 합니다."));
+        assertThat(changed.candidates(AssistantFindingType.UNRESOLVED_RETURN, COUNTS)).contains(new Sentence(WINDOW,
+            "최근 7,201초 안에 접수한 반품만 찾습니다. 더 오래된 반품은 목록에서 빠지므로 따로 확인해야 합니다."));
+        assertThat(changed.candidates(AssistantFindingType.PAYMENT_UNKNOWN_STUCK, COUNTS)).contains(new Sentence(WINDOW,
+            "최근 3,601초 안에 승인을 요청한 결제만 찾습니다. 더 오래된 결제는 목록에서 빠지므로 따로 확인해야 합니다."));
+        assertThat(changed.withoutSelection(AssistantFindingType.PAYMENT_UNKNOWN_STUCK, COUNTED_AT, NOTHING).sentences()).contains(new Sentence(RULE,
+            "승인 요청 후 90초가 지나도록 결과가 확정되지 않았거나, 사람이 직접 확인해야 하는 결제를 찾는 규칙입니다."));
     }
 
     @ParameterizedTest(name = "안내 {0} · 주의 {1} · 긴급 {2}")
@@ -150,23 +173,46 @@ class AssistantFindingExplanationFactProcessorTest {
         var candidates = facts.candidates(AssistantFindingType.HIGH_VALUE_ORDER, counts);
 
         assertThat(candidates.getFirst()).isEqualTo(new Sentence(SEVERITY, severity));
-        assertThat(facts.withSelection(AssistantFindingType.HIGH_VALUE_ORDER, COUNTED_AT, counts, candidates, List.of("UNIT")).sentences().getFirst().text())
-            .isEqualTo("확인이 필요한 ‘고액 주문’ 탐지 결과는 " + total + "건입니다.");
+        assertThat(facts.withSelection(AssistantFindingType.HIGH_VALUE_ORDER, COUNTED_AT, AssistantFindingFixtures.completed(counts, COUNTED_AT), candidates,
+            List.of("UNIT")).sentences().getFirst().text()).isEqualTo("확인이 필요한 ‘고액 주문’ 탐지 결과는 " + total + "건입니다.");
     }
 
     @Test
     @DisplayName("확인할 건이 없으면 건수 · 기준 문장만 남고, 모델이 고른 문장을 더할 수 없다")
     void explainsAnEmptyListWithTheRequiredSentencesOnly() {
-        var none = new AssistantFindingOpenCounts(0, 0, 0);
-
-        var explanation = facts.withoutSelection(AssistantFindingType.REPEATED_CANCELLATION, COUNTED_AT, none);
+        var explanation = facts.withoutSelection(AssistantFindingType.REPEATED_CANCELLATION, COUNTED_AT, NOTHING);
 
         assertThat(explanation.countedAt()).isEqualTo(COUNTED_AT);
         assertThat(explanation.sentences()).containsExactly(new Sentence(COUNT, "확인이 필요한 ‘반복 취소 회원’ 탐지 결과가 없습니다."),
             new Sentence(RULE, "최근 30일 동안 결제 후 취소를 접수한 주문이 3건 이상인 회원을 찾는 규칙입니다."));
-        assertThatThrownBy(() -> facts.withSelection(AssistantFindingType.REPEATED_CANCELLATION, COUNTED_AT, none,
+        assertThatThrownBy(() -> facts.withSelection(AssistantFindingType.REPEATED_CANCELLATION, COUNTED_AT, NOTHING,
             facts.candidates(AssistantFindingType.REPEATED_CANCELLATION, COUNTS), List.of("UNIT"))).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> facts.withoutSelection(AssistantFindingType.REPEATED_CANCELLATION, COUNTED_AT, COUNTS)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> facts.withoutSelection(AssistantFindingType.REPEATED_CANCELLATION, COUNTED_AT, FOUND)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("탐지가 끝까지 간 적이 없으면 0건을 모른다고 하고, 저장된 건이 있으면 센다. 끝까지 가지 않은 두 상태에는 안내를 더 붙인다")
+    void saysWhatTheLastScanCouldNotSee() {
+        var type = AssistantFindingType.OVERDUE_FULFILLMENT;
+        var neverScanned = AssistantFindingOpenSnapshot.of(NOTHING.counts(), null);
+        var neverCompleted = AssistantFindingOpenSnapshot.of(COUNTS, null);
+        var stoppedLater = new AssistantFindingOpenSnapshot(NOTHING.counts(), ScanState.INCOMPLETE, COUNTED_AT);
+
+        assertThat(facts.withoutSelection(type, COUNTED_AT, neverScanned).sentences()).containsExactly(
+            new Sentence(COUNT, "‘출고 지연 주문’ 탐지를 아직 끝까지 실행하지 못해 건수를 알 수 없습니다."),
+            new Sentence(RULE, "결제 후 48시간이 지나도록 출고되지 않은 상품 준비중 주문을 찾는 규칙입니다."));
+        assertThat(facts.withSelection(type, COUNTED_AT, neverCompleted, facts.candidates(type, COUNTS), List.of("UNIT")).sentences().getFirst())
+            .isEqualTo(new Sentence(COUNT, "확인이 필요한 ‘출고 지연 주문’ 탐지 결과는 12건입니다."));
+        assertThat(facts.withoutSelection(type, COUNTED_AT, stoppedLater).sentences().getFirst())
+            .isEqualTo(new Sentence(COUNT, "확인이 필요한 ‘출고 지연 주문’ 탐지 결과가 없습니다."));
+
+        String notAVerdict = "정해진 규칙에 걸린 목록이며, 문제가 있다고 판정한 것은 아닙니다.";
+        String mayMiss = "마지막 탐지를 끝까지 실행하지 못해 빠진 건이 있을 수 있습니다.";
+        String asOf = "건수는 마지막으로 탐지를 실행했을 때의 결과이고, 기준값은 이 설명을 만들 때의 설정입니다. 지금 목록과 다를 수 있습니다.";
+        assertThat(facts.notices(FOUND)).containsExactly(notAVerdict, asOf);
+        for (var incomplete : List.of(neverScanned, neverCompleted, stoppedLater)) {
+            assertThat(facts.notices(incomplete)).containsExactly(notAVerdict, mayMiss, asOf);
+        }
     }
 
     @Test
@@ -176,20 +222,20 @@ class AssistantFindingExplanationFactProcessorTest {
 
         assertThat(facts.facts(candidates)).extracting(Fact::id).containsExactly("SEVERITY", "WINDOW", "UNIT", "ALERT", "NEXT");
         assertThat(facts.facts(candidates)).extracting(Fact::value).isEqualTo(candidates.stream().map(Sentence::text).toList());
-        assertThat(facts.withSelection(AssistantFindingType.UNRESOLVED_RETURN, COUNTED_AT, COUNTS, candidates, List.of("NEXT", "SEVERITY", "WINDOW")).sentences())
+        assertThat(facts.withSelection(AssistantFindingType.UNRESOLVED_RETURN, COUNTED_AT, FOUND, candidates, List.of("NEXT", "SEVERITY", "WINDOW")).sentences())
             .extracting(Sentence::code).containsExactly(COUNT, RULE, NEXT, SEVERITY, WINDOW);
     }
 
     @Test
     @DisplayName("문장과 안내에 내부 이름이나 단정하는 말이 없다")
     void avoidsInternalNamesAndVerdicts() {
+        var unknown = AssistantFindingOpenSnapshot.of(NOTHING.counts(), null);
         var texts = Arrays.stream(AssistantFindingType.values()).collect(Collectors.toMap(type -> type, type -> Stream.concat(
-            facts.withoutSelection(type, COUNTED_AT, new AssistantFindingOpenCounts(0, 0, 0)).sentences().stream(), facts.candidates(type, COUNTS).stream())
-            .map(Sentence::text).toList()));
+            Stream.of(NOTHING, unknown).flatMap(snapshot -> facts.withoutSelection(type, COUNTED_AT, snapshot).sentences().stream()),
+            facts.candidates(type, COUNTS).stream()).map(Sentence::text).toList()));
 
         assertThat(texts).allSatisfy((type, sentences) -> assertThat(sentences).allSatisfy(AssistantFindingExplanationFactProcessorTest::assertPlain));
-        assertThat(facts.notices()).containsExactly("정해진 규칙에 걸린 목록이며, 문제가 있다고 판정한 것은 아닙니다.",
-            "건수와 기준값은 이 설명을 만들 때의 값입니다. 지금 목록과 다를 수 있습니다.").allSatisfy(AssistantFindingExplanationFactProcessorTest::assertPlain);
+        assertThat(facts.notices(unknown)).hasSize(3).allSatisfy(AssistantFindingExplanationFactProcessorTest::assertPlain);
     }
 
     private static void assertPlain(String text) {

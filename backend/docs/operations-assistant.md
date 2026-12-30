@@ -191,7 +191,12 @@
 배포별 추가 패턴(`ai.masking.patterns`)은 접수 때가 아니라 전송 때 적용되므로, 추가 패턴에 맞는 값은 가려져 전송되지만 작업 입력에는 원문이 남는다.
 끝난 작업 행을 지우는 작업은 아직 없어 문장은 기한 없이 남는다. 보관 기한을 정하면 정리 작업도 함께 배포한다.
 
-쿼터가 없으면 새 요청 키마다 모델 비용이 든다. 월 한도는 다른 AI 기능과 함께 쓰므로 문의가 한도를 다 쓰면 그 달의 다른 AI 기능도 멈춘다. 한 인스턴스는 문의를 한 번에 하나만 실행한다.
+쿼터가 없으면 새 요청 키마다 모델 비용이 든다. 월 한도는 다른 AI 기능과 함께 쓰므로 문의가 한도를 다 쓰면 그 달의 다른 AI 기능도 멈춘다.
+접수가 몰리면 작업 엔진도 부담을 받는다.
+
+- 한 인스턴스는 문의를 한 번에 하나만 실행한다. 하나가 도는 동안 인스턴스에 빈 칸이 남아 있으면, 기다리는 작업마다 2초(`operations.jobs.worker.redelivery-delay`) 간격으로 실행 신호를 다시 낸다(`JobClaimProcessor.defer`).
+  신호마다 operations DB 의 outbox 에 행이 하나 생기고, 발행된 행은 7일 동안 남는다.
+- 인스턴스의 실행 칸은 2개(`operations.jobs.worker.concurrency`)다. 문의와 [탐지 결과 설명](#탐지-결과-설명)이 하나씩 돌면 칸이 모두 차서 매출 리포트 · 정산 대조 같은 다른 작업이 기다린다.
 
 ## 운영 비서 모델 라우팅 (#1848)
 
@@ -213,6 +218,7 @@
 
 분류나 근거 ID가 유효하지 않거나 예산이 초과되면 해당 작업을 실패로 처리한다. 시간 초과와 일시적 장애는 기존 질문 작업의 재시도 상한을 따른다.
 분류와 근거 선택을 각각 계량한다. 원장의 출력 토큰 수에는 reasoning 토큰이 포함된다. 원장에는 모델·기능·시간·사용량·비용·실패 분류가 남는다.
+지시문 버전(`prompt_version`)은 지시문마다 따로 센다. 지금은 근거 선택이 2, 분류와 매출 문장 해석이 1이다.
 
 기본은 꺼짐이다. 어느 배포도 `assistant-openai` 프로필을 켜지 않으며, 실제 모델 호출·평가·활성화는 비용이 들어 사용자가 결정한다.
 켜고 끄는 순서는 [활성화와 비활성화](#활성화와-비활성화-1848)에 있다. 프로필은 다른 AI 기능의 공급자 기본값을 바꾸지 않는다.
@@ -232,12 +238,14 @@
 | 모델 경로가 쓰기 API·작업 등록·이벤트 발행에 닿는다 | 의존·호출 허용 목록, 직접 쓰는 Feign은 GET만 | `AssistantModelBoundaryTest` |
 | 저장된 모델 결과가 질문 조회 응답에 나간다 | 조회는 원천 리포트만 다시 읽음 | `AssistantSalesQuestionFacadeTest.neverReturnsTheStoredModelSelectionToTheRequester` |
 | 마스킹이 금액을 전화번호로 보고 가린다 | 천 단위 구분 | `AssistantResponsesMeteringTest.salesAmountsThatLookLikePhoneNumbersReachTheModelUnmasked` |
+| 마스킹이 지시문을 가린다 | 마스커가 바꾸지 않는 문구만 사용 | `AssistantResponsesMeteringTest.instructionsReachTheModelUnmasked` |
 | 설정이 빠진 채 켜지거나 등급이 다른 공급자로 간다 | 기동 검사 | `AssistantOpenAiConfigTest` |
 | 매출 문장 해석이 금액이나 문장을 만들어 낸다 | 정해진 값과 날짜만 있는 strict 스키마, 숫자는 일별 매출 읽기에서만 | `AssistantResponsesMeteringTest.salesInterpretationWithExtraOrMissingFieldsIsRejected`, `AssistantModelBoundaryTest.theInquiryJobTakesNumbersOnlyFromTheRangeTotals` |
 | 해석이 너무 긴 기간을 돌려준다 | 서버의 기간 계산 | `AssistantSalesInquiryJobProcessorTest.readsNoSalesForUnsupportedQuestions` |
 | 개인정보처럼 보이는 문장이 저장되거나 모델로 간다 | 접수 때 마스커가 바꾸는 문장을 거절 | `AssistantSalesInquiryFacadeTest.rejectsPersonalDataLookalikes` |
 | 질문 문장이 응답·오류·진행 문구에 나간다 | 고정 문구만 사용 | `AssistantSalesInquiryAdminControllerTest`, `AssistantSalesInquiryJobProcessorTest`, `AssistantSalesInquiryFlowH2Test` |
-| 탐지 결과의 주문·회원·배송지가 모델로 간다 | 심각도별 건수만 읽고 서버가 만든 문장만 전송 | `AssistantFindingExplanationFlowH2Test.explainsTheScannedFindings`, `AssistantModelBoundaryTest.theExplanationJobReadsOnlyTheOpenCounts` |
+| 탐지 결과의 주문·회원·배송지가 모델로 간다 | 심각도별 건수와 스캔 상태만 읽고 서버가 만든 문장만 전송 | `AssistantFindingExplanationFlowH2Test.explainsTheScannedFindings`, `AssistantModelBoundaryTest.theExplanationJobReadsOnlyTheOpenCountsAndTheScanState` |
+| 탐지가 끝까지 가지 못했는데 결과가 없다고 답한다 | 마지막 스캔의 상태를 건수와 함께 읽음 | `AssistantFindingOpenSnapshotTest`, `AssistantFindingExplanationFlowH2Test.doesNotReportZeroBeforeAScanCompletes`, `countsATruncatedScanWithANotice`, `keepsTheLastCompletionAfterALaterFailure` |
 | 설명이 기준이나 건수를 지어낸다 | 문장은 모두 서버가 만들고 모델은 ID만 고름 | `AssistantFindingExplanationFactProcessorTest`, `AssistantFindingExplanationJobProcessorTest.explainsWithServerSentencesInTheSelectedOrder` |
 | AI 장애·한도 초과가 탐지 스캔·알림·목록을 멈춘다 | 스캔·알림·목록이 설명을 참조하지 않음 | `AssistantFindingExplanationFlowH2Test.keepsTheListAndTheScanWhenTheModelFails`, `AssistantModelBoundaryTest.scansAlertsAndTheListDoNotKnowTheExplanation` |
 
@@ -286,8 +294,9 @@
   근거가 부족한 사례는 모델을 부르지 않아야 정답이며 등급별 정확도에서 뺀다.
 - 작업이 오류로 끝난 표본은 `failed`에 오류 코드별로 센다. 정확도에서는 오답으로 세고 P95에서는 뺀다.
   `ASSISTANT_AI_INVALID_*`는 답을 받았지만 형식이나 근거 ID가 틀린 경우이고, 나머지는 예산 초과·429·시간 초과·거절처럼 답을 쓰지 못한 경우다.
-- 지금 연결된 기능은 순매출(`FINANCIAL`)뿐이다. 질문 문장은 모델에 전달되지 않으므로 이 등급은 집계만 보고 근거를 고르는 능력을 잰다.
-  `ROUTINE`·`IMPORTANT`는 연결되지 않은 작업의 합성 사례이며 운영 품질을 뜻하지 않는다.
+- 실제 기능과 같은 입력을 쓰는 사례는 순매출(`FINANCIAL`)뿐이다. 질문 문장은 모델에 전달되지 않으므로 이 등급은 집계만 보고 근거를 고르는 능력을 잰다.
+  `ROUTINE`은 [탐지 결과 설명](#탐지-결과-설명)에 연결됐지만, 사례는 작업 실패 요약처럼 지어낸 것이고 이 기능의 문장 후보가 아니다. 점수가 좋아도 설명에 고른 문장이 쓸 만하다는 뜻은 아니다.
+  `IMPORTANT`는 아직 연결된 기능이 없다. 매출 문장 해석은 이 평가에 들어 있지 않다.
 - 지연과 비용은 분류와 근거 선택을 더한 값이다. P95는 최근접 순위라 등급별 표본이 20개 미만이면 최댓값과 같다. 첫 호출에는 JVM 준비 시간이 섞인다.
 - `priced_by`에 `MAX_FALLBACK`이 섞이면 그 비용은 비교에 쓰지 않는다. 응답의 모델 이름을 단가표에 더한 뒤 다시 잰다.
 
@@ -672,16 +681,24 @@ GET /api/v1/admin/assistant/findings?status=OPEN&type=&page=0&size=20   (게이�
 
 | 문장 | 내용 | 표시 |
 |------|------|------|
-| `COUNT` | 확인이 필요한 결과 수 | 항상 첫째 |
+| `COUNT` | 확인이 필요한 결과 수. 탐지를 끝까지 실행한 적이 없고 저장된 결과도 없으면 0건이 아니라 알 수 없다고 쓴다 | 항상 첫째 |
 | `RULE` | 무엇을 어떤 기준으로 찾는지 | 항상 둘째 |
 | `SEVERITY` | 심각도별 건수. 0건인 심각도는 뺀다 | 모델이 고름 |
-| `WINDOW` | 살펴보는 기간과 목록에서 빠지는 경우 | 모델이 고름 |
+| `WINDOW` | 살펴보는 기간과 목록에서 빠지는 경우. 설정값이 분으로 나누어떨어지지 않으면 초로 쓴다 | 모델이 고름 |
 | `UNIT` | 한 건이 무엇인지(주문 · 반품 접수 · 결제 · 회원 · 배송지 · 통화) | 모델이 고름 |
 | `ALERT` | 알림을 누구에게 보내는지 | 모델이 고름 |
 | `NEXT` | 어디에서 확인하는지 | 모델이 고름 |
 
-설명은 판정이 아니다. "정해진 규칙에 걸린 목록이며, 문제가 있다고 판정한 것은 아닙니다."와 "건수와 기준값은 이 설명을 만들 때의 값입니다."를 언제나 함께 준다.
-탐지 규칙이나 설정의 뜻을 바꾸면 `AssistantFindingExplanationFactProcessor` 의 문장도 함께 바꾼다. 종류를 더하면 switch 식이라 문장을 쓰기 전에는 컴파일되지 않는다.
+설명은 판정이 아니고, 건수는 원천을 다시 센 값이 아니라 마지막 스캔의 결과다. 그래서 조회할 때 아래 안내를 함께 준다.
+
+| 안내 | 언제 |
+|------|------|
+| 정해진 규칙에 걸린 목록이며, 문제가 있다고 판정한 것은 아닙니다. | 언제나 |
+| 마지막 탐지를 끝까지 실행하지 못해 빠진 건이 있을 수 있습니다. | `scanState` 가 `COMPLETED` 가 아닐 때 |
+| 건수는 마지막으로 탐지를 실행했을 때의 결과이고, 기준값은 이 설명을 만들 때의 설정입니다. 지금 목록과 다를 수 있습니다. | 언제나 |
+
+문장은 `*FindingProcessor` 의 판정뿐 아니라 원천의 조회 조건과도 맞아야 한다. 예를 들어 출고 지연은 order 가 상품 준비중(`PREPARING`)이면서 출고를 막는 취소가 없는 주문만 주므로, 결제 완료 · 제작 중 주문과 취소를 처리하고 있는 주문은 포함하지 않는다고 쓴다.
+탐지 규칙이나 원천 조건, 설정의 뜻을 바꾸면 `AssistantFindingExplanationFactProcessor` 의 문장도 함께 바꾼다. 종류를 더하면 switch 식이라 문장을 쓰기 전에는 컴파일되지 않는다.
 
 ### 접수
 
@@ -722,21 +739,31 @@ ID 형식 오류는 400 `ASSISTANT_FINDING_105`, 저장소 실패는 503 `ASSIST
 | `retryScheduledAt` | `RETRY_WAITING` 일 때만 |
 | `failureNotice` | `FAILED` 일 때만. 운영자에게 보여 줄 문장이고 내부 오류 코드는 없다 |
 | `explanation` | `SUCCEEDED` 일 때. 저장된 결과를 약속한 형식으로 읽을 수 없으면 null |
-| `explanation.countedAt` | 건수를 센 시각 |
+| `explanation.countedAt` | 저장된 결과를 읽은 시각. 탐지를 실행한 시각이 아니다 |
+| `explanation.scanState` | 그 종류의 마지막 스캔 상태 (`{code, name, description}`). 아래 표 |
+| `explanation.lastCompleteScanAt` | 마지막으로 끝까지 간 스캔의 시각. `NEVER_COMPLETED` 일 때만 null |
 | `explanation.openCount` · `severityCounts[]` | 전체 건수와 심각도별 `{severity, count}`. `CRITICAL` · `WARNING` · `INFO` 순서로 언제나 셋이고 없으면 0이다 |
 | `explanation.sentences[]` | `{code, text}`. 화면은 이 순서대로 그대로 보여 준다 |
-| `explanation.notices[]` | 함께 보여 줄 고정 안내 두 줄 |
+| `explanation.notices[]` | 함께 보여 줄 고정 안내. 두 줄이고, `scanState` 가 `COMPLETED` 가 아니면 세 줄 |
 
-확인할 결과가 없어도 `SUCCEEDED` 다. `openCount` 가 0이고 문장은 `COUNT` · `RULE` 둘뿐이다.
+| `scanState` | 경우 | 저장된 결과가 없을 때의 `COUNT` 문장 |
+|------|------|------|
+| `COMPLETED` | 마지막 스캔이 끝까지 갔다 | 결과가 없습니다 |
+| `INCOMPLETE` | 끝까지 간 적은 있지만 마지막 스캔은 가지 못했다 | 결과가 없습니다 |
+| `NEVER_COMPLETED` | 끝까지 간 스캔이 한 번도 없다. 스캔 전이라 스캔 행이 없는 때를 포함한다 | 건수를 알 수 없습니다 |
+
+저장된 결과가 없어도 `SUCCEEDED` 다. `openCount` 가 0이고 문장은 `COUNT` · `RULE` 둘뿐이다. `NEVER_COMPLETED` 이면 0은 "없음"이 아니라 "아직 모름"이므로 화면은 `openCount` 만 보고 0건이라고 쓰지 않는다.
+스캔이 멈춘 사유 코드(`incomplete_reason`)는 응답 · 저장 결과 · 모델 입력에 넣지 않는다.
 
 ### 실행과 저장
 
 작업 순서는 저장 행 대조(요청자 · 임대 · 취소) → 현재 `REPORT_READ` 확인 → 플래그 → 저장 입력 → 탐지 켜짐 → 건수 읽기 → 모델 유무 → 문장 고르기다. 모델 호출 동안에는 트랜잭션을 열지 않는다.
-읽는 것은 `status = OPEN and type = ?` 의 심각도별 건수뿐이다. 주문 · 결제 · 회원 · 배송지 아이디는 조회하지 않고 모델에도 보내지 않는다.
+읽는 것은 `status = OPEN and type = ?` 의 심각도별 건수와 그 종류의 스캔 행(`assistant_finding_scan`)뿐이다. 둘은 한 읽기 트랜잭션(`REPEATABLE READ`)에서 읽어 서로 다른 스캔의 값이 섞이지 않는다. 주문 · 결제 · 회원 · 배송지 아이디는 조회하지 않고 모델에도 보내지 않는다.
 건수가 0이면 모델을 부르지 않는다. 있으면 [모델 라우팅](#운영-비서-모델-라우팅-1848)의 단순 요약(`assistant-classification` · `assistant-routine`, 둘 다 `gpt-6.1-terra`)으로 두 번 부른다.
 종류별 조회 권한은 실행 때 다시 확인하지 않는다. 저장하는 값이 건수와 설정값뿐이고 조회할 때 다시 막는다.
 
-작업 입력은 `{"v":1,"type"}`, 결과는 `{"v":1,"explanation":{"type","countedAt","counts":{"info","warning","critical"},"sentences":[{"code","text"}]}}` 다.
+작업 입력은 `{"v":1,"type"}`, 결과는 `{"v":1,"explanation":{"type","countedAt","snapshot":{"counts":{"info","warning","critical"},"scanState","lastCompleteScanAt"},"sentences":[{"code","text"}]}}` 다.
+`lastCompleteScanAt` 은 `NEVER_COMPLETED` 이면 null 로 쓰고 칸을 빼지 않는다. 안내 문구는 저장하지 않고 조회할 때 `scanState` 로 붙인다.
 문장까지 저장하므로 나중에 설정이 바뀌어도 만들 때의 기준값이 남는다. 형식이 다르면 읽지 않는다 — 칸을 바꾸면 `v` 를 올린다. 작업은 요청자 전용 종류다.
 
 | 상황 | 작업 오류 코드 | 재시도 |
@@ -756,7 +783,14 @@ ID 형식 오류는 400 `ASSISTANT_FINDING_105`, 저장소 실패는 503 `ASSIST
 
 플래그는 `operations.assistant.finding-explanation.enabled`(`OPERATIONS_ASSISTANT_FINDING_EXPLANATION_ENABLED`, 기본 `false`)다. 순서는 [deploy-guide.md](deploy-guide.md) "운영 비서 탐지 결과 설명 활성화"에 있다.
 공통 스캔 플래그와 설명할 종류의 플래그가 켜져 있어야 한다. 꺼진 종류는 접수가 404다.
-켜기 전에 정할 것은 요청 쿼터, 끝난 작업의 보관 기한, 모델이 고른 문장이 쓸 만한지 보는 기준이다. 쿼터가 없으면 새 요청 키마다 모델 비용이 들고, 월 한도는 다른 AI 기능과 함께 쓴다. 한 인스턴스는 설명을 한 번에 하나만 실행한다.
+켜기 전에 정할 것은 요청 쿼터, 끝난 작업의 보관 기한, 모델이 고른 문장이 쓸 만한지 보는 기준이다.
+
+쿼터가 없으면 새 요청 키마다 모델 비용이 들고, 월 한도는 다른 AI 기능과 함께 쓴다.
+접수가 몰리면 작업 엔진도 부담을 받는다.
+
+- 한 인스턴스는 설명을 한 번에 하나만 실행한다. 하나가 도는 동안 인스턴스에 빈 칸이 남아 있으면, 기다리는 작업마다 2초(`operations.jobs.worker.redelivery-delay`) 간격으로 실행 신호를 다시 낸다(`JobClaimProcessor.defer`).
+  신호마다 operations DB 의 outbox 에 행이 하나 생기고, 발행된 행은 7일 동안 남는다.
+- 인스턴스의 실행 칸은 2개(`operations.jobs.worker.concurrency`)다. 설명과 [매출 문장 문의](#매출-문장-문의)가 하나씩 돌면 칸이 모두 차서 매출 리포트 · 정산 대조 같은 다른 작업이 기다린다.
 
 ## 결제 UNKNOWN 장기 체류 (P3-1 PR-C)
 

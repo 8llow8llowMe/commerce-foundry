@@ -14,6 +14,7 @@ import com.commercefoundry.domainlayer.job.domain.model.JobExecutionException;
 import com.commercefoundry.domainlayer.operationsassistant.adapter.out.persistence.AssistantFindingQueryAdapter;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingQueryProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.salesreport.application.service.processor.SalesReportStoreProcessor;
 import java.time.Clock;
@@ -22,9 +23,11 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -86,18 +89,23 @@ class AssistantJobSourceFacadeTest {
     }
 
     @Test
-    @DisplayName("탐지 결과 건수는 안쪽에 트랜잭션이 없어 이 경계에서 읽기 전용으로 하나만 연다")
-    void readsFindingCountsInASingleTransaction() throws NoSuchMethodException {
-        var counts = new AssistantFindingOpenCounts(0, 2, 1);
-        when(findings.countOpen(AssistantFindingType.HIGH_VALUE_ORDER)).thenReturn(counts);
+    @DisplayName("탐지 결과 건수와 스캔 상태는 안쪽에 트랜잭션이 없어 이 경계에서 읽기 전용으로 하나만 열고, 한 시점의 값으로 읽는다")
+    void readsFindingCountsAndTheScanStateInASingleTransaction() throws NoSuchMethodException {
+        var snapshot = AssistantFindingOpenSnapshot.of(new AssistantFindingOpenCounts(0, 2, 1), null);
+        when(findings.openSnapshot(AssistantFindingType.HIGH_VALUE_ORDER)).thenReturn(snapshot);
 
-        assertThat(facade.readOpenFindingCounts(AssistantFindingType.HIGH_VALUE_ORDER)).isEqualTo(counts);
-        var boundary = AssistantJobSourceFacade.class.getMethod("readOpenFindingCounts", AssistantFindingType.class).getAnnotation(Transactional.class);
+        assertThat(facade.readOpenFindings(AssistantFindingType.HIGH_VALUE_ORDER)).isEqualTo(snapshot);
+        var boundary = AssistantJobSourceFacade.class.getMethod("readOpenFindings", AssistantFindingType.class).getAnnotation(Transactional.class);
         assertThat(boundary.readOnly()).isTrue();
         assertThat(boundary.propagation()).isEqualTo(Propagation.REQUIRES_NEW);
+        assertThat(boundary.isolation()).isEqualTo(Isolation.REPEATABLE_READ);
         for (Class<?> inner : new Class<?>[] {AssistantFindingQueryProcessor.class, AssistantFindingQueryAdapter.class}) {
             assertThat(inner.isAnnotationPresent(Transactional.class)).isFalse();
-            assertThat(inner.getMethod("countOpen", AssistantFindingType.class).isAnnotationPresent(Transactional.class)).isFalse();
+        }
+        for (var read : List.of(AssistantFindingQueryProcessor.class.getMethod("openSnapshot", AssistantFindingType.class),
+            AssistantFindingQueryAdapter.class.getMethod("countOpen", AssistantFindingType.class),
+            AssistantFindingQueryAdapter.class.getMethod("findScan", AssistantFindingType.class))) {
+            assertThat(read.isAnnotationPresent(Transactional.class)).as(read.getName()).isFalse();
         }
     }
 

@@ -1,6 +1,6 @@
 package com.commercefoundry.domainlayer.operationsassistant.application.info;
 
-import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import java.time.Instant;
 import java.util.EnumSet;
@@ -31,19 +31,20 @@ public record AssistantFindingExplanationResultView(AssistantFindingType type, S
      * 작업 결과로 저장하는 값(v1). 문장은 모두 서버가 만든 것이고, 기준값이 나중에 바뀔 수 있어 문장째 저장한다.
      * 생성자가 칸 사이의 규칙을 지키므로 저장 결과를 다시 읽을 때도 같은 검사를 거친다.
      *
-     * @param countedAt 건수를 읽기 시작한 시각
-     * @param sentences 건수 · 기준 문장이 언제나 앞이고, 이어서 모델이 고른 문장이 고른 순서대로 온다. 확인이 필요한 건이 없으면 앞의 둘뿐이다
+     * @param countedAt 저장된 건수를 읽기 시작한 시각 — 탐지를 실행한 시각이 아니다
+     * @param snapshot 건수와 그 건수를 남긴 스캔이 끝까지 갔는지
+     * @param sentences 건수 · 기준 문장이 언제나 앞이고, 이어서 모델이 고른 문장이 고른 순서대로 온다. 저장된 결과가 없으면 앞의 둘뿐이다
      */
-    public record Explanation(AssistantFindingType type, Instant countedAt, AssistantFindingOpenCounts counts, List<Sentence> sentences) {
+    public record Explanation(AssistantFindingType type, Instant countedAt, AssistantFindingOpenSnapshot snapshot, List<Sentence> sentences) {
 
         public Explanation {
             Objects.requireNonNull(type, "type");
             Objects.requireNonNull(countedAt, "countedAt");
-            Objects.requireNonNull(counts, "counts");
+            Objects.requireNonNull(snapshot, "snapshot");
             sentences = List.copyOf(sentences);
             require(sentences.size() >= 2 && sentences.get(0).code() == SentenceCode.COUNT && sentences.get(1).code() == SentenceCode.RULE);
             int selected = sentences.size() - 2;
-            require(counts.total() == 0 ? selected == 0 : selected >= 1 && selected <= MAX_SELECTED_SENTENCES);
+            require(snapshot.counts().total() == 0 ? selected == 0 : selected >= 1 && selected <= MAX_SELECTED_SENTENCES);
             var codes = EnumSet.noneOf(SentenceCode.class);
             for (Sentence sentence : sentences) {
                 require(codes.add(sentence.code()));

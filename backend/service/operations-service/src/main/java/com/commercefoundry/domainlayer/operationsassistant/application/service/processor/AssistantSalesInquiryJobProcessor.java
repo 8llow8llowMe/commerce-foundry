@@ -35,8 +35,11 @@ public class AssistantSalesInquiryJobProcessor implements JobHandler {
     static final String PAYLOAD_INVALID = "ASSISTANT_INQUIRY_PAYLOAD_INVALID";
     static final String SOURCE_UNAVAILABLE = "ASSISTANT_INQUIRY_SOURCE_UNAVAILABLE";
 
-    /** 시도 횟수 상한 — 첫 실행 포함 2회. 모델 비용이 드는 짧은 조회라 한 번만 다시 시도하고, 운영자는 새 질문으로 다시 묻는다.
-     * 인스턴스마다 하나씩만 실행해, 문의가 몰려도 매출 집계 같은 다른 작업의 실행 칸을 모두 차지하지 않는다. */
+    /**
+     * 시도 횟수 상한 — 첫 실행 포함 2회. 모델 비용이 드는 짧은 조회라 한 번만 다시 시도하고, 운영자는 새 질문으로 다시 묻는다.
+     * 인스턴스마다 하나씩 실행해 문의만으로는 실행 칸을 하나만 쓴다. 인스턴스의 칸 수({@code operations.jobs.worker.concurrency})가 2 라서
+     * 탐지 결과 설명처럼 하나씩 도는 다른 종류와 겹치면 칸이 모두 차고, 그동안 리포트 · 정산 대조는 기다린다.
+     */
     private static final JobHandlerOptions OPTIONS = new JobHandlerOptions(null, 2, null, 1);
 
     private final AssistantSalesInquiryProperties properties;

@@ -132,7 +132,7 @@ public class AssistantFindingExplanationFacade implements AssistantFindingExplan
         Explanation explanation = status != Status.SUCCEEDED ? null
             : storage.readExplanation(job.resultJson()).filter(stored -> stored.type() == type).orElse(null);
         return new AssistantFindingExplanationResultView(type, status, status == Status.RETRY_WAITING ? job.scheduledAt() : null, failureNotice,
-            explanation, explanation == null ? List.of() : facts.notices());
+            explanation, explanation == null ? List.of() : facts.notices(explanation.snapshot()));
     }
 
     private static String parseRequestKey(String requestKey) {

@@ -624,6 +624,9 @@ class AssistantResponsesMeteringTest {
         assertThat(row).containsEntry("provider", "openai").containsEntry("requested_model", model)
             .containsEntry("model", model).containsEntry("status", "COMPLETED").containsEntry("structured", true);
         assertThat(((Number) row.get("output_tokens")).longValue()).isEqualTo(5L);
+        // 지시문마다 따로 센다 — 근거 선택 지시문만 한 번 고쳤다
+        boolean selection = !List.of("assistant-classification", "assistant-sales-interpretation").contains(feature);
+        assertThat(((Number) row.get("prompt_version")).intValue()).as("지시문 버전 " + feature).isEqualTo(selection ? 2 : 1);
         long expectedCost = switch (model) {
             case TERRA -> TERRA_COST;
             case SOL -> 67L;

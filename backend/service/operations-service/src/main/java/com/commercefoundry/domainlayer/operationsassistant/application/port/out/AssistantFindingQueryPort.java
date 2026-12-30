@@ -2,7 +2,9 @@ package com.commercefoundry.domainlayer.operationsassistant.application.port.out
 
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFinding;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingScan;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.data.domain.Page;
 
@@ -19,4 +21,7 @@ public interface AssistantFindingQueryPort {
 
     /** 그 종류에서 지금 {@code OPEN} 인 결과의 심각도별 건수. 원천 아이디 같은 행 값은 읽지 않는다. 없으면 모두 0 이다. */
     AssistantFindingOpenCounts countOpen(AssistantFindingType type);
+
+    /** 그 종류의 스캔 상태. 아직 한 번도 스캔하지 않았으면 비어 있다. */
+    Optional<AssistantFindingScan> findScan(AssistantFindingType type);
 }

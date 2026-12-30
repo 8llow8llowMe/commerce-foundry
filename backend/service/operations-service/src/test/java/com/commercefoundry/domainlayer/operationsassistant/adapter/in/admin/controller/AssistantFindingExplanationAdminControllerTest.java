@@ -27,6 +27,7 @@ import com.commercefoundry.domainlayer.operationsassistant.application.service.p
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingQueryProcessor;
 import com.commercefoundry.domainlayer.operationsassistant.application.service.processor.AssistantFindingTypePolicy;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenCounts;
+import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingOpenSnapshot;
 import com.commercefoundry.domainlayer.operationsassistant.domain.model.AssistantFindingType;
 import com.commercefoundry.domainlayer.operationsassistant.support.AssistantFindingFixtures;
 import com.commercefoundry.global.properties.AssistantFindingExplanationProperties;
@@ -218,11 +219,12 @@ class AssistantFindingExplanationAdminControllerTest {
     }
 
     @Test
-    @DisplayName("설명은 건수 · 심각도 셋 · 문장 · 안내로 나가고 작업 정보는 없다. 읽을 수 없는 결과는 explanation 이 null 이다")
+    @DisplayName("설명은 스캔 상태 · 건수 · 심각도 셋 · 문장 · 안내로 나가고 작업 정보는 없다. 읽을 수 없는 결과는 explanation 이 null 이다")
     void returnsTheExplanation() throws Exception {
         var counts = new AssistantFindingOpenCounts(0, 11, 1);
         var type = AssistantFindingType.OVERDUE_FULFILLMENT;
-        stored(storage.writeExplanation(facts.withSelection(type, NOW, counts, facts.candidates(type, counts), List.of("NEXT"))));
+        stored(storage.writeExplanation(facts.withSelection(type, NOW, AssistantFindingFixtures.completed(counts, NOW.minusSeconds(60)),
+            facts.candidates(type, counts), List.of("NEXT"))));
 
         var response = get(MemberRole.MANAGER, Long.toString(EXPLANATION_ID));
 
@@ -235,15 +237,25 @@ class AssistantFindingExplanationAdminControllerTest {
         assertThat(data.at("/type/code").asString()).isEqualTo("OVERDUE_FULFILLMENT");
         JsonNode explanation = data.get("explanation");
         assertThat(explanation.get("countedAt").asString()).isEqualTo("2026-12-30T01:00:00Z");
+        assertThat(explanation.propertyNames()).containsExactlyInAnyOrder("countedAt", "scanState", "lastCompleteScanAt", "openCount", "severityCounts", "sentences", "notices");
+        assertThat(explanation.get("scanState")).isEqualTo(JSON.readTree("""
+            {"code":"COMPLETED","name":"끝까지 실행함","description":"마지막 탐지를 끝까지 실행했습니다."}"""));
+        assertThat(explanation.get("lastCompleteScanAt").asString()).isEqualTo("2026-12-30T00:59:00Z");
         assertThat(explanation.get("openCount").asLong()).isEqualTo(12);
         assertThat(explanation.at("/severityCounts/0/severity/code").asString()).isEqualTo("CRITICAL");
         assertThat(explanation.at("/severityCounts/2/count").asLong()).isZero();
         assertThat(explanation.get("sentences")).isEqualTo(JSON.readTree("""
             [{"code":"COUNT","text":"확인이 필요한 ‘출고 지연 주문’ 탐지 결과는 12건입니다."},
-             {"code":"RULE","text":"결제 후 48시간이 지나도록 출고되지 않은 주문을 찾는 규칙입니다."},
+             {"code":"RULE","text":"결제 후 48시간이 지나도록 출고되지 않은 상품 준비중 주문을 찾는 규칙입니다."},
              {"code":"NEXT","text":"탐지 결과 목록에서 주문을 하나씩 열어 출고가 늦어진 이유를 확인해 주세요."}]"""));
         assertThat(explanation.get("notices").size()).isEqualTo(2);
         assertThat(response.getContentAsString()).doesNotContain("assistant-finding-explanation", "ASSISTANT_FINDING_EXPLANATION", "worker");
+
+        stored(storage.writeExplanation(facts.withoutSelection(type, NOW, AssistantFindingOpenSnapshot.of(new AssistantFindingOpenCounts(0, 0, 0), null))));
+        JsonNode unknown = body(get(MemberRole.MANAGER, Long.toString(EXPLANATION_ID))).at("/dataBody/explanation");
+        assertThat(unknown.at("/scanState/code").asString()).isEqualTo("NEVER_COMPLETED");
+        assertThat(unknown.get("lastCompleteScanAt").isNull()).as("칸은 있고 값만 null").isTrue();
+        assertThat(unknown.get("notices").size()).isEqualTo(3);
 
         stored("{\"v\":9}");
         JsonNode unreadable = body(get(MemberRole.MANAGER, Long.toString(EXPLANATION_ID))).get("dataBody");
