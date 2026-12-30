@@ -225,6 +225,22 @@ support:
   member-withdrawn:
     consumer:
       enabled: ${SUPPORT_MEMBER_WITHDRAWN_CONSUMER_ENABLED:false}
+  # 보존 기간이 지난 상담 메시지 본문 정리(#470, SupportRetentionProperties · support-conversation-guide.md). 기본 꺼짐 — 꺼지면 스케줄러 · 락 · 스레드가 없다.
+  # 켜도 mode 기본은 PREVIEW(건수 로그만)다. ERASE 만 본문을 고정 문구로 덮고, 되돌릴 수 없다. 기간 · 상한은 환경마다 다를 이유가 없어 환경변수를 두지 않는다
+  retention:
+    enabled: ${SUPPORT_RETENTION_ENABLED:false}
+    mode: ${SUPPORT_RETENTION_MODE:PREVIEW}
+    # Asia/Seoul 기준
+    cron: "0 20 4 * * *"
+    period:
+      # 교환 · 환불 · 파손 · 오배송 · 결제 문의, 상담원에게 이관된 대화, 종류가 불확실한 대화. 3년 미만이면 기동하지 않는다(전자상거래법 시행령 6조)
+      dispute: P3Y
+      # 그 밖의 단순 문의
+      member: P1Y
+      guest: P30D
+    batch-size: 100
+    max-conversations-per-run: 2000
+    max-run-time: 10m
   metrics:
     # 어드민 일별 지표의 재문의율 조회 시점 관측(#472, SupportRecontactMetricsProperties). 켜면 날짜 행의 recontactRate 가 값을 가지므로
     # FE 파서가 그 값을 받도록 반영된 뒤에 켠다. 관측 일수 N 은 1~30 이고 벗어나면 기동하지 않는다(support-conversation-guide.md "상담 품질 지표")

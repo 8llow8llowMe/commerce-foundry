@@ -198,6 +198,7 @@ compose 가 `:-false` 로 넘긴다(비밀 아님). 추가 통화 편집은 FE �
 `PRODUCT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1927 고객 탈퇴 → 재입고 알림 신청 삭제)도 compose 가 `:-false` 로 넘긴다(비밀 아님). `MESSAGING_ENABLED` 와 토픽이 먼저다 — "탈퇴 회원 신청 정리 켜기 (#1927)".
 
 `SUPPORT_MEMBER_WITHDRAWN_CONSUMER_ENABLED`(#1932 고객 탈퇴 → 열린 상담 종료 · 실시간 연결 끊기)도 compose 가 `:-false` 로 넘긴다(비밀 아님). 켜는 순서는 "탈퇴 회원 상담 종료 켜기 (#1932)".
+`SUPPORT_RETENTION_ENABLED`(`:-false`) · `SUPPORT_RETENTION_MODE`(`:-PREVIEW`)(#470 상담 메시지 본문 보존 정리)도 compose 가 넘긴다(비밀 아님). 켜는 순서는 "상담 메시지 본문 보존 정리 켜기 (#470)".
 
 product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 이미지 교체 internal API, 비밀 아님)도 compose 가 `:-false` 로 넘긴다. dev·prod 모두 값을 생략하면 꺼짐(두 API 409 `PRODUCT_DETAIL_IMAGE_001`)이다.
 켜려면 이관 리허설 승인과 함께 product-service 의 `STORAGE_*` 주입이 필요하고, 호출자가 교체를 겹쳐 부르지 않아야 한다(동시 실행 1). `STORAGE_PUBLIC_BASE_URL` 은 `store.media.public-base-url` 도 채운다 — 비면 출처 조회(GET)도 503 `PRODUCT_DETAIL_IMAGE_002` 다. 스토리지가 꺼져 있으면
@@ -1411,6 +1412,17 @@ product 를 배포한다(`ddl-auto=none`). order · operations · payment 의 ou
 5를 먼저 했으면 토픽 보존 기간인 7일 안에 4를 끝낸다. 첫 구독은 남은 이벤트를 처음부터 읽지만, 지워진 이벤트의 상담은 열린 채 남는다.
 `auth.member-withdrawn.dlt` 는 order · product · support 가 함께 쓴다. 실패한 이벤트를 원 토픽으로 다시 보내면 세 서비스가 모두 다시 받으며, 모두 멱등이라 문제가 없다.
 롤백은 스위치를 끄는 것이다. 다시 켜면 멈춘 곳부터 읽는다(같은 7일 제한).
+
+### 상담 메시지 본문 보존 정리 켜기 (#470)
+
+새 DDL · 새 Vault 비밀은 없다. 기존 `support.shedlock` 을 쓴다. 규칙은 `support-conversation-guide.md` "메시지 본문 보존 정리 (#470)" 절이다. **지운 본문은 되돌릴 수 없다.** 순서:
+
+1. 새 support 이미지를 스위치를 끈 채 모든 인스턴스에 배포한다.
+2. `SUPPORT_RETENTION_ENABLED=true` 만 넣고 다시 배포한다. `SUPPORT_RETENTION_MODE` 의 기본값이 `PREVIEW` 라 매일 건수만 로그에 남고 아무것도 바뀌지 않는다.
+3. `support retention finished` 로그의 구분별 건수와 `undated` 를 확인한다. `complete=false` 면 일부만 센 것이다. 건수로는 판정이 맞는지까지 알 수 없다. 3년이 되기 전에 지우는 대화는 고객 메시지가 모두 `RetentionInquiry` 의 허용 낱말로 된 질문이거나 인사말인 대화뿐이므로 그 목록을 검토한다.
+4. `support-retention-review-boundary.md` 의 남은 항목(대화별 보류 · 완료 증거 · 메모 · 백업)을 확인하고, 운영 책임자가 승인한 뒤 `SUPPORT_RETENTION_MODE=ERASE` 를 넣고 다시 배포한다.
+
+멈추려면 `SUPPORT_RETENTION_ENABLED=false` 와 `SUPPORT_RETENTION_MODE=PREVIEW` 를 **함께** 넣고 다시 배포한다. `ERASE` 를 남겨 두면 다시 켤 때 미리보기 없이 첫 실행부터 지운다. 이미 지운 본문은 돌아오지 않는다. DB 를 백업에서 되돌렸으면 지운 본문이 다시 나타나므로 정리를 다시 돌린다.
 
 ### DLT 알림 활성화 (#477 A2)
 

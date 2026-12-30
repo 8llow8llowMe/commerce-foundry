@@ -17,11 +17,13 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import org.hibernate.annotations.ColumnDefault;
-import org.hibernate.annotations.Immutable;
 import org.springframework.data.domain.Persistable;
 
+/**
+ * {@code @Immutable} 을 두지 않는다 — Hibernate 7 은 그 엔티티의 bulk UPDATE 를 거절해 보존 기간이 지난 본문 정리(#470, {@code ConversationRetentionRepository})가 막힌다.
+ * 대신 모든 칸을 {@code updatable = false} 로 둬 dirty check · merge 로는 저장된 메시지가 바뀌지 않게 한다.
+ */
 @Entity
-@Immutable
 @Table(name = "support_message", comment = "고객 상담 메시지", uniqueConstraints = {
     @UniqueConstraint(name = "uk_support_message_conversation_id_seq", columnNames = {"conversation_id", "seq"}),
     @UniqueConstraint(name = "uk_support_message_conversation_id_client_message_id", columnNames = {"conversation_id", "client_message_id"}),
@@ -47,46 +49,46 @@ import org.springframework.data.domain.Persistable;
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
 public class MessageEntity extends BaseEntity implements Persistable<Long> {
     @Id
-    @Column(comment = "메시지 아이디 (Snowflake)")
+    @Column(updatable = false, comment = "메시지 아이디 (Snowflake)")
     private Long id;
 
-    @Column(nullable = false, comment = "대화 아이디 (FK: support_conversation.id)")
+    @Column(updatable = false, nullable = false, comment = "대화 아이디 (FK: support_conversation.id)")
     private long conversationId;
 
-    @Column(nullable = false, comment = "대화별 단조 증가 순번")
+    @Column(updatable = false, nullable = false, comment = "대화별 단조 증가 순번")
     private long seq;
 
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20, comment = "원 작성자 유형")
+    @Column(updatable = false, nullable = false, length = 20, comment = "원 작성자 유형")
     private MessageAuthorType authorType;
 
-    @Column(comment = "원 작성 회원 아이디 (외부 FK: auth-service member.id)")
+    @Column(updatable = false, comment = "원 작성 회원 아이디 (외부 FK: auth-service member.id)")
     private Long authorMemberId;
 
-    @Column(comment = "원 작성 비회원 세션 아이디 (FK: support_guest_session.id)")
+    @Column(updatable = false, comment = "원 작성 비회원 세션 아이디 (FK: support_guest_session.id)")
     private Long authorGuestSessionId;
 
     @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20, comment = "메시지 완료 상태")
+    @Column(updatable = false, nullable = false, length = 20, comment = "메시지 완료 상태")
     private MessageStatus status;
 
-    @Column(length = 36, comment = "대화별 멱등 요청 키 (canonical lowercase UUID)")
+    @Column(updatable = false, length = 36, comment = "대화별 멱등 요청 키 (canonical lowercase UUID)")
     private String clientMessageId;
 
-    @Column(comment = "AI 답변을 생성한 같은 대화의 고객 메시지 아이디")
+    @Column(updatable = false, comment = "AI 답변을 생성한 같은 대화의 고객 메시지 아이디")
     private Long sourceCustomerMessageId;
 
-    @Column(comment = "FAQ 답변 근거 문서 아이디 (knowledge_document.id 참조값)")
+    @Column(updatable = false, comment = "FAQ 답변 근거 문서 아이디 (knowledge_document.id 참조값)")
     private Long knowledgeDocumentId;
 
-    @Column(comment = "FAQ 답변 근거 문서 리비전 번호")
+    @Column(updatable = false, comment = "FAQ 답변 근거 문서 리비전 번호")
     private Integer knowledgeRevisionNumber;
 
     @ColumnDefault("false")
-    @Column(nullable = false, comment = "회원 대화에 공개하는 배송 상태 자동 답변 여부")
+    @Column(updatable = false, nullable = false, comment = "회원 대화에 공개하는 배송 상태 자동 답변 여부")
     private boolean shipmentAnswer;
 
-    @Column(nullable = false, length = 2000, comment = "NFKC 정규화 및 개인정보 마스킹된 본문")
+    @Column(updatable = false, nullable = false, length = 2000, comment = "NFKC 정규화 및 개인정보 마스킹된 본문")
     private String content;
 
     @Override

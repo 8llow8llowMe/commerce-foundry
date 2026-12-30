@@ -305,6 +305,7 @@ public final class ProductValidationMessage {
   - support 비회원 대화 작업은 자격 행을 `PESSIMISTIC_WRITE` NOWAIT(`lock.timeout=0`)로 잠그고 refresh한 뒤 만료·폐기를 확인한다.
     자격 폐기와 같은 DB 트랜잭션 안에서 순서를 정하며, 잠금 순서는 guest session → conversation이다. 비회원 조회도 짧은 쓰기 트랜잭션이고
     동일 자격의 동시 호출은 `GUEST_SESSION_004` 409가 될 수 있다. 세부와 재시도 제한은 `support-conversation-guide.md`를 따른다(#470 PR-B1b).
+  - support 본문 보존 정리(#470)는 후보 아이디만 읽은 뒤 대화 행을 `SKIP LOCKED` 로 잠그고 상태 · 종료 시각을 다시 확인한다. 상태는 바꾸지 않고 메시지 본문만 덮는다.
   - support 고객 메시지는 대화 부모를 NOWAIT 잠금·refresh하고, 멱등 키를 확인한 뒤 lastSeq 갱신과 메시지 insert를 같은 트랜잭션으로 묶는다.
     대화 내 순번·중복 메시지의 직렬화가 목적이며 비회원은 guest → conversation 순서를 지킨다. 실패 후 동일 키는 새 트랜잭션에서 재시도한다(#470 PR-B1c).
   - support 회원 탈퇴 종료만 대화 행을 NOWAIT 가 아니라 **기다려서** 잠근다(`ConversationRepositoryPort#findOpenByMemberIdForUpdate`, #1932). 상한은 호출 트랜잭션의 `@Transactional(timeout = 5)` 이고
