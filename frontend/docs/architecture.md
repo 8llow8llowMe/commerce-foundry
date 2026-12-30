@@ -93,7 +93,7 @@ pnpm workspace + Turborepo. 앱 둘과 패키지 넷이다.
 
 - 홈의 "새 질문 접수"는 `POST /api/v1/admin/assistant/questions`(정본 `backend/docs/operations-assistant.md` 어드민 질문 접수)를 부른다.
   `REPORT_READ`(ADMIN·OWNER·MANAGER)가 확인된 역할에만 폼을 보이고, 권한이 없는 역할에는 짧은 권한 안내를, 역할이나 회원 ID를 읽지 못하면 다시 로그인 링크를 둔다(`HomeAssistantQuestionEntry`).
-- 자연어 해석 전이라 정해진 질문(어제·지난주·지난달 순매출)과 통화(KRW 기본·USD)만 고른다(`QUESTION_PRESETS`, `lib/assistant/question-intake.ts`).
+- 정해진 질문(어제·지난주·지난달 순매출)과 통화(KRW 기본·USD)만 고른다(`QUESTION_PRESETS`, `lib/assistant/question-intake.ts`). 문장으로 묻는 것은 아래 매출 문장 질문이다.
 - 보내기 전에 `scheduled-observation?period=`로 가장 최근 끝난 기간을 읽는다(`readReportObservation`, 기간 단위별 온전한 기간 확인).
   `GENERATED`이고 저장 행의 작업 ID가 형식에 맞을 때만 그 시작일을 `date`, 작업 ID를 `sourceSalesReportJobId`로 보낸다 — `date`를 늘 명시해 경계를 넘긴 재시도가 409가 되지 않게 한다.
   근거가 없으면(다른 상태·작업 ID 없는 예전 행·형식이 틀린 작업 ID) 접수하지 않고 "저장된 매출 리포트가 없어 아직 답할 수 없습니다"를 보인다. 매출 리포트 화면 링크는 `canAccessPath`가 허용할 때만 둔다.
@@ -114,9 +114,11 @@ pnpm workspace + Turborepo. 앱 둘과 패키지 넷이다.
 두 화면은 접수(202)한 뒤 요청자가 결과를 조회하는 같은 틀을 쓴다. 계약 정본은 `backend/docs/operations-assistant.md` "매출 문장 문의" · "탐지 결과 설명"이다.
 접수 · 진행 조회는 `useAssistantJobRequest` · `useAssistantJobPoll`(`lib/assistant/use-job-request.ts`), 응답 확인과 문구는 `lib/assistant/sales-inquiry.ts` · `lib/assistant/findings/explanation.ts`다.
 
-- 접수 규칙은 위 질문 접수와 같다. 시도(본문 + 키)는 결과를 모르는 실패와 429 뒤에만 메모리에 남고 자동으로 다시 보내지 않는다. "접수 결과 다시 확인"은 같은 키 · 본문을 보내며, 첫 요청이 이미 끝났으면 새로 접수되어 비용이 들 수 있음을 버튼 아래에 적는다.
-  BFF 세션 가드(`x-cf-assistant-question-operator`)는 두 컬렉션 경로의 POST에도 적용한다(`ASSISTANT_SUBMIT_PATHS`). 401이면 앞서 보인 결과도 지운다.
-- 접수하면 바로 한 번 읽고, 끝나지 않았으면 응답을 받은 뒤 3초 뒤에 다시 읽는다. 자동 조회는 100회에서 멈추고 "다시 확인"(GET만)을 둔다. 진행 중에는 새 요청을 막고, 상한 · 조회 실패 뒤에는 푼다.
+- 접수 규칙은 위 질문 접수와 같다. 시도(본문 + 키)는 결과를 모르는 실패와 429 뒤에만 메모리에 남고 자동으로 다시 보내지 않는다. "접수 결과 다시 확인"은 같은 키 · 본문을 보내며, 첫 요청이 접수되지 않았거나 이미 끝났으면 새로 접수되어 비용이 들 수 있음을 버튼 아래에 적는다. 앞 작업이 돌고 있어도 이 확인은 막지 않는다.
+  BFF 세션 가드(`x-cf-assistant-question-operator`)는 두 컬렉션 경로의 POST에도 적용한다(`ASSISTANT_SUBMIT_PATHS`). 접수가 401 · 403이면 앞서 보인 결과도 지운다.
+  두 구역은 작업자 ID를 `key`로 둬, 새로고침 없이 계정이 바뀌면(`router.refresh()` · 목록 이동) 앞 계정의 문장 · 결과 · 보관한 시도를 버린다. 서버를 다시 부르기 전에는 보내지 않은 입력이 그대로 남는다.
+- 접수하면 바로 한 번 읽고, 끝나지 않았으면 응답을 받은 뒤 3초 뒤에 다시 읽는다. 자동 조회는 100회에서 멈추고 "다시 확인"(GET만)을 둔다. 탭을 오가도 횟수를 이어 세고, 상한 뒤에 돌아오면 한 번만 읽는다.
+  진행 중에는 새 요청을 막고, 상한 · 조회 실패 뒤에는 풀되 앞 요청이 진행 중일 수 있음을 버튼 아래에 적는다.
   장애나 계약과 다른 응답이면 마지막 상태를 남기고, 401 · 403 · 404면 상태와 보낸 문장을 지운다. 401에서 로그인 화면으로 바로 보내지 않고 링크를 둔다(홈 · 목록의 나머지를 계속 쓰게).
   탭이 숨거나 문서를 떠나면 요청과 내용을 지우고, 돌아오면 현재 세션으로 다시 읽는다(`createPageReadStore`, 질문 결과 화면과 공용).
 - **매출 문장 질문** — 홈의 "매출을 문장으로 묻기". `REPORT_READ` 역할과 회원 ID를 확인했을 때만 둔다.

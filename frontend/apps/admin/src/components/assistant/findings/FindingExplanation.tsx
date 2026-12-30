@@ -103,16 +103,15 @@ export function FindingExplanation({
             sending={FINDING_EXPLANATION_JOB.copy.sending}
             returnTo={returnTo}
           />
-          <IntakeButton
-            state={state}
-            pending={poll.pending}
-            label="설명 요청"
-            describedBy={`${id}-note`}
-          />
+          <IntakeButton state={state} poll={poll} label="설명 요청" describedBy={`${id}-note`} />
         </form>
       )}
       {accepted && (
         <div className="flex flex-col gap-3 border-t border-border pt-3">
+          {/* 위의 선택 칸은 그 사이 바뀔 수 있어, 어느 종류의 진행 · 실패인지 따로 적는다. */}
+          {accepted.body && !poll.view?.result && (
+            <p className="font-medium">요청한 종류: {FINDING_TYPE_LABELS[accepted.body.type]}</p>
+          )}
           <JobProgress poll={poll} copy={FINDING_EXPLANATION_JOB.copy} returnTo={returnTo} />
           {poll.view?.result && <ExplanationResult explanation={poll.view.result} />}
         </div>

@@ -16,7 +16,7 @@ import {
 } from './job-request';
 import { createPageReadStore } from './page-read-store';
 
-/** 자동 조회 상한(약 5분). 넘으면 사용자가 "다시 확인"을 눌러야 이어서 읽는다. */
+/** 자동 조회 상한(약 5분). 넘으면 사용자가 "다시 확인"을 눌러야 이어서 읽는다. 탭을 오가도 새로 세지 않는다. */
 export const MAX_AUTO_READS = 100;
 
 type Seen<Result> = {
@@ -36,6 +36,8 @@ export type JobPoll<Result> = {
   loading: boolean;
   /** 아직 진행 중으로 보고 새 요청을 막는다. 상한 · 조회 실패 뒤에는 풀린다 */
   pending: boolean;
+  /** 조회가 멈춰 끝났는지 모른다. 새 요청은 열려 있지만 앞 요청과 겹칠 수 있다 */
+  unsettled: boolean;
   /** 같은 작업을 GET 으로 다시 읽는다. 다시 접수하지 않는다 */
   refresh: () => void;
 };
@@ -55,13 +57,16 @@ export function useAssistantJobPoll<Body extends object, Result>(
   const [seen, setSeen] = useState<Seen<Result> | null>(null);
   const key = id === null || version === null ? null : `${id}:${version}`;
   const lose = useEffectEvent(() => onLost?.());
+  const spent = useRef({ of: '', reads: 0 });
 
   useEffect(() => {
     if (id === null || key === null) return;
     const controller = new AbortController();
     const { signal } = controller;
     let timer: number | undefined;
-    let reads = 0;
+    const of = `${id}:${round}`;
+    if (spent.current.of !== of) spent.current = { of, reads: 0 };
+    const budget = spent.current;
     const save = (next: Partial<Seen<Result>>) =>
       setSeen((previous) => ({
         key,
@@ -72,7 +77,7 @@ export function useAssistantJobPoll<Body extends object, Result>(
         ...next,
       }));
     const read = async () => {
-      reads += 1;
+      budget.reads += 1;
       try {
         const data = await apiFetch<unknown>(`${job.path}/${encodeURIComponent(id)}`, {
           cache: 'no-store',
@@ -85,7 +90,7 @@ export function useAssistantJobPoll<Body extends object, Result>(
           return;
         }
         const unfinished = isUnfinished(view);
-        const paused = unfinished && reads >= MAX_AUTO_READS;
+        const paused = unfinished && budget.reads >= MAX_AUTO_READS;
         save({ view, paused });
         if (unfinished && !paused) timer = window.setTimeout(read, JOB_POLL_INTERVAL_MS);
       } catch (cause) {
@@ -122,6 +127,7 @@ export function useAssistantJobPoll<Body extends object, Result>(
     pending:
       id !== null &&
       (key === null || loading || (unfinished && problem === null && paused === false)),
+    unsettled: !loading && unfinished && (paused || problem === 'failed' || problem === 'invalid'),
     refresh: () => {
       if (!loading && (problem !== null || paused)) setRound((value) => value + 1);
     },
@@ -201,12 +207,14 @@ export function useAssistantJobRequest<Body extends object, Result>(
   /** `prepare` 는 새 시도가 필요할 때만 부른다. 문자열이면 입력 오류라 보내지 않는다. 접수되면 true. */
   async function send(prepare: () => Body | string): Promise<boolean> {
     const current = currentState.current;
-    if (busy.current || pending.current || current.kind === 'locked') return false;
+    if (busy.current || current.kind === 'locked') return false;
     if (current.kind === 'limited' && Date.now() < current.retryAt) return false;
     let attempt = retained.current;
     const recheck =
       attempt !== null &&
       (current.kind === 'unknown' || (current.kind === 'limited' && current.recheck));
+    // 이미 보낸 요청의 확인은 앞 작업이 돌고 있어도 막지 않는다. 늦어지면 같은 키가 새 작업을 만들 수 있다.
+    if (pending.current && !recheck) return false;
     if (attempt === null) {
       const body = prepare();
       if (typeof body === 'string') {
@@ -233,8 +241,8 @@ export function useAssistantJobRequest<Body extends object, Result>(
       if (request.signal.aborted) return false;
       const failure = submissionFailure(cause, job.copy);
       if (failure.kind !== 'unknown' && failure.kind !== 'limited') retained.current = null;
-      // 지금 세션이 이 화면을 연 계정이 아니다. 앞서 보인 결과도 남기지 않는다.
-      if (failure.kind === 'session' || failure.kind === 'signedOut') setAccepted(null);
+      // 지금 세션으로는 앞서 보인 결과도 볼 수 없다.
+      if (['session', 'signedOut', 'forbidden'].includes(failure.kind)) setAccepted(null);
       update(failedState(failure, attempt.body, recheck));
       return false;
     } finally {

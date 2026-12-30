@@ -61,7 +61,8 @@ export function inquiryLength(input: string): number {
   return [...normalizeInquiry(input)].length;
 }
 
-const INVALID_TEXT = '질문을 줄바꿈 없이 1자 이상 200자 이하로 입력해 주세요.';
+const INVALID_TEXT =
+  '질문을 줄바꿈 없이 1자 이상 200자 이하로 입력해 주세요. 보이지 않는 문자나 일부 이모지는 쓸 수 없습니다.';
 
 /** 보낼 본문. 형식이 틀리면 입력 칸에 보일 문구다. */
 export function salesInquiryBody(input: string): SalesInquiryBody | string {
@@ -174,7 +175,7 @@ export const SALES_INQUIRY_JOB: AssistantJob<SalesInquiryBody, SalesAnswer> = {
       OPERATIONS_ASSISTANT_106: {
         kind: 'input',
         message:
-          '전화번호 · 주소 · 계좌번호처럼 보이는 표현이 있어 보내지 않았습니다. 그 부분을 빼고 다시 보내 주세요.',
+          '전화번호 · 주소 · 계좌번호처럼 보이는 표현이 있어 접수하지 않았습니다. 그 표현을 빼거나 바꿔 다시 보내 주세요. ‘~로’ 바로 뒤에 숫자를 쓰면 주소로 볼 수 있습니다.',
       },
       OPERATIONS_ASSISTANT_502: {
         kind: 'disabled',

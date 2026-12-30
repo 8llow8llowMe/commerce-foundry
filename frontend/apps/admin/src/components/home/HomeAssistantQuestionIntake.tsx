@@ -190,7 +190,7 @@ export function HomeAssistantQuestionIntake({
   return (
     <form onSubmit={submit} aria-label="운영 비서 질문 접수" className="mt-2 flex flex-col gap-3">
       <p className="text-muted-fg">
-        지금은 정해진 질문만 할 수 있습니다. 가장 최근에 끝난 기간의 저장된 매출 리포트를 근거로
+        여기서는 정해진 질문만 할 수 있습니다. 가장 최근에 끝난 기간의 저장된 매출 리포트를 근거로
         답합니다.
       </p>
       <fieldset className="flex flex-col gap-1">

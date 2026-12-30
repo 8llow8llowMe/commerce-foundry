@@ -17,6 +17,10 @@ const LOOPBACK = '127.0.0.1';
 const ID = '9250000000000001';
 const PAGE = '/assistant/questions/' + ID;
 const API = '/api/v1/admin' + PAGE;
+// 홈의 확인할 일 건수 조회. 이 시험이 세는 질문 요청이 아니다.
+const HOME_FINDING_COUNT = '/api/v1/admin/assistant/findings?status=OPEN&page=0&size=1';
+const isAssistantRequest = (path) =>
+  Boolean(path?.startsWith('/api/v1/admin/assistant')) && path !== HOME_FINDING_COUNT;
 const heading = '운영 비서 질문 결과';
 const forbidden = '이 기능을 사용할 권한이 없습니다.';
 const unavailable = '질문 결과를 불러오지 못했습니다. 잠시 후 다시 조회해 주세요.';
@@ -185,7 +189,7 @@ test(
     let replyGate;
     const server = createServer(async (request, response) => {
       let status = 404;
-      if (request.url?.startsWith('/api/v1/admin/assistant')) {
+      if (isAssistantRequest(request.url)) {
         const cookieBearer = request.headers.authorization;
         const operator = ['501', '502'].find(
           (id) => cookieBearer === 'Bearer ' + token('MANAGER', id),
@@ -628,7 +632,7 @@ test(
     ]);
     const requests = [];
     const server = createServer(async (request, response) => {
-      if (!request.url?.startsWith('/api/v1/admin/assistant')) {
+      if (!isAssistantRequest(request.url)) {
         response.writeHead(404).end();
         return;
       }

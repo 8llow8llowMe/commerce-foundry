@@ -102,7 +102,8 @@ export async function HomeSalesInquirySection() {
       <h3 id="home-sales-inquiry-title" className="font-medium">
         매출을 문장으로 묻기
       </h3>
-      <HomeSalesInquiry operatorId={operatorId} />
+      {/* 새로고침 없이 계정이 바뀌면 앞 계정의 문장과 보관한 시도를 버린다. */}
+      <HomeSalesInquiry key={operatorId} operatorId={operatorId} />
     </section>
   );
 }

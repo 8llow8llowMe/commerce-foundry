@@ -111,7 +111,8 @@ describe('매출 질문 결과 화면', () => {
     ]);
     expect(text()).toContain('질문 문장은 서버가 돌려주지 않아');
     expect(text()).toContain('이번 주 · 2026-12-28 ~ 2026-12-29 (Asia/Seoul)');
-    expect(text()).toContain('종료일을 앞당겼습니다');
+    // 숫자가 있는 답은 서버 안내가 같은 말을 하므로 두 번 적지 않는다
+    expect(text()).not.toContain('종료일을 앞당겼습니다');
     expect(text()).toContain('전체 기록 확인');
     // 서버 문장이 먼저, 안내는 받은 순서대로
     const order = ['서버가 쓴 답입니다.', '둘째로 정한 안내', '첫째 같은 안내', '종류순매출'];

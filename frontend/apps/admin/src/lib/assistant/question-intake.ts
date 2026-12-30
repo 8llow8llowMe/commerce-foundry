@@ -10,7 +10,7 @@ export const ASSISTANT_QUESTION_PATH = '/api/v1/admin/assistant/questions';
 export const ASSISTANT_QUESTION_OPERATOR_HEADER = 'x-cf-assistant-question-operator';
 export const ASSISTANT_QUESTION_SESSION_CHANGED = 'BFF_ASSISTANT_QUESTION_SESSION_CHANGED';
 
-/** 자연어 해석 전까지 화면이 고르는 정해진 질문. 기간은 매장 시간대에서 가장 최근에 끝난 기간이다. */
+/** 화면이 고르는 정해진 질문. 문장으로 묻는 것은 `sales-inquiry.ts` 다. 기간은 매장 시간대에서 가장 최근에 끝난 기간이다. */
 export const QUESTION_PRESETS: readonly { period: PeriodType; label: string }[] = [
   { period: 'DAILY', label: '어제 순매출은 얼마였나요?' },
   { period: 'WEEKLY', label: '지난주 순매출은 얼마였나요?' },

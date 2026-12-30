@@ -87,7 +87,7 @@ export function HomeSalesInquiry({ operatorId }: { operatorId: string }) {
           <IntakeStatus state={state} sending={SALES_INQUIRY_JOB.copy.sending} returnTo="/" />
           <IntakeButton
             state={state}
-            pending={poll.pending}
+            poll={poll}
             label="매출 물어보기"
             describedBy={`${id}-note`}
           />
