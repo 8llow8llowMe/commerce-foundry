@@ -23,8 +23,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param dnsTimeout 호스트 해석 한 번의 상한
  * @param callTimeout 원본 하나의 연결부터 본문 끝까지의 상한
  * @param storage 공개 미디어 버킷의 전용 접속. 반영 작업만 쓴다. operations 의 {@code storage.*} 는 비공개 버킷이라 쓰지 않는다
- * @param stagingStorage 비공개 준비 버킷의 전용 접속. 공개 버킷과 이름이 달라야 한다
- * @param stagingRetention 취득한 이미지를 승인에 쓸 수 있는 기간. 객체 삭제는 준비 버킷의 수명 규칙이 맡는다
+ * @param stagingStorage 비공개 준비 버킷의 전용 접속. 공개 버킷과 이름이 달라야 한다. 운영자 확인 주소도 이 키로 서명하므로 주소에 access key 의 아이디가 실린다
+ * @param stagingRetention 취득한 이미지를 확인하고 승인할 수 있는 기간. 객체 삭제는 준비 버킷의 수명 규칙이 맡는다
  */
 @ConfigurationProperties(prefix = Cafe24DetailImageProperties.PREFIX)
 public record Cafe24DetailImageProperties(
@@ -127,7 +127,12 @@ public record Cafe24DetailImageProperties(
 
     /** 이 시각에 취득한 이미지는 더 승인하거나 공개하지 않는다. 기한이 된 순간부터 지난 것으로 본다. */
     public boolean stagingExpired(Instant stagedAt, Instant now) {
-        return Duration.between(stagedAt, now).compareTo(stagingRetention) >= 0;
+        return !stagingRemaining(stagedAt, now).isPositive();
+    }
+
+    /** 승인하거나 확인할 수 있는 남은 시간. 기한이 지났으면 0 이하다. */
+    public Duration stagingRemaining(Instant stagedAt, Instant now) {
+        return stagingRetention.minus(Duration.between(stagedAt, now));
     }
 
     @Override

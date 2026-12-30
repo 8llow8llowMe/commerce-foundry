@@ -40,7 +40,8 @@ class Cafe24DetailImagePromotionProcessorTest {
     void start() throws IOException {
         staged = new Cafe24LoopbackObjectStorage("staging-fixture");
         published = new Cafe24LoopbackObjectStorage("detail-fixture");
-        promotion = new Cafe24DetailImagePromotionProcessor(properties(true), new Cafe24StagedImageS3StorageAdapter(staged.client(), "staging-fixture"),
+        promotion = new Cafe24DetailImagePromotionProcessor(properties(true),
+            new Cafe24StagedImageS3StorageAdapter(staged.client(), staged.presigner(), "staging-fixture"),
             new Cafe24ManagedImageS3StorageAdapter(published.client(), "detail-fixture")).open(42);
     }
 

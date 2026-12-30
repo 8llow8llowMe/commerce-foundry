@@ -38,7 +38,7 @@ public class Cafe24DetailImageApplyAdminController {
     private final Cafe24DetailImageApplyAdminUseCase useCase;
 
     @Operation(summary = "카페24 상세 이미지 반영 요청", description = "성공한 가져오기 작업의 이미지를 승인해 상품 본문에 반영하는 작업을 등록합니다. "
-        + "저장된 이미지를 모두 확인한 뒤 요청합니다. 진행과 결과는 어드민 작업 API에서 확인합니다. "
+        + "확인 주소 발급 API로 저장된 이미지를 모두 본 뒤 요청합니다. 진행과 결과는 어드민 작업 API에서 확인합니다. "
         + "가져오기 작업이 없거나 성공하지 않았으면 404(MIGRATION_021), 가져온 이미지가 없으면 409(MIGRATION_022), "
         + "가져오기 결과를 승인 자료로 쓸 수 없으면 409(MIGRATION_023), 가져온 이미지의 보관 기간이 지났으면 410(MIGRATION_030), "
         + "기능이 꺼져 있으면 409(MIGRATION_017)입니다.")

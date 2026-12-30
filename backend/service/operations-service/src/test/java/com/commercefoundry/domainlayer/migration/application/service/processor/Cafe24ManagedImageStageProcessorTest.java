@@ -22,6 +22,7 @@ import com.commercefoundry.domainlayer.migration.application.service.processor.C
 import java.io.ByteArrayInputStream;
 import java.net.InetAddress;
 import java.net.URI;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -334,6 +335,11 @@ class Cafe24ManagedImageStageProcessorTest {
             @Override
             public byte[] read(String key, int maxBytes, String expectedETag) {
                 return storage.read(key, maxBytes, expectedETag);
+            }
+
+            @Override
+            public SignedView signView(String key, String contentType, Duration ttl) {
+                throw new UnsupportedOperationException();
             }
         };
     }

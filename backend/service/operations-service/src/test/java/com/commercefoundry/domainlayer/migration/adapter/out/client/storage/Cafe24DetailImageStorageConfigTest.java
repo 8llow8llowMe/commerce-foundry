@@ -15,9 +15,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 /** 실제 application.yml 의 기본값 위에서 켜고 끈다. 접속값은 모두 합성이고 연결하지 않는다. */
 class Cafe24DetailImageStorageConfigTest {
@@ -53,7 +56,7 @@ class Cafe24DetailImageStorageConfigTest {
     void startsWithoutStorageBeansByDefaultAndWhenDisabled(String property) {
         defaults.withPropertyValues(property.isEmpty() ? new String[0] : new String[]{property}).run(context -> {
             assertThat(context).hasNotFailed().doesNotHaveBean(S3Client.class).doesNotHaveBean(Cafe24ManagedImageStoragePort.class)
-                .doesNotHaveBean(Cafe24StagedImageStoragePort.class);
+                .doesNotHaveBean(Cafe24StagedImageStoragePort.class).doesNotHaveBean(S3Presigner.class);
             assertThat(context.getBean(Cafe24DetailImageProperties.class).enabled()).isFalse();
         });
     }
@@ -74,6 +77,21 @@ class Cafe24DetailImageStorageConfigTest {
             var properties = context.getBean(Cafe24DetailImageProperties.class);
             assertThat(properties.allowedHosts()).containsExactly("images.example.com", "cdn.example.com");
             assertThat(properties.applyMaxRunDuration()).isEqualTo(Duration.ofMinutes(50));
+        });
+    }
+
+    /** 공개 버킷 접속으로 서명하거나, 다른 기능이 이 서명기를 타입으로 주입받는 일이 없어야 한다. */
+    @Test
+    void signsViewsOnlyWithTheStagingConnection() {
+        enabled.withBean(OtherFeature.class).run(context -> {
+            assertThat(context).hasNotFailed();
+            var url = URI.create(context.getBean(Cafe24StagedImageStoragePort.class)
+                .signView("cafe24-detail-image-staging/42/" + "0".repeat(64) + ".png", "image/png", Duration.ofSeconds(60)).url());
+            assertThat(url.getHost()).isEqualTo("staging.example.com");
+            assertThat(url.getPath()).startsWith("/staging-fixture/cafe24-detail-image-staging/42/");
+            assertThat(url.getQuery()).contains("X-Amz-Credential=synthetic-staging-access/").doesNotContain(SECRET, STAGING_SECRET);
+            assertThat(context.getBean(OtherFeature.class).presigner()).isNull();
+            assertThat(context.getBeanFactory().getBeanDefinition(Cafe24DetailImageStorageConfig.STAGING_S3_PRESIGNER).getDestroyMethodName()).isEqualTo("close");
         });
     }
 
@@ -211,6 +229,15 @@ class Cafe24DetailImageStorageConfigTest {
     })
     void revealsMalformedHostsMediaAddressAndBucketAtStartup(String property) {
         enabled.withPropertyValues(PREFIX + property).run(context -> assertThat(context).hasFailed());
+    }
+
+    /** 서명기를 이름 없이 타입으로만 받는 다른 기능. */
+    record OtherFeature(S3Presigner presigner) {
+
+        @Autowired
+        OtherFeature(ObjectProvider<S3Presigner> presigner) {
+            this(presigner.getIfAvailable());
+        }
     }
 
     private static String messages(Throwable failure) {

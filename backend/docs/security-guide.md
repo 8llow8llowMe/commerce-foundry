@@ -357,6 +357,7 @@ delivery-service · operations-service · support-service 어드민 엔드포인
 | `POST /api/v1/admin/campaigns` · `PUT .../{campaignId}` (등록 · 내용 수정, #230) | `CS_MANAGE` | 201 · 200 | 201 · 200 | 403 |
 | `POST /api/v1/admin/campaigns/{campaignId}/activation` · `.../suspension` · `.../termination` (#230) | `SETTINGS_MANAGE` | 200 | 403 | 403 |
 | `GET /api/v1/admin/jobs` · `GET /api/v1/admin/jobs/{jobId}` · `POST .../{jobId}/result-download` | `REPORT_READ` | 200 | 200 | 403 |
+| `POST /api/v1/admin/jobs/cafe24-detail-image-transfers/{transferJobId}/image-views` (저장된 이관 이미지 확인 주소, #678) | `REPORT_READ` + `CATALOG_READ` | 200 | 200 | 403 |
 | `POST /api/v1/admin/assistant/questions` (질문 접수, #224) | `REPORT_READ` | 202 | 202 | 403 |
 | `GET /api/v1/admin/assistant/questions/{questionId}` (#224) | `REPORT_READ` 및 본인 질문 | 200 | 200 | 403 |
 | `POST /api/v1/admin/assistant/sales-inquiries` (매출 문장 문의 접수, #224) | `REPORT_READ` | 202 | 202 | 403 |
@@ -1692,6 +1693,7 @@ action=MEMBER_SEARCH actorMemberId=4611686018427387904 target=members?role=ALL&p
 | operations | `ASSISTANT_QUESTION_SUBMIT` (`assistant-question:<id>`) | #224. `REPORT_READ` 의 실제 JWT 관리자, 요청당 한 줄. 접수 · 같은 질문 재요청(동시 등록 승자 합류 포함)은 질문 ID 로 SUCCESS, 플래그 꺼짐 503 · 끝나지 않은 기간 400(104) · 입력 충돌 409 · 작업 엔진 거절 · 저장소 실패는 대상 없이 FAILURE. 트랜잭션 밖 Facade 가 `OperationsAdminAuditProcessor` 로 등록 결과가 확정된 뒤 쓴다. 기간 · 통화 · 요청 키 · 근거 리포트 ID 는 싣지 않는다. 요청 키 400(103) · 본문 형식 400(102) · 401/403 은 업무 미도달이라 무감사 |
 | operations | `ASSISTANT_SALES_INQUIRY_SUBMIT` (`assistant-sales-inquiry:<id>`) | #224. `REPORT_READ` 의 실제 JWT 관리자, 요청당 한 줄. 접수 · 같은 문장 재요청(동시 등록 승자 합류 포함)은 문의 ID 로 SUCCESS, 플래그 꺼짐 · 모델 없음 503 · 문장 충돌 409 · 작업 엔진 거절 · 저장소 실패는 대상 없이 FAILURE. 요청 키(103) · 문장 형식(105) · 개인정보 표현(106) 400 은 업무 미도달이라 남기지 않는다. 질문 문장 · 요청 키는 기록하지 않는다 |
 | operations | `JOB_CANCEL` · `JOB_RESULT_DOWNLOAD` | 취소 · 다운로드 발급은 `@AdminAudited` · `AdminAuditLog` 사용. 취소는 `JobAdminAuditProcessor` 직접 호출로 통일(#163 PR-E 일부). 알림 읽음(`markRead` · `markAllRead`) · 온보딩 투어 기록(`updateTour` · `updateTourLegacy`)은 본인 상태라 `@AdminAuditExempt` (#163 PR-E) |
+| operations | `CAFE24_DETAIL_IMAGE_VIEW` (`transfer-job:<id>`) | #678. `REPORT_READ`·`CATALOG_READ`의 실제 JWT 관리자, 확인 주소 발급마다 성공·실패(404·409·410·503) 한 줄. `Cafe24DetailImageReviewProcessor`가 `AdminAuditLog`로 직접 쓴다. 대상은 요청에 적힌 취득 작업 아이디다. 주소·비공개 키·버킷·이미지 수는 싣지 않는다. 검증 400·401/403은 업무 미도달이라 무감사 |
 | operations | `CAMPAIGN_RECIPIENT_PREVIEW` | #230 PR-B. ADMIN의 JWT memberId, 고정 target=`campaign-preview:recipients`, 성공·실패 한 줄. 수신자 ID 목록·원격 본문 없음. 검증400·401/403은 업무 미도달로 감사 없음 |
 | operations | `CAMPAIGN_CREATE` · `CAMPAIGN_UPDATE` · `CAMPAIGN_ACTIVATE` · `CAMPAIGN_PAUSE` · `CAMPAIGN_END` (`campaign:<id>`, 생성 실패는 `-`) | #230. 실제 JWT 관리자, 성공 · 실패(404 · 409 포함) 한 줄. 트랜잭션 밖 Facade 가 커밋 뒤 `CampaignAdminAuditProcessor` 로 쓴다. 이미 목표 상태인 전이도 SUCCESS 한 줄이다. 이름 · 제목 · 본문 · 시나리오 · 상태 값은 싣지 않는다. 검증 400 · 401/403 은 업무 미도달이라 무감사 |
 | operations | `STORE_FOOTER_DRAFT_SAVE` · `STORE_FOOTER_PUBLISH` | #597. SETTINGS_MANAGE의 실제 JWT 관리자, 고정 target=`store-footer:1`, 성공·실패 한 줄. URL·표시명·저작권 문구는 기록하지 않는다. 수정 이력은 푸터 리비전 표가 소유한다 |

@@ -40,6 +40,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -151,7 +152,7 @@ class Cafe24DetailImageApplyRoundTripTest {
     }
 
     private String transfer() {
-        var processor = new Cafe24DetailImageStagingProcessor(properties, new Cafe24StagedImageS3StorageAdapter(stagingClient, STAGING_BUCKET),
+        var processor = new Cafe24DetailImageStagingProcessor(properties, stagedStorage(),
             host -> List.of(InetAddress.getByAddress(HexFormat.of().parseHex("97582c0b"))), request -> respond(request.requestTarget()));
         var handler = new Cafe24DetailImageTransferJobProcessor(properties, sources(), processor, JSON, Clock.systemUTC());
         return handler.execute(execution(JSON.writeValueAsString(new Cafe24DetailImageTransferJobPayload(12, PRODUCT_ID, "request")))).resultJson();
@@ -174,11 +175,16 @@ class Cafe24DetailImageApplyRoundTripTest {
     }
 
     private Cafe24DetailImageApplyJobProcessor applyHandler() {
-        var promotions = new Cafe24DetailImagePromotionProcessor(properties, new Cafe24StagedImageS3StorageAdapter(stagingClient, STAGING_BUCKET),
+        var promotions = new Cafe24DetailImagePromotionProcessor(properties, stagedStorage(),
             new Cafe24ManagedImageS3StorageAdapter(publishedClient, ManagedRewriteObjectGateway.BUCKET));
         return new Cafe24DetailImageApplyJobProcessor(properties, sources(),
             new Cafe24DetailImageReplacementClientAdapter(product, new Cafe24DetailImageReplacementInternalResponseSupport(circuits)), promotions, mock(Cafe24DetailImageApplyExecutionFacade.class), JSON,
             Clock.systemUTC());
+    }
+
+    /** 이 왕복은 확인 주소를 만들지 않는다. */
+    private Cafe24StagedImageS3StorageAdapter stagedStorage() {
+        return new Cafe24StagedImageS3StorageAdapter(stagingClient, mock(S3Presigner.class), STAGING_BUCKET);
     }
 
     private Cafe24DetailImageSourceClientAdapter sources() {

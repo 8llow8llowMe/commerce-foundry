@@ -83,7 +83,9 @@ public enum MigrationErrorCode {
     DETAIL_IMAGE_REPLACEMENT_UNVERIFIED("MIGRATION_512", "본문 반영 결과가 올바르지 않습니다. 본문이 이미 바뀌었을 수 있으니 상품 본문을 먼저 확인해 주세요.",
         HttpStatus.SERVICE_UNAVAILABLE),
     /** 승인한 이미지를 공개 키로 옮기는 중 저장소를 판정할 수 없다. 이번 시도는 본문을 바꾸지 않았고, 작업이 재시도하며 이미 옮긴 이미지는 건너뛴다. */
-    DETAIL_IMAGE_PROMOTION_UNAVAILABLE("MIGRATION_513", "승인한 이미지를 공개 저장소로 옮기지 못했습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE);
+    DETAIL_IMAGE_PROMOTION_UNAVAILABLE("MIGRATION_513", "승인한 이미지를 공개 저장소로 옮기지 못했습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),
+    /** 취득 결과를 읽지 못했거나 확인 주소에 서명하지 못했다. 확인 주소 발급 API 만 쓴다. */
+    DETAIL_IMAGE_VIEW_UNAVAILABLE("MIGRATION_514", "저장된 이미지를 볼 수 있는 주소를 만들지 못했습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE);
 
     private final String code;
     private final String message;

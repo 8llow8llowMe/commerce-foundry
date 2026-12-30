@@ -28,6 +28,7 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 /** 조건부 쓰기와 버전 고정 읽기만 흉내 내는 루프백 저장소. 버킷마다 서버를 하나씩 띄우고, 경로와 상관없이 받은 요청을 모두 센다. */
 public final class Cafe24LoopbackObjectStorage implements AutoCloseable {
@@ -40,6 +41,7 @@ public final class Cafe24LoopbackObjectStorage implements AutoCloseable {
     private final List<String> created = new CopyOnWriteArrayList<>();
     private final AtomicInteger heads = new AtomicInteger();
     private final S3Client client;
+    private final S3Presigner presigner;
     private volatile Predicate<Request> failing = request -> false;
     private volatile Consumer<Request> beforeResponse = request -> {
     };
@@ -58,6 +60,9 @@ public final class Cafe24LoopbackObjectStorage implements AutoCloseable {
             .httpClientBuilder(UrlConnectionHttpClient.builder().connectionTimeout(Duration.ofSeconds(2)).socketTimeout(Duration.ofSeconds(10)))
             .overrideConfiguration(override -> override.apiCallTimeout(Duration.ofSeconds(15)).retryStrategy(retry -> retry.maxAttempts(1)))
             .build();
+        presigner = S3Presigner.builder().endpointOverride(URI.create(endpoint())).region(Region.US_EAST_1)
+            .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("synthetic-access", "synthetic-secret")))
+            .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build()).build();
     }
 
     public String endpoint() {
@@ -67,6 +72,11 @@ public final class Cafe24LoopbackObjectStorage implements AutoCloseable {
     /** 이 저장소에 붙은 클라이언트. 저장소와 같이 닫힌다. */
     public S3Client client() {
         return client;
+    }
+
+    /** 이 저장소의 주소에 서명한다. 저장소와 같이 닫힌다. */
+    public S3Presigner presigner() {
+        return presigner;
     }
 
     public void store(String key, byte[] body, String contentType) {
@@ -188,6 +198,7 @@ public final class Cafe24LoopbackObjectStorage implements AutoCloseable {
 
     @Override
     public void close() {
+        presigner.close();
         client.close();
         http.stop(0);
         executor.shutdownNow();
