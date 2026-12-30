@@ -629,8 +629,13 @@ async function verifyReconnect(
       assert.equal(writes.length, 2);
       assert.ok(writes[0].key);
       assert.deepEqual(writes[1], writes[0]);
+      // 버린 첫 전송의 늦은 응답은 화면에 닿지 않는다.
       firstWrite.resolve();
+      await page.waitForTimeout(300);
       await assertHistory(a.history);
+      assert.equal(await input.inputValue(), '');
+      assert.equal(await interrupted.count(), 0);
+      assert.equal(writes.length, 2);
       return;
     }
 
