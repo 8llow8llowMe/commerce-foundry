@@ -33,7 +33,7 @@ public class Cafe24DetailImageReviewAdminController {
     private final Cafe24DetailImageReviewAdminUseCase useCase;
 
     @Operation(summary = "저장된 상세 이미지 확인 주소 발급", description = "성공한 가져오기 작업이 비공개로 저장한 이미지 전부의 단기 주소를 발급합니다. "
-        + "반영을 요청하기 전에 이 주소의 이미지를 모두 확인합니다. 주소는 최대 60초 동안 유효한 접근 권한이라 저장하거나 로그 · 분석 도구에 넣지 않습니다. "
+        + "이 주소의 이미지를 보고 반영할 것을 골라 그 sourceSha256 을 반영 요청에 싣습니다. 주소는 최대 60초 동안 유효한 접근 권한이라 저장하거나 로그 · 분석 도구에 넣지 않습니다. "
         + "가져오기 작업이 없거나 성공하지 않았으면 404(MIGRATION_021), 가져온 이미지가 없으면 409(MIGRATION_022), "
         + "가져오기 결과의 형식이 다르면 409(MIGRATION_023), 가져온 이미지의 보관 기간이 지났으면 410(MIGRATION_030), "
         + "기능이 꺼져 있으면 409(MIGRATION_017), 주소를 만들지 못하면 503(MIGRATION_514)입니다.")

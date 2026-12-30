@@ -34,13 +34,14 @@ public interface Cafe24DetailImageReplacementPort {
     }
 
     /**
-     * 개수는 국문 · 영문 본문의 참조 수다.
+     * 개수는 {@code replacedImages} 를 빼면 국문 · 영문 본문의 참조 수다.
      *
      * @param version 교체 뒤 상품 버전. 교체가 0건이면 요청한 버전 그대로다
+     * @param replacedImages 참조가 하나 이상 바뀐 승인의 수. 이 칸이 없는 구버전 product-service 의 응답이면 null(모름)이다
      * @param unresolved 결과 본문에 남은, 관리 이미지가 아닌 참조
      * @param unconfirmed 승인은 있지만 관리 객체를 확인하지 못해 원문으로 둔 참조. {@code unresolved} 에 포함된다
      * @param sanitized 저장 전 정제에서 허용 목록 밖의 내용이 빠졌다
      */
-    record Replaced(long version, long replaced, long unresolved, long unconfirmed, boolean sanitized) {
+    record Replaced(long version, long replaced, Long replacedImages, long unresolved, long unconfirmed, boolean sanitized) {
     }
 }

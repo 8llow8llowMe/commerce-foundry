@@ -104,7 +104,7 @@ class Cafe24DetailImageApplyRoundTripTest {
         // 승인을 등록했어도 반영 작업이 돌기 전에는 공개 버킷에 아무 요청도 없다.
         assertThat(published.requests()).isEmpty();
 
-        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 3, 1, 0, false, 2));
+        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 3, 2L, 1, 0, false, 2));
 
         assertThat(published.storedKeys()).containsExactlyInAnyOrderElementsOf(keys);
         assertThat(published.stored(keys.getFirst()).bytes()).isEqualTo(IMAGES.get("/chart.png"));
@@ -115,10 +115,31 @@ class Cafe24DetailImageApplyRoundTripTest {
         // 같은 승인을 다시 실행해도 바꿀 참조가 없고 본문은 그대로다. 옮길 이미지도 없어 저장소를 부르지 않는다.
         var applied = product.product();
         int requests = published.requests().size();
-        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 4, 0, 1, 0, false, 0));
+        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 0, 0L, 1, 0, false, 0));
         assertThat(published.requests()).hasSize(requests);
         assertThat(product.product()).isEqualTo(applied);
         assertThat(product.saves()).isOne();
+    }
+
+    /** 고른 한 장만 공개 버킷과 본문에 닿는다. 남긴 이미지는 같은 취득 작업으로 나중에 따로 반영할 수 있다. */
+    @Test
+    void publishesAndReplacesOnlyTheSelectedImage() {
+        String transferred = transfer();
+        var staged = JSON.readValue(transferred, Cafe24DetailImageTransferResult.class).staged();
+        var chart = staged.getFirst();
+        var detail = staged.getLast();
+
+        assertThat(apply(approve(transferred, List.of(detail.sourceSha256()))))
+            .isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 4, 1, 1L, 3, 0, false, 1));
+
+        assertThat(published.storedKeys()).containsExactly(detail.storageKey());
+        assertThat(published.requests()).extracting(Request::key).containsOnly(detail.storageKey());
+        assertThat(product.product().descriptionHtml().split(Pattern.quote(PNG_SOURCE), -1)).hasSize(3);
+        assertThat(product.product().descriptionHtmlEn()).contains(MEDIA + "/" + detail.storageKey()).doesNotContain(JPEG_SOURCE);
+
+        assertThat(apply(approve(transferred, List.of(chart.sourceSha256()))))
+            .isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 5, 2, 1L, 1, 0, false, 1));
+        assertThat(product.product().descriptionHtml()).doesNotContain(PNG_SOURCE);
     }
 
     @Test
@@ -145,7 +166,7 @@ class Cafe24DetailImageApplyRoundTripTest {
         assertRetryable(payload, MigrationErrorCode.DETAIL_IMAGE_REPLACEMENT_UNAVAILABLE);
         assertThat(product.saves()).isOne();
 
-        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(2, "7301", "42", 5, 0, 1, 0, false, 0));
+        assertThat(apply(payload)).isEqualTo(new Cafe24DetailImageApplyResult(3, "7301", "42", 5, 0, 0L, 1, 0, false, 0));
         assertThat(product.saves()).isOne();
         // 첫 시도가 옮긴 두 이미지를 뒤 시도가 다시 쓰지 않는다.
         assertThat(published.requests().stream().map(Request::method).filter("PUT"::equals)).hasSize(2);
@@ -159,8 +180,13 @@ class Cafe24DetailImageApplyRoundTripTest {
     }
 
     private String approve(String transferred) {
+        return approve(transferred, JSON.readValue(transferred, Cafe24DetailImageTransferResult.class).staged().stream()
+            .map(Cafe24DetailImageTransferResult.Staged::sourceSha256).toList());
+    }
+
+    private String approve(String transferred, List<String> selected) {
         return new Cafe24DetailImageApplyRegistrationProcessor(properties, JSON, Clock.systemUTC()).prepare(
-            new Cafe24DetailImageApplyRegisterCommand(12, "detail-image-request-0001", 42),
+            new Cafe24DetailImageApplyRegisterCommand(12, "detail-image-request-0001", 42, selected),
             Optional.of(new JobSucceededResult(Cafe24DetailImageTransferJobProcessor.TYPE, transferred))).payloadJson();
     }
 

@@ -58,6 +58,14 @@ public enum MigrationErrorCode {
     DETAIL_IMAGE_STAGING_EXPIRED("MIGRATION_030", "가져온 이미지의 보관 기간이 지났습니다. 이미지를 다시 가져와 주세요.", HttpStatus.GONE),
     /** 비공개 원본이나 공개 키의 기존 객체가 키 이름의 해시 · 형식과 다르다. 이번 시도는 본문을 바꾸지 않았다. */
     DETAIL_IMAGE_STAGED_CONTENT_MISMATCH("MIGRATION_031", "저장된 이미지가 가져온 내용과 달라 반영을 멈췄습니다. 담당자에게 문의해 주세요.", HttpStatus.CONFLICT),
+    /** 같은 요청자 · 같은 키의 활성 반영 작업이 있는데 취득 작업이나 고른 이미지가 다르다. */
+    DETAIL_IMAGE_APPLY_REQUEST_CHANGED("MIGRATION_032",
+        "방금 보낸 요청과 내용(가져오기 작업 · 고른 이미지)이 다릅니다. 먼저 보낸 반영 작업이 진행 중이니 작업 목록에서 확인하고, 끝난 뒤 다시 요청해 주세요.", HttpStatus.CONFLICT),
+    /** 취득에 실패한 이미지, 다른 취득 작업의 이미지, 모르는 이미지를 구분하지 않는다. */
+    DETAIL_IMAGE_SELECTION_NOT_STAGED("MIGRATION_033",
+        "고른 이미지 중에 이 가져오기 작업이 저장하지 않은 이미지가 있습니다. 화면을 새로 고쳐 이미지를 다시 확인한 뒤 요청해 주세요.", HttpStatus.CONFLICT),
+    /** 상세 이미지 작업 조회 전용. 없는 작업과 다른 종류의 작업을 구분하지 않는다. */
+    DETAIL_IMAGE_JOB_NOT_FOUND("MIGRATION_034", "상세 이미지 작업을 찾을 수 없습니다.", HttpStatus.NOT_FOUND),
     INVALID_REQUEST("MIGRATION_100", "요청 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     PARAMETER_TYPE_INVALID("MIGRATION_198", "요청 파라미터 형식이 올바르지 않습니다.", HttpStatus.BAD_REQUEST),
     SOURCE_STORAGE_UNAVAILABLE("MIGRATION_501", "비공개 입력 파일을 읽을 수 없습니다. 잠시 뒤 다시 시도해 주세요.", HttpStatus.SERVICE_UNAVAILABLE),

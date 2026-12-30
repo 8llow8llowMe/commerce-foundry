@@ -47,12 +47,13 @@ class Cafe24DetailImageReplacementClientAdapterTest {
 
     private static final long PRODUCT_ID = 7301L;
     private static final String KEY = "products/migrated/" + "b".repeat(64) + ".png";
-    private static final List<Approval> APPROVALS = List.of(new Approval("a".repeat(64), KEY));
+    private static final List<Approval> APPROVALS = List.of(new Approval("a".repeat(64), KEY), new Approval("c".repeat(64), KEY));
     private static final String REMOTE_TEXT = "synthetic-raw-remote-data";
     private static final String VALID = """
         {"dataHeader":{"success":true,"resultCode":null,"resultMessage":null},
          "dataBody":{"productId":"7301","version":4,"replacedReferences":2,"unresolvedReferences":3,"unconfirmedReferences":1,"sanitized":true}}
         """;
+    private static final String COUNTED = VALID.replace("\"replacedReferences\":2", "\"replacedReferences\":3,\"replacedImages\":2");
 
     private final Cafe24DetailImageReplacementClient client = mock(Cafe24DetailImageReplacementClient.class);
     private final CircuitBreakerRegistry circuits = CircuitBreakerRegistry.ofDefaults();
@@ -82,12 +83,13 @@ class Cafe24DetailImageReplacementClientAdapterTest {
     void sendsOnlyTheVersionAndApprovalsAndReadsTheCounts() {
         respond(VALID);
 
-        assertThat(adapter.replace(PRODUCT_ID, 3, APPROVALS)).isEqualTo(new Replaced(4, 2, 3, 1, true));
+        assertThat(adapter.replace(PRODUCT_ID, 3, APPROVALS)).isEqualTo(new Replaced(4, 2, null, 3, 1, true));
 
-        var request = new ReplacementRequest(3, List.of(new ApprovedImage("a".repeat(64), KEY)));
+        var request = new ReplacementRequest(3, List.of(new ApprovedImage("a".repeat(64), KEY), new ApprovedImage("c".repeat(64), KEY)));
         verify(client).replace(PRODUCT_ID, request);
         assertThat(JsonMapper.builder().build().valueToTree(request).toString())
-            .isEqualTo("{\"version\":3,\"approvals\":[{\"sourceSha256\":\"" + "a".repeat(64) + "\",\"storageKey\":\"" + KEY + "\"}]}");
+            .isEqualTo("{\"version\":3,\"approvals\":[{\"sourceSha256\":\"" + "a".repeat(64) + "\",\"storageKey\":\"" + KEY + "\"},"
+                + "{\"sourceSha256\":\"" + "c".repeat(64) + "\",\"storageKey\":\"" + KEY + "\"}]}");
         assertThat(request.toString()).doesNotContain(KEY);
     }
 
@@ -95,7 +97,38 @@ class Cafe24DetailImageReplacementClientAdapterTest {
     void acceptsAnUnchangedVersionOnlyWhenNothingWasReplaced() {
         respond(VALID.replace("\"version\":4", "\"version\":3").replace("\"replacedReferences\":2", "\"replacedReferences\":0"));
 
-        assertThat(adapter.replace(PRODUCT_ID, 3, APPROVALS)).isEqualTo(new Replaced(3, 0, 3, 1, true));
+        assertThat(adapter.replace(PRODUCT_ID, 3, APPROVALS)).isEqualTo(new Replaced(3, 0, null, 3, 1, true));
+    }
+
+    /** 칸이 없는 응답은 {@link #VALID} 다. 이미 바뀐 본문을 실패로 만들지 않고 모름으로 둔다. */
+    @Test
+    void readsTheReplacedImageCountOnlyWhenTheProductServiceSendsIt() {
+        respond(COUNTED);
+        assertThat(adapter.replace(PRODUCT_ID, 3, APPROVALS)).isEqualTo(new Replaced(4, 3, 2L, 3, 1, true));
+
+        respond(COUNTED.replace("\"version\":4", "\"version\":3").replace("\"replacedReferences\":3", "\"replacedReferences\":0")
+            .replace("\"replacedImages\":2", "\"replacedImages\":0"));
+        assertThat(adapter.replace(PRODUCT_ID, 3, APPROVALS)).isEqualTo(new Replaced(3, 0, 0L, 3, 1, true));
+
+        respond(VALID);
+        assertThat(adapter.replace(PRODUCT_ID, 3, APPROVALS).replacedImages()).isNull();
+    }
+
+    /** 승인은 2건이다. 3 은 참조 수(3)를 넘지 않지만 보낸 승인보다 많다. */
+    @ParameterizedTest
+    @CsvSource({"4, -1", "4, 1.5", "4, '\"2\"'", "4, null", "4, 0", "4, 3", "3, 1"})
+    void reportsAnImpossibleImageCountAsPossiblyApplied(int version, String images) {
+        String body = COUNTED.replace("\"replacedImages\":2", "\"replacedImages\":" + images);
+        respond(version == 4 ? body : body.replace("\"version\":4", "\"version\":3").replace("\"replacedReferences\":3", "\"replacedReferences\":0"));
+
+        assertFailure(MigrationErrorCode.DETAIL_IMAGE_REPLACEMENT_UNVERIFIED);
+    }
+
+    @Test
+    void reportsMoreImagesThanReplacedReferencesAsPossiblyApplied() {
+        respond(COUNTED.replace("\"replacedReferences\":3", "\"replacedReferences\":1"));
+
+        assertFailure(MigrationErrorCode.DETAIL_IMAGE_REPLACEMENT_UNVERIFIED);
     }
 
     @ParameterizedTest

@@ -209,8 +209,9 @@ WebSocket 경로 `/ws/v1/support/**` 는 이 표의 REST 경로가 아니다 —
   재시도 가능한 409 `PRODUCT_031` 이다 (`order-flow-guide.md` §3-2, `coding-conventions.md` §9-1).
 - 본문 관리 이미지 교체: product-service `ProductDetailImageInternalController` (#678, `migration-guide.md` D5) — `POST /internal/v1/products/{productId}/detail-image-replacement`.
   허용 호출자는 operations-service 하나이고 응답은 `Cache-Control: no-store` 다. 등록된 상품의 국문 · 영문 본문에서 승인된 `img[src]` 만 관리 이미지로 바꾼다. FE 직접 영향은 없다.
-  요청 `{version, approvals:[{sourceSha256, storageKey}]}` — 1~100건, 해시는 겹치지 않는다. URL 은 받지 않는다. 응답 `{productId, version, replacedReferences, unresolvedReferences, unconfirmedReferences, sanitized}`.
-  개수는 고유 주소가 아니라 참조 수다. `unresolvedReferences` 는 출처 조회와 같은 규칙(값이 있는 `img[src]` 중 우리 공개 이미지가 아닌 것 — `sources` 에 없는 `//` · `http://` · `data:` 포함)으로
+  요청 `{version, approvals:[{sourceSha256, storageKey}]}` — 1~100건, 해시는 겹치지 않는다. URL 은 받지 않는다. 응답 `{productId, version, replacedReferences, replacedImages, unresolvedReferences, unconfirmedReferences, sanitized}`.
+  `…References` 는 고유 주소가 아니라 참조 수다. `replacedImages` 는 이번 요청에서 참조가 하나 이상 바뀐 승인(원본 해시)의 수다. 0 이면 `replacedReferences` 도 0 이다.
+  `unresolvedReferences` 는 출처 조회와 같은 규칙(값이 있는 `img[src]` 중 우리 공개 이미지가 아닌 것 — `sources` 에 없는 `//` · `http://` · `data:` 포함)으로
   결과 본문에서 세고, `unconfirmedReferences`(관리 객체가 없거나 승인한 내용과 달라 원문을 둔 참조)를 포함한다. 출처 조회의 `truncated` 는 100건 · 2048자 상한으로 `sources` 에서 빠진 https 주소가 있다는 뜻이다.
   교체 0건이면 저장하지 않고 `version` 도 그대로다. 업무 키를 저장하지 않으므로 저장된 요청의 재전송은 200 이 아니라 409 `PRODUCT_010` 이다.
   **재시도** — 409 `PRODUCT_010` 이나 응답 유실이면 출처 조회로 새 `version` 을 받아 같은 승인을 다시 POST 한다. 이미 바뀐 참조는 `replacedReferences: 0` 으로 끝난다. 해시가 `sources` 에 있는지로 반영 여부를
@@ -3172,14 +3173,15 @@ commit;
 활성 작업은 상품마다 하나다. 같은 요청자가 같은 키·상품으로 다시 보내면 활성 작업을 돌려주고, 키나 요청자가 다르면 409 `MIGRATION_018`이다. 종료 뒤에는 같은 키로도 새로 등록한다. 키의 범위는 상품별이라, 같은 키를 다른 상품에 쓰면 409가 아니라 별개의 작업이 등록된다. 기능이 꺼져 있으면 409 `MIGRATION_017`이다.
 작업 목록·상세·결과 파일은 `ADMIN_REPORT_READ`와 `ADMIN_CATALOG_READ`를 가진 운영자 모두에게 보인다. 결과 형식과 실패 코드는 [이관 가이드 D5](migration-guide.md#d5-상세-이미지-취득-작업)에 있다.
 
-`POST /api/v1/admin/jobs/cafe24-detail-image-applications`는 `{"transferJobId": "4611686018427387905", "privacyReviewed": true}`를 받아 그 취득 작업의 이미지를 상품 본문에 반영하는 작업을 등록하고 같은 형식의 `202`를 반환한다. `Idempotency-Key`(16~80자)는 필수다.
+`POST /api/v1/admin/jobs/cafe24-detail-image-applications`는 `{"transferJobId": "4611686018427387905", "sourceSha256s": ["<64자리>"], "privacyReviewed": true}`를 받아 그 취득 작업의 이미지 중 고른 것만 상품 본문에 반영하는 작업을 등록하고 같은 형식의 `202`를 반환한다. `Idempotency-Key`(16~80자)는 필수다.
 권한은 `ADMIN_CATALOG_MANAGE`·`ADMIN_CATALOG_READ`·`ADMIN_REPORT_READ` 셋이다. 취득 작업을 볼 수 있는 운영자만 그 결과를 승인할 수 있다.
-상품은 취득 결과에서 정해진다. 활성 작업은 상품마다 하나이고, 같은 요청자가 같은 키·취득 작업으로 다시 보내면 그 작업을 돌려준다. 다른 요청이면 409 `MIGRATION_024`다. 성공한 취득 작업이 아니면 이유를 나누지 않고 404 `MIGRATION_021`, 준비된 이미지가 없으면 409 `MIGRATION_022`, 취득 결과를 승인 자료로 쓸 수 없으면 409 `MIGRATION_023`, 취득한 이미지의 보관 기간이 지났으면 410 `MIGRATION_030`, 기능이 꺼져 있으면 409 `MIGRATION_017`이다. `privacyReviewed`는 JSON `true`만 받는다. `false`·null·생략은 400 `MIGRATION_108`, 문자열이나 숫자는 400 `MIGRATION_100`이다.
+상품은 취득 결과에서 정해진다. 활성 작업은 상품마다 하나이고, 같은 요청자가 같은 키·취득 작업·이미지 목록으로 다시 보내면 그 작업을 돌려준다. 이미지의 순서는 보지 않는다. 같은 요청자가 같은 키로 같은 상품의 취득 작업이나 이미지 목록만 바꿔 보내면 409 `MIGRATION_032`, 키나 요청자가 다르면 409 `MIGRATION_024`다. 종료 뒤에는 같은 키로도 새로 등록한다. 키의 범위는 상품별이라, 같은 키를 다른 상품에 쓰면 별개의 작업이 등록된다. 성공한 취득 작업이 아니면 이유를 나누지 않고 404 `MIGRATION_021`, 준비된 이미지가 없으면 409 `MIGRATION_022`, 취득 결과를 승인 자료로 쓸 수 없으면 409 `MIGRATION_023`, 취득한 이미지의 보관 기간이 지났으면 410 `MIGRATION_030`, 기능이 꺼져 있으면 409 `MIGRATION_017`이다. `privacyReviewed`는 JSON `true`만 받는다. `false`·null·생략은 400 `MIGRATION_108`, 문자열이나 숫자는 400 `MIGRATION_100`이다.
+`sourceSha256s`는 아래 확인 주소 응답의 `images[].sourceSha256` 중 반영할 것이다(1~60개). **없거나 비어 있으면 전부로 해석하지 않고 400 `MIGRATION_109`로 거절한다.** 60개를 넘으면 `MIGRATION_110`, 소문자 64자리 16진수가 아니면 `MIGRATION_111`, 중복이면 `MIGRATION_112`다. 취득에 실패했거나 다른 취득 작업의 이미지처럼 그 작업이 저장하지 않은 해시가 하나라도 있으면 409 `MIGRATION_033`이고 아무것도 등록하지 않는다. 고르지 않은 이미지는 공개하지 않고 본문의 원본 주소도 그대로 둔다.
 목록·상세는 취득 작업과 같은 운영자에게 보이고 결과 파일은 없다. 결과와 실패 코드는 [이관 가이드 D5](migration-guide.md#d5-상세-이미지-반영-작업)에 있다.
 
-`POST /api/v1/admin/jobs/cafe24-detail-image-transfers/{transferJobId}/image-views`는 성공한 취득 작업이 비공개로 저장한 이미지 전부의 확인 주소를 발급한다. 본문은 없다. 운영자는 이 주소의 이미지를 모두 본 뒤 위 반영 작업을 요청한다. 원본 외부 주소는 참고용이며 확인 대상은 이 주소의 이미지다.
+`POST /api/v1/admin/jobs/cafe24-detail-image-transfers/{transferJobId}/image-views`는 성공한 취득 작업이 비공개로 저장한 이미지 전부의 확인 주소를 발급한다. 본문은 없다. 운영자는 이 주소의 이미지를 보고 반영할 것을 골라 위 반영 작업을 요청한다. 원본 외부 주소는 참고용이며 확인 대상은 이 주소의 이미지다.
 권한은 취득 결과 파일 다운로드와 같은 `ADMIN_REPORT_READ`·`ADMIN_CATALOG_READ` 둘이다. 발급마다 감사 행위 `CAFE24_DETAIL_IMAGE_VIEW` 한 줄을 남기며 주소는 싣지 않는다.
-응답은 `200`과 `Cache-Control: no-store`다. `images`는 취득 결과의 준비된 이미지와 같은 순서이고, `sourceSha256`으로 결과 파일의 항목과 맞춰 본다.
+응답은 `200`과 `Cache-Control: no-store`다. `images`는 취득 결과의 준비된 이미지와 같은 순서이고, `sourceSha256`으로 결과 파일의 항목과 맞춰 본다. 고른 이미지의 이 값을 반영 요청의 `sourceSha256s`에 싣는다.
 
 ```json
 {
@@ -3199,7 +3201,29 @@ commit;
 | 410 | `MIGRATION_030` | 취득한 이미지의 보관 기간이 지남. 서명하지 않는다 |
 | 503 | `MIGRATION_514` | 취득 결과를 읽지 못했거나 주소에 서명하지 못함 |
 
-어드민 화면은 아직 이 API를 쓰지 않는다. 화면 연결은 FE의 별도 작업이다.
+두 작업의 대상 상품과 결과는 전용 조회로 본다. 상태·진행·실패 안내는 공통 작업 상세가 보여 준다. 권한은 확인 주소와 같은 `ADMIN_REPORT_READ`·`ADMIN_CATALOG_READ` 둘이고, 기능이 꺼져 있어도 조회된다. 응답은 `Cache-Control: no-store`다.
+
+- `GET /api/v1/admin/jobs/cafe24-detail-image-transfers/{transferJobId}` — `{"jobId": "4611686018427387905", "productId": "7301"}`
+- `GET /api/v1/admin/jobs/cafe24-detail-image-applications/{applyJobId}` — 아래 형식
+
+```json
+{
+  "jobId": "4611686018427387906", "productId": "7301", "transferJobId": "4611686018427387905", "approvedImages": 2,
+  "outcome": {"code": "REPLACED", "name": "본문에 반영됨", "description": "<안내 문구>"}, "replacedImages": 2
+}
+```
+
+`productId`·`transferJobId`·`approvedImages`(고른 이미지 수)는 등록할 때 정해져 작업 상태와 무관하게 내려간다. `outcome`과 `replacedImages`는 성공한 작업에만 있다. 알 수 없는 칸은 생략하며 조회는 실패하지 않는다. 없는 작업·다른 종류의 작업은 이유를 나누지 않고 404 `MIGRATION_034`, 숫자가 아닌 아이디는 400 `MIGRATION_198`이다.
+
+| `outcome.code` | `replacedImages` | 뜻 |
+|---|---|---|
+| `REPLACED` | 마지막 실행이 본문에서 바꾼 이미지(원본 해시) 수. 수를 알 수 없으면 생략 | 고른 이미지 중 하나 이상이 바뀌었다. `approvedImages`보다 적으면 앞선 실행이 먼저 바꿨거나, 본문에 없었거나, 관리 이미지를 확인하지 못해 원본 주소가 남은 것이며 셋을 구분하지 못한다. 본문을 확인한다 |
+| `NO_NEW_REPLACEMENT` | 0 | 성공했지만 이번에 새로 바꾼 이미지가 없다. 이미 반영됐거나 본문에서 그 이미지가 빠진 경우이며 둘을 구분하지 못한다. 본문을 확인한다 |
+| `UNKNOWN` | 생략 | 저장된 결과를 읽지 못했다. 본문을 직접 확인한다 |
+
+**0건은 실패가 아니지만 반영됐다는 뜻도 아니다.** 화면은 숫자만 보이지 않고 `outcome`의 이름과 설명을 함께 보인다.
+
+어드민 화면(#1994)은 취득 등록·확인 주소 발급·반영 등록을 쓴다. 이미지 선택(`sourceSha256s`) 전송과 위 조회 값 표시는 FE의 다음 작업이고, 그 전까지 화면의 반영 등록은 400 `MIGRATION_109`로 거절된다(기능은 기본 꺼짐).
 
 ### 7-6. 어드민 운영 비서 탐지 결과 (operations-service, #224 P3-1)
 

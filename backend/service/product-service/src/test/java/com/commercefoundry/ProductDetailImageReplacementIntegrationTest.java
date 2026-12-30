@@ -115,6 +115,7 @@ class ProductDetailImageReplacementIntegrationTest {
 
         assertThat(replaced.version()).isEqualTo(before.version() + 1);
         assertThat(replaced.replacedReferences()).isEqualTo(2);
+        assertThat(replaced.replacedImages()).isOne();
         assertThat(replaced.unresolvedReferences()).isOne();
         assertThat(replaced.unconfirmedReferences()).isZero();
         assertThat(replaced.sanitized()).isFalse();
@@ -133,6 +134,7 @@ class ProductDetailImageReplacementIntegrationTest {
         assertThat(reread.unresolvedReferences()).isEqualTo(replaced.unresolvedReferences());
         var replayed = images.replace(new ProductDetailImageReplacementCommand(ID, reread.version(), command.approvals()));
         assertThat(replayed.replacedReferences()).isZero();
+        assertThat(replayed.replacedImages()).isZero();
         assertThat(replayed.version()).isEqualTo(replaced.version());
         assertThat(current()).isEqualTo(after);
         verifyNoInteractions(objects);
@@ -193,6 +195,7 @@ class ProductDetailImageReplacementIntegrationTest {
         doReturn(Optional.empty()).when(objects).head(KEY);
         var response = images.replace(command(before.version(), hash));
         assertThat(response.replacedReferences()).isZero();
+        assertThat(response.replacedImages()).isZero();
         assertThat(response.unconfirmedReferences()).isEqualTo(2);
         assertThat(response.unresolvedReferences()).isEqualTo(3);
         assertThat(response.version()).isEqualTo(before.version());

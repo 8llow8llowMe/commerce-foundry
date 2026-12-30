@@ -25,6 +25,7 @@ public class ProductDetailImageInternalPresenter {
             .productId(String.valueOf(info.productId()))
             .version(info.version())
             .replacedReferences(info.replacedReferences())
+            .replacedImages(info.replacedImages())
             .unresolvedReferences(info.unresolvedReferences())
             .unconfirmedReferences(info.unconfirmedReferences())
             .sanitized(info.sanitized())

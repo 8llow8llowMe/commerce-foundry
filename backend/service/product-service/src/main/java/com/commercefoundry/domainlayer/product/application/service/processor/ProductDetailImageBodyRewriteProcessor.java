@@ -14,11 +14,13 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.LongSupplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -113,7 +115,8 @@ public class ProductDetailImageBodyRewriteProcessor {
         Body html = rewriteBody(product.descriptionHtml(), images);
         Body htmlEn = rewriteBody(product.descriptionHtmlEn(), images);
         return new Rewritten(html.html(), htmlEn.html(), html.replacedReferences() + htmlEn.replacedReferences(),
-            html.unresolvedReferences() + htmlEn.unresolvedReferences(), images.unconfirmedReferences, html.sanitized() || htmlEn.sanitized());
+            images.replacedSources.size(), html.unresolvedReferences() + htmlEn.unresolvedReferences(), images.unconfirmedReferences,
+            html.sanitized() || htmlEn.sanitized());
     }
 
     /** 승인이 가리키는 원본의 이름표. 출처 조회와 교체가 이 함수 하나를 쓴다. {@code source} 는 치환기가 넘기는, 앞뒤 공백을 지운 속성 값이다. */
@@ -178,13 +181,16 @@ public class ProductDetailImageBodyRewriteProcessor {
     /**
      * @param html 저장할 국문 본문. 바꾼 참조가 없으면 원문이다
      * @param htmlEn 저장할 영문 본문. 바꾼 참조가 없으면 원문이다
+     * @param replacedImages 참조가 하나 이상 바뀐 원본 주소의 수. 국문 · 영문을 합쳐 한 번만 센다
      */
-    public record Rewritten(String html, String htmlEn, int replacedReferences, int unresolvedReferences, int unconfirmedReferences, boolean sanitized) {
+    public record Rewritten(
+        String html, String htmlEn, int replacedReferences, int replacedImages, int unresolvedReferences, int unconfirmedReferences, boolean sanitized
+    ) {
 
         @Override
         public String toString() {
-            return "Rewritten[replacedReferences=" + replacedReferences + ", unresolvedReferences=" + unresolvedReferences
-                + ", unconfirmedReferences=" + unconfirmedReferences + ", sanitized=" + sanitized + "]";
+            return "Rewritten[replacedReferences=" + replacedReferences + ", replacedImages=" + replacedImages
+                + ", unresolvedReferences=" + unresolvedReferences + ", unconfirmedReferences=" + unconfirmedReferences + ", sanitized=" + sanitized + "]";
         }
     }
 
@@ -201,6 +207,7 @@ public class ProductDetailImageBodyRewriteProcessor {
 
         private final Map<String, String> approvals;
         private final Map<String, Optional<ApprovedImage>> confirmed = new HashMap<>();
+        private final Set<String> replacedSources = new HashSet<>();
         private final long startedAt = nanoClock.getAsLong();
         private int unconfirmedReferences;
 
@@ -219,7 +226,7 @@ public class ProductDetailImageBodyRewriteProcessor {
             confirmed.put(storageKey, productDetailImageStoragePort.confirm(storageKey).map(publicUrl -> new ApprovedImage(storageKey, publicUrl)));
         }
 
-        /** {@link #confirm} 이 끝난 결과만 읽는다. */
+        /** {@link #confirm} 이 끝난 결과만 읽는다. 돌려준 이미지는 치환기가 반드시 바꾸거나 요청 전체를 거절하므로 여기서 바뀐 원본을 센다. */
         private ApprovedImage find(String source) {
             String storageKey = approvedKeyOf(source);
             if (storageKey == null) {
@@ -228,8 +235,10 @@ public class ProductDetailImageBodyRewriteProcessor {
             Optional<ApprovedImage> image = confirmed.get(storageKey);
             if (image.isEmpty()) {
                 unconfirmedReferences++;
+                return null;
             }
-            return image.orElse(null);
+            replacedSources.add(sourceSha256(source));
+            return image.get();
         }
 
         private String approvedKeyOf(String source) {
