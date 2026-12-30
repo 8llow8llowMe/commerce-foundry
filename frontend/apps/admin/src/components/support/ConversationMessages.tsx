@@ -83,7 +83,7 @@ export function ConversationMessages({
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let activeRead: { controller: AbortController; automatic: boolean } | undefined;
-    let interruptedManualRead = false;
+    let pendingManualRead = false;
 
     const canPoll = () =>
       operatorId &&
@@ -104,6 +104,11 @@ export function ConversationMessages({
     }
 
     async function read(automatic = false) {
+      if (!navigator.onLine) {
+        if (!automatic) pendingManualRead = true;
+        setRefreshing(false);
+        return;
+      }
       const controller = new AbortController();
       activeRead = { controller, automatic };
       const readCursor = Math.max(request.cursor, lastReadCursor.current);
@@ -166,6 +171,16 @@ export function ConversationMessages({
         }
         const paused = limitedRequest.current !== null;
         if (paused) limitedRequest.current = request;
+        // 네트워크 오류가 offline 이벤트보다 먼저 도착해도 수동 페이지 조회를 이어간다.
+        if (
+          !automatic &&
+          !paused &&
+          !navigator.onLine &&
+          cause instanceof ApiError &&
+          cause.kind === 'network'
+        ) {
+          pendingManualRead = true;
+        }
         setResponse({ request, refresh: readRefresh, result: { kind: 'failed', paused } });
         schedule(MESSAGE_POLL_INTERVAL);
       } finally {
@@ -178,8 +193,9 @@ export function ConversationMessages({
 
     function resume() {
       if (activeRead || document.hidden || !navigator.onLine) return;
-      if (interruptedManualRead) {
-        interruptedManualRead = false;
+      if (pendingManualRead) {
+        pendingManualRead = false;
+        setRefreshing(true);
         void read();
       } else {
         schedule(0);
@@ -195,7 +211,7 @@ export function ConversationMessages({
       clearTimeout(timer);
       if (activeRead) {
         // 수동 페이지 조회도 취소하되 자동 갱신 여부와 관계없이 재연결에서 이어간다.
-        interruptedManualRead = !activeRead.automatic;
+        pendingManualRead = !activeRead.automatic;
         cancelRead();
         setRefreshing(false);
       }

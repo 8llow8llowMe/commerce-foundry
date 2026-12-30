@@ -124,6 +124,8 @@ export function ConversationActions({
   const confirmationId = useId();
 
   const canWrite = ownsActiveConversation(detail, conversationId, operatorId) && !forbidden;
+  // 상세가 아직 도착하지 않았다면 대기하고, 권한 상실이 확인된 경우에만 이전 확인을 닫는다.
+  if (confirming && (forbidden || (detail && !canWrite))) setConfirming(null);
   const validDraft = !!draft.trim() && draft.length <= MAX_REPLY_LENGTH && !draft.includes('\0');
   const displayNotice =
     notice?.checkEnd && notice.checkEnd === knownStatus
