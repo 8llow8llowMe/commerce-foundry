@@ -244,7 +244,8 @@ Worker는 실행 환경의 격리 버킷 설정으로 객체를 찾는다. 예�
 
 - 검사 결과 확정부터 `READY`는 24시간, `REJECTED`는 7일 뒤 회수 대상으로 조회한다. 보존 기간은 dev 설정에서 각각 5분 이상 90일 이하로 조절할 수 있다. 확정 시각이 없는 기존 세션은 일괄 정리하지 않는다. 기존 dev 시험 세션을 정리하려면 객체·승인 근거를 별도로 확인해야 한다.
 - 독립 스케줄러가 한 번에 한 세션의 격리 원본만 확인한다. `READY`이면 승인본의 크기·MIME·기록된 ETag·버전과 전체 SHA-256을 확인한다. `REJECTED`라도 승인 경로에 객체가 남아 있으면 예약량 정산을 보류한다.
-- 버저닝이 설정된 적 없는 전용 버킷에서 격리 원본 HEAD 404를 재확인한 뒤 정산한다. 오류·접근 제한·조건 변경 시 예약량을 유지한다. 중간 종료 뒤에는 동일한 격리 키와 승인 상태를 다시 확인한다. 완료·검사 상태, 원래 요청 ID와 승인 정보는 유지한다.
+- 버저닝이 설정된 적 없는 전용 버킷에서 승인 경로 검사 전후로 격리 키의 `GetObjectTagging`이 HTTP 404와 `NoSuchKey`를 함께 반환해야 정산한다. 태그가 비어 있어도 조회가 성공하면 객체가 존재한다. 오류 코드가 없는 404, `NoSuchBucket`, 접근 제한, 연결 실패에는 예약량을 유지한다. 중간 종료 뒤에는 동일한 격리 키와 승인 상태를 다시 확인한다. 완료·검사 상태, 원래 요청 ID와 승인 정보는 유지한다.
+- 격리 키는 DB 기본 키인 세션 UUID를 서버에서 생성해 `quarantine/<session-id>`로 정한다. 동일 멱등 키로 완료된 세션을 요청하면 기존 상태를 반환한다. 앱 밖에서 같은 격리 키를 덮어쓸 수 있으면 삭제 대상을 원본 세대와 연결할 근거가 별도로 필요하다. 공유 dev에서 만료 태깅을 켜기 전에 작성 주체와 덮어쓰기 경로를 점검한다.
 - 회수 확인 후에는 해당 원본이 사용하던 사용자별 예약량이 반환된다. 환경 전체 한도에는 승인본이 남은 `READY`의 용량을 계속 포함한다. 승인본이 없고 원본도 회수된 `REJECTED`는 사용자별·환경 전체 합계에서 빠진다.
 
 서비스는 정산 스위치가 꺼져도 두 컬럼을 읽는다. dev 자동 재배포가 시작되기 전에 아래 DDL을 적용한다. `develop` 머지가 자동으로 dev 배포를 시작하면 DDL을 머지 전에 적용한다. 기존 행의 두 컬럼은 NULL로 유지된다.
@@ -266,7 +267,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_multipart_upload_session_status_scan
     ON product.multipart_upload_session (status, scan_status, quarantine_released_at, scan_finalized_at);
 ```
 
-인덱스 문장은 트랜잭션 블록 밖에서 실행한다. 개발 정산 스위치 `MULTIPART_UPLOAD_QUARANTINE_RETENTION_ENABLED` 기본값은 false다. 정산에 필요한 버저닝 조회는 전용 버킷의 `s3:GetBucketVersioning`으로 제한한다.
+인덱스 문장은 트랜잭션 블록 밖에서 실행한다. 개발 정산 스위치 `MULTIPART_UPLOAD_QUARANTINE_RETENTION_ENABLED` 기본값은 false다. 적용 전 앱 계정에 전용 버킷의 `s3:GetBucketVersioning`과 해당 버킷 `quarantine/*`의 `s3:GetObjectTagging`을 부여한다. 실제 dev 앱 계정으로 존재 키의 태그 조회 성공, 미존재 키의 `NoSuchKey`, 격리 범위 밖의 태그 조회 거부를 확인한다.
 
 현재와 동일한 MinIO Community 릴리스의 격리 호환 시험에서 잘못된 ETag를 지정한 조건부 삭제가 204를 반환하고 객체가 사라졌다. 따라서 상품 서비스 정산은 스토리지를 읽기만 하며 일반 삭제 권한을 추가하지 않는다. 예정 삭제는 격리 prefix와 태그로 범위를 제한한 수명주기 또는 정확한 버전 ID를 사용한 회수 절차를 별도로 설계·검증한 다음 연결한다. 개발 Compose에는 기존 Vault 경로를 통해 `MULTIPART_UPLOAD_QUARANTINE_READY_RETENTION`과 `MULTIPART_UPLOAD_QUARANTINE_REJECTED_RETENTION`을 조정할 수 있다. 정산을 멈출 때는 정산 스위치를 끄고 완료 세션 상태와 승인본을 보존한다. [조건부 삭제 규약](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html)
 
@@ -276,7 +277,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_multipart_upload_session_status_scan
 
 `MultipartUploadRoundTripTest.taggedLifecycleExpiryReleasesQuotaAndLeavesProtectedObjects`는 임시 PostgreSQL·MinIO와 내장 Kafka에서 실제 상품 API를 호출한다. 합성 검사 결과로 `READY`와 `REJECTED`를 만들고 보존 기한 전 태깅 거부를 확인한다. 시험 DB에서 보존 기간을 경과시킨 뒤 태그와 `quarantine/` 접두사를 모두 요구하는 날짜 기반 수명주기 규칙으로 만료를 가속한다.
 
-MinIO는 만료 작업을 큐에 넣은 시점부터 HEAD 404를 반환할 수 있다. 시험 규칙을 제거하고 규칙이 없음을 확인한 뒤 다시 HEAD 404를 확인한다. 태그가 있는 승인본, 태그 없는 원본, 동일 키에 교체한 원본은 규칙 적용 전후로 보존되는지 검사한다. 실제 정산 유스케이스를 호출해 사용자·환경 예약량, 회수 상태와 신규 예약 경계를 검증한다. [MinIO HEAD 구현](https://github.com/minio/minio/blob/RELEASE.2025-06-13T11-33-47Z/cmd/object-handlers.go#L831-L839)
+MinIO는 만료 작업을 큐에 넣은 시점부터 HEAD 404를 반환할 수 있다. 시험 규칙이 활성인 상태에서 `GetObjectTagging`의 `NoSuchKey`를 확인하고 실제 정산 유스케이스로 사용자·환경 예약량, 회수 상태와 신규 예약 경계를 검증한다. 태그가 있는 승인본, 태그 없는 원본, 동일 키에 교체한 원본은 보존돼야 한다. 시험 규칙을 제거하고 규칙이 없음을 확인한 뒤 만료된 원본의 HEAD 404를 다시 확인한다. [MinIO HEAD 구현](https://github.com/minio/minio/blob/RELEASE.2025-06-13T11-33-47Z/cmd/object-handlers.go#L893-L901) · [MinIO 태그 조회 구현](https://github.com/minio/minio/blob/RELEASE.2025-06-13T11-33-47Z/cmd/object-handlers.go#L3058-L3105)
 
 Docker를 사용할 수 있는 Linux에서 다음 명령으로 소형 시험을 실행한다. 현재 dev와 같은 MinIO 이미지를 로컬에 준비했다면 `CF_MULTIPART_RETENTION_MINIO_IMAGE`로 참조를 지정할 수 있다. 소형 시험을 통과한 뒤 `CF_MULTIPART_RETENTION_PNG`에 838,860,800바이트의 합성 PNG 경로를 지정하고 같은 명령을 실행한다. 대용량 모드는 32 MiB 조각을 사용하며, 기존 조각·quota 조건을 검사하는 메서드는 이 모드에서 실행 대상에서 제외한다.
 

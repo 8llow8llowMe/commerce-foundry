@@ -15,9 +15,11 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CopyObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetBucketVersioningRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectTaggingRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.MetadataDirective;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 
 final class S3PrivateObjectApprovalClient implements PrivateObjectApprovalClient {
     private static final int READ_BUFFER_BYTES = 64 * 1024;
@@ -78,13 +80,13 @@ final class S3PrivateObjectApprovalClient implements PrivateObjectApprovalClient
                 return false;
             }
             checkDeadline(deadline);
-            if (findDestination(sourceKey).isPresent()) {
+            if (!quarantineKeyAbsent(sourceKey)) {
                 return false;
             }
             checkDeadline(deadline);
             return safeToRelease(approvedKey, bytes, contentType, evidence, deadline) && confirmedErased(sourceKey, deadline);
         } catch (SdkException exception) {
-            throw new StorageException(S3CompatibleObjectStorageClient.reasonOf(exception), Operation.HEAD);
+            throw new StorageException(S3CompatibleObjectStorageClient.reasonOf(exception), Operation.VERIFY_QUARANTINE_RELEASE);
         }
     }
 
@@ -94,11 +96,25 @@ final class S3PrivateObjectApprovalClient implements PrivateObjectApprovalClient
 
     private boolean confirmedErased(String key, long deadline) {
         checkDeadline(deadline);
-        if (findDestination(key).isPresent()) {
+        if (!quarantineKeyAbsent(key)) {
             return false;
         }
         checkDeadline(deadline);
         return unversioned();
+    }
+
+    private boolean quarantineKeyAbsent(String key) {
+        try {
+            // MinIO HEAD는 만료를 큐에 넣고 실제 객체 삭제 전에 404를 반환할 수 있다.
+            client.getObjectTagging(GetObjectTaggingRequest.builder().bucket(bucket).key(key).build());
+            return false;
+        } catch (S3Exception exception) {
+            var details = exception.awsErrorDetails();
+            if (exception.statusCode() == 404 && details != null && "NoSuchKey".equals(details.errorCode())) {
+                return true;
+            }
+            throw exception;
+        }
     }
 
     private boolean safeToRelease(String key, long bytes, String contentType, Optional<ApprovalEvidence> evidence, long deadline) {
