@@ -18,7 +18,7 @@
 | 캡처 이미지를 받는다 | 보이는 제목과 상태를 옮겨 적는다. 잘리거나 흐린 제목은 추측하지 않고 그 항목만 다시 묻는다. |
 | 직접 찾는다 | [`list-sessions.ps1`](../scripts/list-sessions.ps1)로 목록을 읽고, 사용자가 준 제목이나 패턴과 맞는 것을 고른다. |
 
-- `list-sessions.ps1`은 `codex agents --cloud`를 숨긴 콘솔에서 열어 읽기만 한다. 최근 10개까지만 나오고 긴 제목은 `…`로 잘린다(0.178.0). 찾는 세션이 없으면 없다고 단정하지 말고 전체 제목이나 ID를 묻는다. Windows가 아니면 사용자에게 목록이나 캡처를 요청한다.
+- `list-sessions.ps1`은 Windows 가상 콘솔에서 공식 `codex agents --cloud` 화면을 읽는다. 최근 목록만 표시되며 긴 제목은 `…`로 잘릴 수 있다. 찾는 세션이 없으면 전체 제목이나 ID로 확인한다. Windows 가상 콘솔을 사용할 수 없으면 공식 화면이나 목록·캡처로 확인한다.
 - 제목이 같은 세션이 둘 이상이거나 잘린 제목이 여러 세션에 맞으면 전체 ID를 받아 구분한다.
 - 목록의 `Ready`는 입력을 받을 수 있다는 표시다. 맡은 일이 끝났다는 뜻은 아니므로 장부와 열린 PR에서 남은 배정을 확인한다.
 - 찾은 결과는 **슬롯 대응표**로 보여 준다. 사용자가 지정한 제목이나 ID가 하나의 Cloud 세션과 일치하면 그 세션을 사용한다. 여러 대상이 가능하면 그 항목을 확인받은 뒤 배정한다.
@@ -38,8 +38,8 @@
 
 신규 생성·유휴 교체 때 `provision`이 출력하는 `expected_title`을 사용한다. 예를 들어 한국 표준시 2026년 12월 29일에 S1을 생성하면 `Commerce Foundry S1 - 20261229`다. 검증이 다음 날에 끝나거나 세션을 복구할 때도 같은 시도의 제목을 사용한다.
 
-1. 검증 결과의 전체 UUID로 공식 Cloud 세션을 찾는다. 공식 화면에 다른 제목이 표시되면 같은 세션을 열어 제목을 변경한다. 대화형 CLI에서 `codex resume --cloud SESSION_UUID`로 열었을 때는 `/rename Commerce Foundry S1 - 20261229`처럼 입력한다. 공식 화면에서 직접 처리할 경로가 없으면 사용자에게 같은 UUID의 제목 변경을 요청한다. [Codex 0.180.0 제목 변경 처리](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/app_server_session.rs)
-2. 제목을 변경한 뒤 표시된 값과 UUID를 다시 확인하고, `attest` 근거 파일에 실제 `title`과 관측 경로를 `title_evidence`로 넣는다. 최초 메시지와 장부의 `expected_title`은 기대값이다. 공식 제목 확인이 보류되면 새 작업 배정도 보류한다.
+1. Windows에서는 검증 결과의 전체 UUID로 `python -B -X utf8 scripts/codex_cloud_console.py rename SESSION_UUID "Commerce Foundry S1 - 20261229"`을 실행한다. 이 명령은 가상 콘솔 안에서 공식 `/rename`을 사용하고 같은 세션을 다시 연다. 제목을 바꾸지 않고 조회할 때는 `inspect SESSION_UUID`를 사용한다. 가상 콘솔을 사용할 수 없는 환경은 공식 Cloud 화면에서 같은 UUID를 찾아 확인한다. [Windows 가상 콘솔](https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session) · [Codex 제목 변경 처리](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/tui/src/app_server_session.rs)
+2. 다시 열었을 때 표시된 제목과 사용한 UUID를 확인하고, `attest` 근거 파일에 실제 `title`과 관측 경로를 `title_evidence`로 넣는다. `inspect`·`rename`의 `model`은 공식 `/status` 조회 결과다. 최초 메시지와 장부의 `expected_title`은 기대값이다. 공식 제목 확인이 보류되면 새 작업 배정도 보류한다.
 
 ## 모델과 경로별 작업 권한
 
