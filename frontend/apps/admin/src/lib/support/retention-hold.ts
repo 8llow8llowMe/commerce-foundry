@@ -216,6 +216,13 @@ export function retentionHoldFailure(action: HoldAction, cause: unknown): Retent
     };
   }
   if (status === 409 && code === 'SUPPORT_032') return { kind: 'stale', message: CONFLICT[action] };
+  // 낙관 충돌. 대화를 먼저 잠그므로 거의 없지만, 저장되지 않았고 아는 상태가 옛것이다
+  if (status === 409 && code === 'SUPPORT_013') {
+    return {
+      kind: 'stale',
+      message: '그사이 상담이 바뀌어 저장하지 못했습니다. 아래 최신 보류 상태를 확인해 주세요.',
+    };
+  }
   if (status === 409 && code === 'SUPPORT_012') {
     return {
       kind: 'rejected',

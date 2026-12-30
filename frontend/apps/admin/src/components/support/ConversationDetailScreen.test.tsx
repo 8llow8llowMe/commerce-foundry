@@ -1700,5 +1700,31 @@ describe('상담 상세', () => {
         expect(document.activeElement).toBe(target.querySelector('h1'));
       },
     );
+
+    it.each([
+      ['계정 전환', 401, CONVERSATION_SESSION_CHANGED],
+      ['상담 없음', 404, 'SUPPORT_010'],
+    ])('보류 쓰기에서 %s 이 확인돼도 초점을 제목으로 옮긴다', async (_, status, code) => {
+      let finish!: (response: Response) => void;
+      const response = new Promise<Response>((done) => (finish = done));
+      const answer = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation((input, init) =>
+        input === HOLDS && init?.method === 'POST' ? response : answer(input, init),
+      );
+      await render(true, true, OPERATOR, true);
+      await act(async () => button('보류 걸기')?.click());
+      await act(async () =>
+        target.querySelector<HTMLInputElement>('input[value="CUSTOMER_DISPUTE"]')?.click(),
+      );
+      const submit = target.querySelector<HTMLButtonElement>(`${HOLD} button[type="submit"]`)!;
+      submit.focus();
+      await act(async () => submit.click());
+      // disabled 면 브라우저가 초점을 뺀다
+      expect(submit.disabled).toBe(false);
+      expect(submit.closest('fieldset, form')?.querySelector('fieldset')?.disabled).toBe(false);
+      await act(async () => finish(apiFailure(status, code)));
+      expect(target.querySelector(HOLD)).toBeNull();
+      expect(document.activeElement).toBe(target.querySelector('h1'));
+    });
   });
 });

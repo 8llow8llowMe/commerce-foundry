@@ -445,9 +445,49 @@ describe('본문 삭제 보류', () => {
         form()!.requestSubmit();
       });
       expect(writes()).toHaveLength(1);
-      expect(button('처리 중…')?.disabled).toBe(true);
+      expect(blocked('처리 중…')).toBe('true');
+      // 보내는 동안 고른 사유를 바꿀 수 없다
+      await choose('PAYMENT_DISPUTE');
+      expect(host.querySelector<HTMLInputElement>('input:checked')?.value).toBe('CUSTOMER_DISPUTE');
       await act(async () => late.resolve(ok(held, 201)));
       expect(writes()).toHaveLength(1);
+    });
+  });
+
+  describe('초점 · 안내', () => {
+    it.each([
+      ['성공', () => ok(held, 201), '[role="status"]:not(:empty)', '보류가 걸려 있습니다.'],
+      ['실패', () => failure(409, 'SUPPORT_012'), '[role="alert"]', '다른 처리와 겹쳐'],
+      ['사유 오류', () => failure(400, 'SUPPORT_135'), '[role="alert"]', '사유를 다시 선택'],
+    ])(
+      '보내는 동안 영역 밖으로 옮긴 초점은 %s 응답 뒤에도 그대로 둔다',
+      async (_, respond, selector, text) => {
+        const outside = document.createElement('textarea');
+        document.body.append(outside);
+        try {
+          const late = deferred();
+          write = () => late.promise;
+          await render();
+          await place();
+          outside.focus();
+          await act(async () => late.resolve(respond()));
+          expect(host.querySelector(selector)?.textContent).toContain(text);
+          expect(document.activeElement).toBe(outside);
+        } finally {
+          outside.remove();
+        }
+      },
+    );
+
+    it('새로고침한 결과를 알리고 폼을 열면 거둔다', async () => {
+      await render();
+      const region = () => host.querySelector('[role="status"]')?.textContent;
+      expect(region()).toBe('');
+      read = () => ok(held);
+      await click(REFRESH);
+      expect(region()).toBe('최신 보류 상태를 불러왔습니다: 보류 중(고객 분쟁).');
+      await click(RELEASE);
+      expect(region()).toBe('');
     });
   });
 
@@ -566,6 +606,11 @@ describe('본문 삭제 보류', () => {
       await act(async () => form()!.requestSubmit());
       await act(async () => vi.advanceTimersByTimeAsync(4_999));
       expect(send().disabled).toBe(true);
+      // 폼을 다시 열어도 막힌 이유가 남는다
+      await click('취소');
+      await click(PLACE);
+      expect(send().disabled).toBe(true);
+      expect(alert()).toBe('요청이 많습니다. 잠시 후 다시 시도해 주세요.');
       await act(async () => vi.advanceTimersByTimeAsync(1));
       expect(send().disabled).toBe(false);
       expect(writes()).toHaveLength(1);
