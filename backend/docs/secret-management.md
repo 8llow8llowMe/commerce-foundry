@@ -7,7 +7,7 @@
 
 - 비밀의 실제 값은 **Vault 에만** 둔다. 저장소에는 키 **이름**만 둔다. 공개 사업자 정보의 런타임 저장 위치는 아래 표를 따른다.
 - **Vault 키 이름 = 환경변수 이름 = `.env.example` 변수명.** 이름이 셋으로 갈라지지 않게 한다.
-  예외는 배포 compose 가 서비스 전용 값을 앱의 공통 이름으로 넘기는 때뿐이다. 그때도 Vault 키 이름과 `.env.example` 변수명은 같다(`SUPPORT_AI_*` → `AI_*`, `OPERATIONS_STORAGE_*` → `STORAGE_*`).
+  예외는 배포 compose 가 서비스 전용 값을 앱의 공통 이름으로 넘기는 때뿐이다. 그때도 Vault 키 이름과 `.env.example` 변수명은 같다(예: `SUPPORT_AI_*` → `AI_*`, `OPERATIONS_STORAGE_*` → `STORAGE_*`).
 - `application*.yml` 은 `${TOSS_SECRET_KEY}` 같은 플레이스홀더만 쓴다. 기본값(`${KEY:기본값}`)에도 실값을 넣지 않는다.
 - Jasypt 처럼 **저장소 안에 암호문을 두는 방식은 쓰지 않는다.** 복호화 키가 새면 히스토리 전체가 같이 새고,
   값이 두 곳(Vault·yml)에 생겨 어느 쪽이 정본인지 흐려진다.
@@ -36,6 +36,7 @@
 - operations-service 의 작업 결과 · 브랜드 이미지 저장소(#678 · #1881)는 비공개 버킷이고 전용 이름으로 둔다 — `OPERATIONS_STORAGE_ENDPOINT` · `OPERATIONS_STORAGE_REGION` ·
   `OPERATIONS_STORAGE_BUCKET` · `OPERATIONS_STORAGE_ACCESS_KEY` · `OPERATIONS_STORAGE_SECRET_KEY` · `OPERATIONS_STORAGE_PUBLIC_BASE_URL` 여섯을 Vault 에 둔다.
   compose 가 컨테이너의 `STORAGE_*` 로 넘긴다. 위 product 키와 버킷 · 접근 키를 같이 쓰지 않는다. `OPERATIONS_STORAGE_ENABLED` 는 비밀이 아닌 스위치이고 기본은 꺼짐이다.
+  Jenkins 가 compose 에 넘기는 값은 환경별 Vault 경로에서만 오므로, 켤 때는 이 스위치도 여섯 값과 같은 경로에 넣는다.
   이미 `STORAGE_*` 로 켜 둔 환경의 전환은 [job-result-storage-guide.md](job-result-storage-guide.md#전용-키로-바꾸는-순서)를 따른다.
 - 카페24 상세 이미지 반영 작업(#678, operations-service)은 공개 미디어 버킷에 쓰므로 위 `OPERATIONS_STORAGE_*`(비공개 버킷)와 다른 키를 쓴다 —
   `CAFE24_DETAIL_IMAGE_STORAGE_ENDPOINT` · `CAFE24_DETAIL_IMAGE_STORAGE_REGION` · `CAFE24_DETAIL_IMAGE_STORAGE_BUCKET` ·

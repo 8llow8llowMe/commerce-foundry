@@ -10,7 +10,7 @@
 # 게이트웨이 라우팅(ServiceRoute.OPERATIONS) · Eureka 등록 · 서비스 간 호출은 같은 docker 네트워크 안에서 닿으므로 호스트 포트는 점검용이다.
 #
 # 값은 저장소에 쓰지 않는다. 시크릿은 Vault, 이름은 backend/.env.example 과 같다(secret-management.md).
-# 배포 값과 컨테이너의 이름이 다른 것은 STORAGE_*(← OPERATIONS_STORAGE_*)와 SPRING_PROFILES_INCLUDE(← OPERATIONS_ASSISTANT_PROVIDER)뿐이다.
+# 배포 값과 컨테이너의 이름이 다른 것은 STORAGE_*(← OPERATIONS_STORAGE_*)와 SPRING_PROFILES_INCLUDE_0(← OPERATIONS_ASSISTANT_PROVIDER)뿐이다.
 # environment 에는 이 모듈이 실제로 읽는 키만 넘긴다. yml 에 키를 더하면 여기와 .env.example 을 같은 PR 에서 맞춘다.
 # 기능 플래그는 모두 yml 과 같은 꺼진 기본값을 둔다 — 켜는 순서(DDL · 토픽 · 다른 서비스 배포 선행)는 deploy-guide.md 의 각 항목을 따른다.
 
@@ -91,8 +91,9 @@ x-operations-service-environment: &operations_service_environment
   PRODUCT_DRAFT_GENERATION_ENABLED: ${PRODUCT_DRAFT_GENERATION_ENABLED:-false}
   OPERATIONS_LEGAL_DRAFT_GENERATION_ENABLED: ${OPERATIONS_LEGAL_DRAFT_GENERATION_ENABLED:-false}
   # 운영 비서 모델 검토(#1848, 비밀 아님, AI 비용 발생). openai 만 쓴다 — assistant-openai 프로파일이 아래 dev · prod 프로파일에 더해진다.
-  # 접두어를 compose 가 붙이므로 다른 값을 넣어도 dev · prod 프로파일이 섞이지 않고, 없는 프로파일이라 꺼진 것과 같다. 켜기 전 조건은 operations-assistant.md "활성화와 비활성화"
-  SPRING_PROFILES_INCLUDE: ${OPERATIONS_ASSISTANT_PROVIDER:+assistant-}${OPERATIONS_ASSISTANT_PROVIDER:-}
+  # 비우면 설정 파일이 없는 assistant-off 가 더해질 뿐이라 꺼져 있다. 켜기 전 조건은 operations-assistant.md "활성화와 비활성화"
+  # 접두어와 _0(목록의 한 칸)을 함께 써서 어떤 값도 dev · prod 프로파일을 더하지 못한다. _0 을 떼면 쉼표가 든 값(openai,dev)이 prod 에 dev(ddl-auto update)를 섞는다
+  SPRING_PROFILES_INCLUDE_0: assistant-${OPERATIONS_ASSISTANT_PROVIDER:-off}
   # 운영 비서 질문 접수(#224, 비밀 아님). 모든 워커의 질문 처리기 등록을 확인한 뒤에만 켠다
   OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED: ${OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED:-false}
   # 운영 비서 매출 문장 문의(#224, 비밀 아님). 모든 작업자에 처리기 · assistant-openai 프로필 · AI 월 한도를 맞춘 뒤에만 켠다

@@ -115,6 +115,8 @@ Boot 환경변수 직접 바인딩은 대시를 제거한다. 예: `OPERATIONS_J
 | `OPERATIONS_STORAGE_ENABLED` (비밀 아님) | `STORAGE_ENABLED` | 꺼짐(`false`)으로 기동 |
 | `OPERATIONS_STORAGE_ENDPOINT` · `_REGION` · `_BUCKET` · `_ACCESS_KEY` · `_SECRET_KEY` · `_PUBLIC_BASE_URL` | 같은 이름의 `STORAGE_*` | 스위치가 꺼져 있으면 그대로 기동, 켜져 있으면 빠진 이름을 알리고 기동 실패 |
 
+기동 실패 메시지에는 컨테이너 이름(`STORAGE_BUCKET` 등)이 나온다. 고칠 배포 값은 `OPERATIONS_STORAGE_*`다. product-service가 쓰는 `STORAGE_*`를 바꾸지 않는다.
+
 - product-service가 읽는 `STORAGE_*`는 공개 미디어 버킷이고 이름도 그대로다. 두 서비스의 값은 같은 Vault 경로에 있어 이름이 같으면 버킷을 나눌 수 없다.
 - 전용 값이 없을 때 `STORAGE_*`로 대신 뜨지 않는다. 대신 뜨게 하면 값을 빠뜨린 날 결과 파일이 공개 버킷에 놓이고 아무것도 실패하지 않는다.
 - 로컬 실행은 compose를 거치지 않고 `backend/.env`의 `STORAGE_*`를 읽는다. `OPERATIONS_STORAGE_*`는 로컬에서 쓰지 않는다.
@@ -127,24 +129,31 @@ Boot 환경변수 직접 바인딩은 대시를 제거한다. 예: `OPERATIONS_J
 결과 다운로드와 브랜드 이미지 업로드는 503이며 게시된 브랜드 이미지도 읽지 못한다. 만료 정리도 건너뛴다.
 
 원장(`job_result_file`)과 브랜드 게시 이력은 객체 키만 저장하고 버킷 이름은 저장하지 않는다. 버킷을 바꾸면 옛 버킷의 객체를 찾지 못하고 만료 정리도 옛 버킷에 닿지 않는다.
-그래서 이름을 먼저 바꾸고 버킷은 그다음에 바꾼다.
 
-1. **이름 바꾸기.** 배포 전에 지금 operations가 쓰는 `STORAGE_*`의 값을 같은 버킷 그대로 `OPERATIONS_STORAGE_*` 여섯에 등록하고 `OPERATIONS_STORAGE_ENABLED=true`를 넣는다.
-   `STORAGE_*` 여섯은 product-service가 쓰므로 지우지 않는다. operations-service를 배포하고 결과 다운로드와 게시된 브랜드 이미지 조회를 확인한다.
-2. **새 버킷 준비.** 익명 읽기를 열지 않은 버킷과 operations 전용 서버 키를 만든다. product-service의 키를 다시 쓰지 않는다. 익명 GET이 403인지 확인한다.
-3. **버킷 바꾸기.** 결과 파일을 만드는 작업, 브랜드 이미지 업로드·게시, CSV 사전 검증을 멈춘다. `store-brand/` 아래 객체를 모두 같은 키로 복사하고 개수와 크기를 대조한다.
-   내려받아야 할 `job-results/`와 사전 검증 입력 파일도 함께 복사한다. 그다음 `OPERATIONS_STORAGE_*`를 새 버킷과 새 키로 바꾸고 다시 배포한다.
-4. **확인.** 게시된 브랜드 이미지 조회, 새 결과 파일의 생성과 다운로드를 확인한다.
-5. **옛 객체 지우기.** 옛 버킷의 `job-results/`는 정리 작업이 더는 지우지 않는다. 되돌릴 필요가 없어진 뒤 운영자가 `job-results/`와 `store-brand/`를 지운다.
-   옛 `STORAGE_ENABLED` 값은 어느 배포 compose도 읽지 않으므로 이때 함께 지운다.
+먼저 지금 operations가 쓰는 버킷이 비공개인지 확인한다. 상품 이미지를 공개하는 버킷이면 비공개가 아니다.
 
-옛 버킷이 공개 미디어 버킷이었다면 1~5를 끝내기 전에 카페24 이관(`CAFE24_DETAIL_IMAGE_ENABLED`)을 켜지 않는다. 결과 버킷이 공개 버킷과 같으면 기동도 실패한다.
+**가. 이미 비공개 버킷이면** 이름만 바꾼다. 배포 전에 지금 값을 그대로 `OPERATIONS_STORAGE_*` 여섯에 등록하고 `OPERATIONS_STORAGE_ENABLED=true`를 넣은 뒤 배포한다.
+결과 다운로드와 게시된 브랜드 이미지 조회를 확인하면 끝난다. 객체를 옮기지 않는다.
+
+**나. 공개 미디어 버킷이면** 옛 값을 새 이름에 옮겨 적지 않는다. 옮겨 적으면 비공개여야 할 파일이 계속 공개 버킷에 쌓인다.
+
+1. 익명 읽기를 열지 않은 버킷과 operations 전용 서버 키를 만든다. product-service의 키를 다시 쓰지 않는다. 익명 GET이 403인지 확인한다.
+2. 결과 파일을 만드는 작업, 브랜드 이미지 업로드·게시, CSV 사전 검증을 멈춘다.
+3. `store-brand/` 아래 객체를 모두 같은 키로 새 버킷에 복사한다. 아직 내려받아야 할 `job-results/`가 있으면 함께 복사한다. 멀티파트가 아닌 단일 요청으로 복사하고 개수·크기·Content-Type·ETag를 대조한다.
+   결과 다운로드는 원장의 ETag·크기·MIME이 모두 같아야 열린다. ETag가 달라진 결과 파일은 작업을 다시 실행해 만든다.
+4. 새 버킷과 새 키를 `OPERATIONS_STORAGE_*` 여섯에 등록하고 `OPERATIONS_STORAGE_ENABLED=true`를 넣어 배포한다. 게시된 브랜드 이미지 조회, 새 결과 파일의 생성과 다운로드를 확인하고 멈춘 작업을 다시 연다.
+5. 확인이 끝나면 옛 버킷의 `job-results/`와 사전 검증 입력 파일을 바로 지운다. 정리 작업이 더는 지우지 않으므로 보관 기한(일반 7일, 민감 1시간)이 지난 파일도 남아 있다.
+   옛 `store-brand/`는 되돌릴 필요가 없어진 뒤에 지운다.
+
+두 경우 모두 `STORAGE_*` 여섯은 product-service가 쓰므로 지우지 않는다. `STORAGE_ENABLED`는 이 버전부터 어느 배포 compose도 읽지 않는다. 전환을 확인한 뒤 지운다.
+나의 5를 끝내기 전에는 카페24 이관(`CAFE24_DETAIL_IMAGE_ENABLED`)을 켜지 않는다. 결과 버킷과 공개 버킷의 이름이 같으면 기동도 실패하지만, 이 검사는 이관을 켰을 때만 돈다.
 
 **되돌리기**
 
-- 3 이후 버킷만 되돌릴 때는 `OPERATIONS_STORAGE_*`에 옛 버킷 값을 다시 넣고 배포한다. 그 사이 새 버킷에 저장한 브랜드 이미지와 결과 파일은 옛 버킷에 없으므로, 되돌리기 전에 같은 키로 복사한다.
-- 이전 커밋으로 되돌리면 그 compose는 다시 `STORAGE_*`를 읽어 옛 버킷을 쓴다. 새 버킷에만 있는 객체는 위와 같이 먼저 복사한다. `STORAGE_ENABLED`를 이미 지웠으면 저장소가 꺼진 채 뜨므로 함께 되살린다.
-  이 버전에서 처음 저장소를 켠 환경은 이전 커밋으로 되돌리기 전에 `STORAGE_ENABLED`가 `true`로 남아 있지 않은지 확인한다. 남아 있으면 product-service의 공개 버킷에 쓴다.
+- 저장소만 끌 때는 `OPERATIONS_STORAGE_ENABLED`를 `false`로 바꾸고 다시 배포한다. 객체와 원장은 그대로 남고, 다시 켜면 이어서 읽고 정리한다.
+- 이전 커밋으로 되돌리면 그 compose는 `STORAGE_*`를 읽는다. 가의 환경은 `STORAGE_*`가 아직 같은 비공개 버킷이고 `STORAGE_ENABLED`가 `true`일 때만 그대로 이어진다.
+- 나의 환경이나 이 버전에서 처음 저장소를 켠 환경은 이전 커밋으로 되돌리기 전에 `STORAGE_ENABLED`를 `false`로 바꾸거나 지운다. `true`로 남아 있으면 product-service의 공개 버킷에 다시 쓴다.
+  새 버킷의 `job-results/`와 입력 파일을 공개 버킷으로 복사하지 않는다. 되돌린 동안 저장소를 쓰는 기능은 꺼져 있고, 이 버전을 다시 배포하면 새 버킷의 객체를 그대로 쓴다.
 
 ## 검증 경계
 

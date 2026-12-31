@@ -78,7 +78,8 @@ GitHub (develop / main)
 
 `backend/.env.example` 이 키 이름의 정본이다. **Vault 키 이름 = 환경변수 이름 = compose 의 키 이름**이다(`secret-management.md`).
 예외로 compose 가 이름을 바꿔 넘기는 것은 support-service 의 `SUPPORT_AI_*` → `AI_*`, operations-service 의 `OPERATIONS_STORAGE_*` → `STORAGE_*` 와
-`OPERATIONS_ASSISTANT_PROVIDER` → `SPRING_PROFILES_INCLUDE`, Redis 를 쓰는 서비스의 `REDIS_CONNECTION_PROFILE` → `SPRING_PROFILES_INCLUDE` 다.
+`OPERATIONS_ASSISTANT_PROVIDER` → `SPRING_PROFILES_INCLUDE_0`, Redis 를 쓰는 서비스의 `REDIS_CONNECTION_PROFILE` → `SPRING_PROFILES_INCLUDE`,
+product-service dev 의 `PRODUCT_DEV_KAFKA_SASL_*` → `KAFKA_SASL_*` 다.
 compose 의 `environment` 에는 **그 모듈이 실제로 읽는 키만** 넘긴다. 아래 표는 각 모듈 `application.yml` · `application-dev.yml` 의 `${KEY}` 를 추출한 것이다.
 
 개발 상품 스토리지(#451)는 Jenkins 전역 환경변수 `COMMERCE_PRODUCT_DEV_STORAGE_ENABLED`로 선택한다.
@@ -216,9 +217,10 @@ operations-service 의 저장소와 AI 프로필도 compose 가 넘긴다(#1881)
 | `CAFE24_DETAIL_IMAGE_ENABLED` · `_ALLOWED_HOSTS` · `_MEDIA_BASE_URL` | - | 같은 이름 | 카페24 상세 이미지 이관 스위치 · 허용 호스트 · 미디어 기준 주소 |
 | `CAFE24_DETAIL_IMAGE_STAGING_STORAGE_*` 다섯 | O | 같은 이름 | 비공개 준비 버킷 접속(취득 · 확인 주소) |
 | `CAFE24_DETAIL_IMAGE_STORAGE_*` 다섯 | O | 같은 이름 | 공개 미디어 버킷 접속(반영) |
-| `OPERATIONS_ASSISTANT_PROVIDER` | - | `SPRING_PROFILES_INCLUDE` | `openai` 면 `assistant-openai` 프로필을 더한다. 다른 값은 꺼진 것과 같다([활성화와 비활성화](operations-assistant.md#활성화와-비활성화-1848)) |
+| `OPERATIONS_ASSISTANT_PROVIDER` | - | `SPRING_PROFILES_INCLUDE_0` | `openai` 면 `assistant-openai` 프로필을 더한다. 비우면 꺼짐이다([활성화와 비활성화](operations-assistant.md#활성화와-비활성화-1848)) |
 
 **이 버전부터 operations-service 는 `STORAGE_*` 를 받지 않는다.** 이미 켜 둔 환경은 배포 전에 [전용 키로 바꾸는 순서](job-result-storage-guide.md#전용-키로-바꾸는-순서)를 따른다.
+시크릿이 아닌 스위치도 환경별 배포 값(Vault 의 같은 경로)에 넣는다. Jenkins 는 그 경로의 값만 compose 에 넘긴다.
 배포 전에 환경별 Vault 에 위 이름이 이미 `true` 로 들어 있지 않은지도 확인한다. 지금까지 무시되던 값이 이 배포에서 바로 적용된다.
 
 operations-service 의 `CAFE24_DETAIL_IMAGE_*`(#678 상세 이미지 취득 · 반영 작업)는 값을 넣지 않으면 꺼짐(등록 409 `MIGRATION_017`)이다.
@@ -1524,7 +1526,7 @@ operations 의 `SETTLEMENT_RECONCILE` 작업(어제부터 7일 전까지 PG 매�
 | 설정 | 위치 | 기본 | 비고 |
 |------|------|------|------|
 | `PAYMENT_SETTLEMENT_ENABLED` | payment-service (`docker-compose-payment-service.yml`) | `false` | 운영 DDL(새 표 셋 + PR3b 직접 해소 칼럼 · 이력 표) 적용 · 토스 정산 응답 계약 확인 뒤 — 이미 켠 환경은 PR3b DDL 을 앱 배포보다 먼저 적용한다(없으면 기동 중단) |
-| `SETTLEMENT_RECONCILE_ENABLED` | operations-service (`operations.settlement-reconcile.enabled`) | `false` | **새 env** — 비밀 아님, Vault 등록 불필요. 저장소에 operations compose 가 없어 실제 배포 프로세스에 주입한다 |
+| `SETTLEMENT_RECONCILE_ENABLED` | operations-service (`operations.settlement-reconcile.enabled`) | `false` | 비밀 아님. operations compose 가 `:-false` 로 넘긴다 |
 | `operations.jobs.planner.schedules` 항목 | operations-service `application.yml` | 없음(주석 예시만) | `SETTLEMENT_RECONCILE` · `DAILY` · `"07:00"` · `Asia/Seoul` · `payload-json: "{}"` — 플래너가 매일 한 번 작업을 등록한다 |
 
 - **순서** ① payment 운영 DDL → ② payment 플래그 ON → ③ operations 플래그 ON → ④ 플래너 항목 추가 후 재배포 → ⑤ 90일 백필(어드민에서 기간 등록 — 시작일 오늘 − 90일 · 종료일 어제 → 7일 묶음 작업 13개, #219 PR3c, `payment-guide.md` §10). 어드민 등록 API 도 operations 플래그가 꺼져 있으면 409 로 등록하지 않는다. 거꾸로 켜면 첫 호출이 409 `SETTLEMENT_001` 로 즉시 실패한다(재시도 없음 · 어드민 작업 목록에 "정산 대사가 꺼져 있습니다").

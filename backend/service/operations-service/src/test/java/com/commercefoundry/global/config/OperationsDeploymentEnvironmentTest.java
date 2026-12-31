@@ -1,6 +1,7 @@
 package com.commercefoundry.global.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.commercefoundry.domainlayer.migration.adapter.out.client.storage.Cafe24DetailImageStorageConfig;
@@ -74,7 +75,7 @@ class OperationsDeploymentEnvironmentTest {
         // product 가 쓰는 STORAGE_* 는 같은 Vault 경로에 있다. 켜짐까지 들어 있어도 operations 에 닿지 않아야 한다.
         var environment = render(profile, productStorage());
         assertThat(environment).containsEntry("STORAGE_ENABLED", "false").containsEntry("CAFE24_DETAIL_IMAGE_ENABLED", "false")
-            .containsEntry("SPRING_PROFILES_INCLUDE", "");
+            .containsEntry("SPRING_PROFILES_INCLUDE_0", "assistant-off");
         assertThat(environment.values().stream().map(String::valueOf)).noneMatch(value -> value.contains("product-"));
 
         application(environment).run(context -> {
@@ -83,7 +84,9 @@ class OperationsDeploymentEnvironmentTest {
             assertThat(storage.enabled()).isFalse();
             assertThat(storage.bucket()).isNullOrEmpty();
             assertThat(context.getBean(Cafe24DetailImageProperties.class).enabled()).isFalse();
-            assertThat(context.getEnvironment().getActiveProfiles()).containsExactly(profile);
+            // assistant-off 는 설정 파일이 없는 이름이다. 운영 비서의 모델 설정이 하나도 올라오지 않아야 한다.
+            assertThat(context.getEnvironment().getActiveProfiles()).containsExactlyInAnyOrder("assistant-off", profile);
+            assertThat(context.getEnvironment().getProperty("ai.features.assistant-financial.provider")).isNull();
         });
     }
 
@@ -177,6 +180,15 @@ class OperationsDeploymentEnvironmentTest {
         });
     }
 
+    /** 쉼표로 여러 프로파일을 끼워 넣는 값은 일부만 적용되지 않고 기동을 멈춘다. */
+    @ParameterizedTest
+    @CsvSource({"prod, 'openai,dev'", "prod, 'openai, dev'", "prod, ',dev'", "dev, 'openai,prod'"})
+    void refusesAnAssistantProviderThatListsProfiles(String profile, String provider) throws Exception {
+        var rendered = render(profile, Map.of("OPERATIONS_ASSISTANT_PROVIDER", provider));
+
+        assertThatThrownBy(() -> application(rendered).run(context -> assertThat(context).hasNotFailed())).hasStackTraceContaining("assistant-" + provider);
+    }
+
     private static Map<String, String> productStorage() {
         return new LinkedHashMap<>(Map.of(
             "STORAGE_ENABLED", "true", "STORAGE_ENDPOINT", "https://product-storage.example.com", "STORAGE_REGION", "product-region",
@@ -235,6 +247,7 @@ class OperationsDeploymentEnvironmentTest {
     }
 
     private Map<String, Object> render(String profile, Map<String, String> inputs) throws IOException, InterruptedException {
+        assumeTrue(composeAvailable, "Compose CLI 없음 — CI 에서 실제 배포 설정을 검증한다");
         Map<String, String> values = new LinkedHashMap<>(Map.ofEntries(
             Map.entry("EUREKA_HOST", "discovery.invalid"), Map.entry("EUREKA_PASSWORD", "fixture"),
             Map.entry("DB_URL", "jdbc:postgresql://db.invalid/fixture"), Map.entry("DB_USERNAME", "fixture"), Map.entry("DB_PASSWORD", "fixture"),

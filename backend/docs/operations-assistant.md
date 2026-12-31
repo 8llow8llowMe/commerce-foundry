@@ -329,8 +329,8 @@ unset AI_OPENAI_API_KEY AI_OPENAI_BASE_URL
 
 compose는 고치지 않는다. 켤 환경의 배포 값에 두 가지를 넣는다.
 
-1. `OPERATIONS_ASSISTANT_PROVIDER=openai`. compose가 `assistant-openai` 프로필을 `SPRING_PROFILES_INCLUDE`로 더한다(#1881). `SPRING_PROFILES_ACTIVE`는 서비스마다 `dev`·`prod`로
-   고정된 그대로라 환경 프로필이 빠지거나 바뀌지 않는다. 비우면 꺼짐이고, `openai`가 아닌 값은 없는 프로필이 되어 꺼진 것과 같다.
+1. `OPERATIONS_ASSISTANT_PROVIDER=openai`. compose가 `assistant-openai` 프로필을 `SPRING_PROFILES_INCLUDE_0`으로 더한다(#1881). `SPRING_PROFILES_ACTIVE`는 서비스마다 `dev`·`prod`로
+   고정된 그대로라 환경 프로필이 빠지거나 바뀌지 않는다. 비우면 꺼짐이다. `openai`가 아닌 이름은 설정 파일이 없는 프로필이 되어 꺼진 것과 같고, 쉼표나 공백이 든 값은 기동하지 않는다.
 2. 배포 값에 `AI_OPENAI_MODEL`이 없으면 compose가 빈 문자열을 넣는다. 빈 문자열에는 프로필 yml의 기본값이 적용되지 않아 `ai.openai.model` 오류로 기동하지 않는다.
    배포 값에 `gpt-6.1-terra`를 넣는다. 같은 이름을 support-service도 읽으므로 상담 AI의 OpenAI 기본 모델과 함께 정한다.
 
