@@ -5,23 +5,63 @@ import { isJobId } from '@/lib/job/detail';
 import {
   APPLY_JOBS_HREF,
   APPLY_PATH,
+  applyJobPath,
   DETAIL_IMAGE_OPERATOR_HEADER,
   DETAIL_IMAGES_HREF,
   imageViewsPath,
+  readApplyJob,
   readImageViews,
+  readTransferJob,
   TRANSFER_JOBS_HREF,
   TRANSFER_PATH,
+  transferJobPath,
+  type ApplyJob,
   type ImageViews,
 } from './contract';
 
-/** 요청 한 번. 다시 보낼 때도 같은 `key` 를 쓴다. `id` 는 상품 아이디(취득) 또는 취득 작업 아이디(반영)다 */
-export type Attempt = { id: string; key: string };
+/**
+ * 요청 한 번. 다시 보낼 때도 같은 `key` 와 `shas` 를 쓴다. `id` 는 상품 아이디(취득) 또는 취득 작업 아이디(반영)고,
+ * `shas` 는 반영할 이미지다(반영만).
+ */
+export type Attempt = { id: string; key: string; shas?: readonly string[] };
 
 export const registerTransfer = ({ id, key }: Attempt, operatorId: string) =>
   registerJob(TRANSFER_PATH, { productId: id }, key, operatorId);
 
-export const registerApply = ({ id, key }: Attempt, operatorId: string) =>
-  registerJob(APPLY_PATH, { transferJobId: id, privacyReviewed: true }, key, operatorId);
+/** 등록 요청을 보내기 전에 멈췄다. 결과 모름이 아니다 */
+class NotSent extends Error {
+  constructor(readonly issue: IssueNotice | LimitedRequest) {
+    super('not sent');
+  }
+}
+
+/**
+ * 고른 이미지의 반영을 등록한다. 이미지 선택을 모르는 이전 서버는 목록을 버리고 전부 승인한다. 그 서버에는 취득 작업 조회도 없으므로
+ * 처음 보낼 때와 다시 보낼 때 모두 직전에 조회가 되는지 본다.
+ *
+ * @param leaving 화면을 떠나면 끊긴다. 조회 중에 떠났으면 보내지 않는다. 이미 보낸 등록은 끊지 않는다
+ */
+export async function registerApply(
+  { id, key, shas }: Attempt,
+  operatorId: string,
+  leaving?: AbortSignal,
+): Promise<string> {
+  if (!shas?.length) {
+    throw new NotSent({ kind: 'error', message: '반영할 이미지를 하나 이상 골라 주세요.' });
+  }
+  try {
+    await fetchTransferProduct(id, leaving);
+    leaving?.throwIfAborted();
+  } catch (cause) {
+    throw new NotSent(productIssue(cause));
+  }
+  return registerJob(
+    APPLY_PATH,
+    { transferJobId: id, sourceSha256s: shas, privacyReviewed: true },
+    key,
+    operatorId,
+  );
+}
 
 async function registerJob(
   path: string,
@@ -66,6 +106,27 @@ export async function issueImageViews(
   // 받은 값은 오류에 싣지 않는다. 확인 주소가 들어 있을 수 있다
   if (!views) throw new ApiError('invalidResponse', null, null, null);
   return views;
+}
+
+/** 취득 작업의 상품 아이디 */
+export async function fetchTransferProduct(
+  transferJobId: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const data = await apiFetch<unknown>(transferJobPath(transferJobId), {
+    cache: 'no-store',
+    signal,
+  });
+  const productId = readTransferJob(data, transferJobId);
+  if (!productId) throw new ApiError('invalidResponse', null, null, null);
+  return productId;
+}
+
+export async function fetchApplyJob(applyJobId: string, signal: AbortSignal): Promise<ApplyJob> {
+  const data = await apiFetch<unknown>(applyJobPath(applyJobId), { cache: 'no-store', signal });
+  const job = readApplyJob(data, applyJobId);
+  if (!job) throw new ApiError('invalidResponse', null, null, null);
+  return job;
 }
 
 export type IssueNotice = {
@@ -117,7 +178,15 @@ const KNOWN_ISSUES: Record<
       '가져온 이미지의 보관 기간이 지났습니다. 볼 수도 반영할 수도 없습니다. 이미지를 다시 가져와 주세요.',
     link: NEW_TRANSFER,
   },
+  MIGRATION_032: { status: 409, kind: 'error', link: APPLY_JOBS },
+  // 고른 이미지가 저장된 목록과 맞지 않는다. 서버 문구대로 화면을 새로 고쳐야 한다
+  MIGRATION_033: { status: 409, kind: 'blocked' },
+  MIGRATION_034: { status: 404, kind: 'blocked', link: TRANSFER_JOBS },
   MIGRATION_107: INVALID_JOB,
+  MIGRATION_109: { status: 400, kind: 'error' },
+  MIGRATION_110: { status: 400, kind: 'error' },
+  MIGRATION_111: { status: 400, kind: 'blocked' },
+  MIGRATION_112: { status: 400, kind: 'blocked' },
   MIGRATION_198: INVALID_JOB,
 };
 
@@ -155,11 +224,36 @@ export function viewIssue(cause: unknown): IssueNotice | LimitedRequest {
   };
 }
 
+/** 취득 작업 조회 실패. 이때는 반영 요청을 보내지 않는다. 읽기라서 결과 모름이 없다 */
+export function productIssue(cause: unknown): IssueNotice | LimitedRequest {
+  const error = serviceError(cause);
+  const known = error && knownIssue(error);
+  return (
+    known ?? {
+      kind: 'error',
+      message:
+        '이 가져오기 작업의 상품을 확인하지 못해 반영 요청을 보내지 않았습니다. 잠시 뒤 다시 시도해 주세요. 계속되면 담당자에게 문의해 주세요.',
+    }
+  );
+}
+
+/** 끝난 반영 작업의 결과 조회 실패 */
+export function resultIssue(cause: unknown): IssueNotice | LimitedRequest {
+  const error = serviceError(cause);
+  return (
+    (error && knownIssue(error)) ?? {
+      kind: 'error',
+      message: '반영 결과를 불러오지 못했습니다.',
+    }
+  );
+}
+
 export const UNKNOWN_OUTCOME =
   '접수 여부를 확인할 수 없습니다. 작업 목록을 먼저 확인해 주세요. 목록에 있으면 다시 보내지 마세요.';
 
 /** 등록 실패. 서버가 거절한 것이 확실한 응답만 실패로 보고 나머지는 모두 결과 모름이다 */
 export function registerIssue(cause: unknown): IssueNotice | LimitedRequest | { kind: 'unknown' } {
+  if (cause instanceof NotSent) return cause.issue;
   const error = serviceError(cause);
   if (!error) return { kind: 'unknown' };
   const known = knownIssue(error);

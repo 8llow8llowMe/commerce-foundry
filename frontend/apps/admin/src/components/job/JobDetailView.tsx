@@ -4,6 +4,7 @@ import { Button } from '@cf/ui';
 import Link from 'next/link';
 import { Fragment, useEffect, useState, useSyncExternalStore } from 'react';
 import { AccessNotice } from '@/components/AccessNotice';
+import { ApplyJobResult } from '@/components/cafe24-detail-image/ApplyJobResult';
 import { DetailImageJobNotice } from '@/components/cafe24-detail-image/DetailImageJobNotice';
 import { TransferResultDownload } from '@/components/cafe24-detail-image/TransferResultDownload';
 import { TransferReview } from '@/components/cafe24-detail-image/TransferReview';
@@ -11,7 +12,7 @@ import { PreflightJobResult } from '@/components/cafe24-preflight/PreflightJobRe
 import { ContributionMarginJobResult } from '@/components/contribution-margin/ContributionMarginJobResult';
 import { SalesReportJobResult } from '@/components/sales-report/SalesReportJobResult';
 import { LOAD_FAILED } from '@/lib/api-errors';
-import { TRANSFER_TYPE } from '@/lib/cafe24-detail-image/contract';
+import { APPLY_TYPE, TRANSFER_TYPE } from '@/lib/cafe24-detail-image/contract';
 import { PREFLIGHT_TYPE } from '@/lib/cafe24-preflight/contract';
 import { isActiveJob, JOB_NOT_FOUND_TEXT, POLL_FAILED_NOTICE } from '@/lib/job/detail';
 import { createJobDetailController } from '@/lib/job/detail-controller';
@@ -103,6 +104,16 @@ export function JobDetailView({
             onConfirm={() => void cancel()}
           />
           <JobFields job={view.job} />
+          {view.job.jobId === jobId &&
+            view.job.type === APPLY_TYPE &&
+            ['SUCCEEDED', 'FAILED', 'CANCELLED'].includes(view.job.status.code) && (
+              <ApplyJobResult
+                key={preflightReader ?? ''}
+                jobId={jobId}
+                succeeded={view.job.status.code === 'SUCCEEDED'}
+                reader={preflightReader ?? null}
+              />
+            )}
           <SalesReportJobResult jobId={jobId} job={view.job} />
           <ContributionMarginJobResult
             jobId={jobId}

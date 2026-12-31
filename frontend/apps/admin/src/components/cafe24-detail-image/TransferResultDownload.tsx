@@ -4,7 +4,7 @@ import { Button } from '@cf/ui';
 import { TRANSFER_RESULT_FILE } from '@/lib/cafe24-detail-image/contract';
 import { useResultDownload } from '@/lib/cafe24-preflight/use-result-download';
 
-/** 취득 결과 파일. 가져오지 못한 원본과 상품 아이디를 볼 수 있는 유일한 곳이다 */
+/** 취득 결과 파일. 가져오지 못한 원본과 이유를 볼 수 있는 유일한 곳이다 */
 export function TransferResultDownload({
   jobId,
   operatorId,

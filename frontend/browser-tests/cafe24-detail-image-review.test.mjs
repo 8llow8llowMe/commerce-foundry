@@ -20,10 +20,13 @@ const transfers = jobs + '/cafe24-detail-image-transfers';
 const applications = jobs + '/cafe24-detail-image-applications';
 const transferId = '4611686018427387905';
 const applyId = '4611686018427387906';
-const views = transfers + '/' + transferId + '/image-views';
+const transferDetail = transfers + '/' + transferId;
+const applyDetail = applications + '/' + applyId;
+const views = transferDetail + '/image-views';
 const operatorHeader = 'x-cf-cafe24-detail-image-operator';
 const unresolvedKey = 'cf.admin.cafe24-detail-image-apply.unresolved.501.' + transferId;
 const secret = 'synthetic-signature';
+const sha = (image) => image.padStart(64, '0');
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
@@ -158,15 +161,35 @@ async function startStorage(t) {
   };
 }
 
-/** @param options.ttls 발급 회차별 주소 수명(ms). 없으면 60초. `onApply` 는 반영 등록에 답한다 */
-async function startGateway(t, storage, { ttls = [], onApply } = {}) {
+/**
+ * @param options.ttls 발급 회차별 주소 수명(ms). 없으면 60초. `onApply` 는 반영 등록에 답한다.
+ *   `outdated` 면 이미지 선택을 모르는 이전 서버처럼 취득 · 반영 작업 조회가 없다
+ */
+async function startGateway(t, storage, { ttls = [], onApply, outdated = false } = {}) {
   const posts = [];
+  const gets = [];
   const server = createServer(async (req, res) => {
     const path = new URL(req.url, 'http://' + host).pathname;
     const token = req.headers.authorization?.replace('Bearer ', '');
     if (token !== owner && token !== manager) return reply(res, 403, null, 'SECURITY_005');
     if (path === '/api/v1/admin/onboarding/me') return reply(res, 200, completedOnboarding);
     if (req.method === 'GET') {
+      gets.push(path);
+      if (!outdated && path === transferDetail)
+        return reply(res, 200, { jobId: transferId, productId: '7301' });
+      if (!outdated && path === applyDetail)
+        return reply(res, 200, {
+          jobId: applyId,
+          productId: '7301',
+          transferJobId: transferId,
+          approvedImages: 2,
+          outcome: {
+            code: 'NO_NEW_REPLACEMENT',
+            name: '새로 바뀐 이미지 없음',
+            description: '합성 안내: 상품 본문을 확인해 주세요.',
+          },
+          replacedImages: 0,
+        });
       if (path === jobs) {
         const contents = [job(applyId)];
         return reply(res, 200, { contents, page: 0, size: 20, totalElements: 1, totalPages: 1 });
@@ -193,7 +216,7 @@ async function startGateway(t, storage, { ttls = [], onApply } = {}) {
         transferJobId: transferId,
         expiresAt: new Date(expires).toISOString(),
         images: ['1', '2', '3'].map((image) => ({
-          sourceSha256: image.padStart(64, '0'),
+          sourceSha256: sha(image),
           contentType: 'image/png',
           url: `${storage.origin}/${image}?issue=${issue}&expires=${expires}&signature=${secret}`,
         })),
@@ -203,7 +226,11 @@ async function startGateway(t, storage, { ttls = [], onApply } = {}) {
   });
   const origin = 'http://' + host + ':' + (await listen(server));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  return { origin, posts, postsTo: (path) => posts.filter((post) => post.path === path) };
+  return {
+    origin,
+    postsTo: (path) => posts.filter((post) => post.path === path),
+    getsTo: (path) => gets.filter((each) => each === path),
+  };
 }
 
 async function startReview(t, options) {
@@ -255,7 +282,7 @@ const hasFocus = (locator) => locator.evaluate((element) => element === document
 const readsOf = (storage) => storage.reads.map(({ image, issue }) => image + ':' + issue).sort();
 
 test(
-  '취득을 요청하고 비공개 이미지를 모두 확인한 뒤 반영을 요청한다',
+  '취득을 요청하고 비공개 이미지에서 고른 것만 반영을 요청한다',
   { timeout: 100_000 },
   async (t) => {
     const { storage, gateway, admin, origin, signedPage } = await startReview(t);
@@ -292,12 +319,12 @@ test(
     const apply = main.getByRole('button', { name: '반영 요청' });
     const boxes = main.getByRole('checkbox');
     assert.equal(await boxes.count(), 3);
-    await boxes.nth(0).check();
-    await boxes.nth(1).check();
     assert.equal(await apply.isDisabled(), true);
     await boxes.nth(2).check();
+    await boxes.nth(0).check();
+    await main.getByText('고른 이미지 2장 / 전체 3장').waitFor();
     await apply.click();
-    const question = main.getByText(/최대 3장/);
+    const question = main.getByText(/상품 7301 본문에 고른 이미지 2장\(전체 3장\)을 공개/);
     await question.waitFor();
     assert.equal(await hasFocus(question), true);
     await main.getByRole('button', { name: '그만두기' }).click();
@@ -321,6 +348,7 @@ test(
       };
     }, secret);
     assert.deepEqual(leaks, { attributes: ['IMG.src'], text: false, stored: false, url: false });
+    assert.equal((await page.content()).includes(sha('1')), false);
     assert.equal(seen.console.join('\n').includes(secret), false);
     assert.equal(admin.logs().includes(secret), false);
     for (const url of seen.urls.filter((each) => each.includes(secret))) {
@@ -332,9 +360,15 @@ test(
       main.getByRole('button', { name: '반영하기' }).click(),
     ]);
     assert.equal(receipt.status(), 202);
+    // 물을 때마다 한 번, 보내기 직전에 한 번 읽는다.
+    assert.equal(gateway.getsTo(transferDetail).length, 3);
     const [sent, ...rest] = gateway.postsTo(applications);
     assert.equal(rest.length, 0);
-    assert.deepEqual(sent.body, { transferJobId: transferId, privacyReviewed: true });
+    assert.deepEqual(sent.body, {
+      transferJobId: transferId,
+      sourceSha256s: [sha('1'), sha('3')],
+      privacyReviewed: true,
+    });
     assert.match(sent.key, /^[A-Za-z0-9][A-Za-z0-9_-]{15,79}$/);
     assert.equal(sent.operator, undefined);
     const received = main.getByRole('link', { name: '작업 상세 보기' });
@@ -342,7 +376,17 @@ test(
     assert.equal(await hasFocus(main.getByText('상품 본문 반영을 요청했습니다.')), true);
     await received.click();
     await page.waitForURL(origin + '/jobs/' + applyId);
-    await main.getByText(/바뀐 이미지 수는 이 화면에서 알 수 없습니다/).waitFor();
+    const result = main.getByRole('region', { name: '반영 결과' });
+    await result.getByText('새로 바뀐 이미지 없음').waitFor();
+    await result.getByText('합성 안내: 상품 본문을 확인해 주세요.').waitFor();
+    assert.deepEqual(await result.getByRole('definition').allTextContents(), [
+      '7301',
+      transferId,
+      '2장',
+      '0장',
+    ]);
+    await result.getByRole('link', { name: transferId }).waitFor();
+    assert.equal(gateway.getsTo(applyDetail).length, 1);
     assert.equal(await main.getByRole('img', { name: /^가져온 이미지/ }).count(), 0);
 
     // 매니저는 이미지를 보기만 하고 가져오기를 요청할 수 없다.
@@ -446,5 +490,30 @@ test(
     assert.equal(await main.getByRole('img', { name: /^가져온 이미지/ }).count(), 0);
     assert.equal(gateway.postsTo(applications).length, 1);
     assert.equal(seen.urls.filter((url) => new URL(url).pathname === applications).length, 1);
+  },
+);
+
+test(
+  '이미지 선택을 모르는 이전 서버에는 반영 요청을 보내지 않는다',
+  { timeout: 100_000 },
+  async (t) => {
+    const { gateway, origin, signedPage } = await startReview(t, { outdated: true });
+    const { page, main } = await signedPage(owner);
+    await page.goto(origin + '/jobs/' + transferId);
+    await main.getByRole('button', { name: '저장된 이미지 보기' }).click();
+    await waitForImages(main, 3);
+    await main.getByRole('checkbox').first().check();
+    const apply = main.getByRole('button', { name: '반영 요청' });
+    const refused = main.getByText(/상품을 확인하지 못해 반영 요청을 보내지 않았습니다/);
+    for (const reads of [1, 2]) {
+      await apply.click();
+      await main.getByRole('button', { name: '상품 확인 중…' }).waitFor({ state: 'detached' });
+      await refused.waitFor();
+      assert.equal(await hasFocus(refused), true);
+      assert.equal(gateway.getsTo(transferDetail).length, reads);
+    }
+    assert.equal(await main.getByRole('button', { name: '반영하기' }).count(), 0);
+    assert.equal(gateway.postsTo(applications).length, 0);
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
   },
 );

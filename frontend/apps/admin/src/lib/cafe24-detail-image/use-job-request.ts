@@ -36,7 +36,7 @@ function saveUnresolved(storageKey: string, unresolved: boolean): void {
 
 /**
  * 취득 · 반영 작업 등록 한 건의 상태. 자동으로 다시 보내지 않는다. 결과를 모르면 운영자가 작업 목록을 확인한 뒤
- * 같은 키로 다시 보낸다 — 아직 진행 중인 작업이 있으면 서버가 그 작업을 돌려준다.
+ * 같은 키 · 같은 내용으로 다시 보낸다 — 아직 진행 중인 작업이 있으면 서버가 그 작업을 돌려준다.
  */
 export function useJobRequest({
   storageKey,
@@ -94,20 +94,25 @@ export function useJobRequest({
   return {
     view,
     /** 새 요청. 앞 요청의 결과를 모르거나 이미 접수됐으면 보내지 않는다 */
-    start: (id: string) => {
+    start: (id: string, shas?: readonly string[]) => {
       if (view ? view.kind !== 'error' : isUnresolved(storageKey)) return;
-      void submit({ id, key: createIdempotencyKey(), unsure: false });
+      void submit({ id, key: createIdempotencyKey(), shas, unsure: false });
     },
-    /** 같은 키로 다시 보낸다 */
+    /** 같은 키 · 같은 내용으로 다시 보낸다 */
     resend: () => {
       if (view?.kind === 'limited' && view.waiting) return;
       if ((view?.kind === 'limited' || view?.kind === 'unknown') && view.attempt) {
         void submit(view.attempt);
       }
     },
+    /** 접수되지 않은 것이 확실한 앞 요청(거절 · 대기가 끝난 429)의 안내를 거두고 새 요청을 받는다 */
+    clear: () => {
+      const refused = view?.kind === 'limited' && !view.waiting && !view.attempt.unsure;
+      if (view?.kind === 'error' || refused) setState(null);
+    },
     /** 작업 목록을 확인했다. 아무것도 보내지 않고 안내만 닫는다 */
     dismiss: () => {
-      if (view?.kind !== 'unknown') return;
+      if (view?.kind !== 'unknown' && !(view?.kind === 'limited' && view.attempt.unsure)) return;
       saveUnresolved(storageKey, false);
       setState(null);
     },

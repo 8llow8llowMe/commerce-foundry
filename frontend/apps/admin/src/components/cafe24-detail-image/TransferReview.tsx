@@ -55,7 +55,7 @@ function useReissueCount(review: Review | null): number {
 type Status = { kind: 'issuing' } | ReturnType<typeof viewIssue>;
 
 /**
- * 취득 작업이 저장한 비공개 이미지를 보고 확인한다(#678). 확인 주소는 이 컴포넌트의 메모리에만 있고 누를 때만 발급한다.
+ * 취득 작업이 저장한 비공개 이미지를 보고 반영할 것을 고른다(#678). 확인 주소는 이 컴포넌트의 메모리에만 있고 누를 때만 발급한다.
  * 브라우저가 저장소에서 바로 읽는다 — `next/image` 를 쓰면 서명 주소가 이 사이트의 주소와 서버 캐시에 남는다.
  */
 export function TransferReview({
@@ -65,7 +65,7 @@ export function TransferReview({
 }: {
   jobId: string;
   operatorId: string;
-  /** 확인 표시와 반영은 대표 역할만 한다. 나머지는 보기만 한다 */
+  /** 고르기와 반영은 대표 역할만 한다. 나머지는 보기만 한다 */
   canApply: boolean;
 }) {
   const pending = useRef<AbortController | null>(null);
@@ -123,9 +123,11 @@ export function TransferReview({
       </p>
       {canApply && (
         <p className="text-sm text-muted-fg">
-          고객 이름 · 연락처 · 주소 · 얼굴 같은 개인정보가 있는지 한 장씩 확인해 주세요. 일부만 골라
-          반영할 수 없습니다. 문제가 있는 이미지는 상품 본문에서 지운 뒤 이미지를 다시 가져와
-          주세요.
+          반영할 이미지만 골라 주세요. 고객 이름 · 연락처 · 주소 · 얼굴 같은 개인정보가 없는지 한
+          장씩 확인하고, 없는 이미지만 체크합니다. 고르지 않은 이미지는 비공개로 남고 상품 본문도
+          그대로입니다. 다만 앞서 반영한 이미지는 목록에 다시 나와도 이미 공개돼 있고, 고른 이미지와
+          내용이 같은 이미지도 함께 공개됩니다. 남긴 이미지는 보관 기간 안에 이 화면에서 나중에 따로
+          반영할 수 있습니다.
         </p>
       )}
 
@@ -139,7 +141,7 @@ export function TransferReview({
               <ReviewImage item={item} number={index + 1} onChange={change} />
               {canApply && (
                 <Checkbox
-                  label={`${index + 1}번 이미지에 고객 개인정보가 없습니다.`}
+                  label={`${index + 1}번 이미지에 고객 개인정보가 없음을 확인했고, 이 이미지를 반영합니다.`}
                   checked={item.checked}
                   disabled={item.state !== 'loaded'}
                   onChange={({ currentTarget: { checked } }) =>
@@ -163,6 +165,8 @@ export function TransferReview({
         <p role="alert" className="text-sm text-danger">
           이미지를 불러오지 못했습니다. 이유는 화면에서 알 수 없습니다. 주소는 발급 뒤 최대 60초만
           유효합니다. 다시 발급해도 안 되면 이미지를 다시 가져와 주세요.
+          {canApply &&
+            ' 불러오지 못한 이미지는 고를 수 없고, 골라 두었다면 선택이 풀립니다. 나머지 이미지는 골라서 반영할 수 있습니다.'}
         </p>
       )}
       {status && 'message' in status && <IssueMessage issue={status} showLink={canApply} />}

@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { APPLY_PATH, isDetailImagePost, readImageViews, TRANSFER_PATH } from './contract';
+import {
+  APPLY_PATH,
+  applyJobPath,
+  isDetailImagePost,
+  readApplyJob,
+  readImageViews,
+  readTransferJob,
+  TRANSFER_PATH,
+  transferJobPath,
+} from './contract';
 
 const JOB = '4611686018427387905';
 const sha = (n: number) => String(n).padStart(64, '0');
@@ -67,12 +76,78 @@ describe('readImageViews', () => {
   });
 });
 
+it('취득 작업 조회는 같은 작업의 상품 아이디만 준다', () => {
+  expect(readTransferJob({ jobId: JOB, productId: '7301' }, JOB)).toBe('7301');
+  for (const value of [
+    null,
+    [],
+    { jobId: '4611686018427387906', productId: '7301' },
+    { productId: '7301' },
+    { jobId: JOB },
+    ...[7301, '', '0', 'abc', '9223372036854775808'].map((productId) => ({
+      jobId: JOB,
+      productId,
+    })),
+  ]) {
+    expect(readTransferJob(value, JOB)).toBeNull();
+  }
+});
+
+describe('readApplyJob', () => {
+  const APPLY_JOB = '4611686018427387906';
+  const applied = {
+    jobId: APPLY_JOB,
+    productId: '7301',
+    transferJobId: JOB,
+    approvedImages: 2,
+    outcome: { code: 'REPLACED', name: '본문에 반영됨', description: '합성 안내' },
+    replacedImages: 0,
+  };
+  const known = {
+    productId: '7301',
+    transferJobId: JOB,
+    approvedImages: 2,
+    outcome: { name: '본문에 반영됨', description: '합성 안내' },
+    replacedImages: 0,
+  };
+
+  it('조회 값을 읽고 결과 코드는 버린다', () => {
+    expect(readApplyJob(applied, APPLY_JOB)).toEqual(known);
+  });
+
+  it.each([
+    ['productId', ['0', 'abc', 7301, undefined]],
+    ['transferJobId', ['0', 'abc', null, undefined]],
+    ['approvedImages', [-1, 1.5, '2', NaN, undefined]],
+    ['replacedImages', [-1, 1.5, '2', NaN, undefined]],
+    [
+      'outcome',
+      [undefined, null, 'REPLACED', {}, { name: '', description: '' }, { name: '반영됨' }],
+    ],
+  ])('%s 가 계약과 다르면 그 칸만 비운다', (field, values) => {
+    for (const value of values) {
+      expect(readApplyJob({ ...applied, [field]: value }, APPLY_JOB)).toEqual({
+        ...known,
+        [field]: null,
+      });
+    }
+  });
+
+  it('다른 작업의 응답은 읽지 않는다', () => {
+    for (const value of [null, 'x', {}, { ...applied, jobId: JOB }]) {
+      expect(readApplyJob(value, APPLY_JOB)).toBeNull();
+    }
+  });
+});
+
 describe('isDetailImagePost', () => {
   it('세 POST 와 그 아래만 고른다', () => {
     for (const path of [TRANSFER_PATH, APPLY_PATH, `${TRANSFER_PATH}/${JOB}/image-views`]) {
       expect(isDetailImagePost('POST', path)).toBe(true);
       expect(isDetailImagePost('GET', path)).toBe(false);
     }
+    expect(isDetailImagePost('GET', transferJobPath(JOB))).toBe(false);
+    expect(isDetailImagePost('GET', applyJobPath(JOB))).toBe(false);
     expect(isDetailImagePost('POST', `${TRANSFER_PATH}-other`)).toBe(false);
     expect(isDetailImagePost('POST', `/api/v1/admin/jobs/${JOB}/result-download`)).toBe(false);
     expect(isDetailImagePost('POST', null)).toBe(false);

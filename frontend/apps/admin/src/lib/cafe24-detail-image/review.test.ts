@@ -1,13 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { ImageViews } from './contract';
 import {
-  canApply,
   checkImage,
   imageFailed,
   imageLoaded,
   mergeViews,
   nextDeadline,
   reissueCount,
+  sameSelection,
+  selectedShas,
   type Review,
 } from './review';
 
@@ -113,13 +114,33 @@ describe('이미지 이벤트', () => {
   });
 });
 
-it('모두 불러오고 모두 확인해야 반영할 수 있다', () => {
-  let review = load(opened(), 'a', 'b', 'c');
-  expect(canApply(review)).toBe(false);
-  for (const sha of ['a', 'b']) review = checkImage(review, sha, 1, true);
-  expect(canApply(review)).toBe(false);
-  review = checkImage(review, 'c', 1, true);
-  expect(canApply(review)).toBe(true);
-  expect(canApply(imageFailed(review, 'b', 1))).toBe(false);
-  expect(canApply({ ...review, items: [] })).toBe(false);
+describe('고르기', () => {
+  const pick = (review: Review, ...shas: string[]) =>
+    shas.reduce((current, sha) => checkImage(current, sha, current.generation, true), review);
+
+  it('불러와서 체크한 이미지만 화면 순서로 고른다', () => {
+    let review = pick(load(opened(), 'a', 'c'), 'c', 'b', 'a');
+    expect(selectedShas(review)).toEqual(['a', 'c']);
+    review = imageFailed(review, 'a', 1);
+    expect(selectedShas(review)).toEqual(['c']);
+    expect(selectedShas(checkImage(review, 'c', 1, false))).toEqual([]);
+    expect(selectedShas(null)).toEqual([]);
+  });
+
+  it('선택은 순서와 고르지 않은 이미지의 변화를 빼고 비교한다', () => {
+    const review = pick(load(opened(), 'a', 'b'), 'a', 'b');
+    expect(sameSelection(review, ['b', 'a'])).toBe(true);
+    expect(sameSelection(load(review, 'c'), ['a', 'b'])).toBe(true);
+    expect(sameSelection(imageFailed(review, 'c', 1), ['a', 'b'])).toBe(true);
+    for (const shas of [['a'], ['a', 'c'], ['a', 'b', 'c']]) {
+      expect(sameSelection(review, shas)).toBe(false);
+    }
+  });
+
+  it('빈 목록이나 없는 목록은 어떤 선택과도 같지 않다', () => {
+    for (const review of [null, opened()]) {
+      expect(sameSelection(review, [])).toBe(false);
+      expect(sameSelection(review, undefined)).toBe(false);
+    }
+  });
 });

@@ -119,9 +119,16 @@ export function checkImage(
   );
 }
 
-/** 모두 불러왔고 모두 확인했다. 반영 요청에는 이미지 선택 값이 없어 일부만 보낼 수 없다 */
-export function canApply(review: Review): boolean {
-  return (
-    review.items.length > 0 && review.items.every((item) => item.state === 'loaded' && item.checked)
-  );
+/** 반영할 이미지의 해시. 화면 순서이고, 불러와서 체크한 것만 든다 */
+export function selectedShas(review: Review | null): string[] {
+  return (review?.items ?? [])
+    .filter((item) => item.state === 'loaded' && item.checked)
+    .map((item) => item.sha);
+}
+
+/** 지금 고른 이미지가 `shas` 와 같은가(순서는 보지 않는다). 빈 목록은 어떤 선택과도 같지 않다 */
+export function sameSelection(review: Review | null, shas: readonly string[] | undefined): boolean {
+  if (!shas?.length) return false;
+  const selected = selectedShas(review);
+  return selected.length === shas.length && selected.every((sha) => shas.includes(sha));
 }
