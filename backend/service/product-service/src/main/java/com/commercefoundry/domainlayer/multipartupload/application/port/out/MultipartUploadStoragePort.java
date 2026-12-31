@@ -8,6 +8,8 @@ import java.util.Optional;
 
 public interface MultipartUploadStoragePort {
 
+    boolean isBucketVersioningEnabled();
+
     String create(String key, String contentType);
 
     List<String> findUploads(String key);

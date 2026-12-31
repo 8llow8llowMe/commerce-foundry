@@ -10,9 +10,11 @@ import java.util.Optional;
 import java.util.function.Supplier;
 import software.amazon.awssdk.core.exception.SdkException;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
 import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
+import software.amazon.awssdk.services.s3.model.GetBucketVersioningRequest;
 import software.amazon.awssdk.services.s3.model.ListMultipartUploadsRequest;
 import software.amazon.awssdk.services.s3.model.ListPartsRequest;
 import software.amazon.awssdk.services.s3.model.NoSuchUploadException;
@@ -38,6 +40,13 @@ final class S3MultipartObjectStorageClient implements MultipartObjectStorageClie
             presigner.close();
             throw exception;
         }
+    }
+
+    @Override
+    public boolean isBucketVersioningEnabled() {
+        return request(Operation.MULTIPART_CHECK_VERSIONING,
+            () -> client.getBucketVersioning(GetBucketVersioningRequest.builder().bucket(bucket).build()).status()
+                == BucketVersioningStatus.ENABLED);
     }
 
     @Override

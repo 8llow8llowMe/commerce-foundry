@@ -56,7 +56,7 @@ public class MultipartUploadProcessor {
             throw new MultipartUploadException(SIZE);
         }
         long maximumBytes = VIDEO_TYPE.equals(contentType) ? properties.videoMaxBytes() : properties.imageMaxBytes();
-        var reservation = transactions.reserve(owner, parseIdempotencyKey(key), contentType, contentLength, maximumBytes);
+        var reservation = reserve(owner, parseIdempotencyKey(key), contentType, contentLength, maximumBytes);
         var session = reservation.session();
         if (session.getStatus() != CREATING) {
             return new Creation(MultipartUploadInfo.from(session), false);
@@ -66,6 +66,29 @@ public class MultipartUploadProcessor {
         String uploadId = findOrCreateUpload(reservation, contentType);
         var created = transactions.created(session.getId(), token, uploadId);
         return new Creation(MultipartUploadInfo.from(created), reservation.created());
+    }
+
+    private MultipartUploadSessionProcessor.Operation reserve(
+        long owner, UUID idempotencyKey, String contentType, long contentLength, long maximumBytes
+    ) {
+        var existing = transactions.tryReserve(owner, idempotencyKey, contentType, contentLength, maximumBytes, false);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+
+        // 새 v2 예약만 트랜잭션 밖에서 버저닝을 확인한다. 예약 잠금을 다시 잡아 멱등 키와 quota를 대조한다.
+        boolean versioningVerified;
+        try {
+            versioningVerified = properties.scanRequestEnabled() && storage.isBucketVersioningEnabled();
+        } catch (MultipartUploadException exception) {
+            if (exception.getErrorCode() != STORAGE) {
+                throw exception;
+            }
+            return transactions.tryReserve(owner, idempotencyKey, contentType, contentLength, maximumBytes, false)
+                .orElseThrow(() -> exception);
+        }
+        return transactions.tryReserve(owner, idempotencyKey, contentType, contentLength, maximumBytes, versioningVerified)
+            .orElseThrow(() -> new MultipartUploadException(STORAGE));
     }
 
     private String findOrCreateUpload(MultipartUploadSessionProcessor.Operation reservation, String contentType) {

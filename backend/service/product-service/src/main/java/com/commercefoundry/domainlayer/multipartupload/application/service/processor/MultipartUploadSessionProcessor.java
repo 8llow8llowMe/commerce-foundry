@@ -50,7 +50,9 @@ public class MultipartUploadSessionProcessor {
     private final MultipartUploadScanEventPort scanEvents;
 
     @Transactional(isolation = Isolation.READ_COMMITTED, timeout = 5)
-    public Operation reserve(long owner, UUID idempotencyKey, String contentType, long contentLength, long maximumBytes) {
+    public Optional<Operation> tryReserve(
+        long owner, UUID idempotencyKey, String contentType, long contentLength, long maximumBytes, boolean versioningVerified
+    ) {
         // 새 예약끼리 단일 행을 기준으로 직렬화한다. 해제와 겹칠 때에는 이미 해제된 예약만 빠질 수 있다.
         if (!sessions.lockQuota()) {
             throw new MultipartUploadException(STORAGE);
@@ -64,13 +66,13 @@ public class MultipartUploadSessionProcessor {
                 throw new MultipartUploadException(IDEMPOTENCY);
             }
             if (session.getStatus() != CREATING) {
-                return new Operation(session, false);
+                return Optional.of(new Operation(session, false));
             }
             requireUnexpired(session, now);
             requireAvailableLease(session, now);
             session.claimCreate(UUID.randomUUID(), now.plus(MultipartUploadProperties.OPERATION_LEASE));
             sessions.save(session);
-            return new Operation(session, false);
+            return Optional.of(new Operation(session, false));
         }
 
         if (contentLength > maximumBytes) {
@@ -81,11 +83,14 @@ public class MultipartUploadSessionProcessor {
             || sessions.environmentReservedBytes() > properties.environmentMaxBytes() - contentLength) {
             throw new MultipartUploadException(QUOTA);
         }
+        if (properties.versionedSourceEnabled() && !versioningVerified) {
+            return Optional.empty();
+        }
         var session = MultipartUploadSession.create(owner, idempotencyKey, contentType, contentLength, properties.partSize(),
             now.plus(properties.sessionTtl()), properties.versionedSourceEnabled());
         session.claimCreate(UUID.randomUUID(), now.plus(MultipartUploadProperties.OPERATION_LEASE));
         sessions.save(session);
-        return new Operation(session, true);
+        return Optional.of(new Operation(session, true));
     }
 
     @Transactional(readOnly = true)

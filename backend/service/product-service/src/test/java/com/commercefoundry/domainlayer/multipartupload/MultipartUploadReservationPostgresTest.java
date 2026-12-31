@@ -73,17 +73,17 @@ class MultipartUploadReservationPostgresTest {
     @Test
     void sameIdempotencyKeyKeepsReservationAndObservesTerminalState() {
         UUID key = UUID.randomUUID();
-        var first = sessions.reserve(1, key, "video/mp4", 1073741824L, 1073741824L).session();
+        var first = sessions.tryReserve(1, key, "video/mp4", 1073741824L, 1073741824L, false).orElseThrow().session();
         sessions.created(first.getId(), first.getLeaseToken(), "storage-upload-id");
         var canceling = sessions.cancel(1, first.getId());
         sessions.cleaned(canceling.getId(), canceling.getLeaseToken());
 
-        var replay = sessions.reserve(1, key, "video/mp4", 1073741824L, 1073741824L);
+        var replay = sessions.tryReserve(1, key, "video/mp4", 1073741824L, 1073741824L, false).orElseThrow();
         assertThat(replay.created()).isFalse();
         assertThat(replay.session().getId()).isEqualTo(first.getId());
         assertThat(replay.session().getStatus().name()).isEqualTo("CANCELED");
         assertThat(sessions.cleanupCandidates(1)).isEmpty();
-        assertThat(sessions.reserve(2, UUID.randomUUID(), "video/mp4", 1073741824L, 1073741824L).created()).isTrue();
+        assertThat(sessions.tryReserve(2, UUID.randomUUID(), "video/mp4", 1073741824L, 1073741824L, false).orElseThrow().created()).isTrue();
     }
 
     @Test
@@ -207,7 +207,8 @@ class MultipartUploadReservationPostgresTest {
                 throw new IllegalStateException("동시 예약 시작 대기가 만료됐습니다.");
             }
             try {
-                return sessions.reserve(owner, UUID.randomUUID(), "video/mp4", 1073741824L, 1073741824L).session().getStatus().name();
+                return sessions.tryReserve(owner, UUID.randomUUID(), "video/mp4", 1073741824L, 1073741824L, false)
+                    .orElseThrow().session().getStatus().name();
             } catch (MultipartUploadException exception) {
                 return exception.getErrorCode().getCode();
             }
