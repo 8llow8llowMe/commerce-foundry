@@ -97,6 +97,27 @@ class MessageAiOriginMigrationPostgresTest {
             .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_shipment_answer");
         assertThatThrownBy(() -> jdbc.update("update support.support_message set shipment_answer = true where id = 30"))
             .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_shipment_answer");
+
+        new ResourceDatabasePopulator(new ClassPathResource("ddl/support-message-catalog-evidence.sql")).execute(database);
+        assertThat(jdbc.queryForObject("""
+            select count(*) from support.support_message where catalog_source_id is null and catalog_evidence_hash is null
+            """, Long.class)).isEqualTo(6L);
+        String source = "public-product:9007199254740993";
+        String hash = "ab".repeat(32);
+        assertThat(updateCatalogEvidence(jdbc, 21, source, hash)).isOne();
+        // 고객 행 · 배송 답변 · FAQ 근거 답변 · 한쪽만 있는 근거는 거절한다
+        for (long id : new long[] {11, 20, 30}) {
+            assertThatThrownBy(() -> updateCatalogEvidence(jdbc, id, source, hash))
+                .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_catalog_evidence");
+        }
+        assertThatThrownBy(() -> updateCatalogEvidence(jdbc, 21, source, null))
+            .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_catalog_evidence");
+        assertThatThrownBy(() -> updateCatalogEvidence(jdbc, 21, null, hash))
+            .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_catalog_evidence");
+    }
+
+    private static int updateCatalogEvidence(JdbcTemplate jdbc, long id, String source, String hash) {
+        return jdbc.update("update support.support_message set catalog_source_id = ?, catalog_evidence_hash = ? where id = ?", source, hash, id);
     }
 
     private static void insertFaqEvidence(

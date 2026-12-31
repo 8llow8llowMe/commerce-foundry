@@ -3868,6 +3868,12 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 - 확인된 상태나 고정 안내는 별도 AI 메시지로 대화 언어에 맞춰 기록한다. 타인 주문과 없는 주문은 같은 안내를 주고, 주문·송장 번호, 도착 예정일, 택배사 추적 정보는 답변에 포함하지 않는다. 의존 서비스 장애 시 최신 고객 메시지가 여전히 AI 상담의 현재 턴이면 `AI_FAILURE`로 이관한다.
 - FE는 기존 회원 메시지 조회와 실시간 전달에서 작성자 코드 `AI`로 배송 답변을 받는다. POST 응답 형식은 그대로다. 게시 FAQ 답변도 같은 방식으로 회원·비회원 본인에게 나간다(`support-conversation-guide.md` "게시 FAQ 응답과 사용량 원장"). 근거 없는 AI 메시지는 공개하지 않고, 어드민 대화 이력은 AI 메시지를 숨긴다(예외: AI 답변의 저장 본문은 `support.ai-feedback.enabled` 일 때 #472 개선 목록과 대화의 AI 답변 목록(`.../conversations/{id}/ai-answers`)에 한해 `CS_READ`에 나간다 — `support-conversation-guide.md` "운영자 피드백 어드민 API"). `SUPPORT_SHIPMENT_ANSWER_ENABLED`는 기본 `false`이며 기존 FAQ·모델 설정과 독립이다.
 
+### 공개 상품 자동 응답 (#222)
+
+- 새 경로·필드·오류 코드는 없다. 메시지 POST에 `includeFaqAnswer: true`를 넣고 `content`에 상품 하나를 `상품번호 N`, `product id N` 또는 `/products/N`으로 명시하면 공개 상품·사이즈표 사실로 답한다. 회원·비회원 모두 대상이고 `SUPPORT_AI_ENABLED`와 `SUPPORT_CATALOG_ANSWER_ENABLED`(둘 다 기본 `false`)가 켜져야 한다.
+- 답변은 POST 응답의 `faqAnswer`가 아니라 메시지 조회와 실시간 `message.created`의 `authorType=AI` 메시지로 나간다. 답하지 못하면 상담원 이관(대화 상태 `WAITING_AGENT`)이나 `faqNotice` 고정 안내로 끝난다. FE는 POST 응답에 두 필드가 모두 없으면 실시간 연결이나 메시지 조회로 결과를 확인한다.
+- 본문은 줄바꿈이 있는 일반 텍스트다. 상품 이름·옵션 값은 운영자가 입력한 값이므로 HTML로 해석하지 않는다. 판정과 이관 기준은 `support-conversation-guide.md` "공개 상품 답변"이 정본이다.
+
 ## 비회원 상담 자격 발급 (#470 PR-B2b-1)
 
 `POST /api/v1/support/guest-sessions` — 본문 없음, 성공 **201** `{token, expiresAt}`(Response 봉투, no-store). 세션 id는 내리지 않는다.

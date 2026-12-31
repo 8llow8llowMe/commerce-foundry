@@ -38,6 +38,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.TextMessage;
@@ -186,8 +187,9 @@ class ConversationStreamWebSocketHandlerTest {
         assertThat(sent(guest)).singleElement().satisfies(frame -> assertThat(frame.path("type").asString()).isEqualTo("snapshot"));
     }
 
-    @Test
-    void faqAnswerIsDeliveredOnceToMemberAndGuestAsAnOrdinaryMessageFrame() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void publicAnswerIsDeliveredOnceToMemberAndGuestAsAnOrdinaryMessageFrame(boolean catalog) throws Exception {
         String guestTicket = "G".repeat(43);
         var guestGrant = ConversationStreamGrant.guest(CONVERSATION, 8, NOW.plusSeconds(120));
         when(useCase.open(TICKET)).thenReturn(Optional.of(GRANT));
@@ -201,7 +203,8 @@ class ConversationStreamWebSocketHandlerTest {
             handler.handleMessage(session, new TextMessage("{\"type\":\"subscribe\",\"afterSeq\":0}"));
         }
 
-        var answer = ConversationStreamEvent.faqAnswerCreated(CONVERSATION, 1002, 2, MessageStatus.COMPLETED, "Published guide.");
+        var answer = catalog ? ConversationStreamEvent.catalogAnswerCreated(CONVERSATION, 1002, 2, MessageStatus.COMPLETED, "Published guide.")
+            : ConversationStreamEvent.faqAnswerCreated(CONVERSATION, 1002, 2, MessageStatus.COMPLETED, "Published guide.");
         handler.onEvent(answer);
         handler.onEvent(answer);
 

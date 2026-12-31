@@ -211,6 +211,10 @@ support:
     decision-failure-handoff: ${SUPPORT_FAQ_DECISION_FAILURE_HANDOFF_ENABLED:true}
     # 저장할 FAQ 답변을 문장마다 근거 · 금지 표현 검사 뒤 WebSocket answer.delta 로 먼저 보낸다(#222). 비우거나 빠지면 꺼짐(SupportFaqAnswerProperties)
     stream-enabled: ${SUPPORT_FAQ_ANSWER_STREAM_ENABLED:false}
+  catalog-answer:
+    # 상품 하나를 명시한 질문에 공개 상품 · 사이즈표 사실로 답한다(#222, support-conversation-guide.md "공개 상품 답변"). support.ai.enabled 도 켜져야 한다.
+    # DDL · 전 인스턴스 배포 · operations 허용 목록(support-catalog) 뒤에 켠다(deploy-guide.md). 꺼지면 모델 · 상품 조회가 늘지 않는다
+    enabled: ${SUPPORT_CATALOG_ANSWER_ENABLED:false}
   ai-feedback:
     # 운영자 AI 답변 피드백 어드민 API(#472) 3개를 연다. 운영 DB 에 support_cs_message_feedback DDL(#1027)을 적용한 뒤 켠다 — 꺼지면 경로가 없다(404)
     enabled: ${SUPPORT_AI_FEEDBACK_ENABLED:false}
@@ -252,7 +256,7 @@ support:
     automatic-resolution:
       evidence-from: ${SUPPORT_METRICS_AUTOMATIC_RESOLUTION_EVIDENCE_FROM:}
 
-# 게시 FAQ 선택 전용 설정. support.ai.enabled과 ai.enabled가 모두 켜져야 실제 모델에 닿는다.
+# 게시 FAQ 선택과 공개 상품 도구 선택 전용 설정. support.ai.enabled과 ai.enabled가 모두 켜져야 실제 모델에 닿는다.
 ai:
   enabled: ${AI_ENABLED:false}
   provider: ${AI_PROVIDER:anthropic}
@@ -270,6 +274,11 @@ ai:
   features:
     support-faq:
       # 전송 조건은 ai-core single-dispatch 지원 여부로 판정한다.
+      provider: ${AI_PROVIDER:anthropic}
+      max-tokens: 64
+      prompt-version: 1
+    support-catalog:
+      # 공개 상품 질문의 읽기 도구 선택(#222). support.catalog-answer.enabled 일 때만 부른다. single-dispatch 는 기능에 적은 provider 만 본다 — 지우지 않는다
       provider: ${AI_PROVIDER:anthropic}
       max-tokens: 64
       prompt-version: 1

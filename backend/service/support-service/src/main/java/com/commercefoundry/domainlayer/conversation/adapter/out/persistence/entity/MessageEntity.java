@@ -41,7 +41,10 @@ import org.springframework.data.domain.Persistable;
         + "(author_type = 'AI' and knowledge_document_id is not null and knowledge_document_id > 0 "
         + "and knowledge_revision_number is not null and knowledge_revision_number > 0)"),
     @CheckConstraint(name = "ck_support_message_shipment_answer", constraint = "shipment_answer = false or "
-        + "(author_type = 'AI' and knowledge_document_id is null and knowledge_revision_number is null)")
+        + "(author_type = 'AI' and knowledge_document_id is null and knowledge_revision_number is null)"),
+    @CheckConstraint(name = "ck_support_message_catalog_evidence", constraint = "(catalog_source_id is null and catalog_evidence_hash is null) or "
+        + "(author_type = 'AI' and knowledge_document_id is null and knowledge_revision_number is null and shipment_answer = false "
+        + "and catalog_source_id is not null and catalog_evidence_hash is not null)")
 })
 @Getter
 @Builder
@@ -87,6 +90,12 @@ public class MessageEntity extends BaseEntity implements Persistable<Long> {
     @ColumnDefault("false")
     @Column(updatable = false, nullable = false, comment = "회원 대화에 공개하는 배송 상태 자동 답변 여부")
     private boolean shipmentAnswer;
+
+    @Column(updatable = false, length = 64, comment = "공개 상품 답변의 출처 (public-product:<id> · public-size-chart:<id>, 외부 참조: product-service product.id)")
+    private String catalogSourceId;
+
+    @Column(updatable = false, length = 64, comment = "공개 상품 답변을 만든 근거 JSON 의 SHA-256 (소문자 hex)")
+    private String catalogEvidenceHash;
 
     @Column(updatable = false, nullable = false, length = 2000, comment = "NFKC 정규화 및 개인정보 마스킹된 본문")
     private String content;

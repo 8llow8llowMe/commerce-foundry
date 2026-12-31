@@ -146,7 +146,12 @@ public class ConversationMessageProcessor {
     }
 
     public MessageInfo storeShipmentAnswer(Conversation conversation, long sourceId, String fixedAnswer) {
-        return MessageInfo.from(storeAi(conversation, sourceId, contentPolicy.canonicalize(fixedAnswer), null, null, true));
+        return MessageInfo.from(storeAi(conversation, sourceId, contentPolicy.canonicalize(fixedAnswer), null, null, true, null, null));
+    }
+
+    /** 공개 상품 · 사이즈표 근거 답변(#222). 호출자가 같은 트랜잭션에서 잠근 최신 턴에만 부른다. */
+    public MessageInfo storeCatalogAnswer(Conversation conversation, long sourceId, String fixedAnswer, String catalogSourceId, String evidenceHash) {
+        return MessageInfo.from(storeAi(conversation, sourceId, contentPolicy.canonicalize(fixedAnswer), null, null, false, catalogSourceId, evidenceHash));
     }
 
     public boolean canStoreGroundedAi(String publishedBody) {
@@ -159,14 +164,15 @@ public class ConversationMessageProcessor {
     }
 
     private Message storeAi(Conversation conversation, long sourceId, String canonicalContent, Long documentId, Integer revisionNumber) {
-        return storeAi(conversation, sourceId, canonicalContent, documentId, revisionNumber, false);
+        return storeAi(conversation, sourceId, canonicalContent, documentId, revisionNumber, false, null, null);
     }
 
     private Message storeAi(Conversation conversation, long sourceId, String canonicalContent, Long documentId, Integer revisionNumber,
-                            boolean shipmentAnswer) {
+                            boolean shipmentAnswer, String catalogSourceId, String catalogEvidenceHash) {
         Conversation advanced = advanceSequence(conversation);
         Message message = new Message(ids.generateId(), conversation.id(), advanced.lastSeq(), MessageAuthorType.AI, null, null,
-            MessageStatus.COMPLETED, null, canonicalContent, sourceId, documentId, revisionNumber, shipmentAnswer);
+            MessageStatus.COMPLETED, null, canonicalContent, sourceId, documentId, revisionNumber, shipmentAnswer,
+            catalogSourceId, catalogEvidenceHash);
         return messages.insertAndFlush(message);
     }
 

@@ -27,6 +27,8 @@ import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repo
 import com.commercefoundry.domainlayer.conversation.adapter.out.persistence.repository.MessageRepository;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationInternalUseCase;
 import com.commercefoundry.domainlayer.conversation.application.port.in.ConversationMessageInternalUseCase;
+import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort;
+import com.commercefoundry.domainlayer.conversation.application.service.ConversationCatalogAnswerTurnFacade;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.knowledge.application.service.processor.KnowledgeProcessor;
@@ -63,6 +65,7 @@ import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -81,6 +84,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 @SpringBootTest(classes = ConversationFaqFailureWebTest.FixtureApplication.class, properties = {
     "support.ai.enabled=true", "support.stream.relay.enabled=false", "ai.enabled=true", "ai.provider=openai", "ai.features.support-faq.provider=openai",
+    "ai.features.support-catalog.provider=openai",
     "support.shipment-answer.enabled=true",
     // 판정 장애 이관(#471)을 끈 동작 — 고정 안내만 주고 대화는 AI_ACTIVE 로 둔다. 켠 동작은 ConversationExchangeHandoffWebTest · MessagePersistenceContract
     "support.faq-answer.decision-failure-handoff=false",
@@ -113,6 +117,8 @@ class ConversationFaqFailureWebTest {
     @Autowired ConversationRepository conversationRepository;
     @Autowired MessageRepository messages;
     @Autowired KnowledgeProcessor knowledge;
+    @Autowired ObjectProvider<ConversationCatalogAnswerTurnFacade> catalogTurns;
+    @MockitoBean PublicCatalogEvidencePort catalog;
     @MockitoBean SupportAiUsageClient ledger;
     @MockitoBean SupportAiUsageMetricsClient metricsLedger;
     @MockitoBean SupportAiFailureMetricsClient failureLedger;
@@ -263,6 +269,26 @@ class ConversationFaqFailureWebTest {
         assertThat(PROVIDER_POSTS).hasValue(0);
         verify(ledger).reserve(any(ReserveRequest.class));
         verifyNoMoreInteractions(ledger);
+    }
+
+    /** 공개 상품 답변(#222)이 꺼져 있으면 상품번호 질문도 기존 FAQ 결과 그대로다 — 모델 · 원장 · 상품 서비스를 부르지 않는다. */
+    @Test
+    void productQuestionKeepsTheFaqResultWhileCatalogAnswersAreOff() throws Exception {
+        assertThat(catalogTurns.getIfAvailable()).isNull();
+        long memberId = TestTokens.MEMBER_ID + 8;
+        long conversationId = conversations.createForMember(memberId, ConversationLocale.KO).id();
+
+        mvc.perform(post(MESSAGES, conversationId)
+                .header("Authorization", "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(memberId, MemberRole.CUSTOMER).tokenValue())
+                .header("Idempotency-Key", UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON)
+                .content(JSON.writeValueAsString(Map.of("content", "상품번호 9007199254740993 옵션이 뭔가요?", "includeFaqAnswer", true))))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.dataBody.faqAnswer").doesNotHaveJsonPath())
+            .andExpect(jsonPath("$.dataBody.faqNotice").value(KO_NOTICE));
+
+        assertThat(conversationRepository.findById(conversationId).orElseThrow().getStatus()).isEqualTo(ConversationStatus.AI_ACTIVE);
+        assertThat(PROVIDER_POSTS).hasValue(0);
+        verifyNoInteractions(ledger, catalog, orders, shipments);
     }
 
     private void allowUsage() {

@@ -74,6 +74,7 @@ public interface ConversationMetricsRepository extends Repository<ConversationEv
     String PUBLIC_AI_ANSWER = """
         candidate.authorType = AI and candidate.status = COMPLETED
         and ((candidate.knowledgeDocumentId is not null and candidate.knowledgeRevisionNumber is not null)
+             or candidate.catalogSourceId is not null
              or (candidate.shipmentAnswer = true and conversation.memberId is not null))
         """;
 

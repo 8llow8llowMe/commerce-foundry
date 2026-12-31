@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.application.service;
 import com.commercefoundry.ai.client.AiContent.ToolResult;
 import com.commercefoundry.ai.client.AiToolCall;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.AutomaticTurnSupport;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationCatalogFactTurnProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.PublicCatalogFactToolProcessor.EvidenceComparison;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
@@ -93,12 +94,10 @@ public class ConversationCatalogFactTurnFacade {
                 return Readiness.INELIGIBLE;
             }
             // 근거가 사라졌더라도 이관 검토는 여전히 같은 소유자와 턴에만 가능하다.
-            return checks.execute(tx -> {
-                if (!prepared.equals(lockProposalTurn(memberId, guestToken, proposal))) {
-                    return Readiness.INELIGIBLE;
-                }
-                return evidence == EvidenceComparison.UNCHANGED ? Readiness.READY : Readiness.NEEDS_HANDOFF_REVIEW;
-            });
+            if (!prepared.equals(current(memberId, guestToken, proposal.write))) {
+                return Readiness.INELIGIBLE;
+            }
+            return evidence == EvidenceComparison.UNCHANGED ? Readiness.READY : Readiness.NEEDS_HANDOFF_REVIEW;
         } catch (RuntimeException failure) {
             log.warn("Support catalog fact proposal could not be verified. type={}", failure.getClass().getSimpleName());
             return Readiness.INELIGIBLE;
@@ -118,8 +117,10 @@ public class ConversationCatalogFactTurnFacade {
         return lockTurn(memberId, guestToken, proposal.write);
     }
 
+    /** 고객의 이력 조회 · 재전송과 겹친 짧은 NOWAIT 경합은 다시 확인한다. 공개 원천 조회는 반복하지 않는다. */
     private Conversation current(Long memberId, String guestToken, MessageAppendInfo write) {
-        return checks.execute(tx -> lockTurn(memberId, guestToken, write));
+        return AutomaticTurnSupport.retryBusyConversation(() -> checks.execute(tx -> lockTurn(memberId, guestToken, write)),
+            GuestSessionProcessor::isLockUnavailable);
     }
 
     private Conversation lockTurn(Long memberId, String guestToken, MessageAppendInfo write) {

@@ -183,7 +183,7 @@ public class ConversationStreamWebSocketHandler extends TextWebSocketHandler imp
     /** 커밋된 이벤트 — 그 대화를 구독한 연결에만 보낸다. snapshot 조회 중에 도착하면 조회 뒤에 순번으로 걸러 보낸다. */
     @EventListener
     public void onEvent(ConversationStreamEvent event) {
-        // 공개로 판정한 AI 답변은 전용 유형(FAQ · 배송)으로만 온다. 일반 유형의 AI 메시지는 저장 전용이라 내보내지 않는다
+        // 공개로 판정한 AI 답변은 전용 유형(FAQ · 공개 상품 · 배송)으로만 온다. 일반 유형의 AI 메시지는 저장 전용이라 내보내지 않는다
         if (event.type() == ConversationStreamEvent.Type.MESSAGE_CREATED && event.authorType() == MessageAuthorType.AI) {
             return;
         }
