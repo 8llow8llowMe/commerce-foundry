@@ -33,9 +33,9 @@ public interface MultipartUploadSessionRepository extends JpaRepository<Multipar
 
     @Query("""
         select coalesce(sum(s.contentLength), 0) from MultipartUploadSessionEntity s
-        where s.ownerId = :ownerId and s.status not in :released and s.quarantineReleasedAt is null
+        where s.ownerId = :ownerId and s.status in :open
         """)
-    long ownerReservedBytes(long ownerId, Set<MultipartUploadStatus> released);
+    long ownerActiveBytes(long ownerId, Set<MultipartUploadStatus> open);
 
     long countByOwnerIdAndStatusIn(long ownerId, Set<MultipartUploadStatus> statuses);
 

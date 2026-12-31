@@ -35,8 +35,8 @@ public class MultipartUploadSessionAdapter implements MultipartUploadSessionPort
     }
 
     @Override
-    public long ownerReservedBytes(long ownerId) {
-        return sessions.ownerReservedBytes(ownerId, MultipartUploadStatus.RELEASED);
+    public long ownerActiveBytes(long ownerId) {
+        return sessions.ownerActiveBytes(ownerId, MultipartUploadStatus.OPEN);
     }
 
     @Override

@@ -12,7 +12,7 @@ public interface MultipartUploadSessionPort {
 
     long environmentReservedBytes();
 
-    long ownerReservedBytes(long ownerId);
+    long ownerActiveBytes(long ownerId);
 
     long ownerActiveSessions(long ownerId);
 

@@ -123,7 +123,7 @@ class MultipartUploadProcessorTest {
         expect(STORAGE, () -> processor.create(1, key, "image/png", 12));
 
         assertThat(sessions.values).isEmpty();
-        assertThat(sessions.ownerReservedBytes(1)).isZero();
+        assertThat(sessions.ownerActiveBytes(1)).isZero();
         assertThat(sessions.environmentReservedBytes()).isZero();
         assertThat(sessions.ownerActiveSessions(1)).isZero();
         verify(storage, never()).create(anyString(), anyString());
@@ -167,7 +167,7 @@ class MultipartUploadProcessorTest {
         expect(QUOTA, () -> processor.create(1, key, "image/png", 12));
 
         assertThat(sessions.values).hasSize(1);
-        assertThat(sessions.ownerReservedBytes(1)).isZero();
+        assertThat(sessions.ownerActiveBytes(1)).isZero();
         assertThat(sessions.environmentReservedBytes()).isEqualTo(12);
         verify(storage, times(1)).create(anyString(), eq("image/png"));
     }
@@ -213,7 +213,7 @@ class MultipartUploadProcessorTest {
         processor.cleanupExpired();
 
         assertThat(sessions.values.get(session.getId()).getStatus()).isEqualTo(CREATING);
-        assertThat(sessions.ownerReservedBytes(1)).isEqualTo(12);
+        assertThat(sessions.ownerActiveBytes(1)).isEqualTo(12);
         assertThat(sessions.environmentReservedBytes()).isEqualTo(12);
         assertThat(sessions.ownerActiveSessions(1)).isEqualTo(1);
         verify(storage, times(1)).create(anyString(), anyString());
@@ -275,7 +275,7 @@ class MultipartUploadProcessorTest {
         expect(STORAGE, () -> processor.cancel(1, id));
 
         assertThat(sessions.values.get(id).getStatus()).isEqualTo(CANCELING);
-        assertThat(sessions.ownerReservedBytes(1)).isEqualTo(12);
+        assertThat(sessions.ownerActiveBytes(1)).isEqualTo(12);
         verify(storage).abort(objectKey, "upload-id");
         verify(storage, never()).abort(objectKey, "other-id");
 
@@ -284,7 +284,7 @@ class MultipartUploadProcessorTest {
 
         assertThat(processor.cancel(1, id).status()).isEqualTo(CANCELED);
         assertThat(processor.cancel(1, id).status()).isEqualTo(CANCELED);
-        assertThat(sessions.ownerReservedBytes(1)).isZero();
+        assertThat(sessions.ownerActiveBytes(1)).isZero();
         verify(storage, times(1)).abort(anyString(), anyString());
     }
 
@@ -396,6 +396,8 @@ class MultipartUploadProcessorTest {
         now = now.plus(MultipartUploadProperties.OPERATION_LEASE).plusSeconds(1);
         assertThat(processor.complete(1, id, submitted).status()).isEqualTo(UPLOADED);
         assertThat(sessions.values.get(id).getScanRequestEventId()).isEqualTo(event);
+        assertThat(sessions.ownerActiveBytes(1)).isZero();
+        assertThat(sessions.environmentReservedBytes()).isEqualTo(20);
         verify(storage).complete(key, "upload-id", stored);
         verify(storage, never()).head(key);
         verify(scanEvents).requestVersionedScan(id, key, "image/png", 20, version);
@@ -552,9 +554,9 @@ class MultipartUploadProcessorTest {
         }
 
         @Override
-        public long ownerReservedBytes(long ownerId) {
+        public long ownerActiveBytes(long ownerId) {
             return values.values().stream().filter(session -> session.getOwnerId() == ownerId
-                && !MultipartUploadStatus.RELEASED.contains(session.getStatus())).mapToLong(MultipartUploadSession::getContentLength).sum();
+                && MultipartUploadStatus.OPEN.contains(session.getStatus())).mapToLong(MultipartUploadSession::getContentLength).sum();
         }
 
         @Override

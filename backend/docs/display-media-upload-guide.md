@@ -169,7 +169,9 @@ target은 `media-upload:<UUID>`이고 식별자가 없는 실패는 `-`다. URL,
 
 재개할 때는 같은 파일을 선택하고 `GET /{sessionId}/parts`를 호출한다. 조회한 조각의 크기와 SHA-256을 선택한 파일과 대조하고, 일치하는 조각은 전송을 건너뛴다. 체크섬이 다른 파일을 선택했다면 새 세션을 만든다. 같은 파일의 빠진 조각만 URL을 발급받아 전송한 뒤, 조회 응답과 새 PUT 응답의 ETag를 함께 완료 요청에 보낸다. 조회 목록에는 길이·고정 SHA-256·ETag가 검증된 조각만 들어가며 업로드가 시작되지 않았으면 `parts`가 빈 배열이다. 기능이 활성화돼 있으면 신규 URL 발급을 중지한 상태에서도 기존 세션의 조각을 조회할 수 있다. 만료되었거나 상태가 `UPLOADING`이 아니면 `MULTIPART_UPLOAD_007`(409), 저장소 조회가 실패하면 `MULTIPART_UPLOAD_013`(503)이다.
 
-기본값은 URL 10분, 세션 24시간, 소유자별 진행 세션 3개·총 3 GiB, 환경 전체 20 GiB, part당 URL 발급 10회다. `MULTIPART_UPLOAD_` 접두사의 `URL_TTL`, `SESSION_TTL`, `OWNER_MAX_ACTIVE_SESSIONS`, `OWNER_MAX_BYTES`, `ENVIRONMENT_MAX_BYTES`, `PART_ISSUE_LIMIT`로 조정한다. 객체 크기와 part 크기는 `IMAGE_MAX_BYTES`, `VIDEO_MAX_BYTES`, `PART_SIZE`로 설정한다. 게이트웨이의 part 상한은 32 MiB이며 세션당 최대 128 part를 발급한다.
+기본값은 URL 10분, 세션 24시간, 소유자별 진행 세션 3개·진행 중 예약량 3 GiB, 환경 전체 20 GiB, part당 URL 발급 10회다. `MULTIPART_UPLOAD_` 접두사의 `URL_TTL`, `SESSION_TTL`, `OWNER_MAX_ACTIVE_SESSIONS`, `OWNER_MAX_BYTES`, `ENVIRONMENT_MAX_BYTES`, `PART_ISSUE_LIMIT`로 조정한다. 객체 크기와 part 크기는 `IMAGE_MAX_BYTES`, `VIDEO_MAX_BYTES`, `PART_SIZE`로 설정한다. 게이트웨이의 part 상한은 32 MiB이며 세션당 최대 128 part를 발급한다.
+
+사용자 바이트 한도와 동시 세션 한도는 모두 `CREATING`, `UPLOADING`, `COMPLETING`, `CANCELING` 상태로 집계한다. `UPLOADED`로 확정되면 검사·격리 정산을 기다리는 동안에도 사용자 한도에 해당 세션을 포함하지 않는다. 다른 진행 세션과 환경 전체 한도에 여유가 있으면 같은 관리자가 다음 상품·소개 미디어 업로드를 예약할 수 있다. 환경 전체 한도는 완료 후에도 회수되지 않은 격리 원본과 승인본이 남은 세션을 포함한다.
 
 미존재·타인 세션은 `MULTIPART_UPLOAD_002`(404), 용량·동시 세션 한도는 `_005`(409), 진행 중인 완료·취소·정리 동작과 충돌하면 `_015`(409), part 발급 한도는 `_011`(429), 스토리지 장애는 `_013`(503)이다.
 
@@ -268,7 +270,7 @@ CF_RUN_MULTIPART_VERSIONED=1 ./gradlew :service:product-service:test \
 - 독립 스케줄러가 한 번에 한 세션의 격리 원본만 확인한다. `READY`이면 승인본의 크기·MIME·기록된 ETag·버전과 전체 SHA-256을 확인한다. `REJECTED`라도 승인 경로에 객체가 남아 있으면 예약량 정산을 보류한다.
 - 버저닝이 설정된 적 없는 전용 버킷에서 승인 경로 검사 전후로 격리 키의 `GetObjectTagging`이 HTTP 404와 `NoSuchKey`를 함께 반환해야 정산한다. 태그가 비어 있어도 조회가 성공하면 객체가 존재한다. 오류 코드가 없는 404, `NoSuchBucket`, 접근 제한, 연결 실패에는 예약량을 유지한다. 중간 종료 뒤에는 동일한 격리 키와 승인 상태를 다시 확인한다. 완료·검사 상태, 원래 요청 ID와 승인 정보는 유지한다.
 - 격리 키는 DB 기본 키인 세션 UUID를 서버에서 생성해 `quarantine/<session-id>`로 정한다. 동일 멱등 키로 완료된 세션을 요청하면 기존 상태를 반환한다. 앱 밖에서 같은 격리 키를 덮어쓸 수 있으면 삭제 대상을 원본 세대와 연결할 근거가 별도로 필요하다. 공유 dev에서 만료 태깅을 켜기 전에 작성 주체와 덮어쓰기 경로를 점검한다.
-- 회수 확인 후에는 해당 원본이 사용하던 사용자별 예약량이 반환된다. 환경 전체 한도에는 승인본이 남은 `READY`의 용량을 계속 포함한다. 승인본이 없고 원본도 회수된 `REJECTED`는 사용자별·환경 전체 합계에서 빠진다.
+- 회수 확인 후 환경 전체 한도에는 승인본이 남은 `READY`의 용량을 계속 포함한다. 승인본이 없고 원본도 회수된 `REJECTED`는 환경 전체 합계에서 빠진다. 완료 세션의 원본 회수는 사용자별 진행 예약량을 변경하지 않는다.
 
 서비스는 정산 스위치가 꺼져도 두 컬럼을 읽는다. dev 자동 재배포가 시작되기 전에 아래 DDL을 적용한다. `develop` 머지가 자동으로 dev 배포를 시작하면 DDL을 머지 전에 적용한다. 기존 행의 두 컬럼은 NULL로 유지된다.
 
@@ -299,7 +301,7 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_multipart_upload_session_status_scan
 
 `MultipartUploadRoundTripTest.taggedLifecycleExpiryReleasesQuotaAndLeavesProtectedObjects`는 임시 PostgreSQL·MinIO와 내장 Kafka에서 실제 상품 API를 호출한다. 합성 검사 결과로 `READY`와 `REJECTED`를 만들고 보존 기한 전 태깅 거부를 확인한다. 시험 DB에서 보존 기간을 경과시킨 뒤 태그와 `quarantine/` 접두사를 모두 요구하는 날짜 기반 수명주기 규칙으로 만료를 가속한다.
 
-MinIO는 만료 작업을 큐에 넣은 시점부터 HEAD 404를 반환할 수 있다. 시험 규칙이 활성인 상태에서 `GetObjectTagging`의 `NoSuchKey`를 확인하고 실제 정산 유스케이스로 사용자·환경 예약량, 회수 상태와 신규 예약 경계를 검증한다. 태그가 있는 승인본, 태그 없는 원본, 동일 키에 교체한 원본은 보존돼야 한다. 시험 규칙을 제거하고 규칙이 없음을 확인한 뒤 만료된 원본의 HEAD 404를 다시 확인한다. [MinIO HEAD 구현](https://github.com/minio/minio/blob/RELEASE.2025-06-13T11-33-47Z/cmd/object-handlers.go#L893-L901) · [MinIO 태그 조회 구현](https://github.com/minio/minio/blob/RELEASE.2025-06-13T11-33-47Z/cmd/object-handlers.go#L3058-L3105)
+MinIO는 만료 작업을 큐에 넣은 시점부터 HEAD 404를 반환할 수 있다. 시험 규칙이 활성인 상태에서 `GetObjectTagging`의 `NoSuchKey`를 확인하고 실제 정산 유스케이스로 환경 예약량, 회수 상태와 신규 예약 경계를 검증한다. 태그가 있는 승인본, 태그 없는 원본, 동일 키에 교체한 원본은 보존돼야 한다. 시험 규칙을 제거하고 규칙이 없음을 확인한 뒤 만료된 원본의 HEAD 404를 다시 확인한다. [MinIO HEAD 구현](https://github.com/minio/minio/blob/RELEASE.2025-06-13T11-33-47Z/cmd/object-handlers.go#L893-L901) · [MinIO 태그 조회 구현](https://github.com/minio/minio/blob/RELEASE.2025-06-13T11-33-47Z/cmd/object-handlers.go#L3058-L3105)
 
 Docker를 사용할 수 있는 Linux에서 다음 명령으로 소형 시험을 실행한다. 현재 dev와 같은 MinIO 이미지를 로컬에 준비했다면 `CF_MULTIPART_RETENTION_MINIO_IMAGE`로 참조를 지정할 수 있다. 소형 시험을 통과한 뒤 `CF_MULTIPART_RETENTION_PNG`에 838,860,800바이트의 합성 PNG 경로를 지정하고 같은 명령을 실행한다. 대용량 모드는 32 MiB 조각을 사용하며, 기존 조각·quota 조건을 검사하는 메서드는 이 모드에서 실행 대상에서 제외한다.
 
