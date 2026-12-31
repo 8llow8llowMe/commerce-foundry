@@ -48,6 +48,8 @@ x-product-service-environment: &product_service_environment
   REORDER_SUGGESTION_ENABLED: ${REORDER_SUGGESTION_ENABLED:-false}
   ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED: ${ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED:-false}
   PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED: ${PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED:-false}
+  # 페이지 문서 스키마 2 쓰기(#75). 켜기 전 조건(운영 DDL · 버킷 확인 등)은 page-document-guide.md "스키마 2 쓰기 게이트"
+  PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED: ${PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED:-false}
   # Kafka 메시징(#309 주문 만료 · 취소 컨슈머, deploy-guide.md 4-4절). 기본 꺼짐 — 꺼져 있으면 컨슈머가 뜨지 않는다.
   # 켜면 namespace(commerce-foundry.<env>) · 접속 주소(Vault)가 필수다(비면 기동 실패)
   MESSAGING_ENABLED: ${MESSAGING_ENABLED:-false}

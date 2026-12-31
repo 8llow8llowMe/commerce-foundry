@@ -177,7 +177,7 @@ HTML, 스크립트, 사용자 URL·스타일 필드는 저장 구조에 없다. 
 
 ### 스키마 2 쓰기 게이트
 
-product-service `page-document.schema-v2-write-enabled`(기본 `false`, `application.yml` 리터럴)가 닫혀 있으면 스키마 2 문서의 생성·저장,
+product-service `page-document.schema-v2-write-enabled`(환경 변수 `PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED`, 기본 `false`, 비밀 아님)가 닫혀 있으면 스키마 2 문서의 생성·저장,
 스키마 2 버전의 게시, 스키마 2 게시본의 복원을 400 `PAGE_DOCUMENT_105`로 거절한다. 버전 판독 직후에 검사하므로 닫힌 상태에서는
 블록 구조가 틀린 스키마 2 문서도 105다. 조회 API(최신 초안·버전·이력·고객 게시 조회)는 저장된 원문을 그대로 반환한다.
 이미 게시된 최신 버전의 재게시와 이미 최신 초안인 게시본의 복원은 행을 쓰지 않고 기존 기록을 돌려주는 멱등 경로라 게이트와 무관하게 200이다.
@@ -186,7 +186,7 @@ product-service `page-document.schema-v2-write-enabled`(기본 `false`, `applica
 배포를 되돌릴 때는 게이트를 닫고 스키마 2를 읽을 수 있는 릴리스를 유지한다. 이미 게시된 스키마 2는 계속 조회되며,
 스키마 1 게시본을 복원해 재게시하면 공개본이 스키마 1로 돌아간다.
 
-게이트를 여는 PR 전에 아래를 모두 갖춘다.
+게이트를 열기 전에 아래를 모두 갖춘다.
 
 1. (구현됨) `decorative: false` + 국·영문 `alt` 구현([스키마 2](#문서-스키마-2-75) 이미지 블록 두 형태)
 2. (구현됨) 어드민 편집기·스토어프론트 렌더러의 스키마 2 읽기, 104·105·112 오류 안내. 게이트를 열기 전에 두 앱을 배포한다
@@ -200,9 +200,9 @@ product-service `page-document.schema-v2-write-enabled`(기본 `false`, `applica
    빈 그룹은 만들지 않는다([그리드 편집기](../../frontend/docs/page-builder-grid-preview-prototype.md#블록-삭제-75-fe-3)).
    게이트를 닫은 상태에서는 이미지를 지운 문서도 스키마 2라 저장이 105로 거절된다. 그때 회수는 스키마 1 게시본 복원이다
 
-게이트는 운영 DDL 적용이 먼저라 코드 PR에서 열지 않는다. 위 조건을 갖춘 뒤 운영자가 product-service `application.yml`의
-`page-document.schema-v2-write-enabled`를 `true`로 바꾸는 PR을 올려 연다. 되돌릴 때는 같은 값을 `false`로 돌린다.
-값은 yml 리터럴이고 배포 compose(`docker-compose-product-service.yml`)가 이 키를 환경 변수로 넘기지 않으므로, 컨테이너 환경 변수만으로는 열리지 않는다.
+게이트는 운영 DDL 적용이 먼저라 코드 PR에서 열지 않는다. 위 조건을 갖춘 뒤 운영자가 그 환경의 배포 값에 `PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED=true`를 넣고
+product-service를 모든 인스턴스에 다시 배포해 연다. 되돌릴 때는 `false`로 바꾸고 다시 배포한다.
+배포 compose(`docker-compose-product-service.yml`)가 기본 `false`로 넘긴다(#1881). 앱은 조건을 확인하지 않으므로 값만 넣으면 DDL이 없어도 열린다. 켜기 전에 위 목록을 직접 확인한다.
 어드민 `ADMIN_PAGE_IMAGE_BLOCK_ENABLED`·스토어프론트 `STOREFRONT_PUBLIC_PAGE_RENDERER_ENABLED`는 화면 플래그라 게이트와 별개다([배포 문서](../../frontend/docs/deploy.md)).
 
 ### 페이지 이미지 자산
