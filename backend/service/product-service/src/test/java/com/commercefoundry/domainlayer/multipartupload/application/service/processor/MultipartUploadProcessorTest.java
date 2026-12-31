@@ -56,9 +56,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class MultipartUploadProcessorTest {
     private static final long MIB = 1024 * 1024;
@@ -78,6 +81,7 @@ class MultipartUploadProcessorTest {
     @BeforeEach
     void setUp() {
         when(clock.instant()).thenAnswer(invocation -> now);
+        when(storage.isBucketVersioningEnabled()).thenReturn(true);
         when(storage.findUploads(anyString())).thenReturn(List.of());
         when(storage.create(anyString(), anyString())).thenReturn("upload-id");
         when(storage.presignPart(anyString(), anyString(), anyInt(), anyLong(), anyString(), any()))
@@ -102,6 +106,70 @@ class MultipartUploadProcessorTest {
         expect(SIZE, () -> create(1, "video/mp4", 1024 * MIB + 1));
         assertThat(create(1, "video/mp4", 1024 * MIB).partCount()).isEqualTo(32);
         verify(storage, times(2)).create(anyString(), anyString());
+        verify(storage, never()).isBucketVersioningEnabled();
+    }
+
+    @Test
+    void newVersionedReservationRequiresScanDispatchAndActiveBucketVersioning() {
+        String key = UUID.randomUUID().toString();
+        processor = configuredProcessor(true, true, false, 3, 20 * 1024 * MIB, true);
+        expect(STORAGE, () -> processor.create(1, key, "image/png", 12));
+        verify(storage, never()).isBucketVersioningEnabled();
+
+        processor = configuredProcessor(true, true, true, 3, 20 * 1024 * MIB, true);
+        when(storage.isBucketVersioningEnabled()).thenReturn(false).thenThrow(new MultipartUploadException(STORAGE));
+
+        expect(STORAGE, () -> processor.create(1, key, "image/png", 12));
+        expect(STORAGE, () -> processor.create(1, key, "image/png", 12));
+
+        assertThat(sessions.values).isEmpty();
+        assertThat(sessions.ownerReservedBytes(1)).isZero();
+        assertThat(sessions.environmentReservedBytes()).isZero();
+        assertThat(sessions.ownerActiveSessions(1)).isZero();
+        verify(storage, never()).create(anyString(), anyString());
+        verify(storage, never()).findUploads(anyString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void anotherRequestCanReserveTheSameKeyWhileTheFirstChecksVersioning(boolean verificationFails) {
+        processor = configuredProcessor(true, true, true, 3, 20 * 1024 * MIB, true);
+        String key = UUID.randomUUID().toString();
+        var concurrent = new AtomicReference<MultipartUploadProcessor.Creation>();
+        when(storage.isBucketVersioningEnabled()).thenAnswer(invocation -> {
+            assertThat(sessions.values).isEmpty();
+            concurrent.set(processor.create(1, key, "image/png", 12));
+            if (verificationFails) {
+                throw new MultipartUploadException(STORAGE);
+            }
+            return true;
+        }).thenReturn(true);
+
+        var replay = processor.create(1, key, "image/png", 12);
+
+        assertThat(concurrent.get().created()).isTrue();
+        assertThat(replay.created()).isFalse();
+        assertThat(replay.info()).isEqualTo(concurrent.get().info());
+        assertThat(sessions.values).hasSize(1);
+        assertThat(sessions.environmentReservedBytes()).isEqualTo(12);
+        verify(storage, times(1)).create(anyString(), eq("image/png"));
+    }
+
+    @Test
+    void freshVersionedReservationRechecksQuotaAfterVersioningLookup() {
+        processor = configuredProcessor(true, true, true, 3, 12, true);
+        String key = UUID.randomUUID().toString();
+        when(storage.isBucketVersioningEnabled()).thenAnswer(invocation -> {
+            assertThat(create(2, "image/png", 12).status()).isEqualTo(UPLOADING);
+            return true;
+        }).thenReturn(true);
+
+        expect(QUOTA, () -> processor.create(1, key, "image/png", 12));
+
+        assertThat(sessions.values).hasSize(1);
+        assertThat(sessions.ownerReservedBytes(1)).isZero();
+        assertThat(sessions.environmentReservedBytes()).isEqualTo(12);
+        verify(storage, times(1)).create(anyString(), eq("image/png"));
     }
 
     @Test
@@ -163,12 +231,17 @@ class MultipartUploadProcessorTest {
         var session = sessions.values.values().iterator().next();
         now = session.getLeaseUntil().plusSeconds(1);
         when(storage.findUploads(session.objectKey())).thenReturn(List.of("recovered-id"));
+        when(storage.isBucketVersioningEnabled()).thenThrow(new MultipartUploadException(STORAGE));
 
         var recovered = processor.create(1, key, "image/png", 12);
+        processor = configuredProcessor(true, true, false, 3, 20 * 1024 * MIB, true);
+        var existing = processor.create(1, key, "image/png", 12);
 
         assertThat(recovered.created()).isFalse();
         assertThat(recovered.info().status()).isEqualTo(UPLOADING);
+        assertThat(existing.info()).isEqualTo(recovered.info());
         assertThat(sessions.values.get(session.getId()).getUploadId()).isEqualTo("recovered-id");
+        verify(storage, times(1)).isBucketVersioningEnabled();
         verify(storage, times(1)).create(session.objectKey(), "image/png");
         verify(storage, never()).abort(anyString(), anyString());
     }

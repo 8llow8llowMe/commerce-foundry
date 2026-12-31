@@ -19,6 +19,11 @@ public class MultipartUploadStorageAdapter implements MultipartUploadStoragePort
     private final ObjectProvider<MultipartObjectStorageClient> clients;
 
     @Override
+    public boolean isBucketVersioningEnabled() {
+        return request(() -> client().isBucketVersioningEnabled());
+    }
+
+    @Override
     public String create(String key, String contentType) {
         return request(() -> client().create(key, contentType));
     }

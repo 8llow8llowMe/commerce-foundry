@@ -7,6 +7,8 @@ import java.util.Optional;
 /** 전용 버킷에 multipart 조각을 쓰고 조립한다. 일반 PUT, 읽기 주소 발급 및 공개 기능을 제공하지 않는다. */
 public interface MultipartObjectStorageClient extends AutoCloseable {
 
+    boolean isBucketVersioningEnabled();
+
     String create(String key, String contentType);
 
     List<String> findUploads(String key);

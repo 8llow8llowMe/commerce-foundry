@@ -349,12 +349,21 @@ class MultipartUploadRoundTripTest {
     @EnabledIfEnvironmentVariable(named = RUN_VERSIONED, matches = "1")
     void scansAndApprovesTheRecordedVersionAfterAnEqualSizeReplacement() throws Exception {
         try (HttpClient http = httpClient(); S3Client storage = inspector()) {
+            UUID key = UUID.randomUUID();
+            byte[] original = {2, 7, 1, 8, 2, 8};
+            var refused = create(original.length, "image/png", key);
+            assertThat(refused).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(body(refused).at("/dataHeader/resultCode").asString()).isEqualTo("MULTIPART_UPLOAD_013");
+            assertThat(jdbc.queryForObject("select count(*) from product.multipart_upload_session", Long.class)).isZero();
+            assertThat(sessionStore.ownerReservedBytes(OWNER)).isZero();
+            assertThat(sessionStore.environmentReservedBytes()).isZero();
+            assertThat(storage.listMultipartUploads(r -> r.bucket(BUCKET)).uploads()).isEmpty();
+
             storage.putBucketVersioning(r -> r.bucket(BUCKET).versioningConfiguration(config -> config.status("Enabled")));
             await().atMost(IO_TIMEOUT).untilAsserted(() -> assertThat(storage.getBucketVersioning(r -> r.bucket(BUCKET)).statusAsString())
                 .isEqualTo("Enabled"));
-            byte[] original = {2, 7, 1, 8, 2, 8};
             byte[] replacement = {1, 4, 1, 4, 2, 1};
-            var created = create(original.length, "image/png", UUID.randomUUID());
+            var created = create(original.length, "image/png", key);
             assertThat(created).hasStatus(HttpStatus.CREATED);
             String session = data(created).path("sessionId").asString();
             String sessionPath = PATH + "/" + session;
