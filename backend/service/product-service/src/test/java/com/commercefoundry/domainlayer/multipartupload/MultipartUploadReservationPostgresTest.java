@@ -1,5 +1,6 @@
 package com.commercefoundry.domainlayer.multipartupload;
 
+import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.QUOTA;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -28,12 +29,14 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @SpringBootTest(properties = {
     "spring.jpa.hibernate.ddl-auto=validate",
     "multipart-upload.owner-max-bytes=1073741824",
-    "multipart-upload.environment-max-bytes=1073741824"
+    "multipart-upload.environment-max-bytes=2147483648"
 })
 @ActiveProfiles("test")
 @EnabledWithDockerOrOnCi
 @Testcontainers
 class MultipartUploadReservationPostgresTest {
+
+    private static final long OWNER_LIMIT = 1073741824L;
 
     @Container
     @ServiceConnection
@@ -56,18 +59,45 @@ class MultipartUploadReservationPostgresTest {
 
     @Test
     void concurrentRequestsCannotBothReserveTheSameEnvironmentCapacity() throws Exception {
+        insertCompleted(OWNER_LIMIT, "READY", null);
+        assertOnlyOneConcurrentReservation(2);
+        assertThat(storage.environmentReservedBytes()).isEqualTo(2 * OWNER_LIMIT);
+    }
+
+    @Test
+    void concurrentRequestsFromOneOwnerCannotBothReserveTheSameActiveCapacity() throws Exception {
+        assertOnlyOneConcurrentReservation(1);
+        assertThat(storage.ownerActiveBytes(1)).isEqualTo(OWNER_LIMIT);
+        assertThat(storage.environmentReservedBytes()).isEqualTo(OWNER_LIMIT);
+    }
+
+    @Test
+    void completedUploadsFreeOwnerCapacityWhileStillCountingTowardEnvironmentCapacity() {
+        insertCompleted(OWNER_LIMIT / 2, "READY", null);
+        insertCompleted(OWNER_LIMIT / 2, "REJECTED", null);
+        assertThat(storage.ownerActiveBytes(1)).isZero();
+        assertThat(storage.environmentReservedBytes()).isEqualTo(OWNER_LIMIT);
+
+        var next = sessions.tryReserve(1, UUID.randomUUID(), "video/mp4", OWNER_LIMIT, OWNER_LIMIT, false).orElseThrow();
+        assertThat(next.created()).isTrue();
+        assertThat(storage.ownerActiveBytes(1)).isEqualTo(OWNER_LIMIT);
+        assertThat(storage.environmentReservedBytes()).isEqualTo(2 * OWNER_LIMIT);
+        assertThatThrownBy(() -> sessions.tryReserve(2, UUID.randomUUID(), "image/png", 1, OWNER_LIMIT, false))
+            .isInstanceOfSatisfying(MultipartUploadException.class, exception -> assertThat(exception.getErrorCode()).isEqualTo(QUOTA));
+    }
+
+    private void assertOnlyOneConcurrentReservation(long secondOwner) throws Exception {
         var ready = new CountDownLatch(2);
         var start = new CountDownLatch(1);
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
             var first = pool.submit(reserve(1, ready, start));
-            var second = pool.submit(reserve(2, ready, start));
+            var second = pool.submit(reserve(secondOwner, ready, start));
             boolean workersReady = ready.await(5, TimeUnit.SECONDS);
             start.countDown();
             assertThat(workersReady).isTrue();
             assertThat(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
                 .containsExactlyInAnyOrder("CREATING", "MULTIPART_UPLOAD_005");
         }
-        assertThat(jdbc.queryForObject("select sum(content_length) from product.multipart_upload_session", Long.class)).isEqualTo(1073741824L);
     }
 
     @Test
@@ -83,6 +113,8 @@ class MultipartUploadReservationPostgresTest {
         assertThat(replay.session().getId()).isEqualTo(first.getId());
         assertThat(replay.session().getStatus().name()).isEqualTo("CANCELED");
         assertThat(sessions.cleanupCandidates(1)).isEmpty();
+        assertThat(storage.ownerActiveBytes(1)).isZero();
+        assertThat(storage.environmentReservedBytes()).isZero();
         assertThat(sessions.tryReserve(2, UUID.randomUUID(), "video/mp4", 1073741824L, 1073741824L, false).orElseThrow().created()).isTrue();
     }
 
@@ -94,7 +126,7 @@ class MultipartUploadReservationPostgresTest {
         var rejected = insertCompleted(19, "REJECTED", 180);
         var readyRetention = Duration.ofDays(1);
         var rejectedRetention = Duration.ofDays(7);
-        assertThat(storage.ownerReservedBytes(1)).isEqualTo(60);
+        assertThat(storage.ownerActiveBytes(1)).isZero();
         assertThat(storage.environmentReservedBytes()).isEqualTo(60);
 
         var claimedRejection = sessions.claimQuarantineRelease(readyRetention, rejectedRetention).orElseThrow();
@@ -104,12 +136,12 @@ class MultipartUploadReservationPostgresTest {
         assertThat(sessions.claimQuarantineRelease(readyRetention, rejectedRetention)).isEmpty();
         assertThatThrownBy(() -> sessions.finishQuarantineRelease(approved, claimedRejection.getLeaseToken()))
             .isInstanceOf(MultipartUploadException.class);
-        assertThat(storage.ownerReservedBytes(1)).isEqualTo(60);
+        assertThat(storage.environmentReservedBytes()).isEqualTo(60);
 
         sessions.finishQuarantineRelease(rejected, claimedRejection.getLeaseToken());
         sessions.finishQuarantineRelease(approved, claimedApproval.getLeaseToken());
 
-        assertThat(storage.ownerReservedBytes(1)).isEqualTo(28);
+        assertThat(storage.ownerActiveBytes(1)).isZero();
         assertThat(storage.environmentReservedBytes()).isEqualTo(41);
         var approval = storage.find(approved, 1).orElseThrow();
         assertThat(approval.getApprovedEtag()).isEqualTo("approved-etag");
@@ -127,14 +159,14 @@ class MultipartUploadReservationPostgresTest {
         var rejectedRetention = Duration.ofDays(7);
         var first = sessions.claimQuarantineRelease(readyRetention, rejectedRetention).orElseThrow();
         assertThat(sessions.claimQuarantineRelease(readyRetention, rejectedRetention)).isEmpty();
-        assertThat(storage.ownerReservedBytes(1)).isEqualTo(19);
+        assertThat(storage.environmentReservedBytes()).isEqualTo(19);
 
         jdbc.update("update product.multipart_upload_session set lease_until = current_timestamp - interval '1 second' where id = ?", rejected);
         var retry = sessions.claimQuarantineRelease(readyRetention, rejectedRetention).orElseThrow();
         assertThat(retry.getLeaseToken()).isNotEqualTo(first.getLeaseToken());
         assertThatThrownBy(() -> sessions.finishQuarantineRelease(rejected, first.getLeaseToken())).isInstanceOf(MultipartUploadException.class);
         sessions.finishQuarantineRelease(rejected, retry.getLeaseToken());
-        assertThat(storage.ownerReservedBytes(1)).isZero();
+        assertThat(storage.environmentReservedBytes()).isZero();
     }
 
     @Test
@@ -153,7 +185,7 @@ class MultipartUploadReservationPostgresTest {
 
         assertThat(sessions.claimQuarantineRelease(Duration.ofDays(1), Duration.ofDays(7))).isEmpty();
         assertThat(storage.find(versioned, 1).orElseThrow().getQuarantineReleasedAt()).isNull();
-        assertThat(storage.ownerReservedBytes(1)).isEqualTo(23L);
+        assertThat(storage.ownerActiveBytes(1)).isZero();
         assertThat(storage.environmentReservedBytes()).isEqualTo(23L);
     }
 
@@ -170,7 +202,7 @@ class MultipartUploadReservationPostgresTest {
         assertThat(sessions.claimExpired(unknown)).isEmpty();
         assertThat(sessions.claimExpired(blank)).isEmpty();
         assertThat(sessions.claimExpired(unconfirmedCompletion)).isEmpty();
-        assertThat(storage.ownerReservedBytes(1)).isEqualTo(72);
+        assertThat(storage.ownerActiveBytes(1)).isEqualTo(72);
         assertThat(storage.environmentReservedBytes()).isEqualTo(72);
         assertThat(storage.ownerActiveSessions(1)).isEqualTo(6);
     }
@@ -207,7 +239,7 @@ class MultipartUploadReservationPostgresTest {
                 throw new IllegalStateException("동시 예약 시작 대기가 만료됐습니다.");
             }
             try {
-                return sessions.tryReserve(owner, UUID.randomUUID(), "video/mp4", 1073741824L, 1073741824L, false)
+                return sessions.tryReserve(owner, UUID.randomUUID(), "video/mp4", OWNER_LIMIT, OWNER_LIMIT, false)
                     .orElseThrow().session().getStatus().name();
             } catch (MultipartUploadException exception) {
                 return exception.getErrorCode().getCode();

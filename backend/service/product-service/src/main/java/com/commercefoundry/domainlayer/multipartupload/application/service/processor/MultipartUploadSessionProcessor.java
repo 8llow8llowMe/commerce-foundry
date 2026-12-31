@@ -79,7 +79,7 @@ public class MultipartUploadSessionProcessor {
             throw new MultipartUploadException(SIZE);
         }
         if (sessions.ownerActiveSessions(owner) >= properties.ownerMaxActiveSessions()
-            || sessions.ownerReservedBytes(owner) > properties.ownerMaxBytes() - contentLength
+            || sessions.ownerActiveBytes(owner) > properties.ownerMaxBytes() - contentLength
             || sessions.environmentReservedBytes() > properties.environmentMaxBytes() - contentLength) {
             throw new MultipartUploadException(QUOTA);
         }

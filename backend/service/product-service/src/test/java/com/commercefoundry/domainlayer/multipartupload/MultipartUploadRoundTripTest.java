@@ -355,7 +355,7 @@ class MultipartUploadRoundTripTest {
             assertThat(refused).hasStatus(HttpStatus.SERVICE_UNAVAILABLE);
             assertThat(body(refused).at("/dataHeader/resultCode").asString()).isEqualTo("MULTIPART_UPLOAD_013");
             assertThat(jdbc.queryForObject("select count(*) from product.multipart_upload_session", Long.class)).isZero();
-            assertThat(sessionStore.ownerReservedBytes(OWNER)).isZero();
+            assertThat(sessionStore.ownerActiveBytes(OWNER)).isZero();
             assertThat(sessionStore.environmentReservedBytes()).isZero();
             assertThat(storage.listMultipartUploads(r -> r.bucket(BUCKET)).uploads()).isEmpty();
 
@@ -442,7 +442,7 @@ class MultipartUploadRoundTripTest {
 
             long originalBytes = (long) approved.bytes() + rejected.bytes() + replaced.bytes();
             int nextReservation = RETENTION_CAPACITY_BYTES - approved.bytes() - replaced.bytes();
-            assertThat(sessionStore.ownerReservedBytes(OWNER)).isEqualTo(originalBytes);
+            assertThat(sessionStore.ownerActiveBytes(OWNER)).isZero();
             assertThat(sessionStore.environmentReservedBytes()).isEqualTo(originalBytes);
             assertQuotaConflict(nextReservation);
 
@@ -469,7 +469,7 @@ class MultipartUploadRoundTripTest {
                 assertThat(rejectedSession.getLeaseToken()).isNull();
                 assertThat(replacedSession.getQuarantineReleasedAt()).isNull();
                 assertThat(replacedSession.getLeaseToken()).isNotNull();
-                assertThat(sessionStore.ownerReservedBytes(OWNER)).isEqualTo(replaced.bytes());
+                assertThat(sessionStore.ownerActiveBytes(OWNER)).isZero();
                 assertThat(sessionStore.environmentReservedBytes()).isEqualTo((long) approved.bytes() + replaced.bytes());
                 assertProtectedFixtures(storage, approved, replaced, untaggedKey, rejectedBytes);
                 assertQuotaConflict(nextReservation + 1);
