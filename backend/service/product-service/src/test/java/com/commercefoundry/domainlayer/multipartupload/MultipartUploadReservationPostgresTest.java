@@ -157,6 +157,37 @@ class MultipartUploadReservationPostgresTest {
         assertThat(storage.environmentReservedBytes()).isEqualTo(23L);
     }
 
+    @Test
+    void unknownVersionedCreationDoesNotOccupyCleanupSlotsOrReturnItsQuota() {
+        UUID unknown = insertExpired("CREATING", true, null, false, null, 6);
+        UUID blank = insertExpired("CANCELING", true, " ", false, null, 5);
+        UUID unconfirmedCompletion = insertExpired("COMPLETING", true, "known-1", true, null, 4);
+        UUID known = insertExpired("UPLOADING", true, "known-2", false, null, 3);
+        UUID provenCompletion = insertExpired("COMPLETING", true, "known-3", true, UUID.randomUUID(), 2);
+        UUID legacy = insertExpired("CREATING", false, null, false, null, 1);
+
+        assertThat(sessions.cleanupCandidates(3)).containsExactly(known, provenCompletion, legacy);
+        assertThat(sessions.claimExpired(unknown)).isEmpty();
+        assertThat(sessions.claimExpired(blank)).isEmpty();
+        assertThat(sessions.claimExpired(unconfirmedCompletion)).isEmpty();
+        assertThat(storage.ownerReservedBytes(1)).isEqualTo(72);
+        assertThat(storage.environmentReservedBytes()).isEqualTo(72);
+        assertThat(storage.ownerActiveSessions(1)).isEqualTo(6);
+    }
+
+    private UUID insertExpired(String status, boolean versioned, String uploadId, boolean completionAttempted, UUID versionId, int hoursAgo) {
+        UUID id = UUID.randomUUID();
+        jdbc.update("""
+            insert into product.multipart_upload_session
+            (id, completion_attempted, content_length, content_type, expires_at, idempotency_key, owner_id, part_size,
+                pinned_parts, status, upload_id, versioned_source_required, source_version_id, source_etag)
+            values (?, ?, 12, 'image/png', current_timestamp - cast(? as integer) * interval '1 hour', ?, 1, 12,
+                '', ?, ?, ?, ?, ?)
+            """, id, completionAttempted, hoursAgo, UUID.randomUUID(), status, uploadId, versioned, versionId,
+            versionId == null ? null : "source-etag");
+        return id;
+    }
+
     private UUID insertCompleted(long bytes, String verdict, Integer hoursAgo) {
         UUID id = UUID.randomUUID();
         jdbc.update("""

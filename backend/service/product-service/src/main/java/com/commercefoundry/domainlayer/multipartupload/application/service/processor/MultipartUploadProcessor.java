@@ -62,16 +62,32 @@ public class MultipartUploadProcessor {
             return new Creation(MultipartUploadInfo.from(session), false);
         }
 
+        UUID token = session.getLeaseToken();
+        String uploadId = findOrCreateUpload(reservation, contentType);
+        var created = transactions.created(session.getId(), token, uploadId);
+        return new Creation(MultipartUploadInfo.from(created), reservation.created());
+    }
+
+    private String findOrCreateUpload(MultipartUploadSessionProcessor.Operation reservation, String contentType) {
+        var session = reservation.session();
+        if (session.isVersionedSourceRequired() && reservation.created()) {
+            // 새 UUID 키의 첫 예약만 Create를 보낸다. 응답이 늦어져도 같은 키로 다시 생성하지 않는다.
+            renewLease(session);
+            return storage.create(session.objectKey(), contentType);
+        }
+
         List<String> existing = storage.findUploads(session.objectKey());
-        if (existing.size() > 1) {
+        if (session.isVersionedSourceRequired()) {
+            if (existing.size() != 1 || existing.getFirst().isBlank()) {
+                throw new MultipartUploadException(STORAGE);
+            }
+        } else if (existing.size() > 1) {
             abortUploads(session, existing);
             // 이 lease 안에서 다시 생성하지 않는다. 다음 요청은 정확한 키로 잔여 업로드를 재조회한다.
             throw new MultipartUploadException(STORAGE);
         }
         renewLease(session);
-        String uploadId = existing.isEmpty() ? storage.create(session.objectKey(), contentType) : existing.getFirst();
-        var created = transactions.created(session.getId(), session.getLeaseToken(), uploadId);
-        return new Creation(MultipartUploadInfo.from(created), reservation.created());
+        return existing.isEmpty() ? storage.create(session.objectKey(), contentType) : existing.getFirst();
     }
 
     public MultipartUploadInfo get(long owner, UUID sessionId) {
@@ -194,8 +210,13 @@ public class MultipartUploadProcessor {
             return markUploaded(session);
         }
 
-        // 생성 응답 유실도 처리하기 위해 업로드 ID 하나를 기억하는 대신 정확한 키에 남은 업로드를 확인한다.
-        abortUploads(session, storage.findUploads(session.objectKey()));
+        List<String> uploads = storage.findUploads(session.objectKey());
+        if (session.isVersionedSourceRequired()) {
+            // v2 세션에 기록된 ID만 중단한다. 다른 ID가 남으면 조회 결과에 따라 정산을 보류한다.
+            String uploadId = session.getUploadId();
+            uploads = uploads.contains(uploadId) ? List.of(uploadId) : List.of();
+        }
+        abortUploads(session, uploads);
         if (!storage.findUploads(session.objectKey()).isEmpty()) {
             throw new MultipartUploadException(STORAGE);
         }

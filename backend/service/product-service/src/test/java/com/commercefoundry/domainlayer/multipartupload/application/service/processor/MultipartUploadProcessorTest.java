@@ -11,7 +11,10 @@ import static com.commercefoundry.domainlayer.multipartupload.application.except
 import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.SIZE;
 import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.STATE;
 import static com.commercefoundry.domainlayer.multipartupload.application.exception.MultipartUploadErrorCode.STORAGE;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CANCELED;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CANCELING;
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.COMPLETING;
+import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.CREATING;
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.EXPIRED;
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADED;
 import static com.commercefoundry.domainlayer.multipartupload.domain.model.MultipartUploadStatus.UPLOADING;
@@ -114,6 +117,102 @@ class MultipartUploadProcessorTest {
         assertThat(processor.create(1, key, "image/png", 12).info().status()).isEqualTo(UPLOADING);
         assertThat(sessions.values.values().iterator().next().getUploadId()).isEqualTo("recovered-id");
         verify(storage, times(1)).create(anyString(), anyString());
+    }
+
+    @Test
+    void lateVersionedCreationCannotBeReissuedOrReleaseQuotaWhileItsUploadIdIsUnknown() {
+        processor = configuredProcessor(true, true, true, 3, 20 * 1024 * MIB, true);
+        String key = UUID.randomUUID().toString();
+        when(storage.create(anyString(), eq("image/png"))).thenAnswer(invocation -> {
+            var session = sessions.values.values().iterator().next();
+            verify(storage, never()).findUploads(session.objectKey());
+
+            UUID originalToken = session.getLeaseToken();
+            now = session.getLeaseUntil().plusSeconds(1);
+            expect(STORAGE, () -> processor.create(1, key, "image/png", 12));
+            var restarted = sessions.values.get(session.getId());
+            assertThat(restarted.getLeaseToken()).isNotEqualTo(originalToken);
+            assertThat(restarted.getLeaseUntil()).isAfter(now);
+            return "late-upload-id";
+        });
+
+        expect(PROCESSING, () -> processor.create(1, key, "image/png", 12));
+        var session = sessions.values.values().iterator().next();
+        assertThat(session.getUploadId()).isNull();
+
+        now = session.getExpiresAt();
+        expect(STORAGE, () -> processor.cancel(1, session.getId()));
+        processor.cleanupExpired();
+
+        assertThat(sessions.values.get(session.getId()).getStatus()).isEqualTo(CREATING);
+        assertThat(sessions.ownerReservedBytes(1)).isEqualTo(12);
+        assertThat(sessions.environmentReservedBytes()).isEqualTo(12);
+        assertThat(sessions.ownerActiveSessions(1)).isEqualTo(1);
+        verify(storage, times(1)).create(anyString(), anyString());
+        verify(storage, times(1)).findUploads(anyString());
+        verify(storage, never()).abort(anyString(), anyString());
+    }
+
+    @Test
+    void versionedCreationAdoptsOnlyTheExistingUploadAfterLosingTheFirstResponse() {
+        processor = configuredProcessor(true, true, true, 3, 20 * 1024 * MIB, true);
+        String key = UUID.randomUUID().toString();
+        when(storage.create(anyString(), anyString())).thenThrow(new MultipartUploadException(STORAGE));
+
+        expect(STORAGE, () -> processor.create(1, key, "image/png", 12));
+        var session = sessions.values.values().iterator().next();
+        now = session.getLeaseUntil().plusSeconds(1);
+        when(storage.findUploads(session.objectKey())).thenReturn(List.of("recovered-id"));
+
+        var recovered = processor.create(1, key, "image/png", 12);
+
+        assertThat(recovered.created()).isFalse();
+        assertThat(recovered.info().status()).isEqualTo(UPLOADING);
+        assertThat(sessions.values.get(session.getId()).getUploadId()).isEqualTo("recovered-id");
+        verify(storage, times(1)).create(session.objectKey(), "image/png");
+        verify(storage, never()).abort(anyString(), anyString());
+    }
+
+    @Test
+    void duplicateVersionedUploadsCannotBeAdoptedOrAbortedByAReservationReplay() {
+        processor = configuredProcessor(true, true, true, 3, 20 * 1024 * MIB, true);
+        String key = UUID.randomUUID().toString();
+        when(storage.create(anyString(), anyString())).thenThrow(new MultipartUploadException(STORAGE));
+
+        expect(STORAGE, () -> processor.create(1, key, "image/png", 12));
+        var session = sessions.values.values().iterator().next();
+        now = session.getLeaseUntil().plusSeconds(1);
+        when(storage.findUploads(session.objectKey())).thenReturn(List.of("first", "second"));
+
+        expect(STORAGE, () -> processor.create(1, key, "image/png", 12));
+
+        assertThat(sessions.values.get(session.getId()).getStatus()).isEqualTo(CREATING);
+        assertThat(sessions.values.get(session.getId()).getUploadId()).isNull();
+        verify(storage, times(1)).create(session.objectKey(), "image/png");
+        verify(storage, never()).abort(anyString(), anyString());
+    }
+
+    @Test
+    void versionedCancellationOnlyAbortsItsStoredUploadAndKeepsQuotaWhileAnotherUploadRemains() {
+        processor = configuredProcessor(true, true, true, 3, 20 * 1024 * MIB, true);
+        UUID id = create(1, "image/png", 12).sessionId();
+        String objectKey = sessions.values.get(id).objectKey();
+        when(storage.findUploads(objectKey)).thenReturn(List.of("upload-id", "other-id"), List.of("other-id"));
+
+        expect(STORAGE, () -> processor.cancel(1, id));
+
+        assertThat(sessions.values.get(id).getStatus()).isEqualTo(CANCELING);
+        assertThat(sessions.ownerReservedBytes(1)).isEqualTo(12);
+        verify(storage).abort(objectKey, "upload-id");
+        verify(storage, never()).abort(objectKey, "other-id");
+
+        now = sessions.values.get(id).getLeaseUntil().plusSeconds(1);
+        when(storage.findUploads(objectKey)).thenReturn(List.of());
+
+        assertThat(processor.cancel(1, id).status()).isEqualTo(CANCELED);
+        assertThat(processor.cancel(1, id).status()).isEqualTo(CANCELED);
+        assertThat(sessions.ownerReservedBytes(1)).isZero();
+        verify(storage, times(1)).abort(anyString(), anyString());
     }
 
     @Test

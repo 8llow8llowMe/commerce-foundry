@@ -115,6 +115,11 @@ public class MultipartUploadSession {
         completionAttempted = true;
     }
 
+    public boolean hasUnconfirmedVersionedCreation() {
+        return versionedSourceRequired && !completionAttempted && MultipartUploadStatus.OPEN.contains(status)
+            && (uploadId == null || uploadId.isBlank());
+    }
+
     public boolean hasUnconfirmedVersionedCompletion() {
         return versionedSourceRequired && completionAttempted && (sourceVersionId == null || sourceEtag == null);
     }
@@ -223,6 +228,9 @@ public class MultipartUploadSession {
         requireStatus(CANCELING);
         if (versionedSourceRequired && completionAttempted) {
             throw new IllegalStateException("조립을 시도한 버전 업로드의 정리를 확인할 수 없습니다.");
+        }
+        if (hasUnconfirmedVersionedCreation()) {
+            throw new IllegalStateException("생성이 확인되지 않은 버전 업로드의 정리를 확인할 수 없습니다.");
         }
         status = cleanupTarget;
         uploadId = null;
