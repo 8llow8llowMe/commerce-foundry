@@ -138,7 +138,7 @@ public class MultipartUploadSessionProcessor {
         if (session.getStatus() == UPLOADED) {
             throw new MultipartUploadException(STATE);
         }
-        if (session.hasUnconfirmedVersionedCompletion()) {
+        if (session.hasUnconfirmedVersionedCompletion() || session.hasUnconfirmedVersionedCreation()) {
             throw new MultipartUploadException(STORAGE);
         }
         return claimCleanup(session, clock.instant());
@@ -150,7 +150,7 @@ public class MultipartUploadSessionProcessor {
         Instant now = clock.instant();
         return session.filter(value -> MultipartUploadStatus.OPEN.contains(value.getStatus())
                 && (value.expired(now) || value.getStatus() == CANCELING) && !value.leaseActive(now)
-                && !value.hasUnconfirmedVersionedCompletion())
+                && !value.hasUnconfirmedVersionedCompletion() && !value.hasUnconfirmedVersionedCreation())
             .map(value -> claimCleanup(value, now));
     }
 
