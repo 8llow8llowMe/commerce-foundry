@@ -281,7 +281,7 @@ class ConversationFaqFailureWebTest {
         mvc.perform(post(MESSAGES, conversationId)
                 .header("Authorization", "Bearer " + TestTokens.issuer(Instant.now()).issueAccessToken(memberId, MemberRole.CUSTOMER).tokenValue())
                 .header("Idempotency-Key", UUID.randomUUID().toString()).contentType(MediaType.APPLICATION_JSON)
-                .content(JSON.writeValueAsString(Map.of("content", "상품번호 9007199254740993 옵션이 뭔가요?", "includeFaqAnswer", true))))
+                .content(JSON.writeValueAsString(Map.of("content", "상품번호 90071992547409931 옵션이 뭔가요?", "includeFaqAnswer", true))))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.dataBody.faqAnswer").doesNotHaveJsonPath())
             .andExpect(jsonPath("$.dataBody.faqNotice").value(KO_NOTICE));

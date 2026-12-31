@@ -44,7 +44,7 @@ import org.springframework.data.domain.Persistable;
         + "(author_type = 'AI' and knowledge_document_id is null and knowledge_revision_number is null)"),
     @CheckConstraint(name = "ck_support_message_catalog_evidence", constraint = "(catalog_source_id is null and catalog_evidence_hash is null) or "
         + "(author_type = 'AI' and knowledge_document_id is null and knowledge_revision_number is null and shipment_answer = false "
-        + "and catalog_source_id is not null and catalog_evidence_hash is not null)")
+        + "and catalog_source_id is not null and catalog_evidence_hash is not null and length(catalog_evidence_hash) = 64)")
 })
 @Getter
 @Builder

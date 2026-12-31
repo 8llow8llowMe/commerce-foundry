@@ -125,23 +125,35 @@ public class ConversationCatalogAnswerTurnFacade {
     }
 
     /**
-     * 답하지 못한 턴을 트랜잭션 하나로 끝낸다. 잠근 뒤 이 턴이 최신이 아니면 아무것도 바꾸지 않는다.
+     * 답하지 못한 턴을 끝낸다. 잠근 뒤 이 턴이 최신이 아니면 아무것도 바꾸지 않는다.
      * {@code handoff} 가 아니거나 비회원 이관이 꺼져 있으면 고정 안내를, 그 밖에는 상담원 대기(SYSTEM · AI_FAILURE)에 올린다.
+     * 이관 트랜잭션이 실패하면 새 트랜잭션에서 턴을 다시 확인하고 고정 안내로 한 번 더 끝낸다. 그것도 실패하면 안내 없이 끝낸다 — 고객 메시지는 이미 저장됐다.
      */
     private FaqTurnResult finish(Long memberId, String guestToken, MessageAppendInfo write, boolean handoff) {
+        if (handoff) {
+            try {
+                return close(memberId, guestToken, write, true);
+            } catch (RuntimeException failure) {
+                log.warn("Support catalog answer handoff unavailable. type={}", failure.getClass().getSimpleName());
+            }
+        }
         try {
-            FaqTurnResult result = inCurrentTurn(memberId, guestToken, write, conversation -> {
-                if (!handoff || !handoffs.acceptsAutomationFailure(conversation)) {
-                    return new FaqTurnResult(null, AutomaticTurnSupport.notice(conversation.locale()));
-                }
-                streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(handoffs.requestForAutomationFailure(conversation)));
-                return FaqTurnResult.NONE;
-            });
-            return result == null ? FaqTurnResult.NONE : result;
+            return close(memberId, guestToken, write, false);
         } catch (RuntimeException failure) {
             log.warn("Support catalog answer turn could not be finalized. type={}", failure.getClass().getSimpleName());
             return FaqTurnResult.NONE;
         }
+    }
+
+    private FaqTurnResult close(Long memberId, String guestToken, MessageAppendInfo write, boolean handoff) {
+        FaqTurnResult result = inCurrentTurn(memberId, guestToken, write, conversation -> {
+            if (!handoff || !handoffs.acceptsAutomationFailure(conversation)) {
+                return new FaqTurnResult(null, AutomaticTurnSupport.notice(conversation.locale()));
+            }
+            streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(handoffs.requestForAutomationFailure(conversation)));
+            return FaqTurnResult.NONE;
+        });
+        return result == null ? FaqTurnResult.NONE : result;
     }
 
     /** 소유자 자격과 대화를 잠그고 이 턴이 최신일 때만 실행한다. 아니면 {@code null}. */

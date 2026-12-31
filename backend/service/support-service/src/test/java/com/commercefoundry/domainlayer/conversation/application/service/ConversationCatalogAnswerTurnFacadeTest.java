@@ -40,9 +40,12 @@ import com.commercefoundry.domainlayer.guestsession.application.service.processo
 import com.commercefoundry.global.properties.SupportFaqAnswerProperties;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.transaction.PlatformTransactionManager;
 
 /** 한 턴의 끝처리 분기(#222)를 본다. 실제 잠금 · 저장은 웹 · PostgreSQL 시험이 본다. */
@@ -51,7 +54,7 @@ class ConversationCatalogAnswerTurnFacadeTest {
     private static final long CONVERSATION = 11L;
     private static final long MEMBER = 7L;
     private static final long SOURCE = 100L;
-    private static final long PRODUCT = 9007199254740993L;
+    private static final long PRODUCT = 90071992547409931L;
     private static final String QUESTION = "상품번호 [CARD] 옵션이 뭔가요?";
     private static final FaqTurnResult NOTICE = new FaqTurnResult(null, "자동 답변을 확인하지 못했습니다. 상담 안내를 확인해 주세요.");
     private static final AiToolCall CALL = new AiToolCall("catalog-100", "read_public_product", "{\"productId\":\"" + PRODUCT + "\"}");
@@ -150,6 +153,48 @@ class ConversationCatalogAnswerTurnFacadeTest {
 
         verify(messages, never()).storeCatalogAnswer(any(), anyLong(), any(), any(), any());
         verifyNoInteractions(handoffs, streams);
+    }
+
+    /** 이관 트랜잭션이 실패하면 새 트랜잭션에서 턴을 다시 확인하고 고정 안내로 끝낸다. 예외 메시지는 로그에 남지 않는다. */
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void failedHandoffFallsBackToTheNotice(CapturedOutput output) {
+        stubCurrentTurn();
+        when(selections.select(CONVERSATION, SOURCE, QUESTION, PRODUCT)).thenReturn(Optional.empty());
+        when(handoffs.requestForAutomationFailure(CURRENT)).thenThrow(new IllegalStateException("합성표식 " + QUESTION + PRODUCT));
+
+        assertThat(facade(true).answer(MEMBER, null, WRITE, PRODUCT)).contains(NOTICE);
+
+        verify(handoffs).requestForAutomationFailure(CURRENT);
+        verify(turns, times(3)).lockCurrent(WRITE, MEMBER, null);
+        verifyNoInteractions(streams);
+        assertThat(output.getAll()).contains("Support catalog answer handoff unavailable. type=IllegalStateException")
+            .doesNotContain("합성표식", QUESTION, Long.toString(PRODUCT));
+    }
+
+    @Test
+    void failedNoticeAfterAFailedHandoffEndsQuietly() {
+        stubCurrentTurn();
+        when(turns.lockCurrent(WRITE, MEMBER, null)).thenReturn(CURRENT, CURRENT).thenThrow(new IllegalStateException("synthetic"));
+        when(selections.select(CONVERSATION, SOURCE, QUESTION, PRODUCT)).thenReturn(Optional.empty());
+        when(handoffs.requestForAutomationFailure(CURRENT)).thenThrow(new IllegalStateException("synthetic"));
+
+        assertThat(facade(true).answer(MEMBER, null, WRITE, PRODUCT)).contains(FaqTurnResult.NONE);
+        verify(turns, times(3)).lockCurrent(WRITE, MEMBER, null);
+        verifyNoInteractions(streams);
+    }
+
+    /** 이관이 실패한 사이 상담원이 받았거나 새 메시지가 왔으면 안내도 하지 않는다. */
+    @Test
+    void turnLostAfterAFailedHandoffGetsNoNotice() {
+        stubCurrentTurn();
+        when(turns.lockCurrent(WRITE, MEMBER, null)).thenReturn(CURRENT, CURRENT, null);
+        when(selections.select(CONVERSATION, SOURCE, QUESTION, PRODUCT)).thenReturn(Optional.empty());
+        when(handoffs.requestForAutomationFailure(CURRENT)).thenThrow(new IllegalStateException("synthetic"));
+
+        assertThat(facade(true).answer(MEMBER, null, WRITE, PRODUCT)).contains(FaqTurnResult.NONE);
+        verify(handoffs).requestForAutomationFailure(CURRENT);
+        verifyNoInteractions(streams);
     }
 
     private void stubCurrentTurn() {
