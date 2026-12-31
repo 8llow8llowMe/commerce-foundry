@@ -16,6 +16,10 @@ import feign.Client;
 import feign.Feign;
 import feign.Request;
 import feign.Response;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -26,8 +30,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.env.YamlPropertySourceLoader;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.cloud.openfeign.support.SpringMvcContract;
+import org.springframework.core.io.ClassPathResource;
 
 class PublicCatalogEvidenceTransportTest {
 
@@ -51,6 +57,7 @@ class PublicCatalogEvidenceTransportTest {
         """;
 
     private final SupportPublicCatalogClient.ReadConfiguration config = new SupportPublicCatalogClient.ReadConfiguration();
+    private final CircuitBreakerRegistry circuits = CircuitBreakerRegistry.of(CircuitBreakerConfig.custom().slidingWindowSize(4).minimumNumberOfCalls(4).build());
 
     @Test
     void readsPublicProductAndOptionsWithSafeSourceAndPreservesKoreanFallback() {
@@ -223,11 +230,72 @@ class PublicCatalogEvidenceTransportTest {
         assertThat(config.catalogReadLogging()).isEqualTo(feign.Logger.Level.NONE);
     }
 
+    @ParameterizedTest
+    @CsvSource({"500,UNAVAILABLE", "503,UNAVAILABLE", "504,TIMEOUT", "408,TIMEOUT"})
+    void repeatedSourceFailuresOpenTheCircuitAndStopCalling(int status, Missing expected) {
+        var calls = new AtomicInteger();
+        var adapter = adapter((request, opts) -> {
+            calls.incrementAndGet();
+            return response(request, status, NOT_FOUND);
+        });
+        for (int i = 0; i < 4; i++) {
+            assertThat(adapter.read(new Query(PRODUCT_ID, Language.KO, Resource.PRODUCT))).isEqualTo(expected);
+        }
+        assertThat(circuit().getState()).isEqualTo(CircuitBreaker.State.OPEN);
+        assertThat(adapter.read(new Query(PRODUCT_ID, Language.KO, Resource.SIZE_CHART))).isEqualTo(Missing.UNAVAILABLE);
+        assertThat(calls).hasValue(4);
+    }
+
+    @Test
+    void connectionAndReadFailuresAreCountedAsSourceFailures() {
+        var refused = adapter((request, opts) -> {
+            throw new IOException("source-error-marker");
+        });
+        var slow = adapter((request, opts) -> {
+            throw new SocketTimeoutException("source-error-marker");
+        });
+        for (int i = 0; i < 2; i++) {
+            assertThat(refused.read(new Query(PRODUCT_ID, Language.KO, Resource.PRODUCT))).isEqualTo(Missing.UNAVAILABLE);
+            assertThat(slow.read(new Query(PRODUCT_ID, Language.KO, Resource.PRODUCT))).isEqualTo(Missing.TIMEOUT);
+        }
+        assertThat(circuit().getState()).isEqualTo(CircuitBreaker.State.OPEN);
+    }
+
+    @Test
+    void oneProductsMissingOrMalformedResponseNeverBlocksOtherProducts() {
+        var adapter = adapter((request, opts) -> {
+            if (!request.url().endsWith("/" + PRODUCT_ID)) {
+                return request.url().endsWith("/1") ? response(request, 404, NOT_FOUND) : response(request, 200, "not-json");
+            }
+            return response(request, 200, ok(PRODUCT));
+        });
+        for (int i = 0; i < 10; i++) {
+            assertThat(adapter.read(new Query(1, Language.KO, Resource.PRODUCT))).isEqualTo(Missing.NOT_PUBLIC_OR_MISSING);
+            assertThat(adapter.read(new Query(2, Language.KO, Resource.PRODUCT))).isEqualTo(Missing.UNAVAILABLE);
+        }
+        assertThat(circuit().getMetrics().getNumberOfFailedCalls()).isZero();
+        assertThat(adapter.read(new Query(PRODUCT_ID, Language.KO, Resource.PRODUCT))).isInstanceOf(Product.class);
+    }
+
+    @Test
+    void productServiceCircuitIsConfiguredWithASmallWindow() throws IOException {
+        var yaml = new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yml"));
+        String prefix = "resilience4j.circuitbreaker.instances." + circuit().getName();
+        assertThat(yaml).anySatisfy(source -> {
+            assertThat(source.getProperty(prefix + ".sliding-window-size")).isEqualTo(20);
+            assertThat(source.getProperty(prefix + ".minimum-number-of-calls")).isEqualTo(10);
+        });
+    }
+
+    private CircuitBreaker circuit() {
+        return circuits.circuitBreaker("product-service");
+    }
+
     private PublicCatalogEvidenceClientAdapter adapter(Client transport) {
         var client = Feign.builder().contract(new SpringMvcContract()).client(transport)
             .options(config.catalogReadOptions()).retryer(config.catalogReadRetryer()).logLevel(config.catalogReadLogging())
             .target(SupportPublicCatalogClient.class, "http://product-service");
-        return new PublicCatalogEvidenceClientAdapter(client);
+        return new PublicCatalogEvidenceClientAdapter(client, circuits);
     }
 
     private static void assertRequest(Request request, Request.Options options, String path, String language) {

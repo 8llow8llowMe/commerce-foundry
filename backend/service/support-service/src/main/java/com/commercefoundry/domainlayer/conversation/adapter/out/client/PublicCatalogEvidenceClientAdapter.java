@@ -15,6 +15,9 @@ import com.commercefoundry.domainlayer.conversation.application.port.out.query.P
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Sku;
 import com.commercefoundry.domainlayer.conversation.application.port.out.query.PublicCatalogEvidence.Unit;
 import feign.FeignException;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.SocketTimeoutException;
@@ -22,15 +25,15 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+@Slf4j
 @Component
-@RequiredArgsConstructor
 public class PublicCatalogEvidenceClientAdapter implements PublicCatalogEvidencePort {
 
     // 공개 상세에는 근거에서 제외하는 최대 200,000자의 HTML 본문과 콘텐츠 블록도 포함된다.
@@ -42,16 +45,40 @@ public class PublicCatalogEvidenceClientAdapter implements PublicCatalogEvidence
         .build();
 
     private final SupportPublicCatalogClient client;
+    private final CircuitBreaker circuitBreaker;
 
+    public PublicCatalogEvidenceClientAdapter(SupportPublicCatalogClient client, CircuitBreakerRegistry circuits) {
+        this.client = client;
+        this.circuitBreaker = circuits.circuitBreaker("product-service");
+    }
+
+    /**
+     * 원천에 닿지 못한 읽기(전송 실패 · 시간 초과 · 5xx)만 서킷 실패로 센다. 상품은 고객 질문이 정하므로,
+     * 없는 상품이나 한 상품의 잘못된 응답을 세면 그 질문을 반복하는 것만으로 모든 상품 조회가 막힌다.
+     */
     @Override
     public PublicCatalogEvidence read(Query query) {
+        try {
+            return circuitBreaker.executeSupplier(() -> fetch(query));
+        } catch (SourceUnreachableException failure) {
+            return failure.evidence;
+        } catch (CallNotPermittedException open) {
+            log.warn("product-service public catalog circuit is open.");
+            return Missing.UNAVAILABLE;
+        }
+    }
+
+    private PublicCatalogEvidence fetch(Query query) {
         String language = query.language() == Language.EN ? "en" : "ko";
         try (var response = switch (query.resource()) {
             case PRODUCT -> client.product(query.productId(), language);
             case SIZE_CHART -> client.sizeChart(query.productId(), language);
         }) {
             if (response.status() == 408 || response.status() == 504) {
-                return Missing.TIMEOUT;
+                throw new SourceUnreachableException(Missing.TIMEOUT);
+            }
+            if (response.status() >= 500) {
+                throw new SourceUnreachableException(Missing.UNAVAILABLE);
             }
             if ((response.status() != 200 && response.status() != 404) || response.body() == null) {
                 return Missing.UNAVAILABLE;
@@ -62,11 +89,23 @@ public class PublicCatalogEvidenceClientAdapter implements PublicCatalogEvidence
             }
             return evidence(query, response.status(), JSON.readTree(bytes));
         } catch (FeignException failure) {
-            return failure.getCause() instanceof SocketTimeoutException ? Missing.TIMEOUT : Missing.UNAVAILABLE;
+            throw new SourceUnreachableException(failure.getCause() instanceof SocketTimeoutException ? Missing.TIMEOUT : Missing.UNAVAILABLE);
         } catch (SocketTimeoutException failure) {
-            return Missing.TIMEOUT;
-        } catch (IOException | JacksonException | IllegalArgumentException failure) {
+            throw new SourceUnreachableException(Missing.TIMEOUT);
+        } catch (IOException failure) {
+            throw new SourceUnreachableException(Missing.UNAVAILABLE);
+        } catch (JacksonException | IllegalArgumentException failure) {
             return Missing.UNAVAILABLE;
+        }
+    }
+
+    /** 서킷이 실패로 세게 하는 신호. 이 클래스 밖으로 나가지 않으며 원천의 메시지나 주소를 싣지 않는다. */
+    private static final class SourceUnreachableException extends RuntimeException {
+        private final transient PublicCatalogEvidence evidence;
+
+        private SourceUnreachableException(PublicCatalogEvidence evidence) {
+            super(null, null, false, false);
+            this.evidence = evidence;
         }
     }
 

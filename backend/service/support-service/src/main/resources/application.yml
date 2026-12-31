@@ -65,6 +65,15 @@ spring:
 resilience4j:
   circuitbreaker:
     instances:
+      # 공개 상품 · 사이즈표 근거 읽기 (#222). 실패로 셀 것은 PublicCatalogEvidenceClientAdapter 가 고른다. 열리면 근거 없음(UNAVAILABLE)으로 끝난다
+      product-service:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 20
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
       operations-service:
         sliding-window-type: COUNT_BASED
         sliding-window-size: 20
