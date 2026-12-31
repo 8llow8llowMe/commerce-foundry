@@ -971,12 +971,16 @@ B1(`claim-return-approval.sql`)까지 적용된 상태다(B2a · B2b 는 DDL 없
 - **설정** — `SUPPORT_CATALOG_ANSWER_ENABLED`(비밀 아님, 기본·빈 값 `false`). `SUPPORT_AI_ENABLED=true`일 때만 뜻이 있다. 새 Vault 비밀은 없다. 동작 정본은 `support-conversation-guide.md` "공개 상품 답변"이다.
 - **켜는 순서**
   1. **DDL (support-service 배포 전 필수)** — `service/support-service/src/test/resources/ddl/support-message-catalog-evidence.sql`을 UTF-8 · `psql -v ON_ERROR_STOP=1 -f`로 적용한다. 선행은 배송 답변 DDL이다. 신규 환경은 `ddl/support-schema.sql`을 쓴다.
-     기존 행은 두 칸이 NULL이다. 기능이 꺼져 있어도 메시지 조회가 새 칸을 읽으므로 앱을 먼저 올리면 기존 상담이 실패한다. 제약을 더할 때 `support_message` 전체를 검사하는 동안 쓰기가 멈추므로 상담이 적은 시간에 적용한다.
+     기존 행은 두 칸이 NULL이다. 기능이 꺼져 있어도 메시지 조회가 새 칸을 읽으므로 앱을 먼저 올리면 기존 상담이 실패한다. 제약을 더할 때 `support_message` 전체를 검사하는 동안 이 테이블의 읽기와 쓰기가 멈추므로 상담이 적은 시간에 적용한다.
+     잠금을 5초(`lock_timeout`) 안에 얻지 못하면 전체가 롤백되고 끝난다. 아무것도 바뀌지 않았으므로 같은 스크립트를 다시 실행한다.
+     **dev도 새 앱을 띄우기 전에 적용한다.** dev는 `ddl-auto=update`라 앱이 먼저 뜨면 칸만 만들고, 그 뒤에는 이 스크립트가 이미 있는 칸 때문에 실패한다.
   2. **support-service 전 인스턴스 배포** (스위치는 끈 채로). 이전 버전이 남아 있으면 그 인스턴스는 새 답변을 이력에서 숨기고 실시간 이벤트를 버린다.
   3. **operations-service** — `OPERATIONS_AI_SUPPORT_ALLOWED_FEATURES=support-faq,support-catalog`로 재기동한다. 빠뜨리고 켜면 예약이 거절되어 상품 질문이 모두 상담원 큐로 간다.
-  4. **스위치** — 게시 FAQ 응답과 같은 공급자 설정(`SUPPORT_AI_PROVIDER=openai`, `AI_OPENAI_API_KEY`, `AI_OPENAI_MODEL`)을 확인하고 `SUPPORT_CATALOG_ANSWER_ENABLED=true`로 재기동한다. 단일 전송은 OpenAI만 지원하므로 다른 공급자면 모든 상품 질문이 모델 실패로 이관된다.
+  4. **고객 글 전송 확인 (사람이 확인)** — 켜면 상품을 명시한 고객 글이 마스킹된 본문으로 외부 AI 공급자에게 나간다. 지금까지는 FAQ 제목만 나갔다. 자유 글 속 이름·주소는 마스킹이 다 잡지 못한다. 고객 고지와 처리 위탁이 이 전송을 포함하는지 담당자가 확인한 뒤 켠다.
+  5. **스위치** — 게시 FAQ 응답과 같은 공급자 설정(`SUPPORT_AI_PROVIDER=openai`, `AI_OPENAI_API_KEY`, `AI_OPENAI_MODEL`)을 확인하고 `SUPPORT_CATALOG_ANSWER_ENABLED=true`로 재기동한다. 단일 전송은 OpenAI만 지원하므로 다른 공급자면 모든 상품 질문이 모델 실패로 이관된다.
      `ai.features.support-catalog`의 `max-tokens`가 64를 넘거나 `prompt-version`이 없으면 기동하지 않는다.
 - **켠 뒤 확인** — 상담원 큐(`AI_FAILURE`)와 `Support catalog` 경고 로그(예외 종류만 남는다). 답할 수 없는 상품 질문도 이관되므로 상담원이 없는 환경에서는 켜지 않는다.
+  상품명이나 옵션에 배송·할인·무료 같은 말이 있으면 그 상품 질문은 늘 이관된다. ID가 17자리보다 짧은 상품(2026-01-28 무렵 이전 등록)은 이 답변 대상이 아니다.
 - **한계** — 어드민의 AI 비용·AI 응답 실패 지표는 `support-faq`만 센다. `support-catalog` 호출은 월 한도와 원장(`operations.ai_usage_call.feature`)에는 잡히므로 비용은 원장에서 본다.
   한 턴은 모델 최대 5.5초와 공개 조회 3회(각 최대 약 2초)가 이어진다. 둘 다 느리면 고객 POST가 게이트웨이 시간 제한을 넘길 수 있다. 그래도 턴은 끝까지 진행되어 답변이나 이관이 이력에 남는다.
 - **롤백** — 스위치만 끄면 새 답변이 멈추고 상품 질문은 기존 FAQ 경로로 돌아간다. 저장된 답변은 이력에 남는다. 이전 버전으로 되돌릴 때는 스위치를 먼저 끄고 추가한 칸은 유지한다. 이전 버전에서는 저장된 상품 답변이 고객 이력에 보이지 않는다.

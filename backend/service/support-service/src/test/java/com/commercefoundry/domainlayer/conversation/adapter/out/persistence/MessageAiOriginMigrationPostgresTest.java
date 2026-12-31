@@ -112,6 +112,8 @@ class MessageAiOriginMigrationPostgresTest {
         }
         assertThatThrownBy(() -> updateCatalogEvidence(jdbc, 21, source, null))
             .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_catalog_evidence");
+        assertThatThrownBy(() -> updateCatalogEvidence(jdbc, 21, source, hash.substring(1)))
+            .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_catalog_evidence");
         assertThatThrownBy(() -> updateCatalogEvidence(jdbc, 21, null, hash))
             .isInstanceOf(DataIntegrityViolationException.class).hasMessageContaining("ck_support_message_catalog_evidence");
     }

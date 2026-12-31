@@ -544,7 +544,7 @@
         constraint ck_support_message_agent_author check (author_type <> 'AGENT' or author_member_id is not null),
         constraint ck_support_message_faq_evidence check ((knowledge_document_id is null and knowledge_revision_number is null) or (author_type = 'AI' and knowledge_document_id is not null and knowledge_document_id > 0 and knowledge_revision_number is not null and knowledge_revision_number > 0)),
         constraint ck_support_message_shipment_answer check (shipment_answer = false or (author_type = 'AI' and knowledge_document_id is null and knowledge_revision_number is null)),
-        constraint ck_support_message_catalog_evidence check ((catalog_source_id is null and catalog_evidence_hash is null) or (author_type = 'AI' and knowledge_document_id is null and knowledge_revision_number is null and shipment_answer = false and catalog_source_id is not null and catalog_evidence_hash is not null))
+        constraint ck_support_message_catalog_evidence check ((catalog_source_id is null and catalog_evidence_hash is null) or (author_type = 'AI' and knowledge_document_id is null and knowledge_revision_number is null and shipment_answer = false and catalog_source_id is not null and catalog_evidence_hash is not null and length(catalog_evidence_hash) = 64))
     );
 
     comment on table support.support_message is

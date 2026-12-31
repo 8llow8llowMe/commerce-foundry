@@ -3870,7 +3870,7 @@ FE는 코드 자체를 문구로 표시하지 않고 언어 선택, 채널 처�
 
 ### 공개 상품 자동 응답 (#222)
 
-- 새 경로·필드·오류 코드는 없다. 메시지 POST에 `includeFaqAnswer: true`를 넣고 `content`에 상품 하나를 `상품번호 N`, `product id N` 또는 `/products/N`으로 명시하면 공개 상품·사이즈표 사실로 답한다. 회원·비회원 모두 대상이고 `SUPPORT_AI_ENABLED`와 `SUPPORT_CATALOG_ANSWER_ENABLED`(둘 다 기본 `false`)가 켜져야 한다.
+- 새 경로·필드·오류 코드는 없다. 메시지 POST에 `includeFaqAnswer: true`를 넣고 `content`에 상품 하나를 `상품번호 N`, `product id N` 또는 `/products/N`(17~19자리)으로 명시하면 공개 상품·사이즈표 사실로 답한다. 회원·비회원 모두 대상이고 `SUPPORT_AI_ENABLED`와 `SUPPORT_CATALOG_ANSWER_ENABLED`(둘 다 기본 `false`)가 켜져야 한다.
 - 답변은 POST 응답의 `faqAnswer`가 아니라 메시지 조회와 실시간 `message.created`의 `authorType=AI` 메시지로 나간다. 답하지 못하면 상담원 이관(대화 상태 `WAITING_AGENT`)이나 `faqNotice` 고정 안내로 끝난다. FE는 POST 응답에 두 필드가 모두 없으면 실시간 연결이나 메시지 조회로 결과를 확인한다.
 - 본문은 줄바꿈이 있는 일반 텍스트다. 상품 이름·옵션 값은 운영자가 입력한 값이므로 HTML로 해석하지 않는다. 판정과 이관 기준은 `support-conversation-guide.md` "공개 상품 답변"이 정본이다.
 
