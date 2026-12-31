@@ -24,22 +24,6 @@ NOT_FORWARDED = {
         # dev 는 docker-compose-product-service-dev-storage.yml 오버레이가 넣는다 (#451)
         "STORAGE_ENABLED",
     },
-    "operations": {
-        # Operations의 이관 실행 설정은 별도 연결 범위다 (#678)
-        "CAFE24_DETAIL_IMAGE_ENABLED",
-        "CAFE24_DETAIL_IMAGE_ALLOWED_HOSTS",
-        "CAFE24_DETAIL_IMAGE_MEDIA_BASE_URL",
-        "CAFE24_DETAIL_IMAGE_STORAGE_ENDPOINT",
-        "CAFE24_DETAIL_IMAGE_STORAGE_REGION",
-        "CAFE24_DETAIL_IMAGE_STORAGE_BUCKET",
-        "CAFE24_DETAIL_IMAGE_STORAGE_ACCESS_KEY",
-        "CAFE24_DETAIL_IMAGE_STORAGE_SECRET_KEY",
-        "CAFE24_DETAIL_IMAGE_STAGING_STORAGE_ENDPOINT",
-        "CAFE24_DETAIL_IMAGE_STAGING_STORAGE_REGION",
-        "CAFE24_DETAIL_IMAGE_STAGING_STORAGE_BUCKET",
-        "CAFE24_DETAIL_IMAGE_STAGING_STORAGE_ACCESS_KEY",
-        "CAFE24_DETAIL_IMAGE_STAGING_STORAGE_SECRET_KEY",
-    },
 }
 # application-dev.yml 이 켜는 설정이다. 환경 변수가 프로파일 yml 보다 우선하므로 넘기면 dev 에서 꺼진다.
 DEV_PROFILE_OWNED = {
@@ -94,10 +78,34 @@ class DeployComposeFeatureSettingsTest(unittest.TestCase):
             "REORDER_SUGGESTION_ENABLED",
             "ADDITIONAL_CURRENCY_PRICING_ADMIN_EDIT_ENABLED",
             "PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED",
+            "PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED",
         ):
             with self.subTest(name=name):
                 self.assertEqual("false", defaults[name])
                 self.assertEqual("${" + name + ":-false}", entries[name])
+
+    def test_operations_forwards_every_setting_it_reads(self):
+        missing = set(application_variables("operations")) - set(compose_entries("operations"))
+        self.assertEqual(set(), missing)
+
+    def test_operations_storage_never_reads_the_product_storage_names(self):
+        # 같은 이름을 읽으면 원본 주소가 든 작업 결과 파일이 product 의 공개 미디어 버킷에 놓인다 (#678).
+        entries = compose_entries("operations")
+        for suffix in ("ENDPOINT", "REGION", "BUCKET", "ACCESS_KEY", "SECRET_KEY", "PUBLIC_BASE_URL"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual("${OPERATIONS_STORAGE_" + suffix + ":-}", entries["STORAGE_" + suffix])
+        self.assertEqual("${OPERATIONS_STORAGE_ENABLED:-false}", entries["STORAGE_ENABLED"])
+        path = SERVICES / "operations-service/docker-compose-operations-service.yml"
+        self.assertNotRegex(without_comments(path.read_text(encoding="utf-8")), r"\$\{?STORAGE_")
+
+    def test_deployment_names_are_listed_in_the_env_example(self):
+        listed = set(re.findall(r"^([A-Z][A-Z0-9_]*)=", (ROOT / "backend/.env.example").read_text(encoding="utf-8"), re.MULTILINE))
+        for module in ("operations", "product"):
+            path = SERVICES / f"{module}-service/docker-compose-{module}-service.yml"
+            read = set(re.findall(r"\$\{([A-Z][A-Z0-9_]*)", without_comments(path.read_text(encoding="utf-8"))))
+            with self.subTest(module=module):
+                self.assertEqual(set(), {name for name in read if name.startswith(
+                    ("OPERATIONS_STORAGE_", "OPERATIONS_ASSISTANT_", "CAFE24_", "PAGE_DOCUMENT_"))} - listed)
 
     def test_support_ai_client_follows_the_support_switch(self):
         # ai.enabled 만 켜지면 support 는 계량 인터셉터가 없어 기동하지 않는다. operations 용 AI_ENABLED 를 그대로 넘기지 않는다.

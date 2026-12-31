@@ -101,12 +101,50 @@ PUT이 지연되어 첫 DELETE 이후 도착하는 순서를 복구하기 위한
 Boot 환경변수 직접 바인딩은 대시를 제거한다. 예: `OPERATIONS_JOBS_RESULTFILE_MAXBYTES=10485760`,
 `OPERATIONS_JOBS_RESULTFILE_DOWNLOADTTL=60s`, `OPERATIONS_JOBS_RESULTFILE_CLEANUPENABLED=true`.
 값을 넣는 것 외에 배포 프로세스가 해당 환경변수를 operations 컨테이너까지 전달해야 한다.
-현재 저장소의 operations 배포 compose 연결은 제공하지 않으며 이 변경이 배포를 활성화하지 않는다.
-시크릿은 Vault에 저장하고 서비스에 주입한다. 기존 `.env.example`의 키 값은 비워 둔다.
-스토리지는 기존 `STORAGE_ENABLED`, `STORAGE_ENDPOINT`, `STORAGE_REGION`, `STORAGE_BUCKET`,
-`STORAGE_ACCESS_KEY`, `STORAGE_SECRET_KEY`, `STORAGE_PUBLIC_BASE_URL`을 사용한다.
+배포 compose가 넘기는 것은 `OPERATIONS_JOBS_RESULTFILE_CLEANUPINITIALDELAY`·`OPERATIONS_JOBS_RESULTFILE_CLEANUPDELAY` 둘이고 나머지는 위 기본값으로 돈다.
+시크릿은 Vault에 저장하고 서비스에 주입한다. `.env.example`의 키 값은 비워 둔다.
 연결·읽기·전체 API timeout 기본값은 2s·5s·8s, 서명 최대 TTL은 5m, path-style은 true다.
-배포가 위 환경 키를 컨테이너로 전달해야 하며 `.env.example`에 적는 것만으로 주입되지는 않는다.
+
+### 배포 저장소 키 (#1881)
+
+배포 값은 operations-service 전용 이름으로 둔다(2026-12-31 결정, #678). `docker-compose-operations-service.yml`이 그 값을 컨테이너의 `STORAGE_*`로 넘긴다.
+앱은 계속 `STORAGE_*`를 읽으므로 코드와 로컬 실행 방법은 바뀌지 않는다.
+
+| 배포 값 | 컨테이너 | 비었을 때 |
+|---|---|---|
+| `OPERATIONS_STORAGE_ENABLED` (비밀 아님) | `STORAGE_ENABLED` | 꺼짐(`false`)으로 기동 |
+| `OPERATIONS_STORAGE_ENDPOINT` · `_REGION` · `_BUCKET` · `_ACCESS_KEY` · `_SECRET_KEY` · `_PUBLIC_BASE_URL` | 같은 이름의 `STORAGE_*` | 스위치가 꺼져 있으면 그대로 기동, 켜져 있으면 빠진 이름을 알리고 기동 실패 |
+
+- product-service가 읽는 `STORAGE_*`는 공개 미디어 버킷이고 이름도 그대로다. 두 서비스의 값은 같은 Vault 경로에 있어 이름이 같으면 버킷을 나눌 수 없다.
+- 전용 값이 없을 때 `STORAGE_*`로 대신 뜨지 않는다. 대신 뜨게 하면 값을 빠뜨린 날 결과 파일이 공개 버킷에 놓이고 아무것도 실패하지 않는다.
+- 로컬 실행은 compose를 거치지 않고 `backend/.env`의 `STORAGE_*`를 읽는다. `OPERATIONS_STORAGE_*`는 로컬에서 쓰지 않는다.
+- 이 저장소에는 작업 결과(`job-results/`), 스토어 브랜드 이미지(`store-brand/`), 카페24 상품 CSV 사전 검증의 입력 파일(`operations.migration.cafe24-preflight.input-prefix`)이 함께 놓인다.
+
+### 전용 키로 바꾸는 순서
+
+기존 `STORAGE_*`로 operations 저장소를 켜 둔 환경에만 필요하다. 쓴 적이 없으면 비공개 버킷과 서버 전용 키를 준비해 새 이름으로 등록하고 켜면 된다.
+**이 버전은 `STORAGE_*`를 operations에 넘기지 않는다.** 새 이름을 등록하지 않고 배포하면 저장소가 꺼진 채 기동한다. 그동안 결과 파일을 만드는 작업은 재시도 오류가 되고,
+결과 다운로드와 브랜드 이미지 업로드는 503이며 게시된 브랜드 이미지도 읽지 못한다. 만료 정리도 건너뛴다.
+
+원장(`job_result_file`)과 브랜드 게시 이력은 객체 키만 저장하고 버킷 이름은 저장하지 않는다. 버킷을 바꾸면 옛 버킷의 객체를 찾지 못하고 만료 정리도 옛 버킷에 닿지 않는다.
+그래서 이름을 먼저 바꾸고 버킷은 그다음에 바꾼다.
+
+1. **이름 바꾸기.** 배포 전에 지금 operations가 쓰는 `STORAGE_*`의 값을 같은 버킷 그대로 `OPERATIONS_STORAGE_*` 여섯에 등록하고 `OPERATIONS_STORAGE_ENABLED=true`를 넣는다.
+   `STORAGE_*` 여섯은 product-service가 쓰므로 지우지 않는다. operations-service를 배포하고 결과 다운로드와 게시된 브랜드 이미지 조회를 확인한다.
+2. **새 버킷 준비.** 익명 읽기를 열지 않은 버킷과 operations 전용 서버 키를 만든다. product-service의 키를 다시 쓰지 않는다. 익명 GET이 403인지 확인한다.
+3. **버킷 바꾸기.** 결과 파일을 만드는 작업, 브랜드 이미지 업로드·게시, CSV 사전 검증을 멈춘다. `store-brand/` 아래 객체를 모두 같은 키로 복사하고 개수와 크기를 대조한다.
+   내려받아야 할 `job-results/`와 사전 검증 입력 파일도 함께 복사한다. 그다음 `OPERATIONS_STORAGE_*`를 새 버킷과 새 키로 바꾸고 다시 배포한다.
+4. **확인.** 게시된 브랜드 이미지 조회, 새 결과 파일의 생성과 다운로드를 확인한다.
+5. **옛 객체 지우기.** 옛 버킷의 `job-results/`는 정리 작업이 더는 지우지 않는다. 되돌릴 필요가 없어진 뒤 운영자가 `job-results/`와 `store-brand/`를 지운다.
+   옛 `STORAGE_ENABLED` 값은 어느 배포 compose도 읽지 않으므로 이때 함께 지운다.
+
+옛 버킷이 공개 미디어 버킷이었다면 1~5를 끝내기 전에 카페24 이관(`CAFE24_DETAIL_IMAGE_ENABLED`)을 켜지 않는다. 결과 버킷이 공개 버킷과 같으면 기동도 실패한다.
+
+**되돌리기**
+
+- 3 이후 버킷만 되돌릴 때는 `OPERATIONS_STORAGE_*`에 옛 버킷 값을 다시 넣고 배포한다. 그 사이 새 버킷에 저장한 브랜드 이미지와 결과 파일은 옛 버킷에 없으므로, 되돌리기 전에 같은 키로 복사한다.
+- 이전 커밋으로 되돌리면 그 compose는 다시 `STORAGE_*`를 읽어 옛 버킷을 쓴다. 새 버킷에만 있는 객체는 위와 같이 먼저 복사한다. `STORAGE_ENABLED`를 이미 지웠으면 저장소가 꺼진 채 뜨므로 함께 되살린다.
+  이 버전에서 처음 저장소를 켠 환경은 이전 커밋으로 되돌리기 전에 `STORAGE_ENABLED`가 `true`로 남아 있지 않은지 확인한다. 남아 있으면 product-service의 공개 버킷에 쓴다.
 
 ## 검증 경계
 

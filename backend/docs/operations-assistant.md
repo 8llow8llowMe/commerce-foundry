@@ -220,7 +220,7 @@
 분류와 근거 선택을 각각 계량한다. 원장의 출력 토큰 수에는 reasoning 토큰이 포함된다. 원장에는 모델·기능·시간·사용량·비용·실패 분류가 남는다.
 지시문 버전(`prompt_version`)은 지시문마다 따로 센다. 지금은 근거 선택이 2, 분류와 매출 문장 해석이 1이다.
 
-기본은 꺼짐이다. 어느 배포도 `assistant-openai` 프로필을 켜지 않으며, 실제 모델 호출·평가·활성화는 비용이 들어 사용자가 결정한다.
+기본은 꺼짐이다. `OPERATIONS_ASSISTANT_PROVIDER`를 넣지 않은 배포에는 `assistant-openai` 프로필이 없으며, 실제 모델 호출·평가·활성화는 비용이 들어 사용자가 결정한다.
 켜고 끄는 순서는 [활성화와 비활성화](#활성화와-비활성화-1848)에 있다. 프로필은 다른 AI 기능의 공급자 기본값을 바꾸지 않는다.
 
 ### 회귀 시험 근거 (#1848)
@@ -327,10 +327,10 @@ unset AI_OPENAI_API_KEY AI_OPENAI_BASE_URL
 
 ### 활성화와 비활성화 (#1848)
 
-지금의 `docker-compose-operations-service.yml`로는 켤 수 없다. 두 가지를 먼저 바꾼다.
+compose는 고치지 않는다. 켤 환경의 배포 값에 두 가지를 넣는다.
 
-1. `SPRING_PROFILES_ACTIVE`가 서비스마다 `dev`·`prod`로 고정돼 있어 env 파일로는 프로필을 더할 수 없다. 켤 환경의 서비스에만 `dev,assistant-openai`
-   (운영은 `prod,assistant-openai`)로 적는다. 환경 프로필을 빼면 안 된다.
+1. `OPERATIONS_ASSISTANT_PROVIDER=openai`. compose가 `assistant-openai` 프로필을 `SPRING_PROFILES_INCLUDE`로 더한다(#1881). `SPRING_PROFILES_ACTIVE`는 서비스마다 `dev`·`prod`로
+   고정된 그대로라 환경 프로필이 빠지거나 바뀌지 않는다. 비우면 꺼짐이고, `openai`가 아닌 값은 없는 프로필이 되어 꺼진 것과 같다.
 2. 배포 값에 `AI_OPENAI_MODEL`이 없으면 compose가 빈 문자열을 넣는다. 빈 문자열에는 프로필 yml의 기본값이 적용되지 않아 `ai.openai.model` 오류로 기동하지 않는다.
    배포 값에 `gpt-6.1-terra`를 넣는다. 같은 이름을 support-service도 읽으므로 상담 AI의 OpenAI 기본 모델과 함께 정한다.
 
@@ -349,15 +349,15 @@ unset AI_OPENAI_API_KEY AI_OPENAI_BASE_URL
 
 **dev 확인**
 
-1. 위 두 가지를 바꾸고 `AI_MONTHLY_BUDGET_USD`를 작게 잡아 dev에 배포한다. 같은 Kafka 그룹의 작업자는 모두 같은 프로필로 맞춘다. 섞이면 어느 작업자가 받느냐에 따라 검토 여부가 달라진다.
+1. 위 두 가지를 넣고 `AI_MONTHLY_BUDGET_USD`를 작게 잡아 dev에 배포한다. 같은 Kafka 그룹의 작업자는 모두 같은 프로필로 맞춘다. 섞이면 어느 작업자가 받느냐에 따라 검토 여부가 달라진다.
 2. 합성 데이터의 리포트로 질문을 접수하고 완료를 확인한다. 공개 경로는 `FINANCIAL`만 부르므로 세 등급의 호출은 위 평가 실행기로 확인한다.
 3. 아래 조회로 상태·비용·`priced_by`를 확인한다. `MAX_FALLBACK`이 나오면 응답의 모델 이름을 단가표에 더한 뒤 다시 확인한다.
 4. OpenAI 프로젝트의 사용량 화면과 원장의 합계를 비교하고, 권한이 없는 운영자의 접수·조회가 그대로 거절되는지 확인한다.
 
-**prod 적용** — 평가 결과가 정한 기준을 넘고 사용자가 승인한 뒤에만 한다. prod 서비스에 같은 변경을 적용하고 운영 프로젝트의 키와 월 한도를 쓴다.
+**prod 적용** — 평가 결과가 정한 기준을 넘고 사용자가 승인한 뒤에만 한다. prod 배포 값에 같은 두 가지를 넣고 운영 프로젝트의 키와 월 한도를 쓴다.
 배포 직후와 하루 뒤에 같은 조회를 다시 본다.
 
-**비활성화** — compose에서 `assistant-openai`를 빼고 다시 배포한다. 순매출 질문은 모델 없이 기존 원천 관측으로 끝나고, 저장된 질문과 조회 응답은 바뀌지 않는다.
+**비활성화** — `OPERATIONS_ASSISTANT_PROVIDER`를 비우고 다시 배포한다. 순매출 질문은 모델 없이 기존 원천 관측으로 끝나고, 저장된 질문과 조회 응답은 바뀌지 않는다.
 매출 문장 문의는 접수가 503이 되고 대기 중이던 문의는 재시도 뒤 실패한다. 먼저 `OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED`를 끈다.
 탐지 결과 설명도 접수가 503이 되므로 먼저 `OPERATIONS_ASSISTANT_FINDING_EXPLANATION_ENABLED`를 끈다. 탐지 스캔·알림·목록은 AI를 쓰지 않아 그대로다.
 `AI_ENABLED=false`는 operations-service의 다른 AI 기능까지 끈다. 새 질문도 막으려면 `OPERATIONS_ASSISTANT_QUESTION_SUBMISSION_ENABLED`를 끈다.

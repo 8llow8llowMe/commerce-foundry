@@ -36,6 +36,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.http.HttpStatus;
 
@@ -236,6 +237,15 @@ class PageDocumentFacadeTest {
         runner.withPropertyValues("page-document.schema-v2-write-enabled=false")
             .run(context -> assertThat(context.getBean(PageDocumentProperties.class).schemaV2WriteEnabled()).isFalse());
         runner.withPropertyValues("page-document.schema-v2-write-enabled=true")
+            .run(context -> assertThat(context.getBean(PageDocumentProperties.class).schemaV2WriteEnabled()).isTrue());
+    }
+
+    /** 배포 compose 가 넘기는 환경변수가 실제 application.yml 을 거쳐 게이트에 닿는다 (#1881). */
+    @Test
+    void schemaTwoWriteFlagFollowsTheDeploymentVariable() {
+        var runner = new ApplicationContextRunner().withInitializer(new ConfigDataApplicationContextInitializer()).withUserConfiguration(PropertiesOnly.class);
+        runner.run(context -> assertThat(context.getBean(PageDocumentProperties.class).schemaV2WriteEnabled()).isFalse());
+        runner.withPropertyValues("PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED=true")
             .run(context -> assertThat(context.getBean(PageDocumentProperties.class).schemaV2WriteEnabled()).isTrue());
     }
 

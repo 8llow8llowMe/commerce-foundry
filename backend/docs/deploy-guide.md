@@ -77,6 +77,8 @@ GitHub (develop / main)
 ## 4. 환경변수 계약
 
 `backend/.env.example` 이 키 이름의 정본이다. **Vault 키 이름 = 환경변수 이름 = compose 의 키 이름**이다(`secret-management.md`).
+예외로 compose 가 이름을 바꿔 넘기는 것은 support-service 의 `SUPPORT_AI_*` → `AI_*`, operations-service 의 `OPERATIONS_STORAGE_*` → `STORAGE_*` 와
+`OPERATIONS_ASSISTANT_PROVIDER` → `SPRING_PROFILES_INCLUDE`, Redis 를 쓰는 서비스의 `REDIS_CONNECTION_PROFILE` → `SPRING_PROFILES_INCLUDE` 다.
 compose 의 `environment` 에는 **그 모듈이 실제로 읽는 키만** 넘긴다. 아래 표는 각 모듈 `application.yml` · `application-dev.yml` 의 `${KEY}` 를 추출한 것이다.
 
 개발 상품 스토리지(#451)는 Jenkins 전역 환경변수 `COMMERCE_PRODUCT_DEV_STORAGE_ENABLED`로 선택한다.
@@ -130,6 +132,7 @@ Jenkins는 개발 Vault 경로에서 오버레이의 여섯 필수 `STORAGE_*` �
 | `KAKAO_CLIENT_SECRET` · `NAVER_CLIENT_SECRET` | O | `:-` 빈 값 | | | O | | | | | |
 | `STORE_FEATURES_CUSTOM_ORDER` · `STORE_FEATURES_PREORDER` · `STORE_FEATURES_PRODUCT_VIDEO` · `STORE_FEATURES_LOOKS` | - | `:-false` | | | | O | | | | |
 | `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED` | - | `:-false` (켜기 전 조건은 아래 #678 설명) | | | | O | | | | |
+| `PAGE_DOCUMENT_SCHEMA_V2_WRITE_ENABLED` | - | `:-false` (켜기 전 조건은 [페이지 문서 가이드](page-document-guide.md#스키마-2-쓰기-게이트)) | | | | O | | | | |
 | `STORE_FEATURES_INTERNATIONAL_SHIPPING` | - | `:-false` | | | | | | | O | |
 | `TIME_ZONE` | - | `:-UTC` | O | O | O | O | O | O | O | O |
 | `COMMERCE_DOCKER_NETWORK` · 포트 · 메모리 (§3) | - | 네트워크 · 포트 `:?`, 메모리 `:-` | O | O | O | O | O | O | O | O |
@@ -204,17 +207,31 @@ product-service 의 `PRODUCT_DETAIL_IMAGE_MIGRATION_ENABLED`(#678 본문 관리 
 켜려면 이관 리허설 승인과 함께 product-service 의 `STORAGE_*` 주입이 필요하고, 호출자가 교체를 겹쳐 부르지 않아야 한다(동시 실행 1). `STORAGE_PUBLIC_BASE_URL` 은 `store.media.public-base-url` 도 채운다 — 비면 출처 조회(GET)도 503 `PRODUCT_DETAIL_IMAGE_002` 다. 스토리지가 꺼져 있으면
 본문에 맞는 승인이 있는 교체만 503 이고, 출처 조회와 맞는 승인이 없는 교체는 그대로 200 이다(`migration-guide.md` D5).
 
-operations-service 의 `CAFE24_DETAIL_IMAGE_*`(#678 상세 이미지 취득 · 반영 작업)는 **compose 가 넘기지 않는다** — 모든 환경에서 꺼짐(등록 409 `MIGRATION_017`)이다.
+operations-service 의 저장소와 AI 프로필도 compose 가 넘긴다(#1881). 아래 값은 모두 기본이 꺼짐이거나 비어 있다.
+
+| 배포 값 | 시크릿 | 컨테이너 | 뜻 |
+|----|--------|---------|----|
+| `OPERATIONS_STORAGE_ENABLED` | - | `STORAGE_ENABLED` | 작업 결과 · 브랜드 이미지용 비공개 저장소 스위치 |
+| `OPERATIONS_STORAGE_ENDPOINT` · `_REGION` · `_BUCKET` · `_ACCESS_KEY` · `_SECRET_KEY` · `_PUBLIC_BASE_URL` | O | 같은 이름의 `STORAGE_*` | 그 저장소의 접속. product-service 의 `STORAGE_*` 는 읽지 않는다 |
+| `CAFE24_DETAIL_IMAGE_ENABLED` · `_ALLOWED_HOSTS` · `_MEDIA_BASE_URL` | - | 같은 이름 | 카페24 상세 이미지 이관 스위치 · 허용 호스트 · 미디어 기준 주소 |
+| `CAFE24_DETAIL_IMAGE_STAGING_STORAGE_*` 다섯 | O | 같은 이름 | 비공개 준비 버킷 접속(취득 · 확인 주소) |
+| `CAFE24_DETAIL_IMAGE_STORAGE_*` 다섯 | O | 같은 이름 | 공개 미디어 버킷 접속(반영) |
+| `OPERATIONS_ASSISTANT_PROVIDER` | - | `SPRING_PROFILES_INCLUDE` | `openai` 면 `assistant-openai` 프로필을 더한다. 다른 값은 꺼진 것과 같다([활성화와 비활성화](operations-assistant.md#활성화와-비활성화-1848)) |
+
+**이 버전부터 operations-service 는 `STORAGE_*` 를 받지 않는다.** 이미 켜 둔 환경은 배포 전에 [전용 키로 바꾸는 순서](job-result-storage-guide.md#전용-키로-바꾸는-순서)를 따른다.
+배포 전에 환경별 Vault 에 위 이름이 이미 `true` 로 들어 있지 않은지도 확인한다. 지금까지 무시되던 값이 이 배포에서 바로 적용된다.
+
+operations-service 의 `CAFE24_DETAIL_IMAGE_*`(#678 상세 이미지 취득 · 반영 작업)는 값을 넣지 않으면 꺼짐(등록 409 `MIGRATION_017`)이다.
 저장된 비공개 이미지는 운영자가 확인 주소 발급 API(`api-design-guide.md` §7-5)의 서명 주소로 보고, 반영할 것만 골라 승인한다.
 켜려면 위 product-service 플래그와 함께 허용 호스트 · 미디어 기준 주소 · 공개 버킷 키 다섯(`CAFE24_DETAIL_IMAGE_STORAGE_*`) · 비공개 준비 버킷 키 다섯(`CAFE24_DETAIL_IMAGE_STAGING_STORAGE_*`)을
-operations-service 의 compose environment 에 더하고 작업 결과 저장소(`STORAGE_ENABLED` 와 `STORAGE_*`)를 켠다.
+배포 값에 넣고 작업 결과 저장소(`OPERATIONS_STORAGE_ENABLED` 와 `OPERATIONS_STORAGE_*`)를 켠다.
 하나라도 비었거나, 결과 저장소가 꺼져 있거나, 준비 버킷이나 결과 저장소의 버킷 이름이 공개 버킷과 같거나, 준비 버킷과 공개 버킷의 access key 가 같거나, 실행 시간 예산을 넘으면 기동하지 않는다(`migration-guide.md` D5).
 켜기 전에 실제 버킷에서 확인한다.
 
 - 준비 버킷: 익명 GET 이 403 인지, `cafe24-detail-image-staging/` 만료 규칙(기본 4일)이 걸려 있는지, 없는 객체의 HEAD 가 404 인지.
 - 확인 주소: 운영자 브라우저에서 서명 주소가 열리고 응답의 `Cache-Control` 이 `private, no-store` 인지. 주소의 호스트가 준비 버킷의 endpoint 라 운영자 망에서 접속할 수 있어야 한다.
 - 되돌리기: #678 의 비공개 준비가 들어가기 전 이미지로 롤백하려면 `CAFE24_DETAIL_IMAGE_ENABLED` 를 먼저 끈다. 이전 버전의 취득 작업은 확인 전 이미지를 공개 버킷에 바로 쓴다.
-- 결과 파일 버킷: compose 는 지금 operations-service 에 product-service 와 같은 `STORAGE_*` 키를 넘긴다. 결과 파일에 원본 주소가 들어가므로 공개 미디어 버킷과 다른 비공개 버킷으로 먼저 나눈다.
+- 결과 파일 버킷: 결과 파일에 원본 주소가 들어가므로 `OPERATIONS_STORAGE_BUCKET` 은 공개 미디어 버킷과 다른 비공개 버킷이어야 한다. 이름이 다른 버킷이 정책상 공개인지는 코드가 확인하지 못한다. 익명 GET 이 403 인지 본다.
 
 product-service 의 `STORE_SELECTABLE_CURRENCIES`(#20 C1 · C2a 고객 상세 · 목록 `?currency=` 허용 통화, 쉼표 구분 · 비밀 아님)는 `application.yml` 이 `${…:}`(빈 목록 = 꺼짐)로 읽고
 **compose 가 넘기지 않는다**. dev 는 `application-dev.yml` 이 `KRW,USD` 로 켠다. prod 는 항상 꺼짐(`?currency=` → 400 `PRODUCT_009`)이다.
@@ -306,7 +323,7 @@ compose 가 env 파일과 무관하게 고정하는 값:
   카운터 기록이 실패해도 게이지는 NaN 을 반환한다. 조회가 복구되면 게이지는 실제 행 수를 반환하며 실패 누계는 유지된다.
   인덱스는 PostgreSQL 17 0/1k/100k 미발행 실측 전에는 변경하지 않는다. #476의 현재 환경은 Docker 부재로 미측정이며
   `core/messaging-core/README.md`의 후속 계획대로 릴레이 · 정리 · 지표 쿼리 모두 측정한 뒤 운영 DDL 을 결정한다.
-  operations-service 는 `STORAGE_*` 전부를 `:-` 빈 기본값(`STORAGE_ENABLED` 는 false)으로 넘긴다(#1160).
+  operations-service 는 `OPERATIONS_STORAGE_*` 를 `:-` 빈 기본값(스위치는 false)으로 받아 컨테이너의 `STORAGE_*` 로 넘긴다(#1881).
   해당 기능이 yml(또는 `storage.*` 같은 relaxed binding)로 키를 읽기 시작하는 PR 에서 그 모듈 compose 의 `environment` 에 같이 더한다(§8).
   `KAFKA_PORT` 는 로컬 compose(`docker-compose-local.yml`) 전용이라 배포 compose 에 넘기지 않는다.
 
@@ -1358,7 +1375,7 @@ API 가 없으면 404 `REQUEST_REJECTED`, 이전 payment 가 순회 위치를 �
 1. operations 와 게이트웨이를 모든 인스턴스에 배포한다(게이트 OFF 그대로). 이 종류를 모르는 이전 버전 작업자가 받으면 `UNKNOWN_JOB_TYPE` 이다.
 2. 일별 매출 집계가 돌고 있는지 확인한다([sales-report.md](sales-report.md) §6). 집계가 없으면 답이 모두 "기록 없음"이다.
 3. 질문 쿼터, 질문 문장과 답의 보관 기한, 해석 정확도 기준을 정하고 기한이 지난 작업을 지우는 정리 작업을 배포한다. 지금은 지우는 작업이 없고, 쿼터가 없으면 문의가 다른 AI 기능과 함께 쓰는 월 한도를 다 쓸 수 있다. 접수가 몰리면 기다리는 작업마다 2초 간격으로 실행 신호가 operations DB(outbox)에 다시 쓰이고, 문의와 탐지 결과 설명이 하나씩 돌면 인스턴스의 실행 칸 2개가 모두 차 매출 리포트 · 정산 대조가 밀린다([operations-assistant.md](operations-assistant.md) "매출 문장 문의" 의 켜기 전).
-4. 같은 Kafka 그룹의 모든 작업자에 `assistant-openai` 프로필과 AI 월 한도를 똑같이 적용한다([operations-assistant.md](operations-assistant.md) "활성화와 비활성화"). 비용이 들어 사용자가 결정한다.
+4. 같은 Kafka 그룹의 모든 작업자에 `assistant-openai` 프로필(`OPERATIONS_ASSISTANT_PROVIDER=openai`)과 AI 월 한도를 똑같이 적용한다([operations-assistant.md](operations-assistant.md) "활성화와 비활성화"). 비용이 들어 사용자가 결정한다.
 5. **운영자가** `OPERATIONS_ASSISTANT_SALES_INQUIRY_ENABLED=true` 를 모든 인스턴스에 주입하고 재기동한다.
 6. 합성 데이터로 "지난주 순매출"을 접수해 완료되는지, 원장(`operations.ai_usage_call`)에 `assistant-sales-interpretation` 한 건이 남는지 확인한다.
 
@@ -1376,7 +1393,7 @@ API 가 없으면 404 `REQUEST_REJECTED`, 이전 payment 가 순회 위치를 �
 1. 공통 스캔 게이트와 설명할 종류의 게이트가 켜져 결과가 쌓이고, 그 종류의 스캔이 한 번은 끝까지 갔는지(`operations.assistant_finding_scan.last_complete_scan_at`) 확인한다(위 탐지 활성화 절). 꺼진 종류의 접수는 404다.
 2. operations 와 게이트웨이를 모든 인스턴스에 배포한다(게이트 OFF 그대로). 이 종류를 모르는 이전 버전 작업자가 받으면 `UNKNOWN_JOB_TYPE` 이다.
 3. 요청 쿼터, 끝난 작업의 보관 기한, 모델이 고른 문장의 평가 기준을 정한다. 쿼터가 없으면 설명이 다른 AI 기능과 함께 쓰는 월 한도를 다 쓸 수 있다. 접수가 몰리면 기다리는 작업마다 2초 간격으로 실행 신호가 operations DB(outbox)에 다시 쓰이고, 설명과 매출 문장 문의가 하나씩 돌면 인스턴스의 실행 칸 2개가 모두 차 매출 리포트 · 정산 대조가 밀린다([operations-assistant.md](operations-assistant.md) "탐지 결과 설명" 의 켜기 전).
-4. 같은 Kafka 그룹의 모든 작업자에 `assistant-openai` 프로필과 AI 월 한도를 똑같이 적용한다([operations-assistant.md](operations-assistant.md) "활성화와 비활성화"). 비용이 들어 사용자가 결정한다.
+4. 같은 Kafka 그룹의 모든 작업자에 `assistant-openai` 프로필(`OPERATIONS_ASSISTANT_PROVIDER=openai`)과 AI 월 한도를 똑같이 적용한다([operations-assistant.md](operations-assistant.md) "활성화와 비활성화"). 비용이 들어 사용자가 결정한다.
 5. **운영자가** `OPERATIONS_ASSISTANT_FINDING_EXPLANATION_ENABLED=true` 를 모든 인스턴스에 주입하고 재기동한다.
 6. 결과가 있는 종류 하나로 접수해 완료되는지, `explanation.scanState` 가 `COMPLETED` 인지, 원장(`operations.ai_usage_call`)에 `assistant-classification` · `assistant-routine` 이 한 건씩 남는지 확인한다. 결과가 0건이면 모델을 부르지 않아 원장 행이 없다.
 

@@ -90,6 +90,12 @@ def notificationAndAiUsageTests = [
 // 별도 작업 JVM에는 실제 Gradle 테스트 런타임 클래스패스를 파일로 넘긴다.
 def jobWorkerClasspath = layout.buildDirectory.file('job-worker-test-runtime-classpath.txt')
 tasks.named('test') {
+    // 배포 Compose 해석 결과를 저장소 · 카페24 이관 · AI 프로파일 설정까지 연결해 검증한다. 배포 파일이나 CLI 조건만 바뀌어도 다시 돈다 (#1881).
+    inputs.file(rootProject.file('service/operations-service/docker-compose-operations-service.yml'))
+        .withPropertyName('deploymentCompose')
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property('composeCli', providers.environmentVariable('TEST_DOCKER_COMPOSE_BINARY').orElse('docker compose'))
+    inputs.property('composeCliRequired', providers.environmentVariable('CI').orElse('false'))
     def workerClasspathFile = jobWorkerClasspath.get().asFile
     def workerClasspath = classpath
     systemProperty 'operations.test.jobWorkerClasspath', workerClasspathFile.absolutePath

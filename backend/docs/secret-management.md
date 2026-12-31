@@ -7,6 +7,7 @@
 
 - 비밀의 실제 값은 **Vault 에만** 둔다. 저장소에는 키 **이름**만 둔다. 공개 사업자 정보의 런타임 저장 위치는 아래 표를 따른다.
 - **Vault 키 이름 = 환경변수 이름 = `.env.example` 변수명.** 이름이 셋으로 갈라지지 않게 한다.
+  예외는 배포 compose 가 서비스 전용 값을 앱의 공통 이름으로 넘기는 때뿐이다. 그때도 Vault 키 이름과 `.env.example` 변수명은 같다(`SUPPORT_AI_*` → `AI_*`, `OPERATIONS_STORAGE_*` → `STORAGE_*`).
 - `application*.yml` 은 `${TOSS_SECRET_KEY}` 같은 플레이스홀더만 쓴다. 기본값(`${KEY:기본값}`)에도 실값을 넣지 않는다.
 - Jasypt 처럼 **저장소 안에 암호문을 두는 방식은 쓰지 않는다.** 복호화 키가 새면 히스토리 전체가 같이 새고,
   값이 두 곳(Vault·yml)에 생겨 어느 쪽이 정본인지 흐려진다.
@@ -31,7 +32,12 @@
   `STORAGE_PUBLIC_BASE_URL` 여섯을 Vault 에 둔다. 비밀은 두 키뿐이지만 제공자 · 계정이 드러나는 값이라 같이 둔다.
   `STORAGE_ENABLED` 는 비밀이 아니라 설정 스위치다 — `store.features.*` 처럼 배포 설정의 환경변수로 넣고 Vault 에 등록하지 않는다.
   기본값은 꺼짐이고, 켜면 여섯 값이 다 있어야 기동한다 (`bootstrap-conventions.md` Storage).
-- 카페24 상세 이미지 반영 작업(#678, operations-service)은 공개 미디어 버킷에 쓰므로 위 `STORAGE_*`(operations 는 비공개 버킷이어야 한다)와 다른 키를 쓴다 —
+  배포에서 이 이름은 product-service 의 공개 미디어 버킷만 가리킨다.
+- operations-service 의 작업 결과 · 브랜드 이미지 저장소(#678 · #1881)는 비공개 버킷이고 전용 이름으로 둔다 — `OPERATIONS_STORAGE_ENDPOINT` · `OPERATIONS_STORAGE_REGION` ·
+  `OPERATIONS_STORAGE_BUCKET` · `OPERATIONS_STORAGE_ACCESS_KEY` · `OPERATIONS_STORAGE_SECRET_KEY` · `OPERATIONS_STORAGE_PUBLIC_BASE_URL` 여섯을 Vault 에 둔다.
+  compose 가 컨테이너의 `STORAGE_*` 로 넘긴다. 위 product 키와 버킷 · 접근 키를 같이 쓰지 않는다. `OPERATIONS_STORAGE_ENABLED` 는 비밀이 아닌 스위치이고 기본은 꺼짐이다.
+  이미 `STORAGE_*` 로 켜 둔 환경의 전환은 [job-result-storage-guide.md](job-result-storage-guide.md#전용-키로-바꾸는-순서)를 따른다.
+- 카페24 상세 이미지 반영 작업(#678, operations-service)은 공개 미디어 버킷에 쓰므로 위 `OPERATIONS_STORAGE_*`(비공개 버킷)와 다른 키를 쓴다 —
   `CAFE24_DETAIL_IMAGE_STORAGE_ENDPOINT` · `CAFE24_DETAIL_IMAGE_STORAGE_REGION` · `CAFE24_DETAIL_IMAGE_STORAGE_BUCKET` ·
   `CAFE24_DETAIL_IMAGE_STORAGE_ACCESS_KEY` · `CAFE24_DETAIL_IMAGE_STORAGE_SECRET_KEY` 다섯을 Vault 에 둔다. 키의 권한은 `products/migrated/*` 객체의
   `s3:GetObject`(HEAD 포함) · `s3:PutObject` 와 버킷 수준의 `s3:ListBucket`(`products/migrated/` 접두어 조건)으로 좁힌다.
@@ -41,7 +47,7 @@
   공개 버킷과 이름이 달라야 하고, 키의 권한은 `cafe24-detail-image-staging/*` 의 `s3:GetObject` · `s3:PutObject` 와 같은 접두어 조건의 `s3:ListBucket` 으로 좁힌다. 삭제 권한은 주지 않는다.
   서명 주소에 access key ID 가 실리므로 이 키는 준비 접두어 밖의 권한을 갖지 않는다.
   `CAFE24_DETAIL_IMAGE_ENABLED` · `CAFE24_DETAIL_IMAGE_ALLOWED_HOSTS` · `CAFE24_DETAIL_IMAGE_MEDIA_BASE_URL` 은 비밀이 아닌 배포 설정이다.
-  결과 파일을 비공개 버킷에 남기므로 켤 때 위 `STORAGE_ENABLED` 와 `STORAGE_*` 도 있어야 한다.
+  결과 파일을 비공개 버킷에 남기므로 켤 때 위 `OPERATIONS_STORAGE_ENABLED` 와 `OPERATIONS_STORAGE_*` 도 있어야 한다.
 - OpenAI를 선택하는 서비스는 전용 `AI_OPENAI_API_KEY`를 Vault에 등록한다 (#468). `AI_OPENAI_MODEL`은 비밀이 아니며 배포 설정으로 명시한다.
   Anthropic 키와 공유하지 않으며 SDK의 개인 환경변수 `OPENAI_API_KEY`를 자동으로 읽지 않는다. 설정은 [ai-provider-guide.md](ai-provider-guide.md)를 따른다.
 - Claude API 키(#215, `ai.*`)는 `AI_API_KEY` 하나를 Vault 에 둔다 — AI 를 쓰는 서비스(operations)에만 넣는다. 툴링이 자동으로 읽는
