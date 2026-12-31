@@ -2,7 +2,7 @@
 
 import { Button } from '@cf/ui';
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { UNKNOWN_OUTCOME, type IssueNotice } from '@/lib/cafe24-detail-image/request';
 import type { JobRequestView } from '@/lib/cafe24-detail-image/use-job-request';
 
@@ -37,9 +37,12 @@ export function IssueMessage({
 export function RequestStatus({
   view,
   acceptedText,
+  limitedAction = '같은 요청을 다시 보낼 수 있습니다.',
 }: {
-  view: JobRequestView | null;
+  view: JobRequestView | { kind: 'reading' } | { kind: 'limited'; waiting: boolean } | null;
   acceptedText: string;
+  /** 요청 제한이 풀린 뒤 할 수 있는 것 */
+  limitedAction?: string;
 }) {
   const statusRef = useRef<HTMLParagraphElement>(null);
   const kind = view?.kind;
@@ -51,9 +54,7 @@ export function RequestStatus({
       <p ref={statusRef} role="status" tabIndex={-1} className="text-sm outline-none empty:hidden">
         {view?.kind === 'accepted' && acceptedText}
         {view?.kind === 'limited' &&
-          (view.waiting
-            ? '요청이 많습니다. 기다린 뒤 같은 요청을 다시 보낼 수 있습니다.'
-            : '같은 요청을 다시 보낼 수 있습니다.')}
+          (view.waiting ? `요청이 많습니다. 기다린 뒤 ${limitedAction}` : limitedAction)}
       </p>
       {view?.kind === 'accepted' && (
         <Link href={`/jobs/${view.jobId}`} className={LINK_CLASS}>
@@ -74,6 +75,7 @@ export function UnknownOutcome({
   closed,
   ready = true,
   showReason = true,
+  note,
   onResend,
   onDismiss,
 }: {
@@ -84,6 +86,8 @@ export function UnknownOutcome({
   ready?: boolean;
   /** 거절 이유를 다른 곳에서 보여 주면 끈다 */
   showReason?: boolean;
+  /** 다시 보낼 수 없는 이유. 잠긴 버튼보다 먼저 읽히게 버튼 앞에 둔다 */
+  note?: ReactNode;
   onResend: () => void;
   onDismiss: () => void;
 }) {
@@ -114,6 +118,7 @@ export function UnknownOutcome({
       >
         {jobs.label} (새 탭)
       </Link>
+      {note}
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" disabled={!openedList} onClick={onDismiss}>
           {resendable ? '목록에 있습니다 · 안내 닫기' : '목록을 확인했습니다 · 안내 닫기'}

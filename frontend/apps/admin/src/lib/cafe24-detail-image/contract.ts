@@ -1,3 +1,4 @@
+import { isJobId } from '@/lib/job/detail';
 import { jobsHref } from '@/lib/job/query';
 import { ADMIN_JOBS_PATH } from '@/lib/job/types';
 
@@ -12,8 +13,12 @@ export const APPLY_JOBS_HREF = jobsHref({ type: APPLY_TYPE, status: null, page: 
 
 export const TRANSFER_PATH = `${ADMIN_JOBS_PATH}/cafe24-detail-image-transfers`;
 export const APPLY_PATH = `${ADMIN_JOBS_PATH}/cafe24-detail-image-applications`;
+export const transferJobPath = (transferJobId: string) =>
+  `${TRANSFER_PATH}/${encodeURIComponent(transferJobId)}`;
+export const applyJobPath = (applyJobId: string) =>
+  `${APPLY_PATH}/${encodeURIComponent(applyJobId)}`;
 export const imageViewsPath = (transferJobId: string) =>
-  `${TRANSFER_PATH}/${encodeURIComponent(transferJobId)}/image-views`;
+  `${transferJobPath(transferJobId)}/image-views`;
 
 export const DETAIL_IMAGE_OPERATOR_HEADER = 'x-cf-cafe24-detail-image-operator';
 export const DETAIL_IMAGE_SESSION_CHANGED = 'BFF_CAFE24_DETAIL_IMAGE_SESSION_CHANGED';
@@ -33,7 +38,7 @@ export type ImageViews = { expiresAt: number; images: ImageView[] };
 const IMAGE_TYPES: readonly unknown[] = ['image/jpeg', 'image/png', 'image/webp'];
 
 /**
- * 확인 주소 응답을 읽는다. 하나라도 계약과 다르면 null 이다 — 일부만 보여 주면 전부 확인했다고 볼 수 없다.
+ * 확인 주소 응답을 읽는다. 하나라도 계약과 다르면 null 이다 — 일부만 보여 주면 빠진 이미지가 있는 것을 알 수 없다.
  * 이미 지난 `expiresAt` 은 거절하지 않는다(운영자 PC 시계가 빠를 수 있다).
  */
 export function readImageViews(
@@ -86,4 +91,42 @@ function imageUrl(value: unknown, pageProtocol: string): string | null {
   } catch {
     return null;
   }
+}
+
+const fields = (value: unknown) =>
+  typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+const idOf = (value: unknown) => (typeof value === 'string' && isJobId(value) ? value : null);
+const countOf = (value: unknown) =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+
+/** 취득 작업 조회에서 상품 아이디를 읽는다. 다른 작업이거나 상품을 모르면 null 이다 */
+export function readTransferJob(value: unknown, transferJobId: string): string | null {
+  const { jobId, productId } = fields(value);
+  return jobId === transferJobId ? idOf(productId) : null;
+}
+
+/** 반영 작업 조회 값. 서버가 모르는 칸은 생략하므로 칸마다 따로 null 이 된다 */
+export type ApplyJob = {
+  productId: string | null;
+  transferJobId: string | null;
+  approvedImages: number | null;
+  /** 서버 문구. 화면은 코드로 나누지 않는다 */
+  outcome: { name: string; description: string } | null;
+  replacedImages: number | null;
+};
+
+export function readApplyJob(value: unknown, applyJobId: string): ApplyJob | null {
+  const body = fields(value);
+  if (body.jobId !== applyJobId) return null;
+  const { name, description } = fields(body.outcome);
+  return {
+    productId: idOf(body.productId),
+    transferJobId: idOf(body.transferJobId),
+    approvedImages: countOf(body.approvedImages),
+    outcome:
+      typeof name === 'string' && name !== '' && typeof description === 'string'
+        ? { name, description }
+        : null,
+    replacedImages: countOf(body.replacedImages),
+  };
 }

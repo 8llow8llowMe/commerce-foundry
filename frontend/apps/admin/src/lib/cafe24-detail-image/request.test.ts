@@ -12,6 +12,7 @@ import {
   imageViewsPath,
   TRANSFER_JOBS_HREF,
   TRANSFER_PATH,
+  transferJobPath,
 } from './contract';
 import {
   issueImageViews,
@@ -24,12 +25,21 @@ import {
 const JOB = '4611686018427387905';
 const OPERATOR = '4611686018427387930';
 const KEY = '00000000-0000-4000-8000-000000000001';
+const SHAS = ['1', '2'].map((n) => n.padStart(64, '0'));
+const APPLY = { id: JOB, key: KEY, shas: SHAS };
 const fetchMock = vi.fn<typeof fetch>();
 const reply = (dataBody: unknown, status = 200) =>
   Response.json(
     { dataHeader: { success: true, resultCode: null, resultMessage: null }, dataBody },
     { status },
   );
+const product = (patch: object = {}) => reply({ jobId: JOB, productId: '7301', ...patch });
+const refusal = (status: number, code: string | null, headers?: HeadersInit) =>
+  Response.json(
+    { dataHeader: { success: false, resultCode: code, resultMessage: null }, dataBody: null },
+    { status, headers },
+  );
+const caught = (promise: Promise<unknown>) => promise.catch((cause: unknown) => cause);
 const failure = (status: number, code: string | null, message = `서버 문구 ${status}`) =>
   new ApiError('server', status, code, message);
 
@@ -41,12 +51,18 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('등록 요청', () => {
   it.each([
-    [registerTransfer, '7301', TRANSFER_PATH, { productId: '7301' }],
-    [registerApply, JOB, APPLY_PATH, { transferJobId: JOB, privacyReviewed: true }],
-  ])('본문 · 멱등 키 · 화면 계정을 싣는다', async (send, id, path, body) => {
+    [registerTransfer, { id: '7301', key: KEY }, TRANSFER_PATH, { productId: '7301' }],
+    [
+      registerApply,
+      APPLY,
+      APPLY_PATH,
+      { transferJobId: JOB, sourceSha256s: SHAS, privacyReviewed: true },
+    ],
+  ])('본문 · 멱등 키 · 화면 계정을 싣는다', async (send, attempt, path, body) => {
+    if (send === registerApply) fetchMock.mockResolvedValueOnce(product());
     fetchMock.mockResolvedValueOnce(reply({ jobId: '99' }, 202));
-    await expect(send({ id, key: KEY }, OPERATOR)).resolves.toBe('99');
-    const [url, init] = fetchMock.mock.calls[0]!;
+    await expect(send(attempt, OPERATOR)).resolves.toBe('99');
+    const [url, init] = fetchMock.mock.lastCall!;
     const headers = new Headers(init?.headers);
     expect(url).toBe(path);
     expect(init?.method).toBe('POST');
@@ -61,9 +77,60 @@ describe('등록 요청', () => {
     [202, { jobId: '0' }],
     [202, null],
   ])('HTTP %s 와 %j 는 접수로 보지 않는다', async (status, data) => {
-    fetchMock.mockResolvedValueOnce(reply(data, status));
-    const cause = await registerApply({ id: JOB, key: KEY }, OPERATOR).catch((e: unknown) => e);
+    fetchMock.mockResolvedValueOnce(product()).mockResolvedValueOnce(reply(data, status));
+    const cause = await caught(registerApply(APPLY, OPERATOR));
     expect(registerIssue(cause)).toEqual({ kind: 'unknown' });
+  });
+
+  it('반영은 보내기 직전에 취득 작업을 조회한다', async () => {
+    fetchMock.mockResolvedValueOnce(product()).mockResolvedValueOnce(reply({ jobId: '99' }, 202));
+    await registerApply(APPLY, OPERATOR);
+    expect(fetchMock.mock.calls.map(([url, init]) => [init?.method ?? 'GET', url])).toEqual([
+      ['GET', transferJobPath(JOB)],
+      ['POST', APPLY_PATH],
+    ]);
+    expect(fetchMock.mock.calls[0]![1]?.cache).toBe('no-store');
+  });
+
+  it.each([[undefined], [[]]])('고른 이미지가 %j 면 아무것도 보내지 않는다', async (shas) => {
+    const cause = await caught(registerApply({ id: JOB, key: KEY, shas }, OPERATOR));
+    expect(registerIssue(cause)).toEqual({
+      kind: 'error',
+      message: '반영할 이미지를 하나 이상 골라 주세요.',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  const UNCONFIRMED = '상품을 확인하지 못해 반영 요청을 보내지 않았습니다.';
+  it.each<[string, () => Response, string, string]>([
+    ['404 MIGRATION_034', () => refusal(404, 'MIGRATION_034'), 'blocked', ''],
+    ['경로 없음', () => refusal(404, 'GATEWAY_001'), 'error', UNCONFIRMED],
+    ['봉투가 아닌 404', () => new Response('', { status: 404 }), 'error', UNCONFIRMED],
+    ['500', () => refusal(500, null), 'error', UNCONFIRMED],
+    [
+      '연결 실패',
+      () => {
+        throw new TypeError('synthetic');
+      },
+      'error',
+      UNCONFIRMED,
+    ],
+    ['다른 작업', () => product({ jobId: '1' }), 'error', UNCONFIRMED],
+    ['상품 없음', () => product({ productId: undefined }), 'error', UNCONFIRMED],
+    ['401', () => refusal(401, 'AUTH_001'), 'error', '다시 로그인한 뒤'],
+    ['403', () => refusal(403, 'SECURITY_005'), 'blocked', FORBIDDEN_INLINE],
+  ])('취득 작업 조회가 %s 면 반영을 보내지 않는다', async (_, answer, kind, message) => {
+    fetchMock.mockImplementation(async () => answer());
+    const issue = registerIssue(await caught(registerApply(APPLY, OPERATOR)));
+    expect(issue).toMatchObject({ kind, message: expect.stringContaining(message) });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('취득 작업 조회가 429 면 기다리게 한다', async () => {
+    fetchMock.mockResolvedValueOnce(refusal(429, 'GATEWAY_006', { 'Retry-After': '7' }));
+    const cause = await caught(registerApply(APPLY, OPERATOR));
+    expect(registerIssue(cause)).toEqual({ kind: 'limited', waitMs: 7000 });
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 });
 
@@ -76,9 +143,7 @@ it('계약과 다른 확인 주소 응답의 오류에 주소가 없다', async 
       images: [{ sourceSha256: '0'.repeat(64), contentType: 'image/png', url: secret }],
     }),
   );
-  const cause = await issueImageViews(JOB, OPERATOR, new AbortController().signal).catch(
-    (e: unknown) => e,
-  );
+  const cause = await caught(issueImageViews(JOB, OPERATOR, new AbortController().signal));
   expect(cause).toBeInstanceOf(ApiError);
   const error = cause as ApiError;
   expect(error.cause).toBeUndefined();
@@ -134,6 +199,15 @@ describe('등록 오류', () => {
     [404, 'MIGRATION_021', 'blocked', '성공한 가져오기 작업을 찾을 수 없습니다.', undefined],
     [409, 'MIGRATION_022', 'blocked', '반영할 것이 없습니다.', undefined],
     [409, 'MIGRATION_023', 'blocked', '서버 문구 409', DETAIL_IMAGES_HREF],
+    [409, 'MIGRATION_032', 'error', '서버 문구 409', APPLY_JOBS_HREF],
+    [409, 'MIGRATION_033', 'blocked', '서버 문구 409', undefined],
+    [400, 'MIGRATION_109', 'error', '서버 문구 400', undefined],
+    [400, 'MIGRATION_110', 'error', '서버 문구 400', undefined],
+    [400, 'MIGRATION_111', 'blocked', '서버 문구 400', undefined],
+    [400, 'MIGRATION_112', 'blocked', '서버 문구 400', undefined],
+    // 상태와 코드가 어긋나면 서버 문구를 쓰지 않는다
+    [400, 'MIGRATION_033', 'error', '요청이 접수되지 않았습니다.', undefined],
+    [409, 'MIGRATION_111', 'error', '요청이 접수되지 않았습니다.', undefined],
     [401, DETAIL_IMAGE_SESSION_CHANGED, 'error', LOGIN, undefined],
     [401, null, 'error', LOGIN, undefined],
     [403, null, 'blocked', FORBIDDEN_INLINE, undefined],

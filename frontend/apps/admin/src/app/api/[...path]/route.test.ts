@@ -9,10 +9,12 @@ import {
 import { SALES_INQUIRY_PATH } from '@/lib/assistant/sales-inquiry';
 import {
   APPLY_PATH,
+  applyJobPath,
   DETAIL_IMAGE_OPERATOR_HEADER,
   DETAIL_IMAGE_SESSION_CHANGED,
   imageViewsPath,
   TRANSFER_PATH,
+  transferJobPath,
 } from '@/lib/cafe24-detail-image/contract';
 import {
   PREFLIGHT_OPERATOR_HEADER,
@@ -657,6 +659,24 @@ describe('카페24 상세 이미지 요청의 세션 일치 확인', () => {
     const list = new Request(`${BASE}/api/v1/admin/jobs?type=CAFE24_DETAIL_IMAGE_TRANSFER`);
     expect((await GET(list)).status).toBe(200);
   });
+
+  it.each([transferJobPath('111'), applyJobPath('111')])(
+    '조회 %s 는 화면 계정 없이 중계하고 저장 금지를 그대로 넘긴다',
+    async (path) => {
+      const { GET } = await import('./route');
+      upstream.mockResolvedValueOnce(
+        Response.json({ ok: true }, { headers: { 'Cache-Control': 'no-store' } }),
+      );
+      const response = await GET(
+        new Request(BASE + path, { headers: { Cookie: `cf_admin_at=${cookie('100')}` } }),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      const [url, init] = upstream.mock.calls[0]!;
+      expect(new URL(String(url)).pathname).toBe(path);
+      expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${cookie('100')}`);
+    },
+  );
 });
 
 describe('재주문 추천 설명 요청의 세션 일치 확인', () => {
