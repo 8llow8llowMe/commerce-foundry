@@ -264,6 +264,15 @@ CF_RUN_MULTIPART_VERSIONED=1 ./gradlew :service:product-service:test \
     --tests '*MultipartUploadRoundTripTest.scansAndApprovesTheRecordedVersionAfterAnEqualSizeReplacement'
 ```
 
+같은 어드민이 800 MiB 이미지와 1 GiB 영상을 순서대로 올려 승인하는 서비스 통합 시험은 아래 명령으로 따로 실행한다. 시험은 32 MiB 조각을 쓰고, 사용자 진행 바이트 한도를 1 GiB, 환경 전체 한도를 두 파일 합계로 설정한다. 각각의 원본과 승인본을 기록된 `VersionId`로 조회한다. 두 번째 승인 후 사용자 예약량은 0이고 환경 한도는 가득 차므로 추가 예약은 거절되어야 한다.
+
+```sh
+CF_RUN_MULTIPART_VERSIONED_LARGE=1 ./gradlew :service:product-service:cleanTest :service:product-service:test \
+  --tests '*MultipartUploadRoundTripTest.sameAdminCanCompleteVersionedImageAndVideoAboveTheActiveOwnerLimit' --no-build-cache
+```
+
+파일 바이트와 검사 결과는 합성 데이터다. 이 시험에서는 상품 API·MinIO·Kafka·승인 처리 경계를 검증하며, 실제 미디어 디코딩과 개발 스캐너 검증은 개발 환경 시험에서 수행한다.
+
 #### 완료 세션의 격리 원본 보존과 quota 회수 (#1960)
 
 - 검사 결과 확정부터 `READY`는 24시간, `REJECTED`는 7일 뒤 회수 대상으로 조회한다. 보존 기간은 dev 설정에서 각각 5분 이상 90일 이하로 조절할 수 있다. 확정 시각이 없는 기존 세션은 일괄 정리하지 않는다. 기존 dev 시험 세션을 정리하려면 객체·승인 근거를 별도로 확인해야 한다.

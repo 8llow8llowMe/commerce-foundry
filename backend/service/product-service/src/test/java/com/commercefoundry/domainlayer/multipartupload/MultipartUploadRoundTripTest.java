@@ -15,6 +15,7 @@ import com.commercefoundry.support.LoopbackTcpRelay;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -29,12 +30,14 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
@@ -129,14 +132,19 @@ class MultipartUploadRoundTripTest {
     private static final String ACCESS = "fixture-" + UUID.randomUUID().toString().substring(0, 8);
     private static final String SECRET = UUID.randomUUID().toString();
     private static final int MINIO_PORT = 9000;
+    private static final int MIB = 1024 * 1024;
     private static final int PART_BYTES = 5 * 1024 * 1024;
     private static final int CAPACITY_BYTES = 6 * 1024 * 1024;
-    private static final int LARGE_PNG_BYTES = 800 * 1024 * 1024;
+    private static final int LARGE_PNG_BYTES = 800 * MIB;
+    private static final int LARGE_MP4_BYTES = 1024 * MIB;
+    private static final int LARGE_PART_BYTES = 32 * MIB;
     private static final String RUN_LIFECYCLE = "CF_RUN_MULTIPART_LIFECYCLE";
     private static final String RUN_VERSIONED = "CF_RUN_MULTIPART_VERSIONED";
+    private static final String RUN_VERSIONED_LARGE = "CF_RUN_MULTIPART_VERSIONED_LARGE";
+    private static final boolean VERSIONED_LARGE = "1".equals(System.getenv(RUN_VERSIONED_LARGE));
     private static final String LARGE_PNG_PATH = "1".equals(System.getenv(RUN_LIFECYCLE))
         ? System.getenv("CF_MULTIPART_RETENTION_PNG") : null;
-    private static final int RETENTION_PART_BYTES = LARGE_PNG_PATH == null ? PART_BYTES : 32 * 1024 * 1024;
+    private static final int RETENTION_PART_BYTES = LARGE_PNG_PATH == null ? PART_BYTES : LARGE_PART_BYTES;
     private static final int RETENTION_CAPACITY_BYTES = LARGE_PNG_PATH == null ? CAPACITY_BYTES : LARGE_PNG_BYTES + 1024;
     private static final Tag ELIGIBLE = Tag.builder().key("cf-retention").value("eligible-v1").build();
     private static final Duration IO_TIMEOUT = Duration.ofSeconds(20);
@@ -176,8 +184,14 @@ class MultipartUploadRoundTripTest {
         registry.add("multipart-upload.region", () -> Region.US_EAST_1.id());
         registry.add("multipart-upload.access-key", () -> ACCESS);
         registry.add("multipart-upload.secret-key", () -> SECRET);
-        registry.add("multipart-upload.versioned-source-enabled", () -> "1".equals(System.getenv(RUN_VERSIONED)));
-        if (LARGE_PNG_PATH != null) {
+        registry.add("multipart-upload.versioned-source-enabled", () -> VERSIONED_LARGE || "1".equals(System.getenv(RUN_VERSIONED)));
+        if (VERSIONED_LARGE) {
+            registry.add("multipart-upload.part-size", () -> LARGE_PART_BYTES);
+            registry.add("multipart-upload.image-max-bytes", () -> LARGE_PNG_BYTES);
+            registry.add("multipart-upload.video-max-bytes", () -> LARGE_MP4_BYTES);
+            registry.add("multipart-upload.owner-max-bytes", () -> LARGE_MP4_BYTES);
+            registry.add("multipart-upload.environment-max-bytes", () -> (long) LARGE_PNG_BYTES + LARGE_MP4_BYTES);
+        } else if (LARGE_PNG_PATH != null) {
             registry.add("multipart-upload.part-size", () -> RETENTION_PART_BYTES);
             registry.add("multipart-upload.image-max-bytes", () -> LARGE_PNG_BYTES);
             registry.add("multipart-upload.video-max-bytes", () -> LARGE_PNG_BYTES);
@@ -207,7 +221,7 @@ class MultipartUploadRoundTripTest {
     }
 
     static boolean largeFixtureEnabled() {
-        return LARGE_PNG_PATH != null;
+        return VERSIONED_LARGE || LARGE_PNG_PATH != null;
     }
 
     @Test
@@ -421,8 +435,8 @@ class MultipartUploadRoundTripTest {
         try (HttpClient http = httpClient(); S3Client storage = inspector()) {
             var approved = uploadApprovedFixture(http);
             byte[] rejectedBytes = {1, 2, 3, 4};
-            var rejected = finishFixture(http, new ByteArrayInputStream(rejectedBytes), rejectedBytes.length, "REJECTED");
-            var replaced = finishFixture(http, new ByteArrayInputStream(rejectedBytes), rejectedBytes.length, "REJECTED");
+            var rejected = finishFixture(http, new ByteArrayInputStream(rejectedBytes), rejectedBytes.length, "image/png", "REJECTED");
+            var replaced = finishFixture(http, new ByteArrayInputStream(rejectedBytes), rejectedBytes.length, "image/png", "REJECTED");
             assertThat(List.of(approved.sourceKey(), rejected.sourceKey(), replaced.sourceKey())).doesNotHaveDuplicates();
             assertThat(markFixtureIfDueAndUnchanged(storage, approved)).isFalse();
             assertThat(markFixtureIfDueAndUnchanged(storage, rejected)).isFalse();
@@ -504,28 +518,70 @@ class MultipartUploadRoundTripTest {
             .containsExactly(untaggedBytes);
     }
 
+    @Test
+    @EnabledIfEnvironmentVariable(named = RUN_VERSIONED_LARGE, matches = "1")
+    void sameAdminCanCompleteVersionedImageAndVideoAboveTheActiveOwnerLimit() throws Exception {
+        try (HttpClient http = httpClient(); S3Client storage = inspector()) {
+            storage.putBucketVersioning(r -> r.bucket(BUCKET).versioningConfiguration(config -> config.status("Enabled")));
+            await().atMost(IO_TIMEOUT).untilAsserted(() -> assertThat(storage.getBucketVersioning(r -> r.bucket(BUCKET)).statusAsString())
+                .isEqualTo("Enabled"));
+
+            var image = uploadVersionedFixture(http, 800, "image/png");
+            assertVersionedApproval(storage, image);
+            assertThat(sessionStore.ownerActiveBytes(OWNER)).isZero();
+            assertThat(sessionStore.environmentReservedBytes()).isEqualTo(LARGE_PNG_BYTES);
+
+            var video = uploadVersionedFixture(http, 1024, "video/mp4");
+            assertVersionedApproval(storage, video);
+            assertThat(sessionStore.ownerActiveBytes(OWNER)).isZero();
+            assertThat(sessionStore.environmentReservedBytes()).isEqualTo((long) LARGE_PNG_BYTES + LARGE_MP4_BYTES);
+            assertQuotaConflict(1);
+        }
+    }
+
+    private CompletedFixture uploadVersionedFixture(HttpClient http, int mebibytes, String contentType) throws Exception {
+        byte[] block = new byte[MIB];
+        var inputBlocks = IntStream.range(0, mebibytes).mapToObj(ignored -> new ByteArrayInputStream(block)).toList();
+        try (var input = new SequenceInputStream(Collections.enumeration(inputBlocks))) {
+            return finishFixture(http, input, mebibytes * MIB, contentType, "READY");
+        }
+    }
+
+    private void assertVersionedApproval(S3Client storage, CompletedFixture fixture) {
+        var session = sessionStore.find(fixture.id(), OWNER).orElseThrow();
+        assertThat(session.getSourceVersionId()).isNotNull();
+        assertThat(session.getApprovedVersionId()).isNotBlank();
+        var source = storage.headObject(r -> r.bucket(BUCKET).key(session.objectKey()).versionId(session.getSourceVersionId().toString()));
+        var approved = storage.headObject(r -> r.bucket(BUCKET).key(session.approvedObjectKey()).versionId(session.getApprovedVersionId()));
+        assertThat(source.contentLength()).isEqualTo(fixture.bytes());
+        assertThat(approved.contentLength()).isEqualTo(fixture.bytes());
+        assertThat(approved.versionId()).isEqualTo(session.getApprovedVersionId());
+    }
+
     private CompletedFixture uploadApprovedFixture(HttpClient http) throws Exception {
         if (LARGE_PNG_PATH == null) {
             byte[] bytes = {2, 7, 1, 8, 2, 8};
-            return finishFixture(http, new ByteArrayInputStream(bytes), bytes.length, "READY");
+            return finishFixture(http, new ByteArrayInputStream(bytes), bytes.length, "image/png", "READY");
         }
         Path path = Path.of(LARGE_PNG_PATH);
         assertThat(Files.size(path)).isEqualTo(LARGE_PNG_BYTES);
         try (InputStream bytes = Files.newInputStream(path)) {
-            return finishFixture(http, bytes, LARGE_PNG_BYTES, "READY");
+            return finishFixture(http, bytes, LARGE_PNG_BYTES, "image/png", "READY");
         }
     }
 
-    private CompletedFixture finishFixture(HttpClient http, InputStream input, int bytes, String status) throws Exception {
-        var created = create(bytes, "image/png", UUID.randomUUID());
+    private CompletedFixture finishFixture(HttpClient http, InputStream input, int bytes, String contentType, String status) throws Exception {
+        var created = create(bytes, contentType, UUID.randomUUID());
         assertThat(created).hasStatus(HttpStatus.CREATED);
         UUID id = UUID.fromString(data(created).path("sessionId").asString());
         String sessionPath = PATH + "/" + id;
         var parts = new ArrayList<Map<String, Object>>();
         var digest = MessageDigest.getInstance("SHA-256");
+        int partBytes = VERSIONED_LARGE ? LARGE_PART_BYTES : RETENTION_PART_BYTES;
+        assertThat(data(created).path("partCount").asInt()).isEqualTo(Math.ceilDiv(bytes, partBytes));
         int remaining = bytes;
         while (remaining > 0) {
-            int count = Math.min(remaining, RETENTION_PART_BYTES);
+            int count = Math.min(remaining, partBytes);
             byte[] part = input.readNBytes(count);
             assertThat(part).hasSize(count);
             digest.update(part);
@@ -536,13 +592,23 @@ class MultipartUploadRoundTripTest {
         assertThat(input.read()).isEqualTo(-1);
         assertThat(exchange(HttpMethod.POST, sessionPath + "/complete", JSON.writeValueAsString(Map.of("parts", parts)),
             OWNER, MemberRole.ADMIN)).hasStatusOk();
-        String eventId = JSON.readTree(scanEvents(id.toString()).getFirst()).path("eventId").asString();
+        var event = JSON.readTree(scanEvents(id.toString()).getFirst());
+        String eventId = event.path("eventId").asString();
+        int schemaVersion = event.path("schemaVersion").asInt();
+        if (VERSIONED_LARGE) {
+            assertThat(schemaVersion).isEqualTo(2);
+        }
         boolean accepted = "READY".equals(status);
         var result = new HashMap<String, Object>(Map.of(
-            "schemaVersion", 1, "policyVersion", 1, "sessionId", id, "sourceEventId", eventId, "attempts", 1,
+            "schemaVersion", schemaVersion, "policyVersion", 1, "sessionId", id, "sourceEventId", eventId, "attempts", 1,
             "decision", accepted ? "PASS" : "REJECT", "reason", accepted ? "clean" : "detection"));
+        if (schemaVersion == 2) {
+            String sourceVersion = event.path("payload").path("sourceVersionId").asString();
+            assertThat(sourceVersion).isNotBlank();
+            result.put("sourceVersionId", sourceVersion);
+        }
         if (accepted) {
-            result.putAll(Map.of("bytes", bytes, "contentType", "image/png", "contentSha256", HexFormat.of().formatHex(digest.digest())));
+            result.putAll(Map.of("bytes", bytes, "contentType", contentType, "contentSha256", HexFormat.of().formatHex(digest.digest())));
         }
         try (var producer = transactionalProducer(id.toString())) {
             producer.initTransactions();
