@@ -1,20 +1,17 @@
 package com.commercefoundry.domainlayer.conversation.application.service;
 
-import com.commercefoundry.ai.client.AiException;
-import com.commercefoundry.domainlayer.conversation.application.exception.ConversationErrorCode;
-import com.commercefoundry.domainlayer.conversation.application.exception.ConversationException;
 import com.commercefoundry.domainlayer.conversation.application.info.ConversationInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.FaqAnswerInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.FaqTurnResult;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageAppendInfo;
 import com.commercefoundry.domainlayer.conversation.application.info.MessageInfo;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.AutomaticTurnSupport;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqAnswerStreamProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.FaqDecisionProcessor;
 import com.commercefoundry.domainlayer.conversation.domain.model.Conversation;
-import com.commercefoundry.domainlayer.conversation.domain.model.ConversationLocale;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStatus;
 import com.commercefoundry.domainlayer.conversation.domain.model.ConversationStreamEvent;
 import com.commercefoundry.domainlayer.conversation.domain.model.Message;
@@ -24,7 +21,6 @@ import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeFaqEviden
 import com.commercefoundry.domainlayer.knowledge.domain.model.KnowledgeLocale;
 import com.commercefoundry.global.properties.SupportFaqAnswerProperties;
 import java.time.Clock;
-import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -42,9 +38,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @ConditionalOnProperty(prefix = "support.ai", name = "enabled", havingValue = "true")
 public class ConversationFaqTurnFacade {
-    // 판정 장애 이관의 잠금 재시도 — ConversationShipmentTurnFacade 와 같은 값
-    private static final int LOCK_ATTEMPTS = 3;
-    private static final Duration LOCK_RETRY_DELAY = Duration.ofMillis(25);
 
     private final ConversationMessageProcessor messages;
     private final FaqDecisionProcessor decisions;
@@ -96,7 +89,7 @@ public class ConversationFaqTurnFacade {
                 // 판정 호출 실패만 AI 장애로 본다(타임아웃 · 공급자 오류 · 응답 형식 등, 사용 한도 초과 제외). 저장 단계의 DB 예외는 이관하지 않는다.
                 // 고객 메시지는 이미 저장됐다. 모델·원장의 본문이나 자격 증명은 로그에 싣지 않는다.
                 log.warn("Support FAQ decision failed. type={}", failure.getClass().getSimpleName());
-                if (faqAnswer.decisionFailureHandoff() && !budgetExceeded(failure) && handOffAfterDecisionFailure(id, memberId, guestToken, write)) {
+                if (faqAnswer.decisionFailureHandoff() && !AutomaticTurnSupport.budgetExceeded(failure) && handOffAfterDecisionFailure(id, memberId, guestToken, write)) {
                     return FaqTurnResult.NONE;
                 }
                 permitted = false;
@@ -107,7 +100,7 @@ public class ConversationFaqTurnFacade {
                 Supplier<FaqAnswerInfo> save = () -> transactions.execute(tx -> save(lock(id, memberId, guestToken), write, prepared.candidate()));
                 try {
                     // 문장 트랜잭션을 멈춘 경합이 저장까지 이어져 승인된 답변을 놓치지 않게 한다. 꺼져 있으면 기존처럼 한 번만 시도한다(#222)
-                    FaqAnswerInfo saved = streaming ? retryBusyConversation(save) : save.get();
+                    FaqAnswerInfo saved = streaming ? AutomaticTurnSupport.retryBusyConversation(save, GuestSessionProcessor::isLockUnavailable) : save.get();
                     if (saved != null) {
                         return new FaqTurnResult(saved, null);
                     }
@@ -225,7 +218,7 @@ public class ConversationFaqTurnFacade {
      */
     private boolean handOffAfterDecisionFailure(long id, Long memberId, String guestToken, MessageAppendInfo write) {
         try {
-            return Boolean.TRUE.equals(retryBusyConversation(() -> transactions.execute(tx -> {
+            return Boolean.TRUE.equals(AutomaticTurnSupport.retryBusyConversation(() -> transactions.execute(tx -> {
                 Conversation conversation = lock(id, memberId, guestToken);
                 if (!receivesNewAnswer(conversation, write) || !handoffs.acceptsAutomationFailure(conversation)) {
                     return false;
@@ -233,55 +226,18 @@ public class ConversationFaqTurnFacade {
                 ConversationInfo waiting = handoffs.requestForAutomationFailure(conversation);
                 streams.publishAfterCommit(ConversationStreamProcessor.statusChanged(waiting));
                 return true;
-            })));
+            }), GuestSessionProcessor::isLockUnavailable));
         } catch (RuntimeException failure) {
             log.warn("Support FAQ decision failure handoff unavailable. type={}", failure.getClass().getSimpleName());
             return false;
         }
     }
 
-    /** {@link ConversationShipmentTurnFacade} 와 같은 상한 · 지연 · 인터럽트 처리. 대화 · 비회원 세션의 짧은 NOWAIT 경합만 다시 시도한다. */
-    private static <T> T retryBusyConversation(Supplier<T> work) {
-        for (int attempt = 1; ; attempt++) {
-            try {
-                return work.get();
-            } catch (RuntimeException failure) {
-                if (!lockUnavailable(failure) || attempt >= LOCK_ATTEMPTS) {
-                    throw failure;
-                }
-                try {
-                    Thread.sleep(LOCK_RETRY_DELAY);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    throw failure;
-                }
-            }
-        }
-    }
-
-    private static boolean lockUnavailable(RuntimeException failure) {
-        return failure instanceof ConversationException conversation && conversation.getErrorCode() == ConversationErrorCode.LOCK_UNAVAILABLE
-            || GuestSessionProcessor.isLockUnavailable(failure);
-    }
-
-    /**
-     * 운영자가 정한 AI 사용 한도 초과는 이관하지 않는다 — 한도가 풀릴 때까지 모든 FAQ 턴이 상담원 대기로 몰리는 것을 막는다(고정 안내로 답한다).
-     * ai-core 는 {@link AiException} 을 감싸지 않고 그대로 던지지만, 감싸여 와도 놓치지 않게 원인 사슬을 함께 본다.
-     */
-    private static boolean budgetExceeded(Throwable failure) {
-        for (Throwable current = failure; current != null; current = current.getCause() == current ? null : current.getCause()) {
-            if (current instanceof AiException ai) {
-                return ai.reason() == AiException.Reason.BUDGET_EXCEEDED;
-            }
-        }
-        return false;
-    }
-
     private FaqTurnResult safeNotice(Conversation conversation, MessageAppendInfo write) {
         if (!receivesNewAnswer(conversation, write) || messages.findSource(conversation, write.message().id()).isEmpty()) {
             return FaqTurnResult.NONE;
         }
-        return new FaqTurnResult(null, notice(conversation.locale()));
+        return new FaqTurnResult(null, AutomaticTurnSupport.notice(conversation.locale()));
     }
 
     private Conversation lock(long id, Long memberId, String guestToken) {
@@ -297,13 +253,6 @@ public class ConversationFaqTurnFacade {
         return switch (conversation.locale()) {
             case KO -> KnowledgeLocale.KO;
             case EN -> KnowledgeLocale.EN;
-        };
-    }
-
-    private static String notice(ConversationLocale locale) {
-        return switch (locale) {
-            case KO -> "자동 답변을 확인하지 못했습니다. 상담 안내를 확인해 주세요.";
-            case EN -> "We could not verify an automatic answer. Please check the support guidance.";
         };
     }
 

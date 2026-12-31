@@ -236,8 +236,8 @@ class PublicCatalogEvidenceTransportTest {
         assertThat(request.body()).isNull();
         assertThat(request.headers()).containsOnlyKeys("Accept-Language");
         assertThat(request.headers().get("Accept-Language")).containsExactly(language);
-        assertThat(options.connectTimeoutMillis()).isEqualTo(2000);
-        assertThat(options.readTimeoutMillis()).isEqualTo(3000);
+        assertThat(options.connectTimeoutMillis()).isEqualTo(1000);
+        assertThat(options.readTimeoutMillis()).isEqualTo(1000);
         assertThat(options.isFollowRedirects()).isFalse();
     }
 

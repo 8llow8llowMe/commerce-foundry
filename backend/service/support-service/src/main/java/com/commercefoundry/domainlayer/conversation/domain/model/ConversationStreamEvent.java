@@ -44,6 +44,10 @@ public record ConversationStreamEvent(Type type, long conversationId, long seq, 
         return new ConversationStreamEvent(Type.FAQ_ANSWER_CREATED, conversationId, seq, messageId, MessageAuthorType.AI, status, content, null);
     }
 
+    public static ConversationStreamEvent catalogAnswerCreated(long conversationId, long messageId, long seq, MessageStatus status, String content) {
+        return new ConversationStreamEvent(Type.CATALOG_ANSWER_CREATED, conversationId, seq, messageId, MessageAuthorType.AI, status, content, null);
+    }
+
     public static ConversationStreamEvent statusChanged(long conversationId, ConversationStatus status, long lastSeq) {
         return new ConversationStreamEvent(Type.CONVERSATION_STATUS_CHANGED, conversationId, lastSeq, null, null, null, null, status);
     }
@@ -80,6 +84,8 @@ public record ConversationStreamEvent(Type type, long conversationId, long seq, 
         SHIPMENT_ANSWER_CREATED,
         /** 게시 FAQ 근거가 저장된 답변 전용 내부 이벤트(#222). 외부 프레임은 {@code message.created}와 같고 비회원에게도 보낸다. */
         FAQ_ANSWER_CREATED,
+        /** 공개 상품 · 사이즈표 근거가 저장된 답변 전용 내부 이벤트(#222). 외부 프레임은 {@code message.created}와 같고 비회원에게도 보낸다. */
+        CATALOG_ANSWER_CREATED,
         /** 프레임 {@code conversation.status.changed} */
         CONVERSATION_STATUS_CHANGED,
         /** 저장 전에 먼저 보내는 AI 답변의 한 문장(#222). 프레임 {@code answer.delta}. 저장하지 않고 순번 커서와 무관하다. */

@@ -55,7 +55,8 @@ import tools.jackson.databind.json.JsonMapper;
 
 /** 고객 HTTP, 실제 상담 저장소와 서비스 토큰 Feign 경계를 synthetic 주문·배송 응답으로 검증한다. */
 @SpringBootTest(properties = {
-    "support.shipment-answer.enabled=true", "support.ai.enabled=false", "ai.enabled=false",
+    // 공개 상품 답변(#222)만 켜고 상담 AI 를 끈 조합 — 배송 답변은 그대로 돌고 모델 빈 없이 기동한다
+    "support.shipment-answer.enabled=true", "support.catalog-answer.enabled=true", "support.ai.enabled=false", "ai.enabled=false",
     "spring.cloud.openfeign.client.config.supportOwnedShipmentClient.read-timeout=8000",
     "spring.datasource.url=jdbc:h2:mem:owned-shipment-web;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1;INIT=CREATE SCHEMA IF NOT EXISTS support"
 })

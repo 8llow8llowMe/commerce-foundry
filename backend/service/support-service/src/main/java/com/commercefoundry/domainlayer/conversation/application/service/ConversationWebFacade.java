@@ -13,9 +13,11 @@ import com.commercefoundry.domainlayer.conversation.application.service.processo
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationHandoffProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationProcessor;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ConversationMessageProcessor;
+import com.commercefoundry.domainlayer.conversation.application.service.processor.ProductInquiry;
 import com.commercefoundry.domainlayer.conversation.application.service.processor.ShipmentInquiry;
 import com.commercefoundry.domainlayer.guestsession.application.service.processor.GuestSessionProcessor;
 import com.commercefoundry.domainlayer.guestsession.domain.model.GuestSessionIdentity;
+import java.util.Optional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
@@ -39,6 +41,7 @@ public class ConversationWebFacade implements ConversationWebUseCase {
     private final PlatformTransactionManager transactions;
     private final ObjectProvider<ConversationFaqTurnFacade> faqTurns;
     private final ObjectProvider<ConversationShipmentTurnFacade> shipmentTurns;
+    private final ObjectProvider<ConversationCatalogAnswerTurnFacade> catalogTurns;
 
     // 비회원은 자격 행을 잠그고 열린 대화를 찾으므로 같은 세션의 동시 요청은 줄을 선다. 회원은 잠글 행이 없어 유니크가 패자를 409 SUPPORT_016 으로 막는다
     @Override
@@ -80,6 +83,15 @@ public class ConversationWebFacade implements ConversationWebUseCase {
             if (shipment != null) {
                 shipment.answer(memberId, write, orderId.getAsLong());
                 return presenter.appendedMessage(write.message(), FaqTurnResult.NONE);
+            }
+        }
+        // 상품 하나를 명시한 질문은 공개 상품 답변(#222, 기본 꺼짐)이 먼저 맡는다. 맡을 수 없는 턴은 게시 FAQ 턴이 그대로 이어받는다
+        ConversationCatalogAnswerTurnFacade catalog = includeFaqAnswer && write.inserted() ? catalogTurns.getIfAvailable() : null;
+        if (catalog != null) {
+            var productId = ProductInquiry.productId(content);
+            Optional<FaqTurnResult> handled = productId.isPresent() ? catalog.answer(memberId, guestToken, write, productId.getAsLong()) : Optional.empty();
+            if (handled.isPresent()) {
+                return presenter.appendedMessage(write.message(), handled.get());
             }
         }
         ConversationFaqTurnFacade faq = includeFaqAnswer ? faqTurns.getIfAvailable() : null;

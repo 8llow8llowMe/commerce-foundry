@@ -87,6 +87,12 @@ class ConversationAutomaticResolutionPostgresTest {
         conversation(3, false, 2, Answer.SHIPMENT);
         terminal(3, "AI_ACTIVE", "RESOLVED", "CUSTOMER", TERMINAL);
 
+        // 공개 상품 근거 답변(#222) 확인도 회원 · 비회원 모두 분자다
+        conversation(12, false, 2, Answer.CATALOG);
+        terminal(12, "AI_ACTIVE", "RESOLVED", "CUSTOMER", TERMINAL);
+        conversation(13, true, 2, Answer.CATALOG);
+        terminal(13, "AI_ACTIVE", "RESOLVED", "GUEST", TERMINAL);
+
         // 분모에만: 운영자 해결 · 운영자 종료 · 이탈성 종료
         conversation(4, false, 2, Answer.FAQ);
         terminal(4, "HUMAN_ACTIVE", "RESOLVED", "ADMIN", TERMINAL);
@@ -113,8 +119,8 @@ class ConversationAutomaticResolutionPostgresTest {
 
         var counts = read(AS_OF);
 
-        assertThat(counts).isEqualTo(new ConversationAutomaticResolutionCounts(10, 3));
-        assertThat(counts.rate()).isEqualTo(new BigDecimal("0.3000"));
+        assertThat(counts).isEqualTo(new ConversationAutomaticResolutionCounts(12, 5));
+        assertThat(counts.rate()).isEqualTo(new BigDecimal("0.4167"));
     }
 
     @Test
@@ -178,7 +184,7 @@ class ConversationAutomaticResolutionPostgresTest {
         terminal(id, "AI_ACTIVE", "RESOLVED", "CUSTOMER", terminalAt);
     }
 
-    private enum Answer { INTERNAL, FAQ, SHIPMENT }
+    private enum Answer { INTERNAL, FAQ, SHIPMENT, CATALOG }
 
     /** 첫 순번은 고객 질문, {@code lastSeq} 는 AI 답변인 끝난 대화. 소유자 아이디는 대화 아이디와 같다. */
     private void conversation(long id, boolean guest, long lastSeq, Answer answer) {
@@ -199,10 +205,11 @@ class ConversationAutomaticResolutionPostgresTest {
         jdbc.update("""
             insert into support.support_message
                 (id, conversation_id, seq, author_type, source_customer_message_id, knowledge_document_id, knowledge_revision_number,
-                 shipment_answer, status, content, created_at, updated_at)
-            values (?, ?, ?, 'AI', ?, ?, ?, ?, 'COMPLETED', 'fixture', ?, ?)
+                 shipment_answer, catalog_source_id, catalog_evidence_hash, status, content, created_at, updated_at)
+            values (?, ?, ?, 'AI', ?, ?, ?, ?, ?, ?, 'COMPLETED', 'fixture', ?, ?)
             """, id * 100 + lastSeq, id, lastSeq, id * 100 + 1, answer == Answer.FAQ ? 10L : null, answer == Answer.FAQ ? 1 : null,
-            answer == Answer.SHIPMENT, askedAt, askedAt);
+            answer == Answer.SHIPMENT, answer == Answer.CATALOG ? "public-product:" + id : null, answer == Answer.CATALOG ? "ab".repeat(32) : null,
+            askedAt, askedAt);
     }
 
     private void agentMessage(long id, long seq, Instant createdAt) {

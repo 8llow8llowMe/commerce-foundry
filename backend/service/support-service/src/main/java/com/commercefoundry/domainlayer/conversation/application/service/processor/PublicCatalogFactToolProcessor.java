@@ -3,6 +3,7 @@ package com.commercefoundry.domainlayer.conversation.application.service.process
 import com.commercefoundry.ai.client.AiContent;
 import com.commercefoundry.ai.client.AiTool;
 import com.commercefoundry.ai.client.AiToolCall;
+import com.commercefoundry.domainlayer.conversation.application.port.out.CatalogToolSelectionPort.ToolOption;
 import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort;
 import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort.Language;
 import com.commercefoundry.domainlayer.conversation.application.port.out.PublicCatalogEvidencePort.Query;
@@ -19,6 +20,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /** 서버가 승인한 상품 한 건에만 공개 근거 도구를 등록한다. 상담 턴이나 모델 호출은 이 경계 밖이다. */
@@ -26,13 +28,23 @@ import tools.jackson.databind.json.JsonMapper;
 @RequiredArgsConstructor
 public class PublicCatalogFactToolProcessor {
 
+    static final String PRODUCT_SOURCE_PREFIX = "public-product:";
+    static final String SIZE_CHART_SOURCE_PREFIX = "public-size-chart:";
+
     private static final int MAX_ARGUMENT_BYTES = 256;
     private static final int MAX_RESULT_BYTES = 8 * 1024;
     private static final JsonMapper JSON = JsonMapper.builder()
         .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY, DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+        // 근거 JSON 의 해시를 답변과 함께 저장한다 — 같은 사실이면 인스턴스가 달라도 같은 글이어야 한다(#222)
+        .enable(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
         .build();
 
     private final PublicCatalogEvidencePort catalog;
+
+    /** 모델이 고를 수 있는 도구의 이름과 설명. 상품 아이디가 든 인수 스키마는 넘기지 않는다. */
+    public static List<ToolOption> options() {
+        return Arrays.stream(Tool.values()).map(tool -> new ToolOption(tool.name, tool.description)).toList();
+    }
 
     /** 상품 선택과 언어 결정은 호출하는 서버의 책임이다. 도구 인수는 이 승인 범위를 변경할 수 없다. */
     public RegisteredTools register(long approvedProductId, Language language) {
@@ -170,8 +182,9 @@ public class PublicCatalogFactToolProcessor {
     }
 
     private enum Tool {
-        PRODUCT("read_public_product", "Read public name, options and sale status for the approved product.", Resource.PRODUCT, "public-product:"),
-        SIZE_CHART("read_public_size_chart", "Read public size measurements for the approved product.", Resource.SIZE_CHART, "public-size-chart:");
+        PRODUCT("read_public_product", "Read public name, options and sale status for the approved product.", Resource.PRODUCT,
+            PRODUCT_SOURCE_PREFIX),
+        SIZE_CHART("read_public_size_chart", "Read public size measurements for the approved product.", Resource.SIZE_CHART, SIZE_CHART_SOURCE_PREFIX);
 
         private final String name;
         private final String description;

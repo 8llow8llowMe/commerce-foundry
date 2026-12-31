@@ -125,6 +125,10 @@ public class ConversationStreamProcessor {
         return ConversationStreamEvent.faqAnswerCreated(message.conversationId(), message.id(), message.seq(), message.status(), message.content());
     }
 
+    public static ConversationStreamEvent catalogAnswerCreated(MessageInfo message) {
+        return ConversationStreamEvent.catalogAnswerCreated(message.conversationId(), message.id(), message.seq(), message.status(), message.content());
+    }
+
     public static ConversationStreamEvent statusChanged(ConversationInfo conversation) {
         return ConversationStreamEvent.statusChanged(conversation.id(), conversation.status(), conversation.lastSeq());
     }

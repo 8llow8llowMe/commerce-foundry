@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 class MessageTest {
     private static final String KEY = "12345678-1234-1234-1234-123456789abc";
+    private static final String HASH = "ab".repeat(32);
 
     @Test
     void identifiersSequenceAndOriginalActorAreInvariant() {
@@ -61,5 +62,35 @@ class MessageTest {
         assertThat(shipment.isPublicAiAnswer(false)).isFalse();
         assertThat(internal.isPublicAiAnswer(true)).isFalse();
         assertThat(customer.isPublicAiAnswer(true)).isFalse();
+
+        Message catalog = catalogAnswer(MessageAuthorType.AI, null, null, false, "public-product:9007199254740993", HASH);
+        assertThat(catalog.isPublicAiAnswer(true)).isTrue();
+        assertThat(catalog.isPublicAiAnswer(false)).isTrue();
+        assertThat(catalog.toString()).doesNotContain("9007199254740993", HASH);
+    }
+
+    @Test
+    void catalogEvidenceIsAPairOnAnAiAnswerWithoutAnotherGround() {
+        assertThat(catalogAnswer(MessageAuthorType.AI, null, null, false, "public-size-chart:1", HASH).catalogSourceId()).isEqualTo("public-size-chart:1");
+        assertThat(catalogAnswer(MessageAuthorType.AI, null, null, false, null, null).isPublicAiAnswer(true)).isFalse();
+
+        for (String source : new String[] {null, "", "public-product:", "public-product:0", "public-product:-1", "product:1", "public-order:1",
+            "public-product:12345678901234567890", " public-product:1"}) {
+            assertThatThrownBy(() -> catalogAnswer(MessageAuthorType.AI, null, null, false, source, HASH)).isInstanceOf(IllegalArgumentException.class);
+        }
+        for (String hash : new String[] {null, "", "ab", HASH.toUpperCase(), HASH + "0"}) {
+            assertThatThrownBy(() -> catalogAnswer(MessageAuthorType.AI, null, null, false, "public-product:1", hash))
+                .isInstanceOf(IllegalArgumentException.class);
+        }
+        assertThatThrownBy(() -> catalogAnswer(MessageAuthorType.AI, 10L, 1, false, "public-product:1", HASH)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> catalogAnswer(MessageAuthorType.AI, null, null, true, "public-product:1", HASH)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> catalogAnswer(MessageAuthorType.CUSTOMER, null, null, false, "public-product:1", HASH))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static Message catalogAnswer(MessageAuthorType author, Long documentId, Integer revision, boolean shipment, String source, String hash) {
+        boolean ai = author == MessageAuthorType.AI;
+        return new Message(1, 2, 3, author, ai ? null : 5L, null, MessageStatus.COMPLETED, ai ? null : KEY, "answer", ai ? 1L : null,
+            documentId, revision, shipment, source, hash);
     }
 }
